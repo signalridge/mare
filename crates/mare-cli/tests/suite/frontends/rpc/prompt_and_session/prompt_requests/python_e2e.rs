@@ -83,40 +83,35 @@ fn rpc_python_client_end_to_end() {
     let methods = init["capabilities"]["methods"].as_array().unwrap();
     assert!(init["protocolVersion"].as_str().unwrap().starts_with("2."), "{init}");
     assert!(methods.iter().any(|m| m == "prompt"), "{init}");
-    assert!(methods.iter().any(|m| m == "realtime.start"), "{init}");
-    assert_eq!(init["capabilities"]["video"], false, "{init}");
-    assert_eq!(init["capabilities"]["realtime"], false, "{init}");
-    assert_eq!(
-        init["capabilities"]["media"],
-        json!({ "video": false, "realtimeAudio": false, "voices": [] }),
-        "{init}"
-    );
+    for m in ["realtime.start", "realtime.append", "realtime.stop"] {
+        assert!(!methods.iter().any(|v| v == m), "unexpected {m}: {init}");
+    }
+    for field in ["video", "realtime", "media"] {
+        assert!(init["capabilities"].get(field).is_none(), "unexpected {field}: {init}");
+    }
 
     for (method, params) in [
         ("realtime.start", json!({ "outputModality": "audio", "voice": "alloy" })),
-        (
-            "realtime.append",
-            json!({ "sessionId": "rt-1", "audio": { "data": "AAAA", "sampleRate": 24000, "numChannels": 1 } }),
-        ),
+        ("realtime.append", json!({ "sessionId": "rt-1", "text": "hi" })),
         ("realtime.stop", json!({ "sessionId": "rt-1" })),
     ] {
         let err = c.call_err(method, params);
-        assert!(
-            err["code"] == -32000
-                && err["data"] == json!({ "code": "unsupported", "data": { "capability": "realtime" } }),
-            "{method}: {err}"
-        );
-        assert!(err["message"].as_str().unwrap().to_lowercase().contains("unsupported"), "{method}: {err}");
+        assert!(err["code"] == -32601 && err["data"] == json!({ "code": "method_not_found" }), "{method}: {err}");
     }
 
-    for payload in [
-        json!({ "text": "watch", "attachments": [{ "kind": "video", "mime": "video/mp4", "data": "AAAA" }] }),
-        json!({ "text": "watch", "attachments": [{ "path": "clip.mp4" }] }),
-        json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
+    for (cap, payload) in [
+        (
+            "video",
+            json!({ "text": "watch", "attachments": [{ "kind": "video", "mime": "video/mp4", "data": "AAAA" }] }),
+        ),
+        ("video", json!({ "text": "watch", "attachments": [{ "path": "clip.mp4" }] })),
+        ("video", json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] })),
+        ("audio", json!({ "text": "listen", "attachments": [{ "kind": "audio", "path": "note.txt" }] })),
+        ("audio", json!({ "text": "listen", "content": [{ "type": "image", "data": "AAAA", "mime": "audio/ogg" }] })),
     ] {
         let err = c.call_err("prompt", payload.clone());
         assert!(
-            err["code"] == -32000 && err["data"] == json!({ "code": "unsupported", "data": { "capability": "video" } }),
+            err["code"] == -32000 && err["data"] == json!({ "code": "unsupported", "data": { "capability": cap } }),
             "{payload}: {err}"
         );
         assert!(err["message"].as_str().unwrap().to_lowercase().contains("unsupported"), "{payload}: {err}");

@@ -123,20 +123,23 @@ fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval()
 }
 
 #[test]
-fn schema_includes_realtime_video_and_capabilities() {
+fn schema_omits_realtime_and_media_capabilities_while_keeping_attachment_kinds() {
     let cat = schema();
-    for method in [methods::REALTIME_START, methods::REALTIME_APPEND, methods::REALTIME_STOP] {
-        assert!(cat["methods"][method].is_object(), "missing method {method} in schema");
+    for method in ["realtime.start", "realtime.append", "realtime.stop"] {
+        assert!(cat["methods"].get(method).is_none(), "unexpected method {method} in schema");
     }
-    assert!(cat["notifications"][methods::REALTIME_AUDIO_DELTA].is_object());
+    assert!(cat["notifications"].get("realtime.audio_delta").is_none());
     assert_eq!(cat["errors"]["unsupported"]["number"], codes::SERVER_ERROR);
     let server_caps = &cat["methods"]["initialize"]["result"]["$defs"]["ServerCapabilities"]["properties"];
-    assert!(server_caps["video"].is_object());
-    assert!(server_caps["realtime"].is_object());
-    assert!(server_caps["media"].is_object());
+    for field in ["video", "realtime", "media"] {
+        assert!(server_caps.get(field).is_none(), "ServerCapabilities unexpectedly has {field}");
+    }
     let attachment = &cat["methods"]["prompt"]["params"]["$defs"]["Attachment"]["properties"];
     assert!(attachment["kind"].is_object());
     assert!(attachment["url"].is_object());
+    let kind_enum = cat["methods"]["prompt"]["params"]["$defs"]["AttachmentKind"]["enum"].as_array().unwrap();
+    assert!(kind_enum.iter().any(|v| v == "audio"), "{kind_enum:?}");
+    assert!(kind_enum.iter().any(|v| v == "video"), "{kind_enum:?}");
 }
 
 #[test]

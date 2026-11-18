@@ -55,7 +55,6 @@ mare --json "Run the tests and fix any failures"
 | Provider | `llm/retry`、`model/changed`、`usage/changed` |
 | 压缩 | `compact/start`、`compact/pruned`、`compact/offloaded`、`compact/stage`、`compact/end`、`compact/after`、`compact/stalled` |
 | 状态 | `jobs/changed`、`status/changed`、`session/changed` |
-| 实时 | `realtime/started`、`realtime/audio-delta`、`realtime/transcript-delta`、`realtime/error`、`realtime/closed` |
 
 内部的插件事件从不出现。插件可以用 `public_events` 选项把自己的名称加入流中，可以是精确名称或 `prefix*`：
 

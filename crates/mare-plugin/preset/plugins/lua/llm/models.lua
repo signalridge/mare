@@ -776,8 +776,6 @@ return function(D)
 			reasoning = m.reasoning == true,
 			defer_loading = m.defer_loading == true,
 			images = lib.model_images(m) ~= false,
-			video = m.video == true,
-			realtime = m.realtime == true,
 			edit_tool = (m.edit_tool == "apply_patch" or m.edit_tool == "replace") and m.edit_tool or nil,
 			cost = copy_cost(m.cost),
 			route = text(route),

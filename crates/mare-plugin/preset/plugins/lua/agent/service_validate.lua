@@ -49,13 +49,7 @@ return function(ctx)
 
 	local function check_media_support(opts)
 		if has_video_input(opts) then
-			local ok, model = pcall(function()
-				return ctx.llm:current()
-			end)
-			if not (ok and type(model) == "table" and model.video == true) then
-				return "video input is unsupported: no video-capable backend or model is available"
-			end
-			return "video input transport is not implemented for the active model"
+			return "video input is unsupported: no video-capable backend or model is available"
 		end
 		if has_audio_input(opts) then
 			return "audio input in prompt is unsupported: no audio-capable backend or model is available"

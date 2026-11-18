@@ -108,7 +108,6 @@ proc.wait()
 |---|---|
 | `methods` | 此连接可以调用的宿主到 mare 的方法。 |
 | `callbacks` | 你声明的能力中处于活动状态的子集。在对等连接上，`ui` 和 `approvals` 为 `false`。 |
-| `video`、`realtime`、`media` | 是否有支持视频的模型或实时音频后端可用。没有时为 `false`。 |
 
 次版本会添加可选的字段、方法和事件。删除或重命名内容会提升主版本。
 
@@ -123,7 +122,6 @@ proc.wait()
 | 扩展 | `events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | 服务 | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`；契约中每个远程方法都以 `service.method` 提供（`theme.*`、`llm.*`、`usage.get`，见 `mare rpc schema`） |
 | 输出恢复 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
-| 实时 | `realtime.start`、`realtime.append`、`realtime.stop` |
 | 生命周期 | `initialize`、`shutdown` |
 | 对等 | `peer.info`、`peer.message`、`peer.notify_when_idle`（见[对等套接字](#对等套接字)） |
 
@@ -133,7 +131,7 @@ proc.wait()
 
 - 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, error?}`。
 - 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
-- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video` 之一。没有可用的相应模型时，视频或音频输入会以 `unsupported` 失败。
+- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video`、`audio` 之一。视频或音频输入会以 `unsupported` 失败。
 - `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `request_id_conflict` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
 
 `steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `tool.call`。
@@ -211,7 +209,6 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
 | `$/cancelRequest` | `{id}` | 回调被取消。 |
-| `realtime.audio_delta` | `{sessionId, audio}` | 仅在实时音频后端处于活动状态时。 |
 | `peer.idle`、`peer.message_status` | 见下文 | 仅限对等套接字。 |
 
 默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)）。`public_events` 选项为两者添加插件事件名称。`events.subscribe {include: [...]}` 按名称或 `prefix*` 选择加入更多 JSON 内核事件。进程本地和 provider 私有的事件从不送达。

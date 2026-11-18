@@ -184,7 +184,6 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "prompt",
     "provider",
     "providers",
-    "realtime",
     "registrations",
     "service",
     "services",

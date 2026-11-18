@@ -51,11 +51,6 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "session/entry",
     "model/changed",
     "usage/changed",
-    "realtime/started",
-    "realtime/audio-delta",
-    "realtime/transcript-delta",
-    "realtime/error",
-    "realtime/closed",
     "web/providers-changed",
 ];
 

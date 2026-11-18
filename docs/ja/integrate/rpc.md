@@ -108,7 +108,6 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 |---|---|
 | `methods` | この接続が呼び出せる、ホストから mare へのメソッド。 |
 | `callbacks` | 宣言した機能のうち有効なもの。ピア接続では、`ui` と `approvals` は `false` です。 |
-| `video`、`realtime`、`media` | 動画に対応したモデルまたはリアルタイム音声バックエンドが利用できるか。ない場合は `false`。 |
 
 マイナーバージョンでは、任意のフィールド、メソッド、イベントが追加されます。何かを削除または名前変更する場合は、メジャーバージョンが上がります。
 
@@ -123,7 +122,6 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | 拡張 | `events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |
 | 出力の復元 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
-| リアルタイム | `realtime.start`、`realtime.append`、`realtime.stop` |
 | ライフサイクル | `initialize`、`shutdown` |
 | ピア | `peer.info`、`peer.message`、`peer.notify_when_idle` ([ピアソケット](#ピアソケット) を参照) |
 
@@ -133,7 +131,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 - `wait` がない場合、レスポンスはすぐに返り、進捗は `event` 通知で追います。`wait: true` の場合は、ターンの後にレスポンスが届き、`result` に `{text, messages, usage, error?}` が入ります。
 - エージェントがビジーの場合、プロンプトはフォローアップとしてキューに入ります。`queued: true` で、`turnId` はありません。
-- `attachments` の項目は `{kind?, path?, data?, mime?, url?, name?}` で、`kind` は `file`、`image`、`video` のいずれかです。動画または音声の入力は、対応するモデルが利用できない場合 `unsupported` で失敗します。
+- `attachments` の項目は `{kind?, path?, data?, mime?, url?, name?}` で、`kind` は `file`、`image`、`video`、`audio` のいずれかです。動画または音声の入力は `unsupported` で失敗します。
 - `requestId` は、セッションごとに呼び出しを冪等にします。同じ内容で繰り返すと、最初の `turnId` が `duplicate: true` とともに返り、ターンは開始されません。同じ ID で内容が異なると、`request_id_conflict` で失敗します。空の ID や 1024 UTF-8 バイトを超える ID は、何も実行される前に `-32602` で拒否されます。
 
 `steer` は、実行中のターンにテキストを注入します。`follow_up` は、ターンの後に実行されるようテキストをキューに入れます。`abort` はターンを中断し、保留中の `tool.call` をすべて取り消します。
@@ -211,7 +209,6 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
 | `$/cancelRequest` | `{id}` | コールバックが取り消されました。 |
-| `realtime.audio_delta` | `{sessionId, audio}` | リアルタイム音声バックエンドがアクティブな間のみ。 |
 | `peer.idle`、`peer.message_status` | 後述 | ピアソケットのみ。 |
 
 既定では、`event` は `mare --json` と同じ公開イベントを運びます ([JSON イベントストリーム](json-stream.md) を参照)。`public_events` オプションは、両方にプラグインのイベント名を追加します。`events.subscribe {include: [...]}` は、名前または `prefix*` で、さらに多くの JSON カーネルイベントを購読します。プロセスローカルのイベントとプロバイダー固有のイベントが配信されることはありません。

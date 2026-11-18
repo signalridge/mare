@@ -108,7 +108,6 @@ The result has the version, `server` (`{name, version}`) and `capabilities`:
 |---|---|
 | `methods` | Host-to-mare methods this connection may call. |
 | `callbacks` | The subset of your declared capabilities that is active. `ui` and `approvals` are `false` on a peer connection. |
-| `video`, `realtime`, `media` | Whether a video-capable model or a realtime audio backend is available. `false` when none is. |
 
 Minor versions add optional fields, methods and events. Removing or renaming something bumps the major version.
 
@@ -123,7 +122,6 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Extension | `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
 | Services | `services.list`, `services.call`, `services.register`, `services.unregister`, `registrations.release`; every remote contract method as `service.method` (`theme.*`, `llm.*`, `usage.get`; see `mare rpc schema`) |
 | Output recovery | `output.backends`, `output.spill`, `output.spillBytes`, `output.read`, `output.readBytes`, `output.release` |
-| Realtime | `realtime.start`, `realtime.append`, `realtime.stop` |
 | Lifecycle | `initialize`, `shutdown` |
 | Peer | `peer.info`, `peer.message`, `peer.notify_when_idle` (see [Peer sockets](#peer-sockets)) |
 
@@ -133,7 +131,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 - Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, error?}`.
 - If the agent is busy, the prompt is queued as a follow-up: `queued: true` and no `turnId`.
-- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`. Video or audio input fails with `unsupported` when no capable model is available.
+- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`, `audio`. Video or audio input fails with `unsupported`.
 - `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `request_id_conflict`. An empty id, or one longer than 1024 UTF-8 bytes, is rejected with `-32602` before anything runs.
 
 `steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `tool.call`.
@@ -211,7 +209,6 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
 | `$/cancelRequest` | `{id}` | A callback was cancelled. |
-| `realtime.audio_delta` | `{sessionId, audio}` | Only while a realtime audio backend is active. |
 | `peer.idle`, `peer.message_status` | see below | Peer sockets only. |
 
 By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)). The `public_events` option adds plugin event names for both. `events.subscribe {include: [...]}` opts into more JSON kernel events by name or `prefix*`. Process-local and provider-private events are never delivered.

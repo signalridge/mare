@@ -46,14 +46,17 @@ fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError 
     proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
 }
 
-fn supports_video(_host: &Host) -> bool {
-    // End-to-end video attachment/content transport is not implemented in RPC prompt yet,
-    // so capability negotiation must report false even if a model flag reports `video = true`.
-    false
-}
-
-fn supports_realtime(host: &Host) -> bool {
-    host.service_table("realtime").is_some()
+fn reject_media(kind: proto::MediaKind, entry: &str) -> proto::RpcError {
+    match kind {
+        proto::MediaKind::Video => unsupported(
+            "video",
+            format!("video {entry} is unsupported: no video-capable backend or model is available"),
+        ),
+        proto::MediaKind::Audio => unsupported(
+            "audio",
+            format!("audio {entry} in prompt is unsupported: no audio-capable backend or model is available"),
+        ),
+    }
 }
 
 const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
@@ -270,7 +273,6 @@ async fn build_ordered_input(
     text: &str,
     list: &[proto::Attachment],
     content: &[proto::ContentPart],
-    video_supported: bool,
 ) -> Result<(Vec<J>, Vec<J>), proto::RpcError> {
     let mut blocks = vec![];
     let mut images = vec![];
@@ -278,20 +280,8 @@ async fn build_ordered_input(
         blocks.push(json!({ "type": "text", "text": text }));
     }
     for a in list {
-        if a.is_video() {
-            if !video_supported {
-                return Err(unsupported(
-                    "video",
-                    "video attachment is unsupported: no video-capable backend or model is available",
-                ));
-            }
-            return Err(unsupported("video", "video attachment transport is not implemented for the active model"));
-        }
-        if a.is_audio() {
-            return Err(unsupported(
-                "realtime",
-                "audio attachment in prompt is unsupported: no audio-capable backend or model is available",
-            ));
+        if let Some(kind) = a.media_kind() {
+            return Err(reject_media(kind, "attachment"));
         }
         if let Some(data) = &a.data {
             if a.kind == Some(proto::AttachmentKind::File) {
@@ -327,26 +317,17 @@ async fn build_ordered_input(
         }
     }
     for part in content {
+        if let Some(kind) = part.media_kind() {
+            return Err(reject_media(kind, "content part"));
+        }
         match part {
             proto::ContentPart::Text { text: t } => {
                 if !t.is_empty() {
                     blocks.push(json!({ "type": "text", "text": t }));
                 }
             }
-            proto::ContentPart::Video { .. } => {
-                if !video_supported {
-                    return Err(unsupported(
-                        "video",
-                        "video content part is unsupported: no video-capable backend or model is available",
-                    ));
-                }
-                return Err(unsupported("video", "video content transport is not implemented for the active model"));
-            }
-            proto::ContentPart::Audio { .. } => {
-                return Err(unsupported(
-                    "realtime",
-                    "audio content part in prompt is unsupported: no audio-capable backend or model is available",
-                ));
+            proto::ContentPart::Video { .. } | proto::ContentPart::Audio { .. } => {
+                unreachable!("audio/video content parts are handled by media_kind()")
             }
             proto::ContentPart::Image { data, mime, url, path } => {
                 let block = if let Some(d) = data {
@@ -769,18 +750,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut methods: Vec<String> =
                 ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
-            let video = supports_video(host);
-            let realtime = supports_realtime(host);
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
-                capabilities: proto::ServerCapabilities {
-                    methods,
-                    callbacks: conn.caps.borrow().clone(),
-                    video,
-                    realtime,
-                    media: proto::MediaCapabilities { video, realtime_audio: realtime, voices: vec![] },
-                },
+                capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
                 session_id: conn.session_id.borrow().clone(),
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
@@ -842,8 +815,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if conn.output_lost.get() {
                 return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
             }
-            let video_supported = supports_video(host);
-            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[], video_supported).await?;
+            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[]).await?;
             let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
             if !blocks.is_empty() {
                 options["content"] = json!(blocks);
@@ -1194,9 +1166,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     }
                 }
             };
-            let video_supported = supports_video(host);
-            let (blocks, images) =
-                build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content, video_supported).await?;
+            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content).await?;
             let text = pp.text;
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
@@ -1775,42 +1745,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PEER_NOTIFY_WHEN_IDLE => {
             conn.idle_waiters.set(conn.idle_waiters.get() + 1);
             Ok(ok())
-        }
-        methods::REALTIME_START => {
-            let rp: proto::RealtimeStartParams = params(p).map_err(invalid)?;
-            if !supports_realtime(host) {
-                return Err(unsupported(
-                    "realtime",
-                    "`realtime.start` is unsupported: no realtime audio backend is available",
-                ));
-            }
-            call_service(host, "realtime", "start", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
-                .await
-                .map_err(internal)
-        }
-        methods::REALTIME_APPEND => {
-            let rp: proto::RealtimeAppendParams = params(p).map_err(invalid)?;
-            if !supports_realtime(host) {
-                return Err(unsupported(
-                    "realtime",
-                    "`realtime.append` is unsupported: no realtime audio backend is available",
-                ));
-            }
-            call_service(host, "realtime", "append", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
-                .await
-                .map_err(internal)
-        }
-        methods::REALTIME_STOP => {
-            let rp: proto::RealtimeStopParams = params(p).map_err(invalid)?;
-            if !supports_realtime(host) {
-                return Err(unsupported(
-                    "realtime",
-                    "`realtime.stop` is unsupported: no realtime audio backend is available",
-                ));
-            }
-            call_service(host, "realtime", "stop", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
-                .await
-                .map_err(internal)
         }
         methods::FS_READ => fs_rpc::handle_read(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_WRITE => fs_rpc::handle_write(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),

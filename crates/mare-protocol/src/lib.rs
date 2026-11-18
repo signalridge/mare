@@ -69,15 +69,10 @@ pub use tools::{
 pub mod options;
 
 pub use options::*;
-/// Unified media content types, capability negotiation, and realtime audio contracts.
-pub mod realtime;
+/// Unified media content types (`Attachment`, `ContentPart`) and audio/video detection.
+pub mod content;
 
-pub use realtime::{
-    Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams, RealtimeAppendResult,
-    RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality, RealtimeStartParams,
-    RealtimeStartResult, RealtimeStarted, RealtimeStopParams, RealtimeStopResult, RealtimeTranscriptDelta,
-    RealtimeTransport, RealtimeVoice,
-};
+pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
 /// Custom message / session entry / Markdown transform wire types (C10).
@@ -480,10 +475,6 @@ pub mod methods {
     pub const TERMINAL_RESIZE: &str = "terminal.resize";
     pub const TERMINAL_CLOSE: &str = "terminal.close";
     pub const TERMINAL_LIST: &str = "terminal.list";
-    /// realtime audio session lifecycle (explicitly returns unsupported when no backend exists)
-    pub const REALTIME_START: &str = "realtime.start";
-    pub const REALTIME_APPEND: &str = "realtime.append";
-    pub const REALTIME_STOP: &str = "realtime.stop";
     /// policy-constrained filesystem operations
     pub const FS_READ: &str = "fs.read";
     pub const FS_WRITE: &str = "fs.write";
@@ -535,9 +526,8 @@ pub mod methods {
     /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
     pub const PEER_IDLE: &str = "peer.idle";
     /// peer socket: the receiving user's decision on a held `peer.message`
+    /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
-    /// realtime output audio delta notification
-    pub const REALTIME_AUDIO_DELTA: &str = "realtime.audio_delta";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
     /// spawned process stdout/stderr/pty delta
@@ -665,15 +655,6 @@ pub struct ServerCapabilities {
     pub methods: Vec<String>,
     /// callbacks the server will use (subset of what the host declared)
     pub callbacks: ClientCapabilities,
-    /// whether the active backend/model supports video input (`false` by default)
-    #[serde(default)]
-    pub video: bool,
-    /// whether a realtime audio backend is available (`false` by default)
-    #[serde(default)]
-    pub realtime: bool,
-    /// detailed media & realtime capability negotiation
-    #[serde(default)]
-    pub media: MediaCapabilities,
 }
 
 // ---------------------------------------------------------------------------

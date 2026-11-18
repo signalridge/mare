@@ -458,16 +458,6 @@ pub enum BuiltinEvent {
     ModelChanged(ModelChanged),
     #[serde(rename = "usage/changed")]
     UsageChanged(UsageChanged),
-    #[serde(rename = "realtime/started")]
-    RealtimeStarted(crate::realtime::RealtimeStarted),
-    #[serde(rename = "realtime/audio-delta")]
-    RealtimeAudioDelta(crate::realtime::RealtimeAudioDelta),
-    #[serde(rename = "realtime/transcript-delta")]
-    RealtimeTranscriptDelta(crate::realtime::RealtimeTranscriptDelta),
-    #[serde(rename = "realtime/error")]
-    RealtimeError(crate::realtime::RealtimeError),
-    #[serde(rename = "realtime/closed")]
-    RealtimeClosed(crate::realtime::RealtimeClosed),
     #[serde(rename = "web/providers-changed")]
     WebProvidersChanged(WebProvidersChanged),
 }
@@ -754,21 +744,6 @@ mod tests {
     }
 
     #[test]
-    fn realtime_audio_delta_builtin_validates() {
-        assert!(
-            validate_builtin(
-                "realtime/audio-delta",
-                &json!({
-                    "sessionId": "rt-1",
-                    "audio": { "data": "AA==", "sampleRate": 24000, "numChannels": 1 }
-                }),
-            )
-            .is_ok()
-        );
-        assert!(validate_builtin("realtime/audio-delta", &json!({ "sessionId": "rt-1" })).is_err());
-    }
-
-    #[test]
     fn all_public_events_have_typed_builtin_contracts() {
         let cases = [
             ("agent/start", json!({"turn_id": "t-1", "text": "hi"})),
@@ -843,14 +818,6 @@ mod tests {
                     "last_cache_read": 0.0
                 }),
             ),
-            ("realtime/started", json!({"sessionId": "rt-1"})),
-            (
-                "realtime/audio-delta",
-                json!({"sessionId": "rt-1", "audio": {"data": "AA==", "sampleRate": 24000, "numChannels": 1}}),
-            ),
-            ("realtime/transcript-delta", json!({"sessionId": "rt-1", "role": "assistant", "delta": "hi"})),
-            ("realtime/error", json!({"sessionId": "rt-1", "message": "err"})),
-            ("realtime/closed", json!({"sessionId": "rt-1"})),
             ("web/providers-changed", json!({"kind": "added"})),
         ];
 

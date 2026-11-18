@@ -55,7 +55,6 @@ mare --json "Run the tests and fix any failures"
 | プロバイダー | `llm/retry`、`model/changed`、`usage/changed` |
 | コンパクション | `compact/start`、`compact/pruned`、`compact/offloaded`、`compact/stage`、`compact/end`、`compact/after`、`compact/stalled` |
 | 状態 | `jobs/changed`、`status/changed`、`session/changed` |
-| リアルタイム | `realtime/started`、`realtime/audio-delta`、`realtime/transcript-delta`、`realtime/error`、`realtime/closed` |
 
 内部のプラグインイベントが現れることはありません。プラグインは、`public_events` オプションで、完全一致の名前または `prefix*` として、独自の名前をストリームに追加できます。
 

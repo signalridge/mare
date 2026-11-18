@@ -122,12 +122,11 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.3",
      "server":{"name":"mare","version":"…"},
-     "capabilities":{"methods":[…],"callbacks":{…},"video":false,"realtime":false,"media":{"video":false,"realtimeAudio":false,"voices":[]}}}}
+     "capabilities":{"methods":[…],"callbacks":{…}}}}
 ```
 
-Capabilities declare which callbacks the host answers, and the server reports which methods,
-callbacks, and optional media/realtime capabilities (`video`, `realtime`, `media`) are actually
-available (`false` when no supporting backend/model exists). Undeclared callbacks are never sent.
+Capabilities declare which callbacks the host answers, and the server reports which methods and
+callbacks are active. Undeclared callbacks are never sent.
 `callbackTimeoutMs` applies to ordinary callbacks; `approvalTimeoutMs` is an optional separate
 human approval deadline in milliseconds. When omitted, approvals have no deadline.
 
@@ -136,7 +135,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | method | params | notes |
 |---|---|---|
 | `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management; new/resume/fork return `{id?, path?, name?, generation?}` |
-| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?, outputSchema?}` | returns `{started, queued, turnId?, result?}`; `outputSchema` (a JSON Schema, checked up front: `-32602` if malformed or the agent is busy) is passed to the provider and the final answer is parsed and validated: `result.structured` on success, `error_kind: "invalid_output"` on failure; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `unsupported` (`unsupported`) when no capable backend/model is available. `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `request_id_conflict`; an empty id or one over 1024 UTF-8 bytes is rejected with `-32602` before anything runs |
+| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video"\|"audio", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?, outputSchema?}` | returns `{started, queued, turnId?, result?}`; `outputSchema` (a JSON Schema, checked up front: `-32602` if malformed or the agent is busy) is passed to the provider and the final answer is parsed and validated: `result.structured` on success, `error_kind: "invalid_output"` on failure; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `unsupported` (`data.data.capability` = `"video"` \| `"audio"`). `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `request_id_conflict`; an empty id or one over 1024 UTF-8 bytes is rejected with `-32602` before anything runs |
 | `prompt.try` | `{text, sessionId, generation, attachments?: [{path? \| data?, mime?}], options?: {system?, tools?, source?}}` | atomic idle admission; starts a turn immediately when idle and `{sessionId, generation}` match (`{status: "started", turn_id}`), or rejects without enqueueing (`status: "busy" \| "stale" \| "rejected"`, `error?`) |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
@@ -164,9 +163,6 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `tools.unregister` | `{ids: [string]}` | revoke host tools registered on this connection; returns `{ok, removed}` |
 | `hooks.subscribe` | `{hooks: [{event, mode, prepend?}]}` | atomic batch subscription; all subscriptions require `capabilities.hooks=true`; `prepend` runs before earlier listeners; see the event modes below; returns `{ok, ids}` |
 | `hooks.unsubscribe` | `{ids: [string]}` | revoke hook subscriptions registered on this connection; returns `{ok, removed}` |
-| `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `unsupported` (`data.data.capability` = `"realtime"`) when no realtime audio backend is available |
-| `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `unsupported` when no realtime audio backend is available |
-| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `unsupported` (`data.data.capability` = `"realtime"`) when no realtime audio backend is available |
 | `fs.read` / `fs.write` | `{path, maxBytes?}` / `{path, dataBase64, atomic?, createNew?}` | policy-constrained file read/write (enforces active sandbox + `deny_read`, `RESOLVE_BENEATH`, and active snapshot capture) |
 | `fs.list` / `fs.stat` | `{path}` | policy-constrained directory listing (filtered by `can_read`) and file metadata (`isFile`, `isDirectory`, `size`, `createdAtMs`, `modifiedAtMs`, `mode?`, `nlink?`) |
 | `fs.watch` / `fs.unwatch` | `{path}` / `{watchId}` | connection-scoped policy-filtered file/tree watching (`{watchId, path, truncated?}`; `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`; `fs/changed` notifications; cleaned up on disconnect) |
@@ -207,9 +203,6 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
   `events.subscribe`. `seq` is strictly increasing — ignore updates older than the last one seen.
-- `realtime.audio_delta` notification `{sessionId, audio: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}}`
-  (and public `event` types `realtime/started`, `realtime/audio-delta`, `realtime/transcript-delta`,
-  `realtime/error`, `realtime/closed`): emitted only when a realtime audio backend is active.
 - `fs/changed` notification: `{watchId, changedPaths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
 - `process/outputDelta` notification: `{processHandle, stream: "stdout"|"stderr"|"pty", dataBase64}` and `process/exited` `{processHandle, exitCode?, outputDrainTimedOut?}` (`outputDrainTimedOut: true` when a non-PTY process exits while stdout/stderr pipes remain open past the post-exit drain timeout, e.g. held by a surviving descendant).
 - Requests (callbacks), answered by the host:

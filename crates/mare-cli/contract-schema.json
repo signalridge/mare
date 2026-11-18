@@ -144,9 +144,6 @@
         "ready_reason": {
           "type": "string"
         },
-        "realtime": {
-          "type": "boolean"
-        },
         "reasoning": {
           "type": "boolean"
         },
@@ -162,9 +159,6 @@
         "unavailable_reason": {
           "type": "string"
         },
-        "video": {
-          "type": "boolean"
-        },
         "wire_route": {
           "type": "string"
         }
@@ -176,8 +170,6 @@
         "reasoning",
         "defer_loading",
         "images",
-        "video",
-        "realtime",
         "available",
         "ready",
         "efforts",
@@ -323,9 +315,6 @@
               "ready_reason": {
                 "type": "string"
               },
-              "realtime": {
-                "type": "boolean"
-              },
               "reasoning": {
                 "type": "boolean"
               },
@@ -341,9 +330,6 @@
               "unavailable_reason": {
                 "type": "string"
               },
-              "video": {
-                "type": "boolean"
-              },
               "wire_route": {
                 "type": "string"
               }
@@ -355,8 +341,6 @@
               "reasoning",
               "defer_loading",
               "images",
-              "video",
-              "realtime",
               "available",
               "ready",
               "efforts",
@@ -713,9 +697,6 @@
         "ready_reason": {
           "type": "string"
         },
-        "realtime": {
-          "type": "boolean"
-        },
         "reasoning": {
           "type": "boolean"
         },
@@ -731,9 +712,6 @@
         "unavailable_reason": {
           "type": "string"
         },
-        "video": {
-          "type": "boolean"
-        },
         "wire_route": {
           "type": "string"
         }
@@ -745,8 +723,6 @@
         "reasoning",
         "defer_loading",
         "images",
-        "video",
-        "realtime",
         "available",
         "ready",
         "efforts",

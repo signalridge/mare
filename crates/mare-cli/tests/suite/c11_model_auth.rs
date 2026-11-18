@@ -196,8 +196,6 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                         max_output = 4096,
                         reasoning = true,
                         images = false,
-                        video = true,
-                        realtime = true,
                         efforts = { "low", "custom_max" },
                     },
                     {
@@ -244,8 +242,8 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         assert_eq!(cap["ready"], true);
         assert_eq!(cap["reasoning"], true);
         assert_eq!(cap["images"], false);
-        assert_eq!(cap["video"], true);
-        assert_eq!(cap["realtime"], true);
+        assert!(cap.get("video").is_none(), "model descriptor must omit video: {cap}");
+        assert!(cap.get("realtime").is_none(), "model descriptor must omit realtime: {cap}");
         assert_eq!(cap["default_effort"], "custom_max");
         assert_eq!(cap["efforts"], json!(["low", "custom_max"]));
         let params = cap["parameters"].as_array().unwrap();

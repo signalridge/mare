@@ -880,45 +880,6 @@ Generic query operation selected from a lifecycle-owned provider registry.
 
 結果: `object[]`
 
-### realtime
-
-#### `realtime.append`
-
-`realtime.append` params: append input audio (or text) to an active realtime session.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `audio` | `AudioChunk \| null` |  |  |
-| `text` | `string \| null` |  |  |
-
-結果: `RealtimeAppendResult`
-
-#### `realtime.start`
-
-`realtime.start` params: start a realtime audio session.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `model` | `string \| null` |  | optional model override (`provider/id`) for the realtime session |
-| `outputModality` | `RealtimeOutputModality` |  | (default `"audio"`) |
-| `voice` | `string \| null` |  | optional voice identifier |
-| `transport` | `RealtimeTransport \| null` |  | optional transport configuration (WebSocket or WebRTC SDP offer) |
-| `instructions` | `string \| null` |  | optional session instructions |
-
-結果: `RealtimeStartResult`
-
-#### `realtime.stop`
-
-`realtime.stop` params: stop an active realtime audio session.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `reason` | `string \| null` |  |  |
-
-結果: `RealtimeStopResult`
-
 ### registrations
 
 #### `registrations.release`
@@ -1634,15 +1595,6 @@ message.
 | `processHandle` | `string` | はい |  |
 | `stream` | `ProcessOutputStream` | はい |  |
 | `dataBase64` | `string` | はい |  |
-
-### `realtime.audio_delta`
-
-`realtime/audio-delta` event and `realtime.audio_delta` notification payload.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `sessionId` | `string` | はい |  |
-| `audio` | `AudioChunk` | はい |  |
 
 ### `status/changed`
 

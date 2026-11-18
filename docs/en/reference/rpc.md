@@ -880,45 +880,6 @@ No parameters.
 
 Result: `object[]`
 
-### realtime
-
-#### `realtime.append`
-
-`realtime.append` params: append input audio (or text) to an active realtime session.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `audio` | `AudioChunk \| null` |  |  |
-| `text` | `string \| null` |  |  |
-
-Result: `RealtimeAppendResult`
-
-#### `realtime.start`
-
-`realtime.start` params: start a realtime audio session.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `model` | `string \| null` |  | optional model override (`provider/id`) for the realtime session |
-| `outputModality` | `RealtimeOutputModality` |  | (default `"audio"`) |
-| `voice` | `string \| null` |  | optional voice identifier |
-| `transport` | `RealtimeTransport \| null` |  | optional transport configuration (WebSocket or WebRTC SDP offer) |
-| `instructions` | `string \| null` |  | optional session instructions |
-
-Result: `RealtimeStartResult`
-
-#### `realtime.stop`
-
-`realtime.stop` params: stop an active realtime audio session.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `reason` | `string \| null` |  |  |
-
-Result: `RealtimeStopResult`
-
 ### registrations
 
 #### `registrations.release`
@@ -1634,15 +1595,6 @@ message.
 | `processHandle` | `string` | yes |  |
 | `stream` | `ProcessOutputStream` | yes |  |
 | `dataBase64` | `string` | yes |  |
-
-### `realtime.audio_delta`
-
-`realtime/audio-delta` event and `realtime.audio_delta` notification payload.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `audio` | `AudioChunk` | yes |  |
 
 ### `status/changed`
 

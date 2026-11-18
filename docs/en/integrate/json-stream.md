@@ -55,7 +55,6 @@ Between `session` and `settled`, `type` is the name of a public agent event and 
 | Provider | `llm/retry`, `model/changed`, `usage/changed` |
 | Compaction | `compact/start`, `compact/pruned`, `compact/offloaded`, `compact/stage`, `compact/end`, `compact/after`, `compact/stalled` |
 | State | `jobs/changed`, `status/changed`, `session/changed` |
-| Realtime | `realtime/started`, `realtime/audio-delta`, `realtime/transcript-delta`, `realtime/error`, `realtime/closed` |
 
 Internal plugin events never appear. A plugin can add its own names to the stream with the `public_events` option, as exact names or `prefix*`:
 
