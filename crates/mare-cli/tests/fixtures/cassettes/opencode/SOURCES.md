@@ -47,3 +47,5 @@ Bedrock (no mare provider), WebSocket or video; one cassette per decoder path; n
 | azure/responses-continues-after-a-tool-result.json | Responses | Azure OpenAI Responses continuation |
 | azure/messages-calls-a-tool.json | Anthropic | Azure-hosted Anthropic Messages tool call |
 | digitalocean-chat/haiku-reuses-a-cached-prompt.json | Chat | Anthropic-style cache_created_input_tokens / cache_read_input_tokens on a gateway (review backlog: cache writes) |
+| venice-chat/gemini-3-1-pro-preview-preserves-reasoning-through-a-tool-loop-and-follow-up.json | Chat | a `reasoning.text` and a `reasoning.encrypted` entry (with `data`, `id`) in reasoning_details; both go back (terra review b-r14-compat) |
+| venice-chat/openai-gpt-54-mini-preserves-reasoning-through-a-tool-loop-and-follow-up.json | Chat | an encrypted-only reasoning_details entry (OpenAI Responses format) that goes back with its `data` |

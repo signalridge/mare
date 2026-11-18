@@ -376,8 +376,6 @@ enum Sig {
     ThinkingLen(usize),
     /// the thinking blocks' signatures joined: exactly this
     Thinking(&'static str),
-    /// tool call `i`'s signature: `Some(len)` chars, or `None` for none
-    Call(usize, Option<usize>),
 }
 
 /// (cassette, wire, [(interaction, expected signature)])
@@ -416,15 +414,6 @@ async fn check_sigs(cases: Vec<SigCase>) {
             match sig {
                 Sig::ThinkingLen(len) => assert_eq!(thinking.chars().count(), len, "{at}: {msg}"),
                 Sig::Thinking(exact) => assert_eq!(thinking, exact, "{at}: {msg}"),
-                Sig::Call(n, want) => {
-                    let call = blocks
-                        .iter()
-                        .filter(|b| b["type"] == "tool_call")
-                        .nth(n)
-                        .unwrap_or_else(|| panic!("{at}: no call {n}"));
-                    let got = call["signature"].as_str().filter(|s| !s.is_empty()).map(|s| s.chars().count());
-                    assert_eq!(got, want, "{at}: call {n} signature: {call}");
-                }
             }
         }
     }
@@ -443,19 +432,6 @@ async fn a_gateways_reasoning_details_signature_reaches_the_message() {
         ),
         ("openrouter-reasoning-tool-loop.json", Wire::Chat, vec![(0, Sig::ThinkingLen(424))]),
     ]))
-    .await
-}
-
-/// A Gemini thought signature that a gateway puts directly on the tool call (Venice:
-/// `tool_calls[i].thought_signature`, on the first of two parallel calls only) — Google's own
-/// OpenAI-compatible placement `extra_content.google.thought_signature` is read today.
-#[tokio::test]
-async fn a_gateways_per_call_gemini_signature_reaches_the_call() {
-    local(check_sigs(vec![(
-        "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
-        Wire::Chat,
-        vec![(0, Sig::Call(0, Some(812))), (0, Sig::Call(1, None))],
-    )]))
     .await
 }
 
@@ -630,7 +606,7 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
                 Err(_) => v[*k].clone(),
             })
         };
-        let cases: [(&str, &[&[&str]]); 5] = [
+        let cases: [(&str, &[&[&str]]); 7] = [
             (
                 "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
                 &[
@@ -641,23 +617,16 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
             ),
             (
                 "venice-chat/claude-opus-4-8-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
-                &[
-                    &["reasoning_content"],
-                    &["reasoning"],
-                    &["reasoning_details", "0", "signature"],
-                    &["reasoning_details", "0", "format"],
-                    &["reasoning_details", "0", "id"],
-                    &["reasoning_details", "0", "text"],
-                ],
+                &[&["reasoning_content"], &["reasoning"], &["reasoning_details"]],
+            ),
+            ("openrouter-reasoning-tool-loop.json", &[&["reasoning"], &["reasoning_content"], &["reasoning_details"]]),
+            (
+                "venice-chat/gemini-3-1-pro-preview-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+                &[&["reasoning_details"], &["reasoning_content"], &["tool_calls"]],
             ),
             (
-                "openrouter-reasoning-tool-loop.json",
-                &[
-                    &["reasoning"],
-                    &["reasoning_content"],
-                    &["reasoning_details", "0", "signature"],
-                    &["reasoning_details", "0", "format"],
-                ],
+                "venice-chat/openai-gpt-54-mini-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+                &[&["reasoning_details"], &["reasoning_content"]],
             ),
             ("groq-chat/replays-gpt-oss-reasoning-through-a-tool-loop.json", &[&["reasoning"], &["reasoning_content"]]),
             ("cerebras-chat/cerebras-gpt-oss-120b-tool-loop.json", &[&["reasoning"], &["reasoning_content"]]),

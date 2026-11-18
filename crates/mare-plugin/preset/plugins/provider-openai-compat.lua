@@ -256,20 +256,22 @@ function M.convert_messages(system, messages, endpoint, opts)
 				if rc ~= "" and field ~= "reasoning_details" then
 					msg[field == "reasoning" and "reasoning" or "reasoning_content"] = rc
 				end
-				-- the signed reasoning a gateway sent as reasoning_details goes back the same way
-				local rd = thinking and thinking.reasoning_detail
-				if rd or (thinking and thinking.signature) then
-					rd = rd or {}
-					msg.reasoning_details = {
-						{
-							type = rd.type or "reasoning.text",
-							text = rc ~= "" and rc or nil,
-							signature = thinking.signature,
-							format = rd.format,
-							id = rd.id,
-							index = 0,
-						},
-					}
+				-- the reasoning_details a gateway sent go back as received: every entry, in order
+				local details = thinking and thinking.reasoning_details
+				if type(details) == "table" and #details > 0 then
+					local out = {}
+					for i, d in ipairs(details) do
+						out[i] = {
+							type = d.type,
+							text = d.text,
+							signature = d.signature,
+							data = d.data,
+							format = d.format,
+							id = d.id,
+							index = d.index,
+						}
+					end
+					msg.reasoning_details = out
 				end
 			end
 			if is_deepseek and msg.reasoning_content == nil and (#calls > 0 or after_tool or opts.has_tools) then
@@ -436,18 +438,33 @@ function M.new_parser(sink, on_error, opts)
 			stream.stream_append(P, "thinking", r)
 			sink({ type = "thinking_delta", delta = r })
 		end
-		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude): the thinking
-		-- signature and its format / id, to be sent back on the next turn. Its text repeats the
-		-- reasoning field when one is sent, so it counts only on its own.
+		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude, Gemini, GPT):
+		-- the entries are kept as a list, one per (type, index) in order of arrival, their streamed
+		-- `text` / `signature` / `data` pieces joined and `id` / `format` kept, to go back unchanged on
+		-- the next turn (a signed text entry, a `reasoning.encrypted` one with its `data` …). Their
+		-- text repeats the reasoning field when one is sent, so it counts only on its own.
 		if type(delta.reasoning_details) == "table" then
+			P.details = P.details or {}
 			for _, d in ipairs(delta.reasoning_details) do
 				if type(d) == "table" then
-					local rd = P.reasoning_detail or { signature = "" }
-					P.reasoning_detail = rd
-					if type(d.signature) == "string" then
-						rd.signature = rd.signature .. d.signature
+					local key = tostring(d.type) .. "#" .. tostring(d.index)
+					local rd
+					for _, e in ipairs(P.details) do
+						if e.key == key then
+							rd = e
+							break
+						end
 					end
-					for _, k in ipairs({ "type", "format", "id" }) do
+					if not rd then
+						rd = { key = key, type = d.type, index = d.index }
+						P.details[#P.details + 1] = rd
+					end
+					for _, k in ipairs({ "text", "signature", "data" }) do
+						if type(d[k]) == "string" and d[k] ~= "" then
+							rd[k] = (rd[k] or "") .. d[k]
+						end
+					end
+					for _, k in ipairs({ "format", "id" }) do
 						if type(d[k]) == "string" and d[k] ~= "" and rd[k] == nil then
 							rd[k] = d[k]
 						end
@@ -538,15 +555,27 @@ function M.new_parser(sink, on_error, opts)
 			error({ message = "provider reported finish_reason error", kind = "server", usage = P.usage })
 		end
 		local content = {}
-		local rd = P.reasoning_detail
-		local rsig = rd and rd.signature ~= "" and rd.signature or nil
-		if P.thinking ~= "" or rsig then
+		local details, sigs = nil, {}
+		for _, d in ipairs(P.details or {}) do
+			details = details or {}
+			details[#details + 1] = {
+				type = d.type,
+				text = d.text,
+				signature = d.signature,
+				data = d.data,
+				format = d.format,
+				id = d.id,
+				index = d.index,
+			}
+			sigs[#sigs + 1] = d.signature
+		end
+		if P.thinking ~= "" or details then
 			content[#content + 1] = {
 				type = "thinking",
 				text = P.thinking,
-				signature = rsig,
+				signature = #sigs > 0 and table.concat(sigs) or nil,
 				reasoning_field = P.reasoning_field,
-				reasoning_detail = rd and { type = rd.type, format = rd.format, id = rd.id } or nil,
+				reasoning_details = details,
 			}
 		end
 		if P.text ~= "" then
