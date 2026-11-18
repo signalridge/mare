@@ -93,34 +93,16 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     let weak: Weak<Host> = Arc::downgrade(host);
     mare.set(
         "request_lease",
-        lua.create_async_function(move |lua, ()| {
-            let weak = weak.clone();
-            async move {
-                let Some(host) = weak.upgrade() else {
-                    return Ok((None, Some("host is shutting down".to_string())));
-                };
-                if let Some(reason) = mare_binding::exec_gate::poison_reason(&lua).or_else(|| host.reload_reason()) {
-                    return Ok((None, Some(reason)));
-                }
-                let guard = match host.reload_gate.clone().try_lock_owned() {
-                    Ok(guard) => guard,
-                    Err(_) => return Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
-                };
-                // a model request runs on the whole plugin tree: the deferred rows (CK-2 §13)
-                // only postpone the first frame and handing the host out, never the first request
-                // (its tool declarations, its readiness). Not started yet (the TUI before ui/ready,
-                // -p while its background start runs): the request starts them, or joins the start
-                // under way, and waits — holding the gate it just took, so no reload runs on the
-                // tree meanwhile; started: nothing to do. A deferred row that failed does not
-                // block (reported as usual). As main, which started every plugin first.
-                let kernel = host.kernel.clone();
-                drop(host);
-                if kernel.deferred_pending()
-                    && let Err(e) = kernel.start_deferred().await
-                {
-                    tracing::warn!("starting the deferred plugins for a request: {e}");
-                }
-                Ok((Some(lua.create_userdata(RequestLease(Some(guard)))?), None))
+        lua.create_function(move |lua, ()| {
+            let Some(host) = weak.upgrade() else {
+                return Ok((None, Some("host is shutting down".to_string())));
+            };
+            if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
+                return Ok((None, Some(reason)));
+            }
+            match host.reload_gate.clone().try_lock_owned() {
+                Ok(guard) => Ok((Some(lua.create_userdata(RequestLease(Some(guard)))?), None)),
+                Err(_) => Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
             }
         })?,
     )?;

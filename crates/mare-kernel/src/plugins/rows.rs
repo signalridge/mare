@@ -407,8 +407,9 @@ impl Kernel {
     /// CK-2 §13: start the rows held back at startup (`startup = "deferred"`), through the
     /// `loader` host plugin (`loader:start_deferred()`), and wait until they have started. The
     /// host calls it once it is ready (after the TUI's `ui/ready`, after `app/ready` in `-p`, at
-    /// once under RPC/ACP), and so does the first model request if they have not started yet
-    /// (`mare.request_lease`); a call while another runs waits for that one, later calls do nothing.
+    /// once under RPC/ACP), and so does a model request if they have not started yet
+    /// (`mare.plugins.start_deferred`); a call while another runs waits for that one, later calls
+    /// do nothing.
     pub async fn start_deferred(&self) -> anyhow::Result<()> {
         mare_shared::profile::mark("deferred plugins");
         let mut result = self.loader_call("start_deferred").await;
@@ -416,6 +417,10 @@ impl Kernel {
         // before ending the sticky replay and reporting
         if result.is_ok() {
             result = self.wait_deferred().await;
+        }
+        // the first caller to get here ends the sticky replay and reports; the others are done
+        if self.lua().named_registry_value::<bool>(DEFERRED_STARTED).unwrap_or(false) {
+            return result;
         }
         self.lua().set_named_registry_value(DEFERRED_STARTED, true)?;
         // the sticky replay of app/ready / ui/ready served the deferred rows; it ends here, so a

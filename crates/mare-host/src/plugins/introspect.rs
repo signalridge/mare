@@ -59,8 +59,41 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
             Ok(())
         }
     })?;
+    // a model request's wait (the built-in agent calls it before preparing and voting on its
+    // first request; CK-2 §13: the deferred rows postpone the first frame, never the first
+    // request): starts them when nobody has (the TUI before ui/ready), joins the start under way
+    // otherwise. False when `token` fires first: the turn stops waiting, the start runs on (its
+    // own task, acting for the host as at startup, not for whoever sent the prompt) for the
+    // requests after it.
+    let weak = Arc::downgrade(host);
+    let start_deferred =
+        lua.create_async_function(move |_, token: Option<mlua::UserDataRef<mare_shared::lua::Token>>| {
+            let weak = weak.clone();
+            let cancel = token.map(|t| t.0.clone());
+            async move {
+                let Some(kernel) = weak.upgrade().map(|h| h.kernel.clone()) else { return Ok(true) };
+                if !kernel.deferred_pending() {
+                    return Ok(true);
+                }
+                let (done, started) = tokio::sync::oneshot::channel::<()>();
+                mare_shared::authority::spawn_local(mare_shared::authority::act_for(None, async move {
+                    if let Err(e) = kernel.start_deferred().await {
+                        tracing::warn!("starting the deferred plugins for a request: {e}");
+                    }
+                    let _ = done.send(());
+                }));
+                Ok(match cancel {
+                    Some(cancel) => tokio::select! {
+                        _ = started => true,
+                        () = cancel.cancelled() => false,
+                    },
+                    None => started.await.is_ok(),
+                })
+            }
+        })?;
     plugins.set("deferred", deferred)?;
     plugins.set("wait_deferred", wait_deferred)?;
+    plugins.set("start_deferred", start_deferred)?;
     plugins.set("status", status)?;
     plugins.set("list", list)?;
     plugins.set("failures", failures)?;

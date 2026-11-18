@@ -70,3 +70,13 @@ function mare.plugins.deferred() end
 --- pending), e.g. before reporting a command or a service of theirs as missing.
 ---@async
 function mare.plugins.wait_deferred() end
+
+--- A model request's wait for the plugins with `startup = "deferred"` (they postpone the first
+--- frame, never the first request): starts them when nobody has yet, or joins the start under
+--- way, and returns once they have started (at once when none is pending). An agent calls it
+--- before preparing its request and voting on readiness. Returns false when `token` is
+--- cancelled first; the start itself continues.
+---@async
+---@param token? mare.Token
+---@return boolean started
+function mare.plugins.start_deferred(token) end
