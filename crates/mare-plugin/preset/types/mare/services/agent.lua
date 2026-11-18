@@ -126,6 +126,10 @@ function ToolsService:env_policy() end
 ---@param definition {api_version: integer, exposures: string[], run: fun(spec: table, caller?: mare.Ctx): table}
 ---@return fun() remove
 function ToolsService:register_executor(id, definition) end
+--- Prepare a search source before tool_search reads the deferred tool catalog; owned by the caller.
+---@param definition {prepare: async fun()}
+---@return fun() remove
+function ToolsService:register_search_source(definition) end
 ---@param exposure string
 ---@return table|nil
 function ToolsService:executor(exposure) end

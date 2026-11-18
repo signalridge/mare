@@ -151,7 +151,8 @@ function Ctx:get(name) end
 ---@field timeout_ms? number|false
 ---@field timeout_policy? "managed" execution owns its finite timeout; the pipeline still enforces cancellation and cancel_grace_ms
 ---@field is_current? fun(): boolean returns false once this dynamic tool version has been superseded
----@field exposure? "nested" hidden from default declarations (`tools:definitions(model)`); included only when explicitly named
+---@field exposure? "direct"|"deferred"|"nested" nil means direct; deferred tools are declared after tool_search loads them (or with defer_loading on supporting models); nested tools are included only when explicitly named
+---@field search? {aliases?: string[], text?: string} extra exact select: names and description-weighted keyword search text
 ---@field allow_nested? boolean false forbids calling this tool from nested/codemode scripts
 ---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
 

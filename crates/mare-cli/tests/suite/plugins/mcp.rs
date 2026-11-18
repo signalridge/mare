@@ -257,3 +257,79 @@ async fn mcp_http_servers_tools_are_registered_and_callable() {
     })
     .await
 }
+
+/// Lua for one `mare mcp <action> fake` request through the plugin's CLI event.
+fn mcp_cli(action: &str) -> String {
+    format!(
+        r#"local req = {{ action = "{action}", server = "fake", lines = {{}}, code = 0 }}
+           C.cordis:get("bus"):emit("mcp/cli", req) return req.code"#
+    )
+}
+
+const SEARCH_ECHO: &str = r#"local r = T:execute({ id = "s", name = "tool_search", arguments = { query = "select:echo" } }, {})
+   return type(r.content) == "table" and r.content[1].text or r.content"#;
+
+/// A deferred server disabled while tool_search's first-use connect is still waiting for it
+/// registers nothing when the connect completes, so the generic catalog cannot find its tools
+/// (TOOL-DEFER: the catalog is the tools registry, so MCP must not register for a blocked server).
+#[tokio::test]
+async fn mcp_server_disabled_while_tool_search_connects_stays_unfindable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (server, log) = tiered_mcp_server(&env);
+        let release = env.home.path().join("tiered_release");
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
+            "command": server, "args": ["tiered", log.to_string_lossy(), "0", release.to_string_lossy()] } } } } });
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        let (found, ()) = tokio::join!(eval::<String>(&h, SEARCH_ECHO), async {
+            wait_until(15, "the deferred server to start", || async { starts(&log) > 0 }).await;
+            assert_eq!(eval::<i64>(&h, &mcp_cli("disable")).await, 0, "disable while the connect is parked");
+            std::fs::write(&release, "go").unwrap();
+        });
+        let registered: bool = eval(
+            &h,
+            r#"for _, d in ipairs(T:list()) do if d.name == "mcp__fake__echo" then return true end end
+               return false"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(!registered, "a disabled server's tool was registered after its connect finished");
+        assert!(!found.contains("mcp__fake__echo"), "a disabled server was searchable: {found}");
+    })
+    .await
+}
+
+/// Disabling a deferred server withdraws its cached tools; enabling it again makes them findable
+/// from the cache (without starting the server), as at startup.
+#[tokio::test]
+async fn mcp_reenabled_deferred_server_is_found_from_its_cache() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (server, log) = tiered_mcp_server(&env);
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
+            "command": server, "args": ["tiered", log.to_string_lossy(), "0"] } } } } });
+        // first run caches the tool list
+        let h = env.host().config(cfg.clone()).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"T:execute({ id = "s1", name = "tool_search", arguments = { query = "echo" } }, {})
+               C.cordis:get("bus"):emit("request/prepare", {})"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(starts(&log), 1);
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        assert_eq!(eval::<i64>(&h, &mcp_cli("disable")).await, 0);
+        let off: String = eval(&h, SEARCH_ECHO).await;
+        assert!(!off.contains("mcp__fake__echo"), "a disabled server was searchable: {off}");
+        assert_eq!(eval::<i64>(&h, &mcp_cli("enable")).await, 0);
+        let on: String = eval(&h, SEARCH_ECHO).await;
+        h.shutdown().await;
+        assert!(on.contains("mcp__fake__echo"), "the re-enabled server's cached tool was not found: {on}");
+        assert_eq!(starts(&log), 1, "found from the cache, the server did not start");
+    })
+    .await
+}

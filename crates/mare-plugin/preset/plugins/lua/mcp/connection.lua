@@ -3,8 +3,7 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local servers, owned, loaded_deferred, codemode, startup_cap =
-		D.servers, D.owned, D.loaded_deferred, D.codemode, D.startup_cap
+	local servers, owned, codemode, startup_cap = D.servers, D.owned, D.codemode, D.startup_cap
 	local agent_notify, pending_cache = D.agent_notify, D.pending_cache
 	local blocked = D.config.blocked
 	local name_tools, tool_tier, filter_tools = D.exposure.name_tools, D.exposure.tool_tier, D.exposure.filter_tools
@@ -137,6 +136,11 @@ return function(D)
 		if not tname or e.registered[tname] then
 			return tname
 		end
+		if blocked(e) then
+			-- disabled or unapproved meanwhile (e.g. while its connect yielded): register nothing,
+			-- so the generic tool_search catalog cannot find it
+			return nil
+		end
 		if e.client and e.list_generation ~= e.client:tools_generation() then
 			mare.mcp.log(e.name, "warn", "refusing stale MCP tool list for " .. tostring(t.name))
 			return nil
@@ -162,9 +166,7 @@ return function(D)
 			parameters = t.inputSchema,
 			unconfined = true,
 			exposure = exposure,
-			is_loaded = exposure == "deferred" and function()
-				return loaded_deferred[tname] == true
-			end or nil,
+			search = { aliases = { t.name }, text = e.name .. " " .. (e.srv.description or "") },
 			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
 			is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",

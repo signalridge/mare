@@ -159,8 +159,9 @@
 --   such as approvals or sudo prompts emit them with their own kind),
 -- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
 --   "killed"|"interrupted", background}},
+-- tools/loaded {tools} (deferred tools loaded by tool_search),
 -- mcp/ready {server, tools}, mcp/error {server, error}, mcp/exit {server},
---   mcp/changed {server}, mcp/loaded {server, count}, mcp/codemode {server, tools},
+--   mcp/changed {server}, mcp/codemode {server, tools},
 --   mcp/cli {action, server?, args?}, mcp/elicit (bail {server, id, params} -> {action = "accept"|"decline"|"cancel", content?})
 --   (builtin `mcp` plugin: stdio & HTTP MCP servers from `mare.plugin("mcp", { servers = ... })`;
 --   their tools are registered as unconfined `mcp__<server>__<tool>`),

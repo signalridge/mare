@@ -244,7 +244,7 @@ local function setup_events(ctx, S)
 		local info = session_service and session_service:info() or {}
 		S.readonly_view = info.readonly == true
 	end)
-	for _, ev in ipairs({ "mcp/changed", "mcp/ready", "mcp/error", "mcp/loaded" }) do
+	for _, ev in ipairs({ "mcp/changed", "mcp/ready", "mcp/error", "tools/loaded" }) do
 		ctx:on(ev, function()
 			ctx.ui:invalidate("left")
 		end)

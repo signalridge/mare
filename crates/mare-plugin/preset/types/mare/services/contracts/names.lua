@@ -198,7 +198,7 @@ return {
 			"register_executor",
 			"touch",
 		},
-		optional = { "env_policy", "executor" },
+		optional = { "env_policy", "executor", "register_search_source" },
 	},
 	["ui"] = {
 		required = {

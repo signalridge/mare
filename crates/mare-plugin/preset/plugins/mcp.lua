@@ -38,7 +38,7 @@
 --              (only `required = true` servers are waited for, with no time cap, SPEC §3.2.1)
 --   deferred — not declared and not connected at startup; the model finds tools with
 --              `tool_search`, the found ones are declared from the next request on, and the
---              server connects on first use (its tool list is cached on disk for searching)
+--              uncached servers connect on first search; cached servers connect on first use
 --   codemode — only callable from a codemode script; needs a codemode plugin (otherwise deferred)
 --   hidden   — not available
 -- Tool declarations change only between requests (SPEC §5.5 "对缓存友好"); the system prompt
@@ -46,7 +46,7 @@
 -- longer than 64 characters or colliding (Codex `codex-mcp/src/tools.rs`); two servers whose
 -- names sanitize alike are an error, never a silent override.
 --
--- Events (emit): mcp/ready {server, tools}, mcp/error {server, error}, mcp/loaded {tools},
+-- Events (emit): mcp/ready {server, tools}, mcp/error {server, error},
 -- mcp/codemode {server, tools}, mcp/changed {server}. Listens: mcp/cli {action, server, lines,
 -- code} (`mare mcp …`), doctor.
 --
@@ -86,7 +86,6 @@ return {
 			default = 120000,
 			desc = "One tools/call (progress notifications reset it).",
 		},
-		search_results = { type = "integer", default = 5, desc = "Default result count of tool_search." },
 		text_limit = {
 			type = "integer",
 			default = 20 * 1024,
@@ -103,7 +102,6 @@ return {
 		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals", "commands" })
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
-		local loaded_deferred = {} -- tool name → true once found by tool_search
 		local config_errors = {}
 		local codemode = function()
 			return ctx.tools:executor("codemode") ~= nil
@@ -163,7 +161,6 @@ return {
 			cfg = cfg,
 			servers = servers,
 			owned = owned,
-			loaded_deferred = loaded_deferred,
 			config_errors = config_errors,
 			codemode = codemode,
 			approvals_path = approvals_path,

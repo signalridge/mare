@@ -7,6 +7,7 @@ use serde_json::json;
 mod apply_patch;
 mod bash_shell;
 mod declarations;
+mod deferred;
 mod edit;
 mod execution;
 mod read_write_ls;

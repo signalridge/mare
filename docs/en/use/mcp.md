@@ -72,7 +72,7 @@ A project entry that has no `command`, `url` or `type` is an override of the use
 | `description` | Shown to the model to help it find the server's tools. |
 | `startup_timeout_ms`, `call_timeout_ms` | Defaults 60,000 (at most 300,000) and 120,000. Progress notifications reset the call timeout. |
 
-Plugin-wide options are `tier` (default `deferred`), `startup_timeout_ms`, `call_timeout_ms`, `search_results` (default 5) and `text_limit`. Results longer than `text_limit` (20 KiB) are cut in the middle, and the full text is saved to a private file named in the result.
+MCP plugin options are `tier` (default `deferred`), `startup_timeout_ms`, `call_timeout_ms` and `text_limit`. Set `plugins.tools.search_results` to change the default number of `tool_search` results (5). Results longer than `text_limit` (20 KiB) are cut in the middle, and the full text is saved to a private file named in the result.
 
 ## Approving project servers
 
@@ -93,7 +93,7 @@ Each tool is registered as `mcp__<server>__<tool>`. A short hash is appended if 
 
 | Tier | Behavior |
 | --- | --- |
-| `deferred` (default) | The server is not connected at startup and its tools are not declared. The model finds tools with the `tool_search` tool, the ones it finds are declared from the next request, and the server connects on first use. The tool list is cached under `~/.local/state/mare/mcp-tools` so searching does not need a connection. |
+| `deferred` (default) | The server is not connected at startup. The model finds its tools with `tool_search`, and loaded tools are declared from the next model request (step). On the first search, an uncached server connects to discover its tools; a cached list under `~/.local/state/mare/mcp-tools` avoids a connection until first use. Models with native deferred loading receive the tools with `defer_loading` instead. |
 | `direct` | Connected in the background at startup, and tools are declared like built-in ones. A request never waits for it (unless `required`): tools that are still connecting join from the next turn. |
 | `hidden` | Not available. |
 | `codemode` | Callable only from a code-mode script. Needs a codemode plugin; otherwise treated as `deferred`. |

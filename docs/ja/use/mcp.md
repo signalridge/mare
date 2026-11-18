@@ -72,7 +72,7 @@ mare.plugin("mcp", {
 | `description` | モデルに表示され、サーバーのツールを見つける手がかりになります。 |
 | `startup_timeout_ms`、`call_timeout_ms` | 既定値は 60,000 (最大 300,000) と 120,000。進捗通知で呼び出しのタイムアウトがリセットされます。 |
 
-プラグイン全体のオプションは、`tier` (既定は `deferred`)、`startup_timeout_ms`、`call_timeout_ms`、`search_results` (既定は 5)、`text_limit` です。`text_limit` (20 KiB) より長い結果は途中で切り詰められ、全文は結果に示された非公開ファイルに保存されます。
+MCP プラグインのオプションは、`tier` (既定は `deferred`)、`startup_timeout_ms`、`call_timeout_ms`、`text_limit` です。`tool_search` の既定の結果数 (5) は `plugins.tools.search_results` で変更できます。`text_limit` (20 KiB) より長い結果は途中で切り詰められ、全文は結果に示された非公開ファイルに保存されます。
 
 ## プロジェクトのサーバーを承認する
 
@@ -93,7 +93,7 @@ mare -p --approve --approve-mcps "list my open issues"
 
 | 階層 | 動作 |
 | --- | --- |
-| `deferred` (既定) | 起動時にはサーバーに接続せず、ツールも宣言されません。モデルは `tool_search` ツールでツールを探し、見つかったものは次のリクエストから宣言され、サーバーは初回の使用時に接続します。ツール一覧は `~/.local/state/mare/mcp-tools` にキャッシュされるため、検索に接続は不要です。 |
+| `deferred` (既定) | 起動時にはサーバーに接続しません。モデルは `tool_search` でツールを探し、読み込んだツールは次のモデルリクエスト (step) から宣言されます。キャッシュがないサーバーには最初の検索時に接続してツールを取得します。`~/.local/state/mare/mcp-tools` の一覧があれば、初回使用まで接続しません。ネイティブの遅延読み込みに対応するモデルには `defer_loading` 付きで宣言します。 |
 | `direct` | 起動時にバックグラウンドで接続し、ツールは組み込みのツールと同様に宣言されます。リクエストがこの接続を待つことはありません (`required` の場合を除く)。まだ接続中のツールは次のターンから加わります。 |
 | `hidden` | 利用できません。 |
 | `codemode` | コードモードのスクリプトからのみ呼び出せます。codemode プラグインが必要で、ない場合は `deferred` として扱われます。 |

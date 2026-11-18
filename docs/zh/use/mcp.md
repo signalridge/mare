@@ -72,7 +72,7 @@ mare.plugin("mcp", {
 | `description` | 展示给模型，帮助它找到该服务器的工具。 |
 | `startup_timeout_ms`、`call_timeout_ms` | 默认 60,000（最多 300,000）和 120,000。进度通知会重置调用超时。 |
 
-插件级选项有 `tier`（默认 `deferred`）、`startup_timeout_ms`、`call_timeout_ms`、`search_results`（默认 5）和 `text_limit`。超过 `text_limit`（20 KiB）的结果会从中间截断，完整文本保存到一个私有文件，结果中会写明该文件名。
+MCP 插件选项有 `tier`（默认 `deferred`）、`startup_timeout_ms`、`call_timeout_ms` 和 `text_limit`。可通过 `plugins.tools.search_results` 修改 `tool_search` 的默认结果数量（5）。超过 `text_limit`（20 KiB）的结果会从中间截断，完整文本保存到一个私有文件，结果中会写明该文件名。
 
 ## 批准项目服务器
 
@@ -93,7 +93,7 @@ mare -p --approve --approve-mcps "list my open issues"
 
 | 级别 | 行为 |
 | --- | --- |
-| `deferred`（默认） | 启动时不连接服务器，也不声明它的工具。模型用 `tool_search` 工具查找工具，找到的工具从下一个请求起被声明，服务器在首次使用时连接。工具列表缓存在 `~/.local/state/mare/mcp-tools` 下，所以搜索不需要连接。 |
+| `deferred`（默认） | 启动时不连接服务器。模型用 `tool_search` 查找工具，加载的工具从下一次模型请求（step）起被声明。没有缓存的服务器会在首次搜索时连接以发现工具；`~/.local/state/mare/mcp-tools` 中有缓存时则到首次使用才连接。支持原生延迟加载的模型会收到带 `defer_loading` 的工具声明。 |
 | `direct` | 启动时在后台连接，工具像内置工具一样被声明。请求从不等待它（除非设置了 `required`）：仍在连接的工具从下一轮起加入。 |
 | `hidden` | 不可用。 |
 | `codemode` | 只能从代码模式脚本中调用。需要 codemode 插件；否则按 `deferred` 处理。 |

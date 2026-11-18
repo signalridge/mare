@@ -33,6 +33,7 @@ return {
 	provide = { "tools" },
 	inject = { "bus", "policy", "task", "kernel" },
 	config_schema = {
+		search_results = { type = "integer", default = 5, desc = "Default result count of tool_search." },
 		edit_mode = {
 			type = "enum",
 			choices = { "auto", "apply_patch", "replace" },
@@ -159,6 +160,7 @@ return {
 		D.pipeline = require("tools.pipeline")(D)
 		D.nested = require("tools.nested")(D)
 		require("tools.executors")(D)
+		require("tools.search")(D)
 		D.file_guard = require("tools.file_guard")(D)
 		D.file_tools = require("tools.file_tools")(D)
 		D.shell_env = require("tools.shell_env")(D)

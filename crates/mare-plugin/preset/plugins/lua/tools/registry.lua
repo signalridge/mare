@@ -7,6 +7,7 @@ return function(D)
 	-- name -> stack of definitions: a later registration shadows an earlier one and, when
 	-- its owner is disposed, the previous definition comes back (Cordis-style).
 	local stacks = {}
+	local loaded = {} -- deferred tool names discovered during this tools plugin's lifetime
 	local registry = setmetatable({}, {
 		__index = function(_, name)
 			local st = stacks[name]
@@ -233,7 +234,7 @@ return function(D)
 	end
 	function tools.get(_, _, name)
 		local d = registry[name]
-		if d and d.exposure == "deferred" and not (d.is_loaded and d.is_loaded()) then
+		if d and d.exposure == "deferred" and not loaded[name] then
 			local llm_svc = D.svc.llm
 			local current = llm_svc and llm_svc:current() or nil
 			if not (current and current.defer_loading == true) then
@@ -376,7 +377,7 @@ return function(D)
 				ok = false
 			elseif d.exposure == "deferred" and not names then
 				local native_defer = model and model.defer_loading == true
-				if not native_defer and not (d.is_loaded and d.is_loaded()) then
+				if not native_defer and not loaded[n] then
 					ok = false
 				end
 			end
@@ -491,6 +492,7 @@ return function(D)
 	return {
 		tools = tools,
 		registry = registry,
+		loaded = loaded,
 		is_admitted = is_admitted,
 		resolve_binding = function(token)
 			return bindings[token]

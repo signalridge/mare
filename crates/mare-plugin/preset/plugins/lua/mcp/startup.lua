@@ -69,8 +69,7 @@ return function(D)
 	-- direct and cached deferred tools of a non-direct server: declared from the first
 	-- request on (calling one connects the server; deferred ones stay hidden on non-Anthropic
 	-- models until tool_search loads them)
-	for _, name in ipairs(order) do
-		local e = servers[name]
+	local function register_cached(e)
 		if e.cached and not blocked(e) then
 			for _, t in ipairs(e.tools) do
 				local tt = tool_tier(e, t.name)
@@ -81,6 +80,9 @@ return function(D)
 				end
 			end
 		end
+	end
+	for _, name in ipairs(order) do
+		register_cached(servers[name])
 	end
 	for _, err in ipairs(config_errors) do
 		mare.mcp.log("config", "error", err)
@@ -116,6 +118,8 @@ return function(D)
 		if st then
 			e.state, e.error = st, why
 		end
+		-- enabled or approved again: its cached tools are found by tool_search as at startup
+		register_cached(e)
 		start(e)
 	end
 	if #waiting > 0 then
