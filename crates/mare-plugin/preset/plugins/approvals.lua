@@ -90,9 +90,7 @@ return {
 			ctx.bus:emit("approval/changed", { policy = copy(policy), revision = revision })
 		end
 		local function restore()
-			-- the active session, read now: the `svc.session` follower is filled only when its fiber
-			-- is scheduled, after the first restore of a targeted reload (which sends no session/loaded)
-			local session = ctx:get("session")
+			local session = svc.session
 			local records = session and session:records("approval/policy") or {}
 			local last = records[#records]
 			policy = validate((mare.args and mare.args.approval_policy) or (last and last.policy) or default())

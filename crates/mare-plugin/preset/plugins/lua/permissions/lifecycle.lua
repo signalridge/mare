@@ -96,9 +96,7 @@ return function(D)
 		if mare.args and mare.args.permission then
 			return false
 		end
-		-- the active session, read now (as approvals' restore): after a targeted reload the
-		-- `D.svc.session` follower is not filled yet; the preset is read and applied through it
-		local session = ctx:get("session")
+		local session = D.svc.session
 		if not session then
 			return false
 		end
@@ -109,7 +107,7 @@ return function(D)
 				mare.log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end
-			local ok, err = set_preset(last.preset, { source = "resume", session = session })
+			local ok, err = set_preset(last.preset, { source = "resume" })
 			if not ok then
 				return nil, err
 			end
