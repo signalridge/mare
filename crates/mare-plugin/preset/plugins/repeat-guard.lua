@@ -28,7 +28,9 @@ end
 
 return {
 	name = "repeat-guard",
-	inject = { "agent" },
+	-- a native Cordis plugin (CK-3, §14); `bus` for its documented mare event (§14.12 ①)
+	cordis = true,
+	inject = { "agent", "bus" },
 	config_schema = {
 		thresholds = {
 			type = "list",
@@ -126,7 +128,7 @@ return {
 				end
 				text = detailed(call.name, count, preview)
 			end
-			ctx:emit("repeat-guard/reminder", { tool = call.name, count = count })
+			ctx.bus:emit("repeat-guard/reminder", { tool = call.name, count = count })
 			ctx.agent:notify(text)
 		end)
 	end,
