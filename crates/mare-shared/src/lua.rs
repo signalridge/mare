@@ -1163,24 +1163,32 @@ pub fn fail_next_task_wrap(lua: &Lua) {
 impl TaskHandle {
     pub fn wrap(lua: &Lua, h: JoinHandle<()>) -> mlua::Result<AnyUserData> {
         let abort = h.abort_handle();
+        Self::finish(
+            lua,
+            Self {
+                handle: AsyncMutex::new(Some(h)),
+                abort: abort.clone(),
+                result: std::sync::Mutex::new(None),
+                result_rx: AsyncMutex::new(None),
+            },
+            &abort,
+        )
+    }
+
+    // the one allocation boundary of both paths: dropping a JoinHandle detaches its task, so if
+    // allocating the Lua handle fails (injected or real) a registered task must not continue
+    // without an owner able to observe it
+    fn finish(lua: &Lua, task: Self, abort: &tokio::task::AbortHandle) -> mlua::Result<AnyUserData> {
         #[cfg(debug_assertions)]
         let fail = lua.app_data_ref::<FailNextTaskWrap>().is_some_and(|fail| fail.0.replace(false));
         #[cfg(not(debug_assertions))]
         let fail = false;
-        let task = Self {
-            handle: AsyncMutex::new(Some(h)),
-            abort: abort.clone(),
-            result: std::sync::Mutex::new(None),
-            result_rx: AsyncMutex::new(None),
-        };
         let result = if fail {
             drop(task);
             Err(mlua::Error::runtime("injected task handle allocation failure"))
         } else {
             lua.create_userdata(task)
         };
-        // Dropping a JoinHandle detaches its task. If allocating the Lua handle fails,
-        // a registered task must not continue without an owner able to observe it.
         if result.is_err() {
             abort.abort();
         }
@@ -1212,19 +1220,17 @@ impl TaskHandle {
             let _ = tx.send(r);
         });
         let abort = h.abort_handle();
-        // the same allocation boundary as [`Self::wrap`] (the cordis tree's `ctx:spawn` comes here
-        // through `mare.task.spawn`): an injected failure aborts the task it would have owned
-        #[cfg(debug_assertions)]
-        if lua.app_data_ref::<FailNextTaskWrap>().is_some_and(|fail| fail.0.replace(false)) {
-            abort.abort();
-            return Err(mlua::Error::runtime("injected task handle allocation failure"));
-        }
-        lua.create_userdata(Self {
-            handle: AsyncMutex::new(Some(h)),
-            abort,
-            result: std::sync::Mutex::new(None),
-            result_rx: AsyncMutex::new(Some(rx)),
-        })
+        // the cordis tree's `ctx:spawn` comes here through `mare.task.spawn`
+        Self::finish(
+            lua,
+            Self {
+                handle: AsyncMutex::new(Some(h)),
+                abort: abort.clone(),
+                result: std::sync::Mutex::new(None),
+                result_rx: AsyncMutex::new(Some(rx)),
+            },
+            &abort,
+        )
     }
 }
 
@@ -1390,6 +1396,33 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[test]
+    fn spawn_aborts_its_task_when_the_handle_allocation_fails() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&rt, async {
+            let lua = mlua::Lua::new();
+            let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+            let flag = ran.clone();
+            let f = lua
+                .create_async_function(move |_, ()| {
+                    let flag = flag.clone();
+                    async move {
+                        flag.set(true);
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            super::fail_next_task_wrap(&lua);
+            let err = super::TaskHandle::spawn(&lua, f, mlua::MultiValue::new()).unwrap_err();
+            assert!(err.to_string().contains("injected task handle allocation failure"), "{err}");
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!ran.get(), "the spawned task kept running without an owner");
+        });
+    }
+
     #[test]
     fn lua_tables_encode_with_sorted_keys_except_ordered_properties() {
         let lua = mlua::Lua::new();
