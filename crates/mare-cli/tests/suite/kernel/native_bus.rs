@@ -136,3 +136,76 @@ async fn a_native_bus_waterfall_passes_values_through_legacy_and_native_listener
     })
     .await
 }
+
+/// B1: the listeners after a native one run in the emitter's context, not in the context the native
+/// one registered in (X1). A native listener registered unrestricted and put first calls `next`
+/// from a waterfall emitted inside a restricted tool context (a deny_read); the legacy listener
+/// after it must still be denied — the RPC client's prepended tool/result hook and the spill
+/// plugin after it.
+#[tokio::test]
+async fn the_listeners_after_a_native_ones_next_keep_the_emitters_restricted_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            ITEM = mare.spill.save("owner", "secret")
+            C.cordis:on("probe/wf-x1", function(value, next) return next(value .. "N") end, { prepend = true })
+            C:on("probe/wf-x1", function(value)
+                INNER = pcall(mare.spill.read, "owner", ITEM.handle)
+                return value .. "L"
+            end)
+            local restricted = {sandbox={level="read-only",network=true,
+                deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}
+            assert(mare.exec.run(restricted, function()
+                OUT = C.cordis.bus:waterfall("probe/wf-x1", "s")
+                OUT_CHECKED = C.cordis.bus:waterfall_checked("probe/wf-x1", "s")
+                return true
+            end))
+            "#,
+        )
+        .await;
+        let owners = h.kernel.listener_owners("probe/wf-x1");
+        let (out, checked, inner): (String, String, bool) = eval(&h, "return OUT, OUT_CHECKED, INNER").await;
+        h.shutdown().await;
+        assert_eq!((out.as_str(), checked.as_str()), ("sNL", "sNL"), "the native one first: {owners:?}");
+        assert!(!inner, "the legacy listener after the native one's next ran outside the emitter's restricted context");
+    })
+    .await
+}
+
+/// An unchecked waterfall keeps going past a failing listener, with the value it was handed (the
+/// old engine's waterfall); a checked one stops at it.
+#[tokio::test]
+async fn an_unchecked_waterfall_skips_a_failing_listener_and_keeps_the_value() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            C:on("probe/wf-fail", function(v) return v .. "a" end)
+            C:on("probe/wf-fail", function() error("boom") end)
+            C:on("probe/wf-fail", function(v) return v .. "c" end)
+            C:on("probe/wf-false", function() return nil end)
+            "#,
+        )
+        .await;
+        let (out, checked, kept): (String, bool, bool) = eval(
+            &h,
+            r#"local bus = C.cordis.bus
+            return bus:waterfall("probe/wf-fail", "s"),
+              pcall(bus.waterfall_checked, bus, "probe/wf-fail", "s"),
+              bus:waterfall("probe/wf-false", false) == false"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(out, "sac", "the rest of the chain's value");
+        assert!(!checked, "a checked waterfall stops at the failing listener");
+        assert!(kept, "nil keeps a false value");
+    })
+    .await
+}

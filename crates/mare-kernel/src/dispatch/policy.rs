@@ -10,6 +10,7 @@ use crate::{Kernel, PolicyFold, PolicyMetadata};
 pub(crate) const POLICY_POINTS: &[&str] = &[
     "agent/step-ready",
     "net/approval",
+    "net/approval-host",
     "permission/verdict",
     "request/ready",
     "session/before-fork",

@@ -261,7 +261,8 @@ impl Kernel {
             self.report(event, &plugin, &error);
             return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
         }
+        // unchecked: the failing listeners were skipped, the rest of the chain's value is kept
         self.report_failures(event, failure);
-        Ok(value)
+        Ok(if result.is_nil() { value } else { result })
     }
 }

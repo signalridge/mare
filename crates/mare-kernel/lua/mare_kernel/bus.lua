@@ -167,7 +167,10 @@ return function(root, prims)
 				local args = table.pack(...)
 				local value = args[1]
 				local r = fn(table.unpack(args, 1, n - 1))
-				return last(r == nil and value or r, table.unpack(args, 2, n - 1))
+				if r == nil then
+					r = value -- nil keeps the value, a false one included
+				end
+				return last(r, table.unpack(args, 2, n - 1))
 			end
 			return fn(...)
 		end
@@ -257,6 +260,8 @@ return function(root, prims)
 						return cordis.await(invoke(host, hook, table.pack(...)))
 					end,
 					owner = owner(hook),
+					-- the registration's answer time (0 = none: a host that waits for a person)
+					timeout_ms = hook.timeout_ms,
 				}
 			end
 		end
@@ -317,10 +322,17 @@ return function(root, prims)
 	-- the `next` functions this bus hands to waterfall listeners, so a listener can tell a waterfall
 	-- call from an emit (bus.on adapts its value-passing registrants on that)
 
-	-- `failed.owner`: the plugin of the listener that raised (the innermost one, as the error
-	-- passes out through the outer listeners' `next` calls)
-	local function waterfall(failed, event, ...)
+	-- Checked: a failure stops the chain and raises; `failed.owner` is the plugin of the listener
+	-- that raised (the innermost one, as the error passes out through the outer listeners' `next`
+	-- calls). Unchecked (the old engine's waterfall): a failing listener is recorded in
+	-- `failed.list` and skipped, the value it got goes on to the rest (or, if it had already
+	-- called `next`, what the rest returned is kept).
+	-- The rest of the chain runs in the emitter's context (B1): a native listener runs in the
+	-- context it registered in (X1), and the listeners after it, reached through its `next`, must
+	-- not get that context instead of the emitter's (a tool call's frozen sandbox).
+	local function waterfall(failed, checked, event, ...)
 		local _, hooks, _, args = events:_resolve("waterfall", event, ...)
+		local scope = host.capture and host.capture() or nil
 		local index = 0
 		local dispatch
 		dispatch = function(current)
@@ -332,19 +344,32 @@ return function(root, prims)
 			if not hook then
 				return current[1]
 			end
-			local called = false
+			local called, rest = false, nil
 			local function nextFn(...)
 				if called then
 					error("next() called multiple times", 2)
 				end
 				called = true
-				return dispatch(select("#", ...) > 0 and table.pack(...) or current)
+				local passed = select("#", ...) > 0 and table.pack(...) or current
+				if scope then
+					rest = scope.run(dispatch, passed)
+				else
+					rest = dispatch(passed)
+				end
+				return rest
 			end
 			nexts[nextFn] = true
 			local ok, result = pcall(call, event, hook, current, nextFn)
 			if not ok then
-				failed.owner = failed.owner or owner(hook)
-				error(result, 0)
+				if checked then
+					failed.owner = failed.owner or owner(hook)
+					error(result, 0)
+				end
+				failed.list[#failed.list + 1] = { owner(hook), message(result) }
+				if called then
+					return rest
+				end
+				return dispatch(current)
 			end
 			return result
 		end
@@ -352,17 +377,18 @@ return function(root, prims)
 	end
 
 	function bus.waterfall(event, value, ...)
-		local failed = {}
-		local ok, result = pcall(waterfall, failed, event, value, ...)
-		if ok then
-			return result
+		local failed = { list = {} }
+		local ok, result = pcall(waterfall, failed, false, event, value, ...)
+		if not ok then
+			failed.list[#failed.list + 1] = { "?", message(result) }
+			result = nil
 		end
-		return nil, { { failed.owner or "?", message(result) } }
+		return result, #failed.list > 0 and failed.list or nil
 	end
 
 	function bus.waterfall_checked(event, value, ...)
 		local failed = {}
-		local ok, result = pcall(waterfall, failed, event, value, ...)
+		local ok, result = pcall(waterfall, failed, true, event, value, ...)
 		if ok then
 			return result
 		end
