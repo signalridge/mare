@@ -4,7 +4,6 @@
 --- The transition layer's ctx (CK-2..CK-3): the old methods, and the cordis context's own
 --- (`effect`, `get`, `inject({...}, fn)`, ...) forwarded.
 ---@class mare.Ctx : cordis.Context
----@field bus mare.BusService mare events from a plugin (`inject = { "bus" }`, §14.12 ①)
 ---@field name string
 ---@field id integer
 ---@field config table
@@ -119,23 +118,6 @@ function Ctx:waterfall_checked_local(event, value, ...) end
 ---@param event string
 ---@return any first non-nil listener result
 function Ctx:bail(event, ...) end
---- Security dispatch (SPEC §3.2 `policy`): listeners run in order (priority, then registration)
---- and the **first deny stops it** (final); otherwise ask > allow. Errors, timeouts,
---- cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`,
---- `net/approval`. A vote is nil (no objection), "allow" | "deny" | "ask", or a mare.PolicyVote
---- table with only known fields (unknown decisions or fields = invalid = deny). Votes never
---- rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`.
----@async
----@param event string
----@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandboxes?: (table|string)[], sandbox_grant?: table|string, sandbox?: any, block?: string}
-function Ctx:policy(event, ...) end
---- Like `Ctx:policy`, with producer-declared options (`require_explicit_approval`: empty
---- dispatches and abstaining `nil` votes produce an `unavailable` `"deny"`).
----@async
----@param event string
----@param opts? {require_explicit_approval?: boolean}
----@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandboxes?: (table|string)[], sandbox_grant?: table|string, sandbox?: any, block?: string}
-function Ctx:policy_with(event, opts, ...) end
 --- Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the
 --- arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table
 --- result fails the rewrite (the call is refused).
@@ -148,9 +130,6 @@ function Ctx:rewrite(event, call) end
 ---@param event string
 ---@return boolean
 function Ctx:has_listeners(event) end
---- Monotonic counter bumped whenever any listener is added, removed, or disposed.
----@return integer
-function Ctx:policy_epoch() end
 ---@param event string
 ---@return boolean
 function Ctx:has_local_listeners(event) end

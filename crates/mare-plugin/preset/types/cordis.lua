@@ -11,6 +11,9 @@ local cordis = {}
 --- A plugin's context: what `apply(ctx, config)` receives. Services are read as fields
 --- (`ctx.tools`) once declared in the definition's `inject`.
 ---@class cordis.Context
+---@field logger cordis.LoggerService the plugin's logger (`ctx.logger:warn(...)`, or `ctx.logger(name)`)
+---@field policy mare.PolicyService the policy service (`inject = { "policy" }`, §14.12 ④)
+---@field bus mare.BusService mare events (`inject = { "bus" }`, §14.12 ①)
 local Context = {}
 
 --- An effect of this context's fiber: `execute` runs now and returns its cleanup, which runs when
@@ -83,10 +86,16 @@ function Context:get(name) end
 ---@return any fiber
 function Context:plugin(component, config) end
 
---- A logger named `name`, exported to mare's log.
----@param name string
----@return { debug: fun(self, ...), info: fun(self, ...), warn: fun(self, ...), error: fun(self, ...) }
-function Context:logger(name) end
+---@class cordis.Logger
+---@field debug fun(self, ...)
+---@field info fun(self, ...)
+---@field warn fun(self, ...)
+---@field error fun(self, ...)
+
+--- The logger service: a logger named after the plugin (its methods), or one named `name` when
+--- called; exported to mare's log.
+---@class cordis.LoggerService : cordis.Logger
+---@overload fun(name?: string): cordis.Logger
 
 --- A service provided by a fiber: the base class of `mare.Service`.
 ---@class cordis.Service
