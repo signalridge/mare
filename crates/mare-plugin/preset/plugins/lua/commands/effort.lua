@@ -42,7 +42,7 @@ end
 --- the names of `model`'s parameters, for "it has no effort parameter" notes
 local function param_names(ctx, m)
 	local out = {}
-	for _, d in ipairs(ctx.llm.param_list and ctx.llm:param_list(m) or {}) do
+	for _, d in ipairs(ctx:get("llm").param_list and ctx:get("llm"):param_list(m) or {}) do
 		out[#out + 1] = d.id
 	end
 	return out
@@ -54,12 +54,12 @@ end
 function M.set(ctx, level, opts)
 	opts = opts or {}
 	level = string.lower(string.match(tostring(level or ""), "^%s*(.-)%s*$"))
-	local m = ctx.llm:current()
-	local all = (m and ctx.llm.effort_options and ctx.llm:effort_options(m)) or ctx.llm:efforts()
+	local m = ctx:get("llm"):current()
+	local all = (m and ctx:get("llm").effort_options and ctx:get("llm"):effort_options(m)) or ctx:get("llm"):efforts()
 	if not table.find(all, level) then
 		return nil, ("unknown effort %q — one of %s"):format(level, table.concat(all, ", "))
 	end
-	local levels = M.levels(m, ctx.llm)
+	local levels = M.levels(m, ctx:get("llm"))
 	if m and not levels then
 		local others = param_names(ctx, m)
 		if #others > 0 then
@@ -69,9 +69,9 @@ function M.set(ctx, level, opts)
 	end
 	local used = level
 	if m and levels and not table.find(levels, level) then
-		used = ctx.llm:clamp_effort(m, level) or level
+		used = ctx:get("llm"):clamp_effort(m, level) or level
 	end
-	ctx.llm:set_effort(used, { save = not opts.session })
+	ctx:get("llm"):set_effort(used, { save = not opts.session })
 	if not opts.quiet then
 		local where = m and (" · " .. (m.name or m.id)) or ""
 		local scope = opts.session and " (this session)" or ""
@@ -94,13 +94,13 @@ end
 
 --- step(ctx, dir): one supported level down (-1) or up (+1) (Codex Alt+, / Alt+.)
 function M.step(ctx, dir)
-	local m = ctx.llm:current()
-	local levels = M.levels(m, ctx.llm)
+	local m = ctx:get("llm"):current()
+	local levels = M.levels(m, ctx:get("llm"))
 	if not levels then
 		ui.notify((m and m.ref or "This model") .. " has no reasoning effort to adjust", "info")
 		return
 	end
-	local cur = ctx.llm:effort()
+	local cur = ctx:get("llm"):effort()
 	local at = table.find(levels, cur) or 1
 	local nxt = levels[math.max(1, math.min(#levels, at + dir))]
 	if nxt == cur then
@@ -113,16 +113,16 @@ end
 --- after a model switch: restore the effort remembered for it, else say when the current
 --- effort is adjusted to what the model supports (llm clamps per request)
 function M.on_model_changed(ctx, m)
-	local levels = M.levels(m, ctx.llm)
+	local levels = M.levels(m, ctx:get("llm"))
 	if not levels then
 		return
 	end
-	local raw = ctx.llm:raw_effort()
-	local eff = ctx.llm:effort()
+	local raw = ctx:get("llm"):raw_effort()
+	local eff = ctx:get("llm"):effort()
 	if raw and eff and raw ~= eff then
 		-- recorded for /profile (llm.params_log) whether or not a UI is connected
-		if ctx.llm.note_param then
-			ctx.llm:note_param(m, { param = "effort", from = raw, to = eff, kind = "switch" })
+		if ctx:get("llm").note_param then
+			ctx:get("llm"):note_param(m, { param = "effort", from = raw, to = eff, kind = "switch" })
 		end
 		if ui.connected() then
 			ui.notify(("%s doesn't support effort %s — using %s"):format(m.ref, raw, eff), "info")

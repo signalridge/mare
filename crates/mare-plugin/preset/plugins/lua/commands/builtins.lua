@@ -126,7 +126,7 @@ local function register_core(ctx, commands, stacks, registry)
 		auto_execute = true,
 		complete = function(prefix)
 			local out = {}
-			for _, m in ipairs(ctx.llm:models()) do
+			for _, m in ipairs(ctx:get("llm"):models()) do
 				if string.find(m.ref, prefix, 1, true) then
 					out[#out + 1] = { label = m.ref, insert = m.ref }
 				end
@@ -184,8 +184,8 @@ local function register_browse_and_thinking(ctx, commands)
 		auto_execute = true,
 		complete = function(prefix)
 			local out = {}
-			local m = ctx.llm and ctx.llm:current()
-			for _, e in ipairs(require("commands.effort").levels(m, ctx.llm) or {}) do
+			local m = ctx:get("llm") and ctx:get("llm"):current()
+			for _, e in ipairs(require("commands.effort").levels(m, ctx:get("llm")) or {}) do
 				if string.find(e, prefix, 1, true) == 1 then
 					out[#out + 1] = { label = e, insert = e }
 				end
@@ -306,7 +306,7 @@ local function register_ops(ctx, commands)
 		description = "Remove a provider's stored credentials (/logout [provider])",
 		complete = function(prefix)
 			local out = {}
-			for _, n in ipairs(ctx.llm:logged_in()) do
+			for _, n in ipairs(ctx:get("llm"):logged_in()) do
 				if n:find(prefix, 1, true) == 1 then
 					out[#out + 1] = { label = n, insert = n }
 				end

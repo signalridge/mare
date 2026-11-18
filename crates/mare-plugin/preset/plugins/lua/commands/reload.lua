@@ -48,14 +48,14 @@ return function(ctx, args)
 	end
 	ctx:spawn(function()
 		local ok, res = pcall(function()
-			return ctx:reload(name)
+			return ctx.kernel:reload(name)
 		end)
 		if ok then
 			ui.notify(("Reloaded %d plugin(s)"):format(#res))
 		else
 			ui.notify("Reload failed: " .. tostring(res), "error")
 		end
-		for _, p in ipairs(ctx:problems()) do
+		for _, p in ipairs(ctx.kernel:problems()) do
 			ui.notify(p, "warning")
 		end
 	end)

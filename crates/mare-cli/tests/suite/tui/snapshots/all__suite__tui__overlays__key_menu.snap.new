@@ -1,0 +1,24 @@
+---
+source: crates/mare-cli/tests/suite/tui/overlays.rs
+assertion_line: 47
+expression: t.snap().await
+---
+  ╭─ Keys ─────────────────────────────────────────────────────────╮
+  │ / ▏                                                            ┃
+  │ ?  keymap-help                                                 ┃
+  │ alt+enter  follow-up                                           ┃
+  │ alt+s  select-mode                                             ┃
+  │ ctrl+b  background                                             ┃
+  │ ctrl+c  clear-or-quit                                          ┃
+  │ ctrl+d  quit-if-empty                                          ┃
+  │ ctrl+g  external-editor                                        ┃
+  │ ctrl+l  redraw                                                 │
+  │ ctrl+o  toggle-expand                                          │
+  │ ctrl+r  (lua function)                                         │
+  │ ctrl+s  steer                                                  │
+  │ ctrl+t  transcript                                             │
+  ╰────────────────────────────────────────────────────── 1 of 17 ─╯
+╭────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)                         │
+╰────────────────────────────────────────────────────────────────────╯
+ Enter run │ type search │ Esc back

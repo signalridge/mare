@@ -2,7 +2,7 @@
 -- layer); loaded on the first /plugins (SPEC §3.2.1). Runs in the commands plugin's env.
 return function(ctx)
 	local lines = {}
-	for _, p in ipairs(ctx:plugins()) do
+	for _, p in ipairs(ctx.kernel:plugins()) do
 		lines[#lines + 1] = ui.Line({
 			ui.Span(p.active and "● " or "○ "):hl(p.active and "MareSuccess" or "MareDim"),
 			ui.Span(("%-24s"):format(p.name)),
@@ -15,7 +15,7 @@ return function(ctx)
 		end
 	end
 	-- every recorded failure with its traceback (one Line per line), until a full /reload clears it
-	for _, pr in ipairs(ctx:problems()) do
+	for _, pr in ipairs(ctx.kernel:problems()) do
 		local first = true
 		for l in (tostring(pr) .. "\n"):gmatch("([^\n]*)\n") do
 			lines[#lines + 1] = ui.Line({ ui.Span((first and "! " or "  ") .. l:gsub("\t", "  ")):hl("MareWarning") })

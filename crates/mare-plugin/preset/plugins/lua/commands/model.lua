@@ -1,20 +1,20 @@
 -- /model: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /model (SPEC §3.2.1). Runs in the commands plugin's env.
 return function(ctx, args)
-	local models = ctx.llm:models()
+	local models = ctx:get("llm"):models()
 	local filter = nil
 	if args ~= "" then
 		-- an exact ref or an alias switches directly; anything else opens the picker filtered
 		for _, m in ipairs(models) do
 			if m.ref == args or m.id == args then
-				ctx.llm:set_model(m.ref)
+				ctx:get("llm"):set_model(m.ref)
 				ui.notify("Model: " .. m.ref)
 				return
 			end
 		end
-		local target = ctx.llm.alias_target and ctx.llm:alias_target(args)
-		if target and ctx.llm:resolve(target) then
-			local m = ctx.llm:set_model(target)
+		local target = ctx:get("llm").alias_target and ctx:get("llm"):alias_target(args)
+		if target and ctx:get("llm"):resolve(target) then
+			local m = ctx:get("llm"):set_model(target)
 			ui.notify(("Model: %s (alias %s)"):format(m.ref, args))
 			return
 		end
@@ -22,9 +22,9 @@ return function(ctx, args)
 	end
 	-- opening /model refreshes stale lists of the providers with credentials, in the
 	-- background (SPEC §3.3.2); the picker shows what is known now
-	if ctx.llm.refresh_catalog then
+	if ctx:get("llm").refresh_catalog then
 		ctx:spawn(function()
-			ctx.llm:refresh_catalog({ configured = true, on_open = true })
+			ctx:get("llm"):refresh_catalog({ configured = true, on_open = true })
 		end)
 	end
 	-- only providers with credentials are offered; the rest are one group marked
@@ -32,7 +32,7 @@ return function(ctx, args)
 	local usable = {}
 	local function can_use(prov)
 		if usable[prov] == nil then
-			local p = ctx.llm:provider(prov)
+			local p = ctx:get("llm"):provider(prov)
 			usable[prov] = not p or p.no_key == true or not p.is_configured or p.is_configured() == true
 		end
 		return usable[prov]
@@ -51,7 +51,7 @@ return function(ctx, args)
 		end
 		return a.id < b.id
 	end)
-	local cur = ctx.llm:current()
+	local cur = ctx:get("llm"):current()
 	local items, sel = {}, 1
 	for i, m in ipairs(models) do
 		local parts = { m.name or m.id }
@@ -84,8 +84,8 @@ return function(ctx, args)
 		end
 		-- the current model's effective parameters: value ← source layer, the exact wire fields
 		-- and the options (* increases cost) — llm:explain_params
-		if is_cur and ctx.llm.explain_lines then
-			local ok, lines = pcall(ctx.llm.explain_lines, ctx.llm, m)
+		if is_cur and ctx:get("llm").explain_lines then
+			local ok, lines = pcall(ctx:get("llm").explain_lines, ctx:get("llm"), m)
 			if ok and #lines > 0 then
 				pv[#pv + 1] = ui.Gap(1)
 				pv[#pv + 1] = ui.Line({ ui.Span("parameters"):hl("MareDim") })
@@ -95,7 +95,7 @@ return function(ctx, args)
 			end
 		end
 		if not can_use(m.provider) then
-			local p = ctx.llm:provider(m.provider)
+			local p = ctx:get("llm"):provider(m.provider)
 			parts = { p and p.login and ("needs login — /login " .. m.provider) or "not configured" }
 		end
 		items[i] = {
@@ -119,13 +119,13 @@ return function(ctx, args)
 	local E = require("commands.effort")
 	if i and key == "tab" then
 		local m = models[i]
-		local levels = E.levels(m, ctx.llm)
+		local levels = E.levels(m, ctx:get("llm"))
 		if not levels then
 			ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
 			return
 		end
 		-- the level this model would run at: the one remembered for it, else the current one
-		local now = ctx.llm:clamp_effort(m)
+		local now = ctx:get("llm"):clamp_effort(m)
 		local opts, at = {}, 1
 		for k, e in ipairs(levels) do
 			opts[k] = { label = e, detail = e == now and "current" or nil }
@@ -144,7 +144,7 @@ return function(ctx, args)
 		end
 		local session = k2 == "ctrl+s"
 		if not (m.ref == (cur and cur.ref)) then
-			ctx.llm:set_model(m.ref, { save = not session })
+			ctx:get("llm"):set_model(m.ref, { save = not session })
 		end
 		E.set(ctx, levels[j], { session = session, quiet = true })
 		ui.notify(("Model: %s · effort %s%s"):format(m.ref, levels[j], session and " (this session)" or ""))
@@ -152,17 +152,17 @@ return function(ctx, args)
 	end
 	if i then
 		local m = models[i]
-		local mp = ctx.llm:provider(m.provider)
+		local mp = ctx:get("llm"):provider(m.provider)
 		if not can_use(m.provider) and mp and mp.login then
 			-- picking a model of a provider without credentials logs in first
-			local ok, err = pcall(ctx.llm.login, ctx.llm, m.provider)
+			local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), m.provider)
 			if not ok then
 				ui.notify(("%s needs login: %s"):format(m.provider, tostring(err)), "error")
 				return
 			end
 		end
 		local session = key == "ctrl+s"
-		ctx.llm:set_model(m.ref, { save = not session })
+		ctx:get("llm"):set_model(m.ref, { save = not session })
 		if session then
 			ui.notify(("Model: %s (this session only)"):format(m.ref))
 		end

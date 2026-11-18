@@ -2,7 +2,7 @@
 -- layer); loaded on the first /login (SPEC §3.2.1). Runs in the commands plugin's env.
 return function(ctx, args)
 	local list = {}
-	for _, p in ipairs(ctx.llm:providers()) do
+	for _, p in ipairs(ctx:get("llm"):providers()) do
 		if p.login then
 			list[#list + 1] = p
 		end
@@ -30,7 +30,7 @@ return function(ctx, args)
 	end
 	ctx:spawn(function()
 		-- llm.login: the provider's flow, then a catalogue refresh (SPEC §3.3.2)
-		local ok, err = pcall(ctx.llm.login, ctx.llm, p.name)
+		local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), p.name)
 		if ok then
 			ui.notify("Logged in to " .. p.name, "success")
 		else

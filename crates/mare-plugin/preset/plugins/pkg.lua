@@ -28,7 +28,8 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "pkg" },
-	inject = { "ui", "bus" },
+	cordis = true,
+	inject = { "ui", "bus", "task" },
 	config_schema = {
 		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
 	},

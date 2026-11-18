@@ -54,7 +54,7 @@ return function(ctx, args)
 		ui.notify("Usage: /memory, or /memory add [--user] <text>", "warning")
 		return
 	end
-	local okc, C = pcall(ctx.inject, ctx, "context")
+	local okc, C = pcall(ctx.get, ctx, "context")
 	if not okc or not C then
 		ui.notify("The context plugin is off: no instruction files are loaded", "info")
 		return

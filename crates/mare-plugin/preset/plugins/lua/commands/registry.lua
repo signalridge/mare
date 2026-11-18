@@ -152,7 +152,7 @@ function M.create(ctx)
 		return def ~= nil and def.local_only == true
 	end
 
-	local commands = Commands.new(ctx.cordis or ctx)
+	local commands = Commands.new(ctx)
 	return { commands = commands, stacks = stacks, registry = registry }
 end
 

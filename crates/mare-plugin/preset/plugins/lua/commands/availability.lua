@@ -6,7 +6,7 @@ local M = { AVAILABILITY = AVAILABILITY }
 
 --- true while the agent runs a turn (the agent service is looked up lazily: no load-order edge)
 function M.busy(ctx)
-	local ok, a = pcall(ctx.inject, ctx, "agent")
+	local ok, a = pcall(ctx.get, ctx, "agent")
 	if not ok or not a then
 		return false
 	end
@@ -16,7 +16,7 @@ end
 
 --- nil when the session store can be used, else why not ("without a saved session …")
 local function store_unavailable(ctx)
-	local ok, s = pcall(ctx.inject, ctx, "session")
+	local ok, s = pcall(ctx.get, ctx, "session")
 	if not ok or not s or not s.available then
 		return "without a session store"
 	end

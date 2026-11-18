@@ -4,7 +4,7 @@
 -- unsupported level to the nearest one and says so (commands.effort).
 return function(ctx, args)
 	local E = require("commands.effort")
-	if not ctx.llm then
+	if not ctx:get("llm") then
 		ui.notify("No model service", "warning")
 		return false, "No model service"
 	end
@@ -22,11 +22,11 @@ return function(ctx, args)
 		end
 		return
 	end
-	local m = ctx.llm:current()
-	local levels = E.levels(m, ctx.llm)
+	local m = ctx:get("llm"):current()
+	local levels = E.levels(m, ctx:get("llm"))
 	if not levels then
 		local others = {}
-		for _, d in ipairs(m and ctx.llm.param_list and ctx.llm:param_list(m) or {}) do
+		for _, d in ipairs(m and ctx:get("llm").param_list and ctx:get("llm"):param_list(m) or {}) do
 			others[#others + 1] = d.id
 		end
 		if #others > 0 then
@@ -39,7 +39,7 @@ return function(ctx, args)
 		ui.notify((m and m.ref or "No model selected") .. ": no reasoning effort to set", "info")
 		return
 	end
-	local cur = ctx.llm:effort()
+	local cur = ctx:get("llm"):effort()
 	local items, sel = {}, 1
 	for i, e in ipairs(levels) do
 		items[i] = { label = e, detail = e == cur and "current" or nil }
