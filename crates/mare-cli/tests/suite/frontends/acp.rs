@@ -327,6 +327,131 @@ fn acp_prompt_preserves_interleaved_text_and_image_order() {
 }
 
 #[test]
+fn acp_image_prompt_is_refused_when_the_current_model_has_no_image_input() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("text-only-model.lua"),
+        r#"
+return {
+    name = "text-only-model",
+    inject = { "llm" },
+    apply = function(ctx)
+        ctx.llm:register_provider({
+            name = "text-only",
+            no_key = true,
+            models = { { id = "plain", name = "Plain", images = false } },
+            stream = function()
+                return { role = "assistant", content = { { type = "text", text = "ok" } }, stop_reason = "stop" }
+            end,
+        })
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let script_path = home.path().join("faux.json");
+    std::fs::write(&script_path, json!([{ "text": "seed response" }]).to_string()).unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let session = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{session}")).to_string();
+
+    let seed =
+        rpc.call("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "seed" }] }), |_| {
+            json!(null)
+        });
+    assert_eq!(seed["result"]["stopReason"], "end_turn", "{seed}");
+    let selected = rpc.call(
+        "session/set_config_option",
+        json!({ "sessionId": sid, "configId": "model", "value": "text-only/plain" }),
+        |_| json!(null),
+    );
+    let options = selected["result"]["configOptions"].as_array().unwrap_or_else(|| panic!("{selected}"));
+    let model = options.iter().find(|option| option["id"] == "model").unwrap_or_else(|| panic!("{selected}"));
+    assert_eq!(model["currentValue"], "text-only/plain", "{selected}");
+
+    let mut session_files = Vec::new();
+    let mut dirs = vec![home.path().to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    && p.file_name().and_then(|n| n.to_str()) != Some("index.jsonl")
+                {
+                    session_files.push(p);
+                }
+            }
+        }
+    }
+    assert_eq!(session_files.len(), 1, "expected 1 session file, got {session_files:?}");
+    let before = std::fs::read(&session_files[0]).unwrap();
+
+    let rejected = rpc.call(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [
+                { "type": "text", "text": "must not be saved" },
+                { "type": "image", "data": "AQID", "mimeType": "image/png" }
+            ]
+        }),
+        |_| json!(null),
+    );
+    let message = "the current model `text-only/plain` does not accept images; switch the model (config option `model`) or send text only";
+    assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    assert_eq!(rejected["error"]["data"], message, "{rejected}");
+    assert_eq!(std::fs::read(&session_files[0]).unwrap(), before, "rejected prompt changed the session file");
+
+    let text_only = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "text still works" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(text_only["result"]["stopReason"], "end_turn", "{text_only}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn acp_audio_prompt_content_is_refused() {
+    let (mut child, home) = acp(json!([{ "text": "ok" }]));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let session = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{session}"));
+    let rejected = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "audio", "data": "AQID", "mimeType": "audio/wav" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    assert_eq!(rejected["error"]["data"], "audio prompt content is not supported", "{rejected}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn acp_concurrent_sessions_keep_snapshot_journals_isolated() {
     let w1 = tempfile::tempdir().unwrap();
     let w2 = tempfile::tempdir().unwrap();

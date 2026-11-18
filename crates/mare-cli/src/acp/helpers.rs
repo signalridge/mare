@@ -306,6 +306,20 @@ pub(super) async fn config_options(host: &Host) -> Vec<SessionConfigOption> {
     out
 }
 
+/// The refusal for a prompt carrying images when the session's current model takes none (the
+/// `llm` descriptor's `images`; missing counts as no). dsh checks the route the same way before
+/// admitting an image (packages/acp/acp/src/content.ts:62-68).
+pub(super) async fn image_refusal(host: &Host) -> Option<String> {
+    let current = call_service(host, "llm", "get_model", vec![]).await.unwrap_or(J::Null);
+    if current.get("images").and_then(J::as_bool) == Some(true) {
+        return None;
+    }
+    let model = current.get("ref").and_then(J::as_str).unwrap_or("");
+    Some(format!(
+        "the current model `{model}` does not accept images; switch the model (config option `model`) or send text only"
+    ))
+}
+
 /// Apply a `session/set_config_option` mutation and return the updated `configOptions`.
 pub(super) async fn set_config_option(
     host: &Host,

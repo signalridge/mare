@@ -45,16 +45,25 @@ The server implements these messages:
 
 | Message | Kind | Behavior |
 |---|---|---|
-| `initialize` | request | Echoes the client's protocol version and declares no optional agent capabilities. |
+| `initialize` | request | Echoes the client's protocol version; advertises HTTP MCP, image and embedded-context prompts, and session list, resume and close. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
+| `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
+| `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
+| `session/close` | request | Closes an active session. |
+| `session/set_config_option` | request | Changes a session's model or reasoning effort. |
 | `session/prompt` | request | Runs one turn and returns the stop reason when it ends. |
 | `session/cancel` | notification | Aborts the running turn of that session. |
+| `session/request_permission` | server request | Asks the client to approve a tool or network operation. Options are `allow-once`, `reject-once`, and `allow-always` when offered. |
 
-Each `session/new` creates a separate mare host for the given `cwd`, so several sessions in different folders can run side by side. Project trust is decided per session folder from the saved decision (see [Permissions](../use/permissions.md)). ACP cannot prompt, so only a recorded decision (or `MARE_TRUST_DEFAULT`) counts, and `--approve` and `--no-approve` do not apply. Until a folder is trusted, its project plugins, skills and prompts do not load. Record a decision once with `mare trust` in that folder.
+Each `session/new` creates a separate mare host for the given `cwd`, so several sessions in different folders can run side by side. Project trust is decided per session folder from the saved decision (see [Permissions](../use/permissions.md)). ACP does not prompt for project trust, so only a recorded decision (or `MARE_TRUST_DEFAULT`) counts. Until a folder is trusted, its project plugins, skills and prompts do not load. Record a decision once with `mare trust` in that folder.
+
+The `mcpServers` supplied with `session/new` or `session/resume` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
 
 ### Prompts
 
-Text blocks and embedded text resources in the prompt are joined with a blank line and sent as the user message. Other block types, such as images, are ignored.
+Prompts accept text blocks, embedded text resources, resource links and images in their original order. Resource links are represented as text, and adjacent text is joined with a blank line. Audio and embedded binary resources are refused.
+
+Image blocks are refused with an invalid-params error when the session's current model does not declare image input. `initialize` advertises image support for the connection because the model is selected per session and can change; image support is checked for each prompt containing images. Unlike dsh, mare cannot choose this flag from a model at initialization, before a session host exists.
 
 A turn ends with one of these stop reasons:
 
@@ -64,7 +73,7 @@ A turn ends with one of these stop reasons:
 | `cancelled` | `session/cancel` aborted it. |
 | `max_tokens` | The last assistant message stopped because of length. |
 
-A provider error, a persistence failure or an unknown session id is returned as a JSON-RPC internal error, never as a successful `end_turn`.
+A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id is an invalid-params error.
 
 ### Streaming updates
 
@@ -81,10 +90,10 @@ The `kind` of a tool call is `read` for `read`, `edit` for `write`, `edit` and `
 
 ## Limitations
 
-- **No permission prompts in the editor.** mare does not send `session/request_permission` or any other client request. Approvals cannot be shown in the editor, so choose the permission preset when you register the server, with `--set permission=...`.
-- **No session modes.** The server does not advertise ACP session modes and does not implement `session/set_mode`. The mare permission preset is fixed for the server process by the option above.
-- **No `session/load`.** The server does not advertise `loadSession`, so an editor cannot reopen an earlier conversation through ACP. Sessions are still saved by the session plugin and can be resumed from the terminal (see [Sessions](../use/sessions.md)).
-- **Text prompts only.** The server declares no image or audio prompt capability, and it ignores the `mcpServers` list the client sends in `session/new`. MCP servers come from mare's own configuration (see [MCP](../use/mcp.md)).
+- **No session modes.** The server does not advertise ACP session modes and does not implement `session/set_mode`.
+- **No `session/load`.** The server does not advertise `loadSession`; saved sessions can be reopened with `session/resume` (see [Sessions](../use/sessions.md)).
+- **No additional directories.** A nonempty `additionalDirectories` is refused by `session/new` and `session/resume`.
+- **No audio prompts.** Audio blocks and embedded binary resources are refused.
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
 - **No authentication step.** `initialize` returns no auth methods.
 

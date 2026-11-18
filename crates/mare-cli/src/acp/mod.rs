@@ -30,8 +30,8 @@ use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
 use helpers::{
-    config_options, extract_prompt, find_session, list_sessions, resolve_cwd, same_directory, set_config_option,
-    translate_mcp_servers,
+    config_options, extract_prompt, find_session, image_refusal, list_sessions, resolve_cwd, same_directory,
+    set_config_option, translate_mcp_servers,
 };
 use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, close_until_confirmed, drain_prompt_forwarder, spawn_prompt_forwarder};
 
@@ -699,6 +699,13 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 }
                 let host = entry.host.clone();
                 tokio::task::spawn_local(async move {
+                    // refused before anything is queued or saved
+                    if !images.is_empty()
+                        && let Some(msg) = image_refusal(&host).await
+                    {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
+                        return;
+                    }
                     let (etx, erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
                     host.kernel.add_tap(etx);
                     let stop_tap = CancellationToken::new();

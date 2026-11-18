@@ -45,16 +45,25 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 | 消息 | 类型 | 行为 |
 |---|---|---|
-| `initialize` | 请求 | 回显客户端的协议版本，且不声明任何可选的智能体能力。 |
+| `initialize` | 请求 | 回显客户端的协议版本；声明 HTTP MCP、图片和嵌入上下文提示词，以及会话列表、恢复和关闭能力。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
+| `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
+| `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
+| `session/close` | 请求 | 关闭活动会话。 |
+| `session/set_config_option` | 请求 | 更改会话的模型或推理强度。 |
 | `session/prompt` | 请求 | 运行一轮，结束时返回停止原因。 |
 | `session/cancel` | 通知 | 中止该会话正在运行的一轮。 |
+| `session/request_permission` | 服务器发出的请求 | 请客户端批准工具或网络操作。选项包括 `allow-once`、`reject-once`，以及仅在提供时可选的 `allow-always`。 |
 
-每个 `session/new` 都会为给定的 `cwd` 创建单独的 mare 宿主，所以不同文件夹中的多个会话可以并行运行。项目信任按会话所在文件夹，根据已保存的决定来判定（见[权限](../use/permissions.md)）。ACP 无法提示，所以只有已记录的决定（或 `MARE_TRUST_DEFAULT`）才算数，`--approve` 和 `--no-approve` 不适用。在文件夹受信任之前，它的项目插件、技能和提示词都不会加载。在该文件夹中运行一次 `mare trust` 即可记录决定。
+每个 `session/new` 都会为给定的 `cwd` 创建单独的 mare 宿主，所以不同文件夹中的多个会话可以并行运行。项目信任按会话所在文件夹，根据已保存的决定来判定（见[权限](../use/permissions.md)）。ACP 不会询问项目信任，因此只有已记录的决定（或 `MARE_TRUST_DEFAULT`）才算数。在文件夹受信任之前，它的项目插件、技能和提示词都不会加载。在该文件夹中运行一次 `mare trust` 即可记录决定。
+
+`session/new` 或 `session/resume` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
 
 ### 提示词
 
-提示词中的文本块和嵌入的文本资源用空行连接，并作为用户消息发送。其他类型的块（例如图片）会被忽略。
+提示词按原有顺序接受文本块、嵌入的文本资源、资源链接和图片。资源链接以文本表示，相邻文本用空行连接。音频和嵌入的二进制资源会被拒绝。
+
+如果会话当前模型未声明支持图片输入，包含图片块的提示词会以参数无效错误被拒绝。模型按会话选择且可以更改，因此 `initialize` 为连接声明图片支持，并在每次包含图片的提示中检查当前模型。与 dsh 不同，mare 在初始化时尚无会话宿主，无法根据模型决定该标志。
 
 一轮以下列停止原因之一结束：
 
@@ -64,7 +73,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `cancelled` | 被 `session/cancel` 中止。 |
 | `max_tokens` | 最后一条助手消息因长度而停止。 |
 
-provider 错误、持久化失败或未知的会话 id 会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。
+provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。未知的会话 id 会返回参数无效错误。
 
 ### 流式更新
 
@@ -81,10 +90,10 @@ provider 错误、持久化失败或未知的会话 id 会作为 JSON-RPC 内部
 
 ## 局限
 
-- **编辑器中没有权限提示。** mare 不发送 `session/request_permission` 或任何其他客户端请求。审批无法在编辑器中显示，所以请在注册服务器时用 `--set permission=...` 选择权限预设。
-- **没有会话模式。** 服务器不声明 ACP 会话模式，也不实现 `session/set_mode`。mare 的权限预设由上述选项在服务器进程范围内固定。
-- **没有 `session/load`。** 服务器不声明 `loadSession`，所以编辑器无法通过 ACP 重新打开较早的对话。会话仍由 session 插件保存，并可以从终端恢复（见[会话](../use/sessions.md)）。
-- **仅支持文本提示词。** 服务器不声明图片或音频提示词能力，并且忽略客户端在 `session/new` 中发送的 `mcpServers` 列表。MCP 服务器来自 mare 自己的配置（见 [MCP](../use/mcp.md)）。
+- **没有会话模式。** 服务器不声明 ACP 会话模式，也不实现 `session/set_mode`。
+- **没有 `session/load`。** 服务器不声明 `loadSession`；已保存的会话可以通过 `session/resume` 重新打开（见[会话](../use/sessions.md)）。
+- **没有额外目录。** `session/new` 和 `session/resume` 会拒绝非空的 `additionalDirectories`。
+- **没有音频提示词。** 音频块和嵌入的二进制资源会被拒绝。
 - **没有客户端的文件或终端方法。** mare 自己读写文件并运行命令。它不会调用编辑器的 `fs/*` 或 `terminal/*` 方法。
 - **没有认证步骤。** `initialize` 不返回认证方式。
 
