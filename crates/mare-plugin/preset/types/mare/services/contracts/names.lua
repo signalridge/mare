@@ -207,6 +207,7 @@ return {
 			"invalidate",
 			"key",
 			"action",
+			"context",
 			"entry_renderer",
 			"markdown_transform",
 			"transform_markdown",

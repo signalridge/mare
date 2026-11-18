@@ -1860,7 +1860,6 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
     s.shutdown();
 }
 
-<<<<<<< HEAD
 #[test]
 fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
     let mut s = session_ui(json!([{ "text": "ok" }, { "text": "ok" }]), "", true);
