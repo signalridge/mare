@@ -5,7 +5,9 @@
 --   mare.command.alias("m", "model")
 return {
 	name = "user-config",
-	optional = { "tools", "context", "commands" },
+	-- a native Cordis plugin (CK-3, §14): tools, context and commands are optional, followed or
+	-- read when used
+	cordis = true,
 	config_api = {
 		["tool.describe"] = function(C, name, text)
 			C.tool_descriptions = C.tool_descriptions or {}
@@ -31,7 +33,8 @@ return {
 		-- registered later — e.g. by packages — are covered too)
 		local descriptions = {}
 		local function describe_tools()
-			if not ctx.tools or not C.tool_descriptions then
+			local tools = ctx:get("tools")
+			if not tools or not C.tool_descriptions then
 				return
 			end
 			for name, text in pairs(C.tool_descriptions) do
@@ -39,13 +42,13 @@ return {
 					goto continue
 				end
 				descriptions[name] = nil
-				local def = ctx.tools:get(name)
+				local def = tools:get(name)
 				if def then
 					def.description = text
-					local remove, alive = ctx.tools:shadow(name, def)
+					local remove, alive = tools:shadow(name, def)
 					descriptions[name] = { remove = remove, alive = alive }
 				else
-					ctx:log("warn", "mare.tool.describe: no tool named " .. name)
+					ctx.logger:warn("mare.tool.describe: no tool named " .. name)
 				end
 				::continue::
 			end
@@ -70,20 +73,22 @@ return {
 				ctx.context:remove(name)
 			end
 		end)
-		if ctx.commands and C.command_aliases then
-			for short, target in pairs(C.command_aliases) do
-				if ctx.commands.alias then
-					ctx.commands:alias(short, target)
+		-- registered while the optional `commands` service is up (a child fiber)
+		ctx:inject({ "commands" }, function(sub)
+			local commands = sub.commands
+			for short, target in pairs(C.command_aliases or {}) do
+				if require("mare_lib").callable(commands.alias) then
+					commands:alias(short, target)
 				else
-					local def = ctx.commands:get(target)
+					local def = commands:get(target)
 					if def then
-						ctx.commands:register(
+						commands:register(
 							short,
 							{ description = "alias of /" .. target, run = def.run, complete = def.complete }
 						)
 					end
 				end
 			end
-		end
+		end)
 	end,
 }
