@@ -172,9 +172,6 @@ function M.prompt_section(ctx, def) end
 ---@return fun(): table|nil
 function M.follow(ctx, name) end
 
---- The band of llm's request/ready voter (ahead of listeners without a priority).
----@type {llm: integer}
-M.READY_PRIORITY = {}
 --- The steps' order in llm's readiness chain (`llm:readiness`, ascending): llm 10, mcp 20, context 30.
 ---@type {llm: integer, mcp: integer, context: integer}
 M.READY_ORDER = {}

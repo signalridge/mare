@@ -744,7 +744,7 @@ return function(D)
 		if #log > 50 then
 			table.remove(log, 1)
 		end
-		ctx:emit("llm/params-adjusted", rec)
+		ctx.bus:emit("llm/params-adjusted", rec)
 	end
 	function P.log()
 		return { table.unpack(log) }

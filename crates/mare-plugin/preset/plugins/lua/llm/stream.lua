@@ -275,7 +275,7 @@ return function(D)
 		req.sse_max_event_bytes = req.sse_max_event_bytes or cfg.sse_max_event_bytes
 		local function emit_usage(result)
 			if type(result) == "table" and type(result.usage) == "table" then
-				ctx:emit("llm/usage", {
+				ctx.bus:emit("llm/usage", {
 					usage = result.usage,
 					model = model.ref,
 					provider = model.provider,
@@ -310,7 +310,7 @@ return function(D)
 				):format(crashes),
 				kind = "crash_limit",
 			}, "crash_limit")
-			ctx:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
+			ctx.bus:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
 			-- not sent: end the mark (evictable, no extra crash next time) but keep the count
 			local okr, rerr = pcall(mare.crash.release, fp)
 			if not okr then
@@ -337,7 +337,7 @@ return function(D)
 					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
 				end
 			end
-			ctx:emit("llm/retry", {
+			ctx.bus:emit("llm/retry", {
 				attempt = next_attempt_num,
 				delay_ms = delay_ms,
 				error = err_text(err_res),
@@ -630,7 +630,10 @@ return function(D)
 			if m and not tried[m.ref] then
 				tried[m.ref] = true
 				local why = res.error_kind or "error"
-				ctx:emit("llm/fallback", { from = first and first.ref, to = m.ref, reason = why, error = res.error })
+				ctx.bus:emit(
+					"llm/fallback",
+					{ from = first and first.ref, to = m.ref, reason = why, error = res.error }
+				)
 				local note = ("%s failed (%s) — answering with %s"):format(first and first.ref or "?", why, m.ref)
 				mare.log("warn", note)
 				if mare.ui.connected() then
@@ -696,7 +699,7 @@ return function(D)
 		res, err = mare.projection.project(res), mare.projection.project(err)
 		local function emit_compact_usage(usage, subscription)
 			if type(usage) == "table" then
-				ctx:emit("llm/usage", {
+				ctx.bus:emit("llm/usage", {
 					usage = usage,
 					model = model.ref,
 					provider = model.provider,

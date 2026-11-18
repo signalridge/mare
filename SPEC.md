@@ -809,7 +809,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 
 内置 agent 按就绪步骤表执行：先按阶段顺序逐步等待各步的 `prepare`（刷新数据、等必需 MCP server、建系统提示），再按同一顺序做各步的 `ready`，第一个拒绝即原因；准备步骤报错或超时、就绪拒绝都在构建模型请求之前停止；等待用户交互的步骤可显式取消该步骤的时限，但底层连接仍有自己的超时。`request/ready` 保留为第三方插件的 `policy` 决定点，在 `plugin` 阶段由 agent 调 `ctx.policy:decide` 汇总（第三方不登记步骤也能否决请求）。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
 
-**就绪契约**（2026-11-11 核对后定；2026-11-18 改为拥有者的有序登记）：每个提示在发出第一个请求之前，按下面**固定的顺序**检查，第一个不满足的条件就是拒绝的原因。**目标设计（CK-3，未在 CK-2 落地；CK-2 仍为 `request/prepare`、`request/ready` 两个事件，顺序靠过渡层的数值优先级）**：步骤表归 `llm` 服务（agent、mcp、context 都能不成环地够到它）。各方用登记型方法 `llm:readiness(name, { order, prepare?, ready?, timeout_ms? })` 登记一步（调用方 fiber 的 effect，返回释放函数），按 `order` 升序、同值按登记顺序执行；内置的顺序是 llm 10、mcp 20、context 30。agent 的发送前检查先调 `llm:prepare_request(args)`，逐步等待各步的 `prepare`，第一个错误即停止；再调 `llm:request_ready(args)`，按同一顺序调各步的 `ready`，第一个拒绝即原因；每步的时限由执行者施加。`request/prepare` 仍作为公开事件发给其他监听者（插件仓、RPC hook）；`request/ready` 仍是 `policy` 决定点，`llm` 在其上登记一个投票者来执行步骤表，其余投票者照常。顺序因此是步骤表的性质，不依赖事件监听顺序、`prepend`、数值优先级或插件启动顺序。
+**就绪契约**（2026-11-11 核对后定；2026-11-18 改为拥有者的有序登记）：每个提示在发出第一个请求之前，按下面**固定的顺序**检查，第一个不满足的条件就是拒绝的原因。**目标设计（CK-3，未在 CK-2 落地；CK-2 仍为 `request/prepare`、`request/ready` 两个事件，顺序靠过渡层的数值优先级）**：步骤表归 `llm` 服务（agent、mcp、context 都能不成环地够到它）。各方用登记型方法 `llm:readiness(name, { order, prepare?, ready?, timeout_ms? })` 登记一步（调用方 fiber 的 effect，返回释放函数），按 `order` 升序、同值按登记顺序执行；内置的顺序是 llm 10、mcp 20、context 30。agent 的发送前检查先调 `llm:prepare_request(args)`，逐步等待各步的 `prepare`，第一个错误即停止；再调 `llm:request_ready(args)`，按同一顺序调各步的 `ready`，第一个拒绝即原因；每步的时限由执行者施加。`request/prepare` 仍作为公开事件发给其他监听者（插件仓、RPC hook）；`request/ready` 仍是 `policy` 决定点，`llm` 在其上登记一个投票者来执行步骤表，其余投票者照常。投票者的先后由登记来源决定，不靠数字优先级：宿主的投票（`Kernel::listen` 登记，插件不能这样登记）固定排在 policy 服务的最前段；然后是 llm 唯一的 `request/ready` 投票者（`prepend`：插件投票者中的第一位）；第三方投票者按注册顺序排在其后。顺序因此是步骤表的性质，不依赖事件监听顺序、`prepend`、数值优先级或插件启动顺序。
 
 | 顺序 | 谁检查（位置） | 条件 | 不满足时的原因 |
 |---|---|---|---|
@@ -817,7 +817,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 2 | llm（`plugins/lua/llm/readiness.lua`） | ① 选了模型（pi `agent-session.ts:2243` 发送前先查 “No model selected”）；② 模型的 provider 插件没失败（第 3.3 节的精确归咎）；③ provider 已注册；④ provider 有凭据（pi `agent-session.ts:2247-2259` 发送前查认证）；⑤ provider 的 `prepare` 没有拒绝——它在 llm 步骤的 `prepare` 里运行，`provider-openai` 用它把快过期的 ChatGPT token 先刷新 | “no model configured — …”、“model <ref>: provider … is unavailable: …”、“model <ref>: <Provider> is not configured: run …”、“model <ref>: <刷新失败的原因> — run …” |
 | 3 | mcp（`mcp.lua`） | 标了 `required = true` 的 server 在 mcp 步骤的 `prepare` 里等到连上（不设时限，可取消），`ready` 时仍然连着 | “required MCP server <名字> is not available: …” |
 | 4 | context（`plugins/lua/context/readiness.lua`） | context 步骤的 `prepare` 里逐个检查 AGENTS.md、SKILL.md 等的修改时间，有变化就重建；然后就把这次要用的系统提示建好（放在 MCP 之后，工具一节要列出必需 server 注册的工具）。读不了的文件或 skill 跳过并提示（上表）；系统提示整体建不出来（某个 section 或 `context/system` 监听器出错）才拒绝 | “system prompt could not be built: …” |
-| 5 | 第三方（目标设计：经 `llm:readiness` 登记的步骤按 `order`；再是 `request/ready` 决定点的其他投票者） | 插件自己的条件 | 插件给的原因 |
+| 5 | 第三方（目标设计：经 `llm:readiness` 登记的步骤按 `order`；再是 `request/ready` 决定点的其他投票者，排在 llm 之后、按注册顺序） | 插件自己的条件 | 插件给的原因 |
 
 - **结果统一**：任何一步拒绝、准备步骤报错或超时，都在持久化和 provider I/O 之前停下，回复 “not sent: <原因>”，提示文字放回输入框（第五部分）；headless 和 RPC 的结果带 `not_sent = true`。
 - **不会卡住**：每一步都有时限，由执行步骤表的异步操作施加（policy 决定点默认 30 秒；llm 的准备一步 60 秒，够等认证锁加刷新），超时按拒绝处理；普通事件监听者没有超时；唯一不设时限的是必需 MCP server 的等待（第 3.2.1 节，用户可取消）。

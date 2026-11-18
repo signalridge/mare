@@ -96,6 +96,10 @@ return {
 		end,
 	},
 	provide = { "llm" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
+	-- `policy` its request/ready voter; session is read when present (mare_lib.follow)
+	cordis = true,
+	inject = { "task", "bus", "policy" },
 	config_schema = {
 		retries = { type = "integer", default = 5, desc = "Retries of a failed request." },
 		-- backoff 0.5s doubling to an 8s cap (pi provider-retry.ts:67); a server asking to wait
@@ -323,11 +327,13 @@ return {
 				return readiness().ready(args)
 			end,
 		})
-		-- the one voter for the whole chain, ahead of request/ready listeners without a priority
-		-- (and across reloads); a band until llm is native and can prepend instead (§14.12)
-		ctx:on("request/ready", function(req)
+		-- the one voter for the whole chain: first among the voters without a band, after the
+		-- host's vote, ahead of every other plugin's and across reloads (prepend, §14.6)
+		-- (on mare.Ctx `policy` is still typed as the transition layer's method)
+		local policy = ctx.policy --[[@as mare.PolicyService]]
+		policy:voter("request/ready", function(req)
 			return chain.ready(req)
-		end, { priority = lib.READY_PRIORITY.llm })
+		end, { prepend = true })
 
 		-- mare.o.model = ... takes effect immediately (SPEC §9.1)
 		ctx:on("option/changed", function(ev)

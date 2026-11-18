@@ -234,7 +234,7 @@ return function(D)
 		end
 		local added, removed = add_listed(p, list, true)
 		if added > 0 or removed > 0 then
-			ctx:emit("llm/providers-changed")
+			ctx.bus:emit("llm/providers-changed")
 		end
 		return added
 	end

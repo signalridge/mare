@@ -166,9 +166,9 @@ return function(D)
 		if opts.save ~= false then
 			remember(m.ref, name, used)
 		end
-		ctx:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
+		ctx.bus:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
 		if name == "effort" then
-			ctx:emit_local("llm/model-changed", {
+			ctx.bus:emit("llm/model-changed", {
 				model = m,
 				effort = self:effort(caller),
 				global_effort = self.global_effort and self:global_effort(caller, m) or nil,

@@ -264,7 +264,7 @@ function M.load_state(ctx, key, default)
 end
 
 --- Persist one runtime choice to state.json (mare.state locks, writes atomically and refuses to
---- overwrite a corrupt file). Never from a child process. A failure is logged through `ctx`,
+--- overwrite a corrupt file). Never from a child process. A failure is logged (mare.log),
 --- and with `notify` also shown in the UI when one is connected.
 function M.save_state(ctx, key, value, notify)
 	if mare.mode == "child" then
@@ -291,9 +291,6 @@ function M.prompt_section(ctx, def)
 	end)
 end
 
---- llm's readiness voter runs in this band of request/ready, ahead of the listeners without a
---- priority and across reloads (SPEC §3.6 part six); it goes once llm is native and prepends.
-M.READY_PRIORITY = { llm = 300 }
 --- The steps' order in llm's readiness chain (`llm:readiness(name, { order = ... })`, ascending;
 --- SPEC §3.6 part six): the same order whatever the load order and across reloads.
 M.READY_ORDER = { llm = 10, mcp = 20, context = 30 }

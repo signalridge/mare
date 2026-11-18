@@ -258,9 +258,10 @@ return function(D)
 		end
 		return v ~= nil and tostring(v) or nil
 	end
-	-- every provider's wire request passes through `provider/request`: add the provider's
+	-- every provider's wire request passes through `provider/request` (a waterfall: this
+	-- listener is around-form, `fn(wire, next)`, and passes the wire on): add the provider's
 	-- init.lua headers and query parameters, and its proxy / connect timeout for mare.http
-	ctx:on_local("provider/request", function(wire)
+	local function configure(wire)
 		if type(wire) ~= "table" or type(wire.provider) ~= "string" then
 			return wire
 		end
@@ -286,6 +287,9 @@ return function(D)
 		wire.proxy = wire.proxy or pc.proxy
 		wire.connect_timeout_ms = wire.connect_timeout_ms or pc.connect_timeout_ms
 		return wire
+	end
+	ctx:on("provider/request", function(wire, nextFn)
+		return nextFn(configure(wire))
 	end)
 	--- provider_config(name) -> its mare.provider table (read-only use)
 	function llm.provider_config(_, _, name)

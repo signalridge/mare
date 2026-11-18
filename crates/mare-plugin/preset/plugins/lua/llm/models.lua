@@ -45,13 +45,13 @@ return function(D)
 					models[ref] = nil
 				end
 			end
-			ctx:emit("llm/providers-changed")
+			ctx.bus:emit("llm/providers-changed")
 			return true
 		end
 		caller:effect(function()
 			return remove
 		end, "llm provider " .. p.name)
-		ctx:emit("llm/providers-changed")
+		ctx.bus:emit("llm/providers-changed")
 		return remove
 	end
 
@@ -282,9 +282,8 @@ return function(D)
 	--- params_only: the model stays and only its effort / effort scope changed — listeners
 	--- record it, but it is not a model switch (no pruning, re-measuring or switch notes)
 	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only)
-		local checked = opts and opts.checked
-		local local_emit = checked and ctx.emit_checked_local or ctx.emit_local
-		local_emit(ctx, "llm/model-changed", {
+		local emit = opts and opts.checked and ctx.bus.emit_checked or ctx.bus.emit
+		emit(ctx.bus, "llm/model-changed", {
 			model = m,
 			effort = self:effort(caller),
 			global_effort = self:global_effort(caller, m),
@@ -328,7 +327,7 @@ return function(D)
 		-- caller gets llm.model_unavailable with that message. Any other listener error is
 		-- unexpected and reaches outside callers as `internal`.
 		local refusal
-		local admitted, failure = pcall(ctx.emit_checked_local, ctx, "llm/model-changing", {
+		local admitted, failure = pcall(ctx.bus.emit_checked, ctx.bus, "llm/model-changing", {
 			previous = self:current(caller),
 			model = m,
 			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
@@ -383,7 +382,7 @@ return function(D)
 		if checked_restore then
 			ctx.bus:emit_checked("model/changed", identity)
 		else
-			ctx:emit("model/changed", identity)
+			ctx.bus:emit("model/changed", identity)
 		end
 		return m
 	end

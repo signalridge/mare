@@ -99,8 +99,8 @@ return function(D)
 		-- a provider's failure is unexpected unless it raises llm.login_failed itself
 		p.login(llm.login_io(llm, caller, lio))
 		key_cache[name] = nil
-		ctx:emit("llm/providers-changed")
-		ctx:emit("llm/login", { provider = name })
+		ctx.bus:emit("llm/providers-changed")
+		ctx.bus:emit("llm/login", { provider = name })
 		if p.list_models then
 			ctx:spawn(function()
 				llm.refresh_catalog(llm, caller, { name = name, force = true })
@@ -146,8 +146,8 @@ return function(D)
 		for _, s in ipairs(llm.credential_sources(llm, caller, name)) do
 			res.kept[#res.kept + 1] = s.source
 		end
-		ctx:emit("llm/providers-changed")
-		ctx:emit("llm/logout", { provider = name, removed = res.removed })
+		ctx.bus:emit("llm/providers-changed")
+		ctx.bus:emit("llm/logout", { provider = name, removed = res.removed })
 		return {
 			removed = mare.json.array(res.removed),
 			warnings = mare.json.array(res.warnings),
