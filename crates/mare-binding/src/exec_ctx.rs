@@ -162,11 +162,7 @@ pub async fn run_host_query(
     let ctx = lua.create_table()?;
     ctx.set("cwd", cwd.to_string_lossy().as_ref())?;
     let frozen = freeze(lua, ctx)?;
-    let th = lua.create_thread(f)?;
-    mare_shared::lua::attach_cov_hook(lua, &th);
-    exec_ctx::bind(lua, &th, Some(frozen))?;
-    let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
-    th.into_async::<mlua::MultiValue>(args)?.await
+    exec_ctx::scoped_call(lua, Some(frozen), f, args)?.await
 }
 
 /// Run `f(args...)` in an `ephemeral-read-only` frozen execution context for `cwd` (read-only, no network).
@@ -189,11 +185,7 @@ pub async fn run_host_ephemeral_query(
     .expect("context object")
     .clone();
     let frozen = freeze(lua, ctx)?;
-    let th = lua.create_thread(f)?;
-    mare_shared::lua::attach_cov_hook(lua, &th);
-    exec_ctx::bind(lua, &th, Some(frozen))?;
-    let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
-    th.into_async::<mlua::MultiValue>(args)?.await
+    exec_ctx::scoped_call(lua, Some(frozen), f, args)?.await
 }
 
 /// The documented exception to journal admission (types/mare/proc.lua, `mare.exec.run`): a
@@ -551,15 +543,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Some(outer) => freeze_nested(&lua, ctx, outer),
             None => admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
         };
-        let th = lua.create_thread(f);
         async move {
             unpoisoned?;
             let ctx = ctx?;
-            let th = th?;
-            mare_shared::lua::attach_cov_hook(&lua, &th);
-            exec_ctx::bind(&lua, &th, Some(ctx))?;
-            let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
-            match th.clone().into_async::<mlua::MultiValue>(args)?.await {
+            match exec_ctx::scoped_call(&lua, Some(ctx), f, args)?.await {
                 Ok(mut values) => {
                     values.push_front(mlua::Value::Boolean(true));
                     Ok(values)
@@ -646,4 +633,101 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     .set_name("=exec_ctx/stdlib")
     .call::<()>(t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    use mlua::{Function, Lua, MultiValue};
+
+    fn nested_pending(lua: &Lua) -> Function {
+        let globals = lua.globals();
+        globals.set("STARTED", false).unwrap();
+        globals.set("CLOSED", false).unwrap();
+        globals
+            .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+            .unwrap();
+        globals
+            .set(
+                "closed",
+                lua.create_function(|lua, ()| {
+                    let ctx = mare_shared::exec_ctx::current(lua);
+                    lua.globals().set("CLOSED_CONTEXT", ctx.is_some())?;
+                    lua.globals().set("CLOSED_LIFETIME", ctx.and_then(|ctx| ctx.get::<String>("lifetime").ok()))?;
+                    lua.globals().set("CLOSED", true)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let inner: Function = lua
+            .load(
+                r#"return function()
+                    local c <close> = setmetatable({}, {__close = function() closed() end})
+                    STARTED = true
+                    pending()
+                end"#,
+            )
+            .eval()
+            .unwrap();
+        globals
+            .set(
+                "nested",
+                lua.create_async_function(move |lua, ()| {
+                    let inner = inner.clone();
+                    async move { mare_shared::lua::call_async::<()>(&lua, &inner, ()).await }
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.load("return function() nested() end").eval().unwrap()
+    }
+
+    fn assert_closed(lua: &Lua, lifetime: Option<&str>) {
+        let globals = lua.globals();
+        assert!(globals.get::<bool>("CLOSED").unwrap(), "nested scope was not closed on cancellation");
+        assert!(globals.get::<bool>("CLOSED_CONTEXT").unwrap());
+        assert_eq!(globals.get::<Option<String>>("CLOSED_LIFETIME").unwrap().as_deref(), lifetime);
+    }
+
+    #[test]
+    fn cancelled_host_query_closes_nested_scope() {
+        let lua = Lua::new();
+        let f = nested_pending(&lua);
+        let mut call = Box::pin(super::run_host_query(&lua, std::path::Path::new("/"), f, MultiValue::new()));
+        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(lua.globals().get::<bool>("STARTED").unwrap());
+        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+        drop(call);
+        assert_closed(&lua, None);
+    }
+
+    #[test]
+    fn cancelled_host_ephemeral_query_closes_nested_scope() {
+        let lua = Lua::new();
+        let f = nested_pending(&lua);
+        let mut call = Box::pin(super::run_host_ephemeral_query(&lua, std::path::Path::new("/"), f, MultiValue::new()));
+        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(lua.globals().get::<bool>("STARTED").unwrap());
+        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+        drop(call);
+        assert_closed(&lua, Some("ephemeral-read-only"));
+    }
+
+    #[test]
+    fn cancelled_exec_run_closes_nested_scope() {
+        let lua = Lua::new();
+        let f = nested_pending(&lua);
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let run: Function = lua.load("return function(f) mare.exec.run({tool = 'test'}, f) end").eval().unwrap();
+        let mut call = Box::pin(run.call_async::<()>(f));
+        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(lua.globals().get::<bool>("STARTED").unwrap());
+        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+        drop(call);
+        assert_closed(&lua, None);
+    }
 }

@@ -1213,19 +1213,12 @@ impl TaskHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
         // work spawned from a tool call stays inside its execution context (SPEC §3.6)
         let inherited = match crate::exec_ctx::current(lua) {
-            Some(_) => Some(crate::exec_ctx::inherit_thread(lua, f.clone())?),
+            Some(ctx) => Some(crate::exec_ctx::scoped_call(lua, Some(ctx), f.clone(), args.clone())?),
             None => None,
         };
-        let task_lua = lua.clone();
         let h = crate::authority::spawn_local(async move {
             let r = match inherited {
-                Some(th) => match crate::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
-                    Ok(_guard) => match th.into_async::<MultiValue>(args) {
-                        Ok(fut) => fut.await,
-                        Err(e) => Err(e),
-                    },
-                    Err(e) => Err(e),
-                },
+                Some(call) => call.await,
                 None => f.call_async::<MultiValue>(args).await,
             };
             if let Err(e) = &r {
@@ -1415,11 +1408,11 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
     #[test]
     fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
-        use std::future::Future;
-        use std::task::{Context, Waker};
-
         for coverage in [false, true] {
             let mut ctx = 0_u8;
             let lua = mlua::Lua::new();
@@ -1462,6 +1455,108 @@ mod tests {
             drop(call);
             assert!(globals.get::<bool>("CLOSED").unwrap(), "scope not closed with coverage={coverage}");
         }
+    }
+
+    fn nested_pending(lua: &mlua::Lua) -> mlua::Function {
+        let globals = lua.globals();
+        globals.set("STARTED", false).unwrap();
+        globals.set("CLOSED", false).unwrap();
+        globals
+            .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+            .unwrap();
+        globals
+            .set(
+                "closed",
+                lua.create_function(|lua, ()| {
+                    let ctx = crate::exec_ctx::current(lua);
+                    lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
+                    lua.globals().set("CLOSED", true)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let inner: mlua::Function = lua
+            .load(
+                r#"return function()
+                    local c <close> = setmetatable({}, {__close = function() closed() end})
+                    STARTED = true
+                    pending()
+                end"#,
+            )
+            .eval()
+            .unwrap();
+        globals
+            .set(
+                "nested",
+                lua.create_async_function(move |lua, ()| {
+                    let inner = inner.clone();
+                    async move { super::call_async::<()>(&lua, &inner, ()).await }
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.load("return function() nested() end").eval().unwrap()
+    }
+
+    fn context(lua: &mlua::Lua) -> mlua::Table {
+        let ctx = lua.create_table().unwrap();
+        ctx.set("tool", "captured").unwrap();
+        ctx
+    }
+
+    fn assert_closed(lua: &mlua::Lua) {
+        let globals = lua.globals();
+        assert!(globals.get::<bool>("CLOSED").unwrap(), "nested scope was not closed on cancellation");
+        assert_eq!(globals.get::<String>("CLOSED_TOOL").unwrap(), "captured");
+    }
+
+    #[test]
+    fn cancelled_run_in_closes_nested_scope() {
+        let lua = mlua::Lua::new();
+        let f = nested_pending(&lua);
+        let mut call = Box::pin(crate::exec_ctx::run_in(&lua, context(&lua), f, mlua::MultiValue::new()));
+        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(lua.globals().get::<bool>("STARTED").unwrap());
+        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+        drop(call);
+        assert_closed(&lua);
+    }
+
+    #[test]
+    fn cancelled_call_in_closes_nested_scope() {
+        let lua = mlua::Lua::new();
+        let f = nested_pending(&lua);
+        let mut call = Box::pin(crate::exec_ctx::call_in::<()>(&lua, Some(context(&lua)), f, ()));
+        assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(lua.globals().get::<bool>("STARTED").unwrap());
+        assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+        drop(call);
+        assert_closed(&lua);
+    }
+
+    #[tokio::test]
+    async fn cancelled_inherited_spawn_closes_nested_scope() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = mlua::Lua::new();
+                let f = nested_pending(&lua);
+                let launch = lua
+                    .create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
+                    .unwrap();
+                let owner = lua.create_thread(launch).unwrap();
+                crate::exec_ctx::bind(&lua, &owner, Some(context(&lua))).unwrap();
+                let task: mlua::AnyUserData = owner.resume(f).unwrap();
+                tokio::task::yield_now().await;
+                assert!(lua.globals().get::<bool>("STARTED").unwrap());
+                assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+                let abort = task.borrow::<super::TaskHandle>().unwrap().abort.clone();
+                abort.abort();
+                while !abort.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+                assert_closed(&lua);
+            })
+            .await;
     }
 
     #[cfg(debug_assertions)]

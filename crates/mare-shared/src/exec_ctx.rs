@@ -8,6 +8,12 @@
 //! The tag is a Lua table `{ tool, call_id, sandbox?, unconfined? }` stored in a weak-keyed
 //! registry table (thread → ctx), so finished coroutines drop out with the GC.
 
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll};
+
 use mlua::{Function, Lua, MultiValue, Table, Thread, Value};
 
 const REGISTRY_KEY: &str = "mare.exec_ctx";
@@ -36,50 +42,64 @@ pub fn bind(lua: &Lua, thread: &Thread, ctx: Option<Table>) -> mlua::Result<()> 
     registry(lua)?.set(thread.clone(), ctx)
 }
 
-/// Close an explicit Lua async thread on cancellation while its tool context is still bound.
-/// Unlike `Function::call_async`, `Thread::into_async` does not recycle the thread on drop.
-pub struct ThreadGuard {
+/// Drop the recyclable call before removing its execution context.
+struct ScopedFuture {
+    future: Option<mlua::function::AsyncCallFuture<MultiValue>>,
     lua: Lua,
-    thread: Thread,
-    noop: Function,
+    owner: Thread,
 }
 
-impl ThreadGuard {
-    pub fn new(lua: &Lua, thread: Thread) -> mlua::Result<Self> {
-        Ok(Self { lua: lua.clone(), thread, noop: lua.create_function(|_, ()| Ok(()))? })
+impl Future for ScopedFuture {
+    type Output = mlua::Result<MultiValue>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(self.future.as_mut().expect("scoped future present")).poll(cx)
     }
 }
 
-impl Drop for ThreadGuard {
+impl Drop for ScopedFuture {
     fn drop(&mut self) {
-        if matches!(self.thread.status(), mlua::thread::ThreadStatus::Resumable | mlua::thread::ThreadStatus::Error) {
-            // On error Lua closes the scope and returns the original/closing error; reset
-            // therefore leaves an errored thread dead instead of installing the noop.
-            let _ = self.thread.reset(self.noop.clone());
-        }
-        let _ = bind(&self.lua, &self.thread, None);
+        drop(self.future.take());
+        let _ = bind(&self.lua, &self.owner, None);
     }
 }
 
-/// A new thread running `f` that inherits the caller's context (if any).
-pub fn inherit_thread(lua: &Lua, f: Function) -> mlua::Result<Thread> {
-    let th = lua.create_thread(f)?;
-    crate::lua::attach_cov_hook(lua, &th);
-    if let Some(c) = current(lua) {
-        bind(lua, &th, Some(c))?;
-    }
-    Ok(th)
+/// Run `f(args)` as mlua's recyclable `call_async`, inside the tool context `context`. An implicit
+/// `call_async` thread reports its root owner from `Lua::current_thread`, so the call gets a
+/// distinct, explicitly tagged owner thread and is constructed while that owner runs: the tag then
+/// survives cancellation and every closing hook. Dropping the future (a cancellation) lets mlua
+/// close the call's `<close>` scopes at once, before the owner's tag is removed; a thread owned
+/// with `into_async` is never resumed with mlua's terminate signal, so its scopes stayed open.
+/// A `None` context intentionally gives the owner no tool context, even inside another call.
+pub fn scoped_call(
+    lua: &Lua,
+    context: Option<Table>,
+    f: Function,
+    args: MultiValue,
+) -> mlua::Result<impl Future<Output = mlua::Result<MultiValue>> + use<>> {
+    type Pending = mlua::function::AsyncCallFuture<MultiValue>;
+    let slot: Rc<RefCell<Option<Pending>>> = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    let mut call = Some((f, args));
+    let starter = lua.create_function_mut(move |_, ()| {
+        let (f, args) = call.take().expect("scoped_call starter runs once");
+        *out.borrow_mut() = Some(f.call_async::<MultiValue>(args));
+        Ok(())
+    })?;
+    let owner = lua.create_thread(starter)?;
+    crate::lua::attach_cov_hook(lua, &owner);
+    bind(lua, &owner, context)?;
+    let mut scoped = ScopedFuture { future: None, lua: lua.clone(), owner: owner.clone() };
+    owner.resume::<()>(())?;
+    scoped.future = Some(slot.borrow_mut().take().expect("starter installed the call"));
+    Ok(scoped)
 }
 
 /// Run `f(args…)` in a fresh thread tagged with `ctx`. A caller that already runs inside a
 /// context keeps it: nested calls can never drop the tag (only tools-service code enters one).
 pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
     let ctx = current(lua).unwrap_or(ctx);
-    let th = lua.create_thread(f)?;
-    crate::lua::attach_cov_hook(lua, &th);
-    bind(lua, &th, Some(ctx))?;
-    let _guard = ThreadGuard::new(lua, th.clone())?;
-    th.into_async::<MultiValue>(args)?.await
+    scoped_call(lua, Some(ctx), f, args)?.await
 }
 
 /// `coroutine.create` / `coroutine.wrap` that propagate the caller's context to the new
@@ -187,11 +207,8 @@ pub async fn call_in<R: mlua::FromLuaMulti>(
     match ctx {
         None => f.call_async::<R>(args).await,
         Some(c) => {
-            let th = lua.create_thread(f)?;
-            crate::lua::attach_cov_hook(lua, &th);
-            bind(lua, &th, Some(c))?;
-            let _guard = ThreadGuard::new(lua, th.clone())?;
-            th.into_async::<R>(args)?.await
+            let values = scoped_call(lua, Some(c), f, args.into_lua_multi(lua)?)?.await?;
+            R::from_lua_multi(values, lua)
         }
     }
 }
