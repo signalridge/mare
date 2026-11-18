@@ -19,6 +19,7 @@ const LATE_SERVICE: &str = r#"return { name = "latesvc", inject = { "task" }, pr
     who = { doc = "who", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
   } } },
   apply = function(ctx)
+    mare._task_prims_hidden = ctx.task.prims == nil
     local Svc = require("cordis").class("Svc", mare.Service)
     function Svc:constructor(c) Svc.super.constructor(self, c, "latesvc") end
     function Svc:who() return "late" end
@@ -35,6 +36,8 @@ async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
         let env = TestEnv::new().await;
         write_plugin(&env, "latesvc", LATE_SERVICE);
         let h = host(&env).await;
+        let prims_hidden: bool = eval(&h, "return mare._task_prims_hidden").await;
+        assert!(prims_hidden, "the injected task service exposed host primitives");
         for _ in 0..200 {
             if eval::<Option<String>>(&h, "return mare._late").await.is_some() {
                 break;
