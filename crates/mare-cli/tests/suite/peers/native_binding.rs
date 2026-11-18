@@ -28,6 +28,13 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
         let plugins = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.on('session/changed', function()
+              assert(mare._native_client:send({text='during switch'}))
+            end)"#,
+        )
+        .unwrap();
         let plugin = plugins.join("native_peer.lua");
         std::fs::write(
             &plugin,
@@ -41,7 +48,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
             end }"#,
         )
         .unwrap();
-        let host = env.host().user_plugins().build().await;
+        let host = env.host().user_config(true).build().await;
         expose(&host);
         assert!(
             !mare_kernel::recent_events().iter().any(|event| event == "session/changed"),
@@ -59,6 +66,9 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         exec(&host, "S:new()").await;
         let second: String = eval(&host, "return S:info().id").await;
         assert_ne!(first, second);
+        let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
+        assert_eq!(received["text"], "during switch");
+        assert_eq!(received["from"]["sessionId"], second);
         exec(&host, "assert(mare._native_client:send({text='after switch'}))").await;
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
         assert_eq!(received["text"], "after switch");

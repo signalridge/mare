@@ -353,9 +353,9 @@ impl Host {
             session.set(event.get("id")?);
             Ok(())
         })?;
-        // a listener of the host's fiber (CK-3 step 4); the old root Ctx is gone (step 3)
+        // Update the peer identity before init.lua's already-registered session listeners run.
         let (ctx, owner) = (self.kernel.host_ctx()?, self.kernel.host_owner()?);
-        self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn::default())?;
+        self.kernel.host_on(&ctx, owner, "session/changed", cb, mare_kernel::HostOn { prepend: true })?;
         Ok(())
     }
 
