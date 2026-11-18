@@ -63,7 +63,8 @@ fn current_status(host: &Host) -> J {
     let lua = host.lua();
     let Some(svc) = host.service_table("status") else { return J::Null };
     let Ok(get) = svc.get::<mlua::Function>("get") else { return J::Null };
-    get.call::<mlua::Value>(()).ok().and_then(|v| mare_shared::lua::lua_to_json(lua, v).ok()).unwrap_or(J::Null)
+    // a method of the status service (a mare.Service: called on the service)
+    get.call::<mlua::Value>(svc.clone()).ok().and_then(|v| mare_shared::lua::lua_to_json(lua, v).ok()).unwrap_or(J::Null)
 }
 
 /// Admit a connection only from the same OS user (SPEC §5.11): Unix compares the socket's

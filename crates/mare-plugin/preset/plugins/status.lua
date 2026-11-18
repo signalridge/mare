@@ -43,7 +43,10 @@ end
 return {
 	name = "status",
 	provide = { "status" },
-	optional = { "llm" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events; llm is
+	-- followed below
+	cordis = true,
+	inject = { "task", "bus" },
 	config_api = {
 		--- mare.status.hook { on = {...}, cmd = argv | fn(state) -> argv, throttle_ms, timeout_ms }
 		["status.hook"] = function(C, def)
@@ -183,7 +186,7 @@ return {
 			if type(argv) == "function" then
 				local ok, r = pcall(argv, s)
 				if not ok then
-					ctx:log("warn", "status hook: " .. tostring(r))
+					ctx.logger:warn("status hook: " .. tostring(r))
 					return
 				end
 				argv = r
@@ -212,9 +215,9 @@ return {
 				},
 			})
 			if r.timed_out then
-				ctx:log("warn", "status hook timed out: " .. tostring(argv[1]))
+				ctx.logger:warn("status hook timed out: " .. tostring(argv[1]))
 			elseif r.code ~= 0 then
-				ctx:log("warn", ("status hook %s exited %s: %s"):format(argv[1], tostring(r.code), r.stderr or ""))
+				ctx.logger:warn(("status hook %s exited %s: %s"):format(argv[1], tostring(r.code), r.stderr or ""))
 			end
 		end
 
@@ -251,7 +254,7 @@ return {
 										st.delivered, st.last = lkey, mare.task.clock()
 										local ok, err = pcall(run_hook, h, latest)
 										if not ok then
-											ctx:log("warn", "status hook: " .. tostring(err))
+											ctx.logger:warn("status hook: " .. tostring(err))
 										end
 									end
 								end
@@ -290,7 +293,7 @@ return {
 			s.seq = next_seq()
 			cur = s
 			set_title(s)
-			ctx:emit("status/changed", s)
+			ctx.bus:emit("status/changed", s)
 			fire("status", s)
 		end
 
@@ -298,7 +301,7 @@ return {
 			local s = compute()
 			s.seq = next_seq()
 			cur = s
-			ctx:emit("status/session", s)
+			ctx.bus:emit("status/session", s)
 			fire("session", s)
 		end
 
@@ -361,9 +364,11 @@ return {
 					set_held(held - 1)
 				end)
 			end
-			ctx:on_dispose(function()
-				mare.peers.publish("status", nil)
-			end)
+			ctx:effect(function()
+				return function()
+					mare.peers.publish("status", nil)
+				end
+			end, "status peer publication")
 		end
 		ctx:on("agent/child-start", function(ev)
 			if type(ev) == "table" and ev.id then
@@ -446,7 +451,7 @@ return {
 			s.state, s.message = "idle", ""
 			s.seq = next_seq()
 			exited = true
-			ctx:emit("status/exit", s)
+			ctx.bus:emit("status/exit", s)
 			local tasks = {}
 			for _, h in ipairs(hooks_for("exit")) do
 				tasks[#tasks + 1] = ctx:spawn(run_hook, h, s)
@@ -470,7 +475,8 @@ return {
 			end
 		end)
 
-		ctx:provide("status", {
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "status", {
 			--- get() -> the current state
 			get = function()
 				return cur or compute()
