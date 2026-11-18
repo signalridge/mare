@@ -264,14 +264,13 @@ fn guard(
                 };
                 if registration {
                     // a cordis EffectDisposer is a callable table: normalized here, once, to the
-                    // function every later consumer (the Lua release, the JSON hold) expects
+                    // function every later consumer (the Lua release, the JSON hold) expects. A Lua
+                    // closure, so a cleanup that waits (I/O) can yield through it
                     let value = match value {
                         Value::Table(table)
                             if table.metatable().is_some_and(|m| m.contains_key("__call").unwrap_or(false)) =>
                         {
-                            Value::Function(lua.create_function(move |_, args: mlua::MultiValue| {
-                                mlua::ObjectLike::call::<mlua::MultiValue>(&table, args)
-                            })?)
+                            Value::Function(forward_callable(lua)?.call::<Function>(table)?)
                         }
                         other => other,
                     };
@@ -660,4 +659,19 @@ impl Kernel {
         }
         Ok(true)
     }
+}
+
+/// `forward(callable) -> function(...) return callable(...) end`, compiled once per Lua state: a
+/// Lua closure (not a Rust one), so the call it forwards may yield.
+fn forward_callable(lua: &Lua) -> mlua::Result<Function> {
+    const KEY: &str = "mare.forward_callable";
+    if let Ok(f) = lua.named_registry_value::<Function>(KEY) {
+        return Ok(f);
+    }
+    let f: Function = lua
+        .load("return function(callable) return function(...) return callable(...) end end")
+        .set_name("=forward_callable")
+        .eval()?;
+    lua.set_named_registry_value(KEY, &f)?;
+    Ok(f)
 }
