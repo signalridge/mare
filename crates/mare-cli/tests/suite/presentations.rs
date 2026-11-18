@@ -74,7 +74,7 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
             assert(dual.expanded_node.blocks[1].node.items[1].max_rows == 120)
             assert(dual.expanded_node.blocks[1].node.items[2].type == "code")
             local before_theme = O.ui:markdown_snapshot("same-id").revision
-            C.theme:select("light")
+            C.cordis:get('theme'):select("light")
             local themed = doc_wait(O,"same-id", before_theme + 1)
             assert(last_theme.active == "light" and last_theme.code_background)
             local stable_revision = themed.revision
@@ -249,7 +249,7 @@ async fn render_done_correlates_unique_requests_across_same_block_rerender() {
             O.ui:markdown_document("doc", "```rerender\nsame\n```")
             assert(entered_rx:recv() == 1)
             -- Force a same-block, same-generation rerender at a new revision while A is in-flight.
-            C.theme:select("light")
+            C.cordis:get('theme'):select("light")
             assert(entered_rx:recv() == 2)
             local a, b = reqs[1], reqs[2]
             assert(a.request_id ~= nil and b.request_id ~= nil and a.request_id ~= b.request_id, "unique request_id required")

@@ -2071,10 +2071,11 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 ws.join(".mare/plugins/dummy-perms.lua"),
                 r#"return {
                     name = "dummy-perms",
+                    cordis = true,
                     provide = { "permissions" },
                     apply = function(ctx)
                         local noop = function() end
-                        ctx:provide("permissions", {
+                        require("mare_lib").service(ctx, "permissions", {
                             grants = function() return {} end,
                             request = noop,
                             commit_request = noop,
@@ -2172,8 +2173,9 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 ws.join(".mare/plugins/test-verdict.lua"),
                 r#"return {
                     name = "test-verdict-sandbox",
+                    cordis = true,
                     apply = function(ctx)
-                        ctx:on("permission/verdict", function()
+                        ctx:get("policy"):voter("permission/verdict", function()
                             return {
                                 decision = "allow",
                                 sandbox = { level = "workspace-write", restrict_read = true, deny_read = { "blocked_by_verdict.png" } }
@@ -2243,8 +2245,9 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 ws.join(".mare/plugins/test-broad-grant.lua"),
                 r#"return {
                     name = "test-broad-grant",
+                    cordis = true,
                     apply = function(ctx)
-                        ctx:on("tool/before", function()
+                        ctx:get("policy"):voter("tool/before", function()
                             return { decision = "allow", sandbox_grant = "danger-full-access" }
                         end)
                     end

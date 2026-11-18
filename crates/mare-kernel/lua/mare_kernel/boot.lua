@@ -133,8 +133,8 @@ return function(prims)
 	end
 
 	root:use(require("mare_kernel.plugins.task"), { prims = prims })
-	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
-	-- `ctx:provide` here
+	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision (an RPC
+	-- connection's remote services are provided through it)
 	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
 	-- mare-api (CK-E): every RPC connection is a fiber; remote hooks are listeners on it
 	root:use(require("mare_kernel.plugins.rpc"), { prims = prims })
@@ -193,13 +193,14 @@ return function(prims)
 		end)
 	end, "sticky replay")
 
-	local legacy = require("mare_kernel.legacy")(prims, hooks)
-	booted.legacy = legacy
+	-- every definition is a native cordis component (CK-3 step 7: the transition layer is gone)
+	local components_of = require("mare_kernel.component")(prims)
+	-- the last apply error per plugin (the failure report, plugins/rows.rs)
+	booted.apply_errors = components_of.errors
 	-- the host's own fiber: the Rust host's native registrations (CK-3 steps 3, 4)
-	booted.hostFiber = require("mare_kernel.host_fiber")(root, prims, legacy, booted.bus)
+	booted.hostFiber = require("mare_kernel.host_fiber")(root, prims, booted.bus)
 
 	-- a row's component: its lua/ dir first (now at row time, batch-10 §2.8), then the definition
-	-- wrapped by the transition layer (ck2-interface.md §2)
 	-- the component each plugin was last built from: what a failed reload puts back
 	local components = {}
 	local rowFibers = setmetatable({}, { __mode = "k" })
@@ -209,7 +210,7 @@ return function(prims)
 		if not def then
 			error("module '" .. row.name .. "' not found:", 0)
 		end
-		local c = legacy.component(def, row.origin)
+		local c = components_of.component(def, row.origin)
 		-- every row's fiber, weakly, by name: one whose unload is in flight has left its runtime's
 		-- list, and booted.unsettled() still names it
 		local apply = c.apply
@@ -264,7 +265,7 @@ return function(prims)
 		local out = {}
 		for _, item in ipairs(loader():dump()) do
 			if item.state == "FAILED" then
-				local err = legacy.errors[item.id]
+				local err = components_of.errors[item.id]
 				out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
 			end
 		end
@@ -337,17 +338,11 @@ return function(prims)
 		return out
 	end
 
-	-- Test harness (tests/common `expose`, global `C`), tree mode: an old-style ctx over the root
-	-- context, under an owner `<root>` like the old root Ctx. Events go to the engine the plugins'
-	-- listeners are on; services are read as the transition layer reads them (a mare.Service
-	-- unchanged, a plain-table provider with the caller); `C.cordis` is the native root ctx.
-	-- Goes with the transition layer at the end of CK-3.
-	local testCtx
+	-- Test harness (tests/common `expose`, global `C`): `C.cordis` is the native root ctx (CK-3
+	-- step 7: the transition layer's compat ctx is gone). The tests' `C.cordis` → `C` sweep makes
+	-- this the root ctx itself.
+	local testCtx = { cordis = root }
 	function booted.test_ctx()
-		if not testCtx then
-			local owner = prims.owner.open("<root>", "root")
-			testCtx = legacy.compat(root, { name = "<root>" }, owner, {})
-		end
 		return testCtx
 	end
 
@@ -356,8 +351,7 @@ return function(prims)
 	end
 
 	-- The built-in rows settle first, then the rest, as on the old path where user and project
-	-- plugins applied after the built-ins. A plugin that reads a service without declaring it
-	-- (the old Ctx allowed any name; counted in legacy.hits, declared by CK-3) then finds it up.
+	-- plugins applied after the built-ins.
 	local function start()
 		local list = rows()
 		local builtins = {}
@@ -388,7 +382,7 @@ return function(prims)
 		local failures = {}
 		local restored, kept, pending = {}, {}, nil
 		local before = {}
-		for id, n in pairs(legacy.applies) do
+		for id, n in pairs(components_of.applies) do
 			before[id] = n
 		end
 		-- rows already in the tree before this reload; one of them that never applied (a deferred
@@ -480,7 +474,7 @@ return function(prims)
 				local id = row.id
 				local state = restart[id] and stateOf(id)
 				if state == "FAILED" and prev[id] and not row.disabled then
-					local err = legacy.errors[id]
+					local err = components_of.errors[id]
 					failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
 					pcall(function()
 						loader():replace(id, prev[id]):await()
@@ -513,7 +507,7 @@ return function(prims)
 			if
 				not keptSet[id]
 				and not firstStart
-				and (legacy.applies[id] or 0) > (before[id] or 0)
+				and (components_of.applies[id] or 0) > (before[id] or 0)
 				and stateOf(id) == "ACTIVE"
 			then
 				applied[#applied + 1] = id
@@ -533,7 +527,6 @@ return function(prims)
 	end
 	booted.start = inRoot(start)
 	booted.reload = inRoot(reload)
-	hooks.reload = booted.reload
 
 	return booted
 end

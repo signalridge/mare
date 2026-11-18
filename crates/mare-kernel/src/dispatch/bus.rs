@@ -58,12 +58,6 @@ impl Kernel {
         self.host_fiber()?.get::<Function>("owner")?.call(())
     }
 
-    /// The old-style ctx over the host fiber: the caller of a plain-table (legacy) service.
-    /// Step 7 deletes it with legacy.
-    pub fn host_compat(&self) -> mlua::Result<Table> {
-        self.host_fiber()?.get::<Function>("compat")?.call(())
-    }
-
     /// A Rust host listener (CK-3 step 4): `ctx:on` on `ctx` — the host's fiber
     /// ([`Kernel::host_ctx`]) or an RPC connection's — made as `owner`. It runs in the context it
     /// registered in (X1) whoever emits and goes with its fiber. Returns its release.

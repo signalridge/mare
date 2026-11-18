@@ -33,8 +33,8 @@ async fn init_lua_listeners_are_native_and_vote_only_through_policy_voter() {
             &h,
             r#"local bus = C.cordis.bus
             return bus:waterfall("probe/wf", "s"),
-              C:policy("tool/before", { name = "blocked" }).decision,
-              C:policy("tool/before", { name = "other" }).decision"#,
+              C.cordis:get("policy"):decide("tool/before", { { name = "blocked" } }).decision,
+              C.cordis:get("policy"):decide("tool/before", { { name = "other" } }).decision"#,
         )
         .await;
         let owners = h.kernel.listener_owners("tool/approval");

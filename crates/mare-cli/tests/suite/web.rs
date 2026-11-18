@@ -19,16 +19,16 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
             let (value, removed): (String, bool) = eval(
                 &h,
                 r#"
-                local dispose = C.web:register_fetch({
+                local dispose = C.cordis:get('web'):register_fetch({
                     id = "contract",
                     fetch = function(request, context)
                         assert(context.cancel and not context.cancel:is_cancelled())
                         return { requested_url = request.url, content = mare.mode }
                     end,
                 })
-                local result = C.web:fetch({ url = "https://example.test" }, { cancel = mare.task.token() })
+                local result = C.cordis:get('web'):fetch({ url = "https://example.test" }, { cancel = mare.task.token() })
                 dispose(); dispose()
-                return result.content, C.web:selection("fetch").reason == "unavailable"
+                return result.content, C.cordis:get('web'):selection("fetch").reason == "unavailable"
             "#,
             )
             .await;
@@ -56,7 +56,7 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
             r#"
             local queries, running = {}, 0
             local both_tx, both_rx = mare.task.channel()
-            local dispose = C.web:register_search({
+            local dispose = C.cordis:get('web'):register_search({
                 id = "fixture",
                 search = function(req, call)
                     local q = req.queries[1]
@@ -72,10 +72,10 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
                     return { content = q, sources = {{ url = q .. "1" }, { url = "shared" }, { url = q .. "3" }} }
                 end,
             })
-            local r = C.web:search({ queries = { "a", "b", "a" } }, { cancel = mare.task.token() })
+            local r = C.cordis:get('web'):search({ queries = { "a", "b", "a" } }, { cancel = mare.task.token() })
             assert(#queries == 2 and #r.sources == 3 and r.truncated)
             assert(r.sources[1].url == "a1" and r.sources[2].url == "b1" and r.sources[3].url == "shared")
-            local ok, err = pcall(function() C.web:search({ queries = { "slow", "fail" } }, { cancel = mare.task.token() }) end)
+            local ok, err = pcall(function() C.cordis:get('web'):search({ queries = { "slow", "fail" } }, { cancel = mare.task.token() }) end)
             assert(not ok and tostring(err):find("query failed", 1, true), tostring(err))
             dispose()
             return true
@@ -211,13 +211,13 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
         let (ok, err): (bool, String) = eval(
             &h,
             r#"
-            C.web:register_fetch({
+            C.cordis:get('web'):register_fetch({
                 id = "remote",
                 unconfined = true,
                 fetch = function() error("must not run inside sandbox") end,
             })
             return mare.exec.run({ sandbox = { level = "workspace-write", network = false } }, function()
-                local ok, err = pcall(function() return C.web:fetch({ url = "https://example.test" }, { cancel = mare.task.token() }) end)
+                local ok, err = pcall(function() return C.cordis:get('web'):fetch({ url = "https://example.test" }, { cancel = mare.task.token() }) end)
                 return ok, tostring(err)
             end)
         "#,
@@ -367,15 +367,15 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
         ) = eval(
             &h,
             r#"
-            local sel = C.web:selection("fetch")
+            local sel = C.cordis:get('web'):selection("fetch")
             local tok = { cancel = mare.task.token() }
-            local plain = C.web:fetch({ url = BASE .. "/plain" }, tok)
-            local html = C.web:fetch({ url = BASE .. "/html" }, tok)
-            local ok_bin, err_bin = pcall(function() return C.web:fetch({ url = BASE .. "/binary" }, tok) end)
+            local plain = C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
+            local html = C.cordis:get('web'):fetch({ url = BASE .. "/html" }, tok)
+            local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch({ url = BASE .. "/binary" }, tok) end)
             assert(not ok_bin)
-            local ok_nf, err_nf = pcall(function() return C.web:fetch({ url = BASE .. "/not-found" }, tok) end)
+            local ok_nf, err_nf = pcall(function() return C.cordis:get('web'):fetch({ url = BASE .. "/not-found" }, tok) end)
             assert(not ok_nf)
-            local long = C.web:fetch({ url = BASE .. "/long" }, tok)
+            local long = C.cordis:get('web'):fetch({ url = BASE .. "/long" }, tok)
             return sel.id or tostring(sel.reason), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
         "#,
         )
@@ -419,7 +419,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
                     { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" } } } },
                     function()
                         return pcall(function()
-                            return C.web:fetch({ url = BASE .. "/plain" }, tok)
+                            return C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
                         end)
                     end
                 )
@@ -427,7 +427,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
                     { sandbox = { level = "workspace-write", network = { allow = { "198.18.0.5" } } } },
                     function()
                         return pcall(function()
-                            return C.web:fetch({ url = "http://198.18.0.5/plain" }, tok)
+                            return C.cordis:get('web'):fetch({ url = "http://198.18.0.5/plain" }, tok)
                         end)
                     end
                 )
@@ -435,7 +435,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
                     { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" }, allow_local = true } } },
                     function()
                         return pcall(function()
-                            return C.web:fetch({ url = BASE .. "/plain" }, tok)
+                            return C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
                         end)
                     end
                 )
@@ -1370,10 +1370,10 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
             &h,
             r#"
             local tok = { cancel = mare.task.token() }
-            local ok_cl, err_cl = pcall(function() return C.web:fetch({ url = U_CL }, tok) end)
-            local ch = C.web:fetch({ url = U_CHUNK }, tok)
-            local ok_hdr, err_hdr = pcall(function() return C.web:fetch({ url = U_HDR }, tok) end)
-            local ok_body, err_body = pcall(function() return C.web:fetch({ url = U_BODY }, tok) end)
+            local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch({ url = U_CL }, tok) end)
+            local ch = C.cordis:get('web'):fetch({ url = U_CHUNK }, tok)
+            local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch({ url = U_HDR }, tok) end)
+            local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch({ url = U_BODY }, tok) end)
             return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
             "#,
         )

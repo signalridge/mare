@@ -10,11 +10,9 @@
 --   host.voter(ctx, owner, point, fn, opts) -> release: `policy:voter` read through `ctx`, opts =
 --       { prepend?, timeout_ms? } (`timeout_ms`: the answer time, 0 = none, nil = the default)
 --   Explicit, as the native API is: an event listener is never turned into a voter by its name.
---   host.compat()                            the old-style ctx over the host fiber: the caller of a
---       plain-table (legacy) service. Step 7 deletes it with legacy.
-return function(root, prims, legacy, bus)
+return function(root, prims, bus)
 	local host = {}
-	local owner, ctx, compat, fiber
+	local owner, ctx, fiber
 
 	function host.owner()
 		if not owner then
@@ -80,13 +78,6 @@ return function(root, prims, legacy, bus)
 	end
 	if bus then
 		bus.is_host_fiber = host.is
-	end
-
-	function host.compat()
-		if not compat then
-			compat = legacy.compat(host.ctx(), { name = "<root>" }, host.owner(), {})
-		end
-		return compat
 	end
 
 	return host

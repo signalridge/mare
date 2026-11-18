@@ -446,7 +446,7 @@ impl Kernel {
                 local out = {}
                 for _, item in ipairs(booted.loader():dump()) do
                     if item.startup == "deferred" and item.state == "FAILED" then
-                        local err = booted.legacy and booted.legacy.errors[item.id] or item.error
+                        local err = booted.apply_errors and booted.apply_errors[item.id] or item.error
                         out[#out + 1] = "plugin " .. item.id .. " failed" .. (err and (": " .. err) or "")
                     end
                 end

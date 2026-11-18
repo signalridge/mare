@@ -219,7 +219,7 @@ async fn a_native_bus_emit_to_nobody_skips_the_rust_entry_until_a_tap_takes_the_
         assert_eq!(ev.name, "probe/quiet");
         assert_eq!(ev.payload["n"], 2);
         // a listener on the tree gets it too, the tap still does
-        exec(&h, r#"GOT = nil C:on("probe/quiet", function(ev) GOT = ev.n end) mare._nat_bus("emit", "probe/quiet", { n = 3 })"#)
+        exec(&h, r#"GOT = nil C.cordis:on("probe/quiet", function(ev) GOT = ev.n end) mare._nat_bus("emit", "probe/quiet", { n = 3 })"#)
             .await;
         let got: i64 = eval(&h, "return GOT").await;
         assert_eq!(got, 3);
