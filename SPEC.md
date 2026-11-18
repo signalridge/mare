@@ -187,11 +187,13 @@ strip = false
 ## 3. 架构
 
 ```
-插件（Lua）     agent-loop · provider-* · tools-* · compaction · commands · statusline · …
-                 ───────────────────────────────────────────────────────────────
-插件内核（Rust）  ctx · 服务注册 · inject · 生命周期/资源回收 · 配置 schema · 事件分发
-                 ───────────────────────────────────────────────────────────────
-原语（Rust）      proc · fs · http/sse · json · crypto · text · task · ui · store
+插件（Lua）        agent-loop · provider-* · tools-* · compaction · commands · statusline · …
+                    宿主插件：loader · contracts · policy · eventlog · rpc · kernel · task · timer
+                    ───────────────────────────────────────────────────────────────
+插件树（Lua）      cordis-lua：Context · fiber · effect · 服务 · inject · 事件（第 3.2 节）
+                    ───────────────────────────────────────────────────────────────
+内核（Rust）       启动片段 · 定义求值 · 契约与守卫 · 安全投票汇总 · 事件日志 · 看门狗 · RPC 传输
+原语（Rust）       proc · fs · http/sse · json · crypto · text · task · ui · store
 ```
 
 ### 3.0 分层：核心、发行版、用户（组织方式照 Neovim 与 LazyVim）
@@ -203,6 +205,15 @@ strip = false
 - **Rust 里的键名**只出现在：终端输入解码与键名规范化、粘贴连发的判定；保留键 `Ctrl+C` 的路由（第 6.6 节）；缺包安装画面和启动错误画面的最小交互。内置插件名、内置服务名、用户可感知的默认阈值不写在 Rust 里（第 3.5 节）。
 - **默认值是登记表里的数据**（选项、键位、事件、插件清单）；远程前端通过已开放并已授权的查询接口读到同一套默认。发行版里的任何一项都可以单独覆盖、关掉或替换（第 3.5.1 节）。
 - 核心新增可见的界面部件时，同时提供 Lua 组件入口和通用回落。
+- **只用公开接口，插件层零例外**（2026-11-17 定，决策批 10 §3.3，照 dsh：没有需要打补丁的特权核心，边界是包的导出面）：
+
+  | 层 | 是什么 | 可以用 | 不可以用 |
+  |---|---|---|---|
+  | 插件层 | 全部内置插件（含宿主插件 `loader`、`contracts`、`policy`、`eventlog`、`rpc`、`kernel`、`task`）及其模块、插件仓、用户与项目插件 | `cordis` 模块在 cordis-lua `docs/api-core.md` 里写明的全部 API（含 `ctx.reflect`、`ctx.registry`、`ctx.fiber`、`internal/*` 事件）；`mare.*` 公开原语；按契约使用的服务；自己插件目录下的模块 | 没有类型与文档的内部绑定；cordis-lua 对象上带下划线的字段（`_hooks`、`_store`、`_disposables`、`fiber._*`）；别的插件的模块 |
+  | 启动片段 | 内核的 `boot.lua`，150 行以内 | 建 root 所需的内部绑定（host 的 `capture`、行列表的交接） | 任何产品行为或领域名；cordis-lua 的下划线字段 |
+  | vendor 的库 | `crates/mare-kernel/lua/cordis/` | — | 在 mare 仓库里改它：只能逐字节 vendor 某个 tag；要改到 cordis-lua 仓库改并登记偏离（第 3.2.2 节） |
+
+  内置插件不因为是内置而多拿权限；宿主插件需要的 Rust 能力（契约查询与守卫生成、RPC 收发、投票汇总、事件日志追加、定义求值）作为按能力命名、有类型与文档的公开原语给出。宿主插件用的内核能力表（`prims.owner`、`prims.events`、`prims.contracts`、`prims.reload`、`prims.rows`、`prims.definition`、`prims.module_dir` 等）算公开原语，条件是有类型文件和文档（`types/mare/host/*.lua`）；它们由启动片段经 config 交给宿主插件，不是全局，也不能 `require`。`prims.spawn_root` 与 `prims.capture` 不在其中，只给启动片段与库。诊断（`/plugins`、`mare doctor`、`loader:dump()`）可以读 cordis-lua `docs/api-core.md` 的 Diagnostics 表明文列出的 `fiber._store`（dsh 同样如此）；除此之外不读 cordis-lua 的下划线字段。执行手段：公开接口检查范围不变；`just accept` 加一条 ast-grep 规则禁止 preset 与插件仓读写 cordis-lua 对象的下划线字段（诊断读 `fiber._store` 除外），`boot.lua` 设行数上限。
 
 ### 3.1 原语（宿主只提供通用能力，不提供具体功能）
 
@@ -226,68 +237,89 @@ OAuth token 照 pi 存进 `~/.config/mare/auth.json`（权限 0600），不接�
 
 敏感值原语使用唯一 native `mare.projection` 来源：显式登记的 VM-local lease 产生 opaque marker；公开副本只投影，恢复必须持有真实 native human receipt 消费后派生的 opaque single-use capability，并在相同 approval snapshot/revision 的执行上下文内传入完全相同的已批准 projected 参数；仅有非空 snapshot 或已知 reference 不能恢复。capability 不提供 Lua 签发 API，不跨调用复用，工具执行体拿到原值后不能再次恢复另一值。`ToolSchema:validate_projected` 在 Rust 私有 JSON 副本中恢复后校验不可变原声明（含 enum），不返回 plaintext。schema fingerprint、投影副本和登记 revision 是快照绑定材料，不是批准缓存；登记、撤销或 GC 使 revision 改变，旧快照不得恢复。撤销条目保留 tombstone 继续隐藏迟到输出，但不得恢复；不持久化 registry，不自动扫描环境，也不继承到另一 VM。`mare.schema.redact` 独立按 schema 的 `x-mare-secret` 位置删除值，不能代替上述可逆引用。
 
-### 3.2 插件内核（Cordis 式）
+### 3.2 插件内核（Cordis：以 cordis-lua 为实现）
+
+2026-11-17 定（决策批 10，用户拍板：对齐 dsh 的哲学，直接采用 Cordis 模型）。插件接口就是 Cordis：插件定义是 Cordis 组件，`apply` 拿到的 `ctx` 就是 `cordis.Context`，mare 的服务是 Cordis Service。实现是 Cordis 的 Lua 移植 cordis-lua（`signalridge/cordis-lua`，语义照上游 `cordiverse/cordis`），按 tag 逐字节 vendor 进 `crates/mare-kernel/lua/cordis/`（旁边放 `VENDOR` 记 tag 与提交号，校验脚本进 `just accept`）。与上游不同的地方、mare 宿主的扩展和宿主限制集中列在第 3.2.2 节；类型在 `types/cordis/*.lua` 与 `types/mare/ctx.lua`。
 
 ```lua
 return {
   name = "tools-bash",
-  inject = { "tools" },            -- 依赖的服务，都就绪了才激活
+  inject = { "tools" },            -- 依赖的服务：都可用了才运行 apply，缺了就停在 PENDING
   provide = { },                   -- 本插件提供的服务名
-  config = { timeout_ms = 120000 },-- 默认配置；用户在 init.lua 里写的同名字段覆盖它，不做 schema 校验
-  apply = function(ctx, cfg)
-    ctx.tools:register("bash", { ... })   -- 通过 ctx 注册的东西，卸载时自动撤销
+  config = { timeout_ms = 120000 },-- 默认配置；用户在 init.lua 里写的同名字段覆盖它
+  apply = function(ctx, cfg)       -- ctx 是 cordis.Context
+    ctx.tools:register("bash", { ... })        -- 登记归属本 fiber，卸载时自动撤销
     ctx:on("agent/turn-end", function(ev) end)
-    ctx:on_dispose(function() end)
+    ctx:effect(function()                      -- 资源获取与释放写在同一个 effect 里
+      local proc = start()
+      return function() proc:stop() end
+    end)
+    ctx:inject({ "sandbox" }, function(ctx)    -- 可选依赖：出现时运行，消失或换代时先撤销
+      ctx.sandbox:add_rules(rules)
+    end)
   end,
 }
 ```
 
-- **VM 模型**：所有插件共用**一个主 Lua VM**（同 Neovim、Yazi、WezTerm），每个插件在自己的环境表里运行，互相隔离全局变量。服务在插件之间直接传 Lua table，不需要序列化。主 VM 和 TUI 跑在同一个单线程 tokio 运行时（`LocalSet`）上，以 actor 模式接收事件和调用（核心原语不能在这个线程上阻塞，见第 3.6 节第五部分）；Rust 其他部分（TUI、agent 运行器）通过 channel 向它投递事件和调用，再异步等待结果。只有子代理和 codemode 才另开新的 VM。
-- **ctx 与归属**：每个插件有独立的 ctx。插件的监听、提供的服务、后台任务和清理回调挂在它上面；插件经其他服务的注册方法取得的登记也归属它。每个登记有且只有一个归属方（插件 ctx、`with_service` 的子 ctx 或 RPC 连接），显式释放与归属方结束都会撤销它。契约里标 `registration = true` 的方法返回幂等的释放函数，由内核记到调用方名下，Lua 调用方与远程调用方同样处理；提供者已登记而结果未能交付调用方（取消、返回值校验失败、抛错）时，内核立即释放。释放失败的登记保持待清理状态并报告，之后重试，不计为已清理。提供者先于调用方消失时，指向它的登记失效，调用方的释放函数变为无动作，在途调用按该领域的契约取消或失败。为调用方持有的非注册资源仍可用 `caller:on_dispose` 清理。后台任务返回可等待、可取消的任务句柄，不是注册句柄。dispose 时一并回收：撤销登记、释放 Lua 回调的 `RegistryKey`、通过 ctx 的取消令牌停止它启动的后台任务。
-- **各注册表保留自己的规则**：归属与释放是共用协议；存储、排序、覆盖与组合属于各领域。服务按来源与加载顺序覆盖和回落（第 3.6 节第五部分）；工具按注册先后，移除一个定义同时撤销由它派生的定义并取消在途调用；context 同层重名报错、近层覆盖远层；事件监听按数值优先级与注册顺序（第 5.8.3 节）；provider 重名默认报错（第 4.1 节）；快捷键见第 6.6 节。服务的来源优先级不适用于其他领域。
-- **错误隔离**：插件的定义、`apply`、包钩子或事件回调报错，只记日志并在 UI 上提示一次，不影响其他插件和主循环（细则见第 3.6 节第五部分）。
-- **服务**：`ctx:provide(name, impl)` / `inject`。每个服务有独立契约，内置契约在 `types/mare/services/contracts.lua`；新服务在插件定义的 `contracts = { name = { required = { "method" }, optional = { "extension" } } }` 里声明，同名契约不能重复。注册前检查实现是否为表、必需方法是否为函数、可选方法存在时是否为函数；Lua `__index` 方法也有效。缺契约或不合规会拒绝注册并在 `/plugins` 和 `mare doctor` 报错，已有服务和 watcher 不变；之后成功注册清除该契约诊断。同名插件热重载仍先卸载旧实例、失败时尽力重新启动旧定义，不保证保留旧实例或状态，事务式重载是可后做项，前置条件见第 3.6 节第五部分。同名服务的覆盖顺序和回落规则见第 3.6 节第五部分（Cordis 在同一作用域里重复注册直接报错，这里是 mare 自己的选择）。
+- **一棵树**：主 VM 里只有一棵 Cordis 树。内核的启动片段（`boot.lua`）建 host 适配与 root，挂载宿主插件 `loader`；每个启用的插件定义是 `loader` 里的一个 entry，起成 root 下的一个 fiber。生命周期、服务、注入、effect、事件都是 cordis-lua 的实现，Rust 内核没有自己的插件生命周期。插件可以 `require("cordis")`，所有插件拿到内核环境里加载的同一份库。插件不应自建第二棵树，内部组合用 `ctx:use`：`ctx.host` 是 cordis-lua v0.2.1 的 host facade（含 `capture`、`latch`、`sleep`、`now` 和一个在调用方执行上下文里启动任务的 `spawn`），所以 `cordis.Context.new({ host = ctx.host })` 调得起来，但 facade 的 `spawn` 不脱离调用方上下文，借它越权已被堵住，第二棵树只是没有用。
+- **VM 模型**：所有插件共用**一个主 Lua VM**（同 Neovim、Yazi、WezTerm），每个插件在自己的环境表里运行，互相隔离全局变量。服务在插件之间直接传 Lua table，不需要序列化。主 VM 和 TUI 跑在同一个单线程 tokio 运行时（`LocalSet`）上，以 actor 模式接收事件和调用（核心原语不能在这个线程上阻塞，见第 3.6 节第五部分）；Rust 其他部分（TUI、agent 运行器）通过 channel 向它投递事件和调用，再异步等待结果；Rust 发出的事件调进 Lua 的 root（`root:parallel` / `root:bail` 等）。只有子代理和 codemode 才另开新的 VM，各有自己的一棵树。
+- **执行上下文跟登记者走**：mare 的权限与沙箱随任务走（grant 与工具执行上下文），所以用户回调在**交给库的那一刻**捕获执行上下文，以后在该上下文里运行，不在触发者的上下文里运行（宿主扩展 X1 `host.capture`，第 3.2.2 节）：受限工具调用里发出的事件，普通插件的监听者仍以插件自己的身份运行；受限调用里登记的清理函数，卸载时仍以受限身份运行。库自己的作业队列只跑库的记账代码，不跑用户代码，作业队列里原生阻塞的回调只拖住它自己的任务；但同步分发（`emit`、`bail`、同步 `waterfall`）经 `scope.run` 调监听者并等它返回，监听者做阻塞 I/O 时发出方仍被拖住。插件树的建立、整树 `update`、`replace` 一律在宿主（root）执行上下文里发起，不继承触发重载的调用方：受限 peer 的 RPC 或某次工具调用触发的重载，新 fiber 的 `apply` 和它登记的监听者、清理仍以宿主身份运行。这是**行为变更**：原来 policy 投票者与事件监听者在触发者的任务上下文里运行（grant 是 task-local，`policy.rs` 的分发全程在触发者任务内，监听者不带 grant）。安全含义：受限 peer 或受限工具调用触发的事件，既不会让登记者的监听者降权，也不会让它借触发者的身份越权；监听者能做什么只取决于登记它的插件。
+- **ctx 与归属**：归属就是 Cordis 的 fiber 与 effect。插件的监听、提供的服务、后台任务（`ctx:spawn`）、定时器和清理都是它 fiber 上的 effect；fiber 卸载（停用、重载、依赖消失、VM 关闭）时全部撤销。插件经其他服务的登记方法取得的登记归属**调用方**：提供者方法里以 `self.ctx:effect(...)` 登记（`self.ctx` 是追踪到的调用方 ctx，第 5.8.1 节），返回的清理函数幂等、可等待；契约里标 `registration = true` 的方法即此类。调用方已卸载或正在卸载时登记被拒绝（cordis-lua 的 `assertActive`，错误码 `inactive_ctx`）。远端调用方的归属方是它的连接 fiber，会话范围的登记归属该连接下的会话 fiber（第 5.8 节）。提供者撤回时，声明了 `inject` 的依赖方先卸载完，提供者的 effect 才清理；用 `ctx:get` 临时读到服务再登记的调用方不在这条保护内，提供者清理时一并清空它的登记表。内核不为 Lua 调用方记账；Rust 机制需要把记录关联到 fiber 时（错误归因、慢回调计时）持一个不透明句柄，由登记它的 effect 释放。
+- **清理顺序照上游，静止保证靠两项修正**：一个 fiber 的清理函数按登记反序各自启动并全部等完（cordis-lua `fiber.lua` 的 teardown）：同步清理因此仍是后进先出，会让出的清理之间并发进行；顺序敏感的清理写进同一个 effect。“卸载即回收全部登记、dispose 等到真正静止”比上游的保证更强，靠 cordis-lua 采用 dsh V6 的两项通用修正（记为 F 类偏离，第 3.2.2 节第一部分）：缺依赖停在 PENDING 的 fiber 已登记的 effect 在它卸载时同样回收；卸载时等待已经开始的内部清理（手动启动的异步 effect 清理不因先从登记表摘除而被漏等）。`dispose:await()` 等的是 setup 完成，不是一次已启动的清理。清理要等到真正静止（等子进程退出，不是只发出停止请求）。归属以登记时的 ctx 为准：插件经 `Context.root` 在 root 上登记的 effect 属于 root，不随插件 fiber 卸载；插件不应这样做。mare 原来的“清理严格串行”不再承诺。
+- **各注册表保留自己的规则**：归属与释放是共用协议（上一条）；存储、排序、覆盖与组合属于各领域。服务是单槽：同名重复提供报错，没有遮盖与回落（下面“服务”一条）；工具按注册先后，移除一个定义同时撤销由它派生的定义并取消在途调用；context 同层重名报错、近层覆盖远层；事件监听按登记顺序，`prepend` 置前（第 5.8.3 节）；安全投票者由 `policy` 服务排序：宿主插件以 `core = true` 登记的核心投票者排在所有普通投票者之前，其余按登记顺序（见下）；provider 重名默认报错（第 4.1 节）；快捷键见第 6.6 节。
+- **错误隔离**：插件的定义、`Config` 校验、`apply`、包钩子报错，使该插件的 fiber 进 FAILED，只记日志并在 UI 上提示一次，不影响其他插件和主循环。事件监听者的错误照上游到达发出方（`emit` / `bail` / `waterfall` 抛给发出者，`parallel` / `serial` 的 Future 被拒绝）；通知类事件的发出方默认写 `ctx:parallel(...):catch(...):await()`，把错误交给 `ctx.logger:error`；不等（不写 `:await()`）的要逐个事件说明理由，因为在 mare 上 `parallel` 返回时监听者还一个都没跑（各监听者作为独立任务启动，宿主的 spawn 总是推迟），依赖“发完即已处理”的地方不等就是竞态；宿主插件 `kernel` 的 logger 导出器把它转成 `kernel/error`（带出错监听者所属插件的名字），显示规则见第 3.6 节第五部分。
+- **服务**：服务是 `mare.Service`（继承 `cordis.Service`）的实例，`mare.Service` 是提供服务的唯一认可写法。每个服务有独立契约（第 5.8.1 节），内置契约在 `types/mare/services/contracts/*.lua`，第三方在插件定义的 `contracts` 里声明，同名契约不能重复。`mare.Service` 的构造函数在调用上游 `provide` 之前按契约准入：没有契约、缺必需方法、出现契约未声明的函数、`authorizes` 不合法，都抛错，插件 fiber 进 FAILED，问题进 `/plugins` 和 `mare doctor`。守卫在**提供时**包上，而且不做外层代理：`mare.Service` 的构造函数把实例上契约声明过的方法逐个换成带守卫的包装（未声明的键 `denied`、peer 授权、类型化方法的参数与结果校验、错误统一），发布进服务槽的仍是这个带 `[Service.tracker]` 的 Service 实例。Cordis 的调用方追踪原样生效：上游在每次读取时给可追踪的值建追踪代理（最外层），提供者方法里的 `self.ctx` 是调用方 ctx，守卫包装把它原样交给实现；属性读取 `ctx.<服务>`、`ctx:get(name)`、`ctx:inject` 回调、root 上的读取、RPC 桥拿到的都是同一个实例，没有绕过守卫的解析路径（上游 `ctx:get` 不经过 `internal/get`，所以不在读取钩子上做）。签名不再有 `caller` 参数。验收：属性读取、`ctx:get`、`ctx:inject` 回调、RPC 四条路径上，提供者方法里的 `self.ctx` 都等于调用方 ctx。守卫在方法入口把 owner（归属，不是权限）切到提供者的 fiber，grant 与工具执行上下文不变，仍是调用方的（peer 授权靠它）；所以服务方法里发出的事件，发射方是提供者（第 5.8.3 节第四部分）。服务撤回后，旧引用上的调用按契约报 `unavailable`。没在 `inject` 里声明就读报 `cannot get property "x" without inject`；可选依赖分两种：调用时才读的用 `ctx:get(name)`（可为 nil）；在 `apply` 时向可选服务登记的，写 `ctx:inject({ name }, function(ctx) ... end)`——服务在时运行、后来才出现时运行、消失或换代时先撤销，插件本身不重启。上游 Cordis 没有可选 inject（`fiber.ts` 的 `_refresh` 要求 `inject` 里每个名字都有提供者），把可选服务写进 `inject` 等于把它变成必需依赖，服务缺席时插件一直 PENDING；在 `apply` 里写 `if ctx.<服务> then <登记> end` 是错的，服务晚于插件出现时登记就丢了。定义表的 `optional` 字段在目标态取消。绕过 `mare.Service` 直接 `ctx:provide` 一个没有契约的名字，上游不拦，`contracts` 在 `internal/service` 里把它记为问题，它不进 RPC 与 LuaLS，`just accept` 把“内置服务都有契约”当硬门。
+- **服务单槽**（2026-11-17 用户拍板，照 Cordis；原来按来源与加载顺序的服务栈作废）：同一服务名同一时刻只有一个提供者，重复提供报错（`service "x" has been registered at <fiber>`，错误码 `conflict`）。两个启用的定义声明提供同一个服务名时，`loader` 在加载前就报出两个文件，后来的那个不加载（规则同下面的 C9）。替换内置能力的两条途径：同名插件 `override = true` 整体替换；关掉内置插件后自己提供（第 3.5.1 节）。不再支持只遮盖某个内置插件的一个服务、遮盖者卸载后自动回落。提供者换代（重载、替换）时，声明 `inject` 的消费方卸载并按新提供者重载；提供者撤回后它们回到 PENDING。RPC `services.register` 同样只能提供没人提供的名字（第 5.8 节）。现状核对（T9(a)）：RPC 前端源码与内置插件都没有用 `services.register` 遮盖内置服务；受影响的只有锁定栈语义的测试——`services_rpc.py` 里远端以 `replace = true` 遮盖 `usage` 再回落、同名远端服务换新再回落两组，和内核级遮盖用例（`kernel.rs` 的 SHADOW、`kernel/lifecycle.rs` 的 `shadowing_and_cycles`），改写成“重复提供报错”“`override = true` 替换”“关掉内置后提供”三类；`replace = true` 的协议字段随之取消。插件级 `override = true` 替换内置 `session`、`compact` 等的用例在单槽下合法，保留。
 - **session 默认沙箱扩展**：`session` 服务可选的 `set_default_sandbox_mode(spec)` 只记录会话外基准，不修改当前策略；permissions 用它保存 `initial_preset`。替换服务可以不实现此可选方法；这时 permissions 在 `session/loaded` 时按记录恢复权限，若没有权限或沙箱模式记录则应用当前配置默认。必需的 `set_sandbox_mode` 必须实际应用请求策略；permissions 用 host policy 快照核对。若替换 setter 返回成功却没有应用，或写入了另一策略，宿主恢复上一个已验证的 host policy，并把权限状态标成 OFF；恢复权限的请求和工具执行被明确拒绝，用户可看到原因，旧会话预设记录不被改写。
 - **配置执行来源**：公开 `mare.config_origin()` 返回当前配置 coroutine 的 `{layer="user"|"project",file}`；其他 coroutine 与配置执行完成后返回 `{layer="runtime"}`。这与 `config_sources()` 查询最终生效值来源不同。来源由 Rust 对实际配置 coroutine 作作用域记录，完成、出错或取消时恢复，不从可变 Lua 全局推断。插件配置 API 可用它记录分层规则来源，内置 llm 不再读取 `_layer`。对应 WezTerm `config_file/config_dir` 的公开来源查询与 Neovim verbose-set 元数据。
 - **公开原生策略快照**：`mare.proc.sandbox.snapshot_current()` / `snapshot_policy(spec)` 返回规范化策略、不透明 native snapshot 和真正缺失的根；`restore_snapshot(snapshot)` 通过原有宿主 setter 重验证并应用，返回实际策略、缺失根与应用后的 snapshot；`root_missing(path)` 仅把 NotFound 判为缺失。内置 permissions/session 与普通插件使用同一公开绑定，旧下划线入口删除。快照不能序列化；恢复会重新执行 inherited ceiling 与根验证。以上管理操作均拒绝工具执行上下文；RPC 的 session/permissions 生命周期沿既有公开服务，不序列化 native handle。
-- **跟随服务而不依赖它**：`ctx:with_service(name, fn) -> stop()`（照 Cordis `ctx.inject(deps, callback)`，`vendor/cordis/src/registry.ts:300-302`）。服务可用时立即调用 `fn(svc, scope)`，之后每当有新的提供者成为当前提供者（重载、遮盖、回落）再调用一次；`scope` 是调用方的子 ctx，`svc` 是绑定到它的服务引用，`fn` 通过它们注册的东西在该提供者离开时（先于提供者自己的 dispose）、下次调用前、调用方 dispose 时撤销。调用方不随提供者重载（不是 `inject`）。`fn` 同步执行；服务已可用且没有旧作用域待清理时立即调用。替换提供者时先异步完成旧作用域清理，再调用当时最新的提供者；清理期间的连续替换可合并，故替换后的注册不保证在 `provide` 返回前完成。第一次调用的错误抛给调用方，之后的记为调用方插件的问题。
-- **事件分发的三种模式**：
-  - `emit`：通知类事件，按顺序调用每个监听者，不关心返回值；
-  - `bail`：第一个返回非 nil 的监听者生效，只用于**非安全类**的拦截；
-  - `policy`：**安全类事件专用**（`tool/before` 属于此类），规则照 oh-my-pi 的 `hooks/runner.ts`、Codex 的 `permission_request.rs`、pi 的 `tool_call`（这是 policy 规则的权威定义，其他章节只引用）：
-    - 按注册顺序依次执行；**遇到第一个 `deny` 就停止**，`deny` 是最终结果，后面的监听者不能改成允许；没有 `deny` 时按 `ask` > `allow` 汇总；
+- **跟随服务而不依赖它**：`ctx:inject(deps, fn) -> fiber`（Cordis 原生）。依赖的服务全部可用时，`fn(ctx)` 在一个子 fiber 里运行，经子 ctx 登记的东西在依赖消失或换代时（先于提供者自己的清理）撤销，换代后按新提供者再运行一次；调用方本身不重载。原来的 `ctx:with_service(name, fn)` 取消。
+- **事件分发完全照 Cordis**（2026-11-17 用户拍板）：`emit`、`parallel`、`serial`、`bail`、`waterfall` 五种，加 `prepend`，语义见第 5.8.3 节第四部分；引擎就是 cordis-lua 的事件服务，Rust 里没有普通事件的分发。`bail` 只用于**非安全类**的拦截。
+- **安全类决定不是事件，是登记型服务 `policy`**（宿主插件 `policy` 提供 `ctx.policy`，有完整契约；照 dsh“决定要在做出决定的那个操作里强制执行，监听顺序不算强制”）：投票者用 `ctx.policy:voter(point, fn, { timeout_ms?, slot?, prepend?, core? })` 登记（`core` 只给宿主插件）、改写者用 `ctx.policy:rewriter(point, fn, opts)` 登记（`registration = true`，归属调用方 fiber）；`point` 是 `tool/before`、`tool/approval`、`net/approval` 这类决定点，在契约里枚举并各自声明汇总方式；拥有决定点的服务调 `ctx.policy:decide(point, call, opts)` / `ctx.policy:rewrite(point, call)`，汇总在 Rust 做；`policy_epoch` 是它的只读方法，投票者增减时递增。远端投票者经契约回调（`callback.call`）登记，不走 hook。规则照 oh-my-pi 的 `hooks/runner.ts`、Codex 的 `permission_request.rs`、pi 的 `tool_call`（这是 policy 规则的权威定义，其他章节只引用）：
+    - 核心投票者（宿主插件以 `core = true` 登记）由 `policy` 服务排在所有普通投票者之前，其余按登记顺序（`prepend` 只在普通投票者之间置前，后来的 `prepend` 排在更前，不能用它保证“最先”）；**遇到第一个 `deny` 就停止**，`deny` 是最终结果，后面的监听者不能改成允许；没有 `deny` 时按 `ask` > `allow` 汇总；
     - **出错、超时、取消、返回值不合法，一律算 `deny`**（fail-closed，照 pi、oh-my-pi；**不学 Kimi 的 `runHook.ts` 和 Codex `pre_tool_use.rs` 把出错当放行**）；
     - 返回值格式严格：`decision` 只能是 `allow`、`deny`、`ask`；其余字段只能是 `reason`、`amendment`、`grant`（仅 allow）、`abort` 与 `unavailable`（仅 deny）、`category` 与 `categories`（仅 ask，审批类别，第 5.9 节 granular）、`sandbox`（单次收窄）、`sandbox_constraints`（额外的收窄，一并取交集）、`sandbox_grant`（显式越级候选，只在 `tool/before`、非 deny 时有效，每次分发至多一个），`tool/approval` 的 allow 另可带 `permissions`、`permission_constraints`、`scope`（第 5.9 节结构化授权）；`arguments` 只属于改写阶段，投票里出现即按 `deny`（见下）；监听者收到的 `info.access` 是冻结后的工具资源声明（第 5.6 节），是投票的输入，不是投票字段；不认识的值和字段一律按 `deny` 处理（照 Cursor CLI 的 hook 输出校验）。这是第 1 节“格式能演进：不认识的字段原样保留”的**例外**：安全投票里的未知字段不保留、不忽略，而是拒绝；
     - **改写和投票分成两个阶段**（顺序照 Codex：`hook_runtime.rs` 先改写 → `exec_policy.rs` → `orchestrator.rs` 审批；参数冻结照 dsh `core/tools/src/pipeline.ts`）：
-      1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
+      1. **改写阶段**：`tool/rewrite` 决定点，改写者按登记顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
       2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本和声明 schema，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
-      3. **投票阶段**：`tool/before` 的所有监听者对**同一份快照**投票，投票时**不能再改参数**（返回值里的 `arguments` 字段只在改写阶段有效，投票阶段出现就按 `deny`）；所以不会出现“A 检查了旧参数、B 改了新参数”的情况；
+      3. **投票阶段**：`tool/before` 的所有投票者对**同一份快照**投票，投票时**不能再改参数**（返回值里的 `arguments` 字段只在改写阶段有效，投票阶段出现就按 `deny`）；所以不会出现“A 检查了旧参数、B 改了新参数”的情况；
       4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗和 RPC `approval.request` 显示的就是快照里的参数和实际执行 cwd；永久规则也绑定同一 cwd，各并发调用各自传递目录；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
       5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废；策略、参数或目录变化从 rewrite 重新开始并限制次数，定义被替换则拒绝旧调用，等待下个请求重新声明；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
     - 需要用户回答、却没有人能回答（没有界面、RPC 宿主断开）时，结果是 `unavailable`，按 `deny` 处理，并把“问了什么、结果是什么”记进会话（dsh 的 `user-approval`）；
     - 模型读到的拒绝结果（2026-11-12 用户按 glm A/B 的格 D 决定；意思照 dsh `pipeline.ts:434-472` / `escalation.ts:188-203` 和 Kimi `toolApprovalService.ts:223-241`，措辞是 mare 的，见 prompt 设计 §2.4）：没人能回答时是 “Tool call denied: approval was required but nobody can answer in this mode; do not retry — report what you could not do.”；用户拒绝是 “Tool call denied by the user[: 理由]. Do not retry it unchanged or work around it; adjust your approach or ask the user.”；其他原因照旧 “Tool call denied: <原因>”。事件、会话记录和子代理宿主里的 `reason` 不变。格 D（read-only 预设下 headless 删除 tmp/）被拒次数中位数 3 降到 1，两组都不原样重试、都在回复里说明受阻（n=3）。
-  - `waterfall`：依次改写，用于 `request/build`、`context/transform`。**和安全有关的扩展点一律用 `policy`，不用 `waterfall` 或 `bail`**：`waterfall` 里回调出错会保留之前的值、后面的回调可以把 deny 改回 allow，不满足 fail-closed。
+  - `waterfall`（环绕式：监听者收到 `next`，调它才放行，见第 5.8.3 节）用于 `request/build`、`context/transform`。**和安全有关的扩展点一律走 `policy` 服务，不用 `waterfall` 或 `bail`**：`waterfall` 的监听者可以不调 `next` 短路、外层可以改写内层的结果，`bail` 第一个非空结果即生效，都不满足 fail-closed 和“对同一份冻结快照投票”。
 - **工具参数 schema 契约（R7，2026-11-13 决议）**：所有工具须声明 `parameters`；根 schema 必须是 `type = "object"`，调用参数根也必须是 object。支持 `type`（object、array、string、number、integer、boolean、null 或非空且无重复的类型名数组）、`properties`（名称到 schema 的对象）、`required`（无重复字符串数组）、`additionalProperties`（布尔值或 schema）、`items`（单个 schema）、`enum`（1 至 128 项、无 JSON 深相等重复值）、`const` 和 `oneOf`（非空 schema 数组，必须恰好匹配一项）。未指明的额外属性默认允许；object/array 关键字只作用于对应类型。整数要求数值无小数部分；深相等递归比较数组与对象，数字按数值比较而非整数/浮点表示。`title`、`description` 为字符串，`examples` 为数组，`default` 和内部 `x-mare-order` 仅是注释；其余关键字全部拒绝（包括 `$ref`、`$defs`、`anyOf`、`allOf`、`format` 和范围、长度、正则约束），不访问网络。静态 schema 注册前检查；`parameters(model, mode)` 在生成声明时求值、检查并冻结，错误包含工具名和路径。schema 与参数最大深度 64、最多 10000 个值，验证分支也有 10000 次预算，超限拒绝。
 - **声明与执行一致**：每次请求的声明绑定不可变 schema 和定义版本；请求钩子可删减或重排声明，但不能替换或原地改写其 schema，也不能在声明生成后替换或改写请求模型；主请求与 fallback 均隔离模型描述表并保留合法参数映射函数的身份，检测到表内容或函数引用变动时拒绝发送，切换模型应在请求前完成；不声称冻结函数闭包内的可变状态。内置 agent 为每个 fallback 模型重新生成工具声明、运行 `request/build` 并单独绑定该次响应的声明（`crates/mare-plugin/preset/plugins/lua/agent/loop.lua:143-162`、`crates/mare-plugin/preset/plugins/lua/llm/stream.lua:495-519`）。声明复制后经内置 provider 发给模型；Responses custom grammar 例外：模型看到 grammar，原文先包装为 `{input}` 再按绑定的 JSON schema 校验，不声称模型看到了该 JSON schema。改写后的参数投票前按绑定 schema 校验，审批哈希包含 schema，定义在等待期间更换则拒绝旧调用；不得换用新定义的 schema 验证旧声明。静态工具直接调用使用注册时快照；动态工具直接调用须提供请求的声明绑定。`get/list` 返回副本；修改须重新注册；`shadow` 仅包装从当前版本取得的副本，返回移除函数和 `alive()` 函数；父定义移除时递归撤销派生项并取消其在途调用。MCP 的坏 schema 单工具隔离并诊断、刷新先撤旧定义，旧工具缓存弃用；RPC 也须显式提供 schema。非 direct MCP 工具列表缓存格式为 `{ version = 2, tools }`；版本缺失或不符时按未命中处理，连接服务器时重新获取当前列表并更新缓存（`crates/mare-plugin/preset/plugins/mcp.lua:154-175`、`crates/mare-plugin/preset/plugins/lua/mcp/startup.lua:62-66`）。动态工具的代理可在生成请求时用 `ctx.tools:bind_declarations(declarations)` 保存不透明绑定，并在对应 `execute` 选项中传入 `declarations = bindings`，不得跨请求复用。改写前参数须为有效 JSON 值，但 hook 可以修复 schema 错误。自定义 provider/transport 受信任，须原样发送给定声明；内置 provider 检测声明被改动则拒绝请求。
 - **工具 JSON 值**：JSON null 使用 `mare.json.null`，空数组使用 `mare.json.array()`，空 object 用 `{}`；提供者和 MCP schema 保留 serde_json 解析后值的 null 与空容器身份；解析后值无法在 Lua 中无损表示时拒绝。工具 schema 和参数的严格转换拒绝函数、其他 userdata、NaN/无穷、非字符串对象键、稀疏或混合键数组、循环表和不受支持的 metatable。schema 注释 `x-mare-order` 只在 schema 位置消耗，普通数据和 `const`/`enum` 等里的同名键原样保留。无参工具也必须显式提供 `{ type = "object", properties = {} }`；用 `mare.json.decode_lossless` 保留解析后的 null 和空容器。旧的宽松或未声明 schema 不作兼容。`decode_lossless` 只保留 serde_json 解析后的值，不保证原始数字精度或重复键：例如 `1.0000000000000001` 可能已舍入为 `1.0`，重复键可能已被折叠；传输工具参数用 `mare.json.encode_strict`。
 - **原始 JSON 精度边界（2026-11-13 决议）**：R7 校验的是 serde_json 首次解析后的值，不保证保留原始数字字面量或重复对象键。超过 f64 精度的原始数值可能先被舍入（例如 `1.0000000000000001` 可能成为 `1.0` 并符合 integer），重复键可能在解析时被折叠；后续确有需要时另行设计从协议入口保留并校验原始 JSON 的方案。本期不 fork rmcp、不引入额外解析器，也不声称原始 JSON 字节或数值语义无损。
 - **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序，相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
-- **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
-- **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。
-- **定义求值**：读取插件定义是受限求值——执行文件顶层代码，限制可访问的全局与全局写入，不运行 `apply`。依赖解析与声明校验基于求值结果。定义表里不认识的顶层字段是错误。
+- **加载由服务可用性驱动**（照 dsh：依赖用 `inject` 声明，没到就等；配置行的先后不带加载语义）：没有启动拓扑排序，也没有“缺依赖即失败”。缺 `inject` 的插件停在 PENDING，提供者出现后自动加载；循环依赖表现为相关 fiber 一直 PENDING。`/plugins` 和 `mare doctor` 列出 PENDING 的插件和它缺的服务名；“核心插件或 `required` 插件没跑起来就拒绝请求”看 fiber 状态（第 3.3 节、第 3.6 节第五部分）。
+- **插件树与热重载**（照 dsh 的插件树，机制用 cordis-lua 的 loader，配置语言仍是 `init.lua`）：宿主插件 `loader` 挂载 cordis-lua 的 loader；每个启用的插件是一个 entry `{ id = 插件名, name = 插件名, config, disabled }`。行列表由 `init.lua` 求值（`mare.packages`、`plugins.<名>` 选项、第 5.8.2 节的六层）加 Rust 的定义发现合成，交给 `loader`；`loader` 的 import 钩子接到 Rust 的定义求值。启用、停用、改配置都是对 entry 的更新，换定义是 `registry:replace`，流程见第 3.6 节第五部分。`mare plugins --dump`（或 `/plugins` 的一个视图）打印合成后的树：每行的来源层、是否停用、启动时点（`startup`，第 3.2.1 节）、fiber 状态、缺的依赖；被 C9 或重复提供检查拒绝的定义不进行列表，单独列在其后（对应 `dsh --dump-config`）。loader 行的 `inject`、`intercept`、`isolate`、`group` 字段与行内表达式暂不使用。
+- **来源层**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。这四级是插件树的层，同名插件在合成行列表时按下面的 C9 裁决；它们不决定加载顺序。
+- **定义求值**：读取插件定义是受限求值——执行文件顶层代码，限制可访问的全局与全局写入，不运行 `apply`。声明校验基于求值结果。定义表就是 Cordis 组件：原生字段 `name`、`inject`、`provide`、`apply`、`Config`；mare 的扩展静态字段 `contracts`、`flags`、`tags`、`wires`、`override`、`required`、`startup`（第 3.2.1 节延后启动）、`config_types`、`config_api` 由 `loader` 与定义求值读取，Cordis 不看；`optional` 字段取消。组件包装器给每个插件统一注入 `task` 与 `timer`，插件不用自己声明就能用 `ctx:spawn`、`ctx:timeout`、`ctx:interval`、`ctx:throttle`、`ctx:debounce`（上游 mixin 先读 `ctx[source]`，没注入会抛 `cannot get property "task" without inject`）。插件的配置 schema 用第 5.8.2 节的声明，包成上游 `Config` 要的 Standard Schema 形状，默认值、校验、类型、文档都从它来，校验失败 fiber 进 FAILED（`config` 默认值表与 `config_types` 在迁移中并入它）。定义表里不认识的顶层字段是错误。`apply` 由 `loader` 放进独立的宿主任务，插件作者照旧写阻塞式代码，不需要 `cordis.async`（第 3.2.2 节 D1）。
 - **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）是错误：两个定义都不加载并报告，指出两个文件。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true` 替换它，或给自己的插件改名；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（加载器把条目移进已有同 id 条目的树时直接抛 `entry … already exists in the target tree`，`vendor/loader/src/config/tree.ts:153`）。
 
-### 3.2.1 启动流程（暂不做按需加载）
+### 3.2.1 启动流程（不做按需加载；非首屏插件可延后启动）
 
 **不做 lazy.nvim 那种插件按需加载**：影响第一次请求的东西（AGENTS.md、skills、MCP 工具、provider 认证、核心插件）本来就必须启动时就绪；其余可选插件 `apply` 只做注册，加上字节码预编译；全部在启动时加载的耗时预期很小，但这是待测的假设，由 `/profile` 如实报告。在没有测到启动瓶颈之前，触发、事件重放、失败恢复和重载归属这一整套机制的复杂度大于收益。每次请求所需的工具声明和绑定必须在该请求发送前确定，这一条与是否按需加载无关。以后实测发现插件多到超出启动预算，再参考 lazy.nvim 加回来。
+
+**延后启动**（2026-11-17 定，设计见协调记录 handoff/ck2-interface.md 第 13 节；用户决定用“推迟非首屏插件”控制启动预算）：这不是按需加载——延后的插件不等触发，只是启动时排在第一帧之后整批启动。上游 Cordis 与 dsh 的 entry 都没有这类字段（cordis `packages/loader/src/config/entry.ts:9-17`，dsh `vendor/loader/src/config/entry.ts:10-23`），字段是 mare 的扩展；时点与“迟到的监听者”规则照 dsh 的 `appReady`（`packages/boot/cmdline/src/index.ts:44-62`）。
+- **声明**：定义的静态字段 `startup = "eager" | "deferred"`，缺省 `"eager"`。内核没有插件名单：内置插件和用户插件一样在自己的定义里声明。用户可按插件覆盖：`plugins.<名>.startup`（如 `mare.plugin("review", { startup = "eager" })`）。`required = true` 的插件与来自包的插件写了 `deferred` 也按 eager 启动（行上记 `startup_forced = "required"` / `"package"`）；核心服务的提供者不靠名单，靠下面的自动提升。正确性依赖从会话开始看到全部相关事件的插件不得 deferred：启动前发出的事件不重放（只有 `app/ready`、`ui/ready` 是粘性的），`-p` 与子代理宿主中延后启动与首个请求并发。允许延后的是：无订阅、只订粘性就绪事件、或只响应首帧之后用户触发的事件的插件（规则见协调记录 handoff/ck2-interface.md 第 13.9 节）。
+- **自动提升**：合成行列表时（与重复提供检查同处）内核算 eager 闭包——一个 deferred 插件 `provide` 的服务若被某个 eager 插件 `inject`（必需依赖，不含 `ctx:inject({ 名 }, fn)` 跟随者与宽松读取），它改为 eager，并传递（行上记 `needed_by = <插件名>`）。这样任何 eager 插件都不会因 deferred 的提供者停在 PENDING，第一次请求不会被拖住；不报错，因为用户插件（默认 eager）可以随意 inject，不能因为内置插件的启动选择让用户配置失败。
+- **各前端的时点**：启动时 `loader` 只应用 eager 行；deferred 行由宿主调用一次 `loader:start_deferred()` 整批启动——TUI 在 `ui/ready` 之后（第一帧画完、会话恢复、早到的输入已分派）；`-p` / `--json` 在 `app/ready` 之后放到后台任务，与第一次请求的网络等待重叠；RPC / ACP 不延后（客户端可能立刻调用 `query`、`commands` 等）：宿主在 eager 行之后立即调用 `start_deferred()`，行上仍标 `deferred`。测试宿主没有第一帧，由测试工具调用 `Kernel::start_deferred()`。启动之后的 `/reload`、`/reload config` 照常应用全部行，`startup` 只影响进程启动。
+- **粘性就绪事件**：`app/ready`、`ui/ready`（以及续接时在 `app/ready` 里发出的 `session/loaded`）是一次性的生命周期事件；在它们发出之后才注册的监听者立即以同样的参数被调用一次（dsh `appReady` 的规则），延后插件因此不会错过它们。只限这几个具名的一次性事件，其他事件不重放。
+- **延后阶段完成前的查找**：deferred 行 `provide` 的服务名静态已知，`Kernel::service(名)`、RPC 调用、解析到延后插件的斜杠命令或按键**等 `start_deferred()` 完成**（loader 上一个屏障 future），不报“没有提供者”；斜杠补全在延后插件启动前不列出它们的命令。延后插件 `apply` 失败按重载失败报告（问题 + 通知），不阻止启动——它们按构造就不是核心或 `required` 插件。
+- **可见性**：`mare plugins` / `--dump` / `/plugins` 多一列 `startup`：`eager`、`deferred`、`eager (needed by X)`、`eager (required)` / `eager (package)`；还没启动的 deferred 行状态为 `DEFERRED`。`/profile` 在 `deferred plugins` 标记之后记录延后插件的 `plugin <名> (<来源>)`，eager 段的耗时可以直接读出。
+- 内置插件中声明 deferred 的（首帧不画它们、第一次请求不读它们，只有它们自己的按键与命令稍后出现）：`copy`、`review`、`lua-console`、`terminal`、`update-check`、`pkg`、`onboarding`、`query`、`query-disk`（RPC 下启动时立即启动）。
 
 | 阶段 | 做什么 |
 |---|---|
 | 0. Rust 初始化 | 解析参数、进入终端原始模式、读 `state.json`、建运行时；不发任何网络请求 |
 | 1. 用户配置 | 执行 `init.lua` |
-| 2. 加载插件 | 按依赖顺序加载全部插件；插件文件顶层只能 `return { ... }`，实际逻辑放在 `apply` 里 |
+| 2. 加载插件 | 加载 eager 插件（按服务可用性，第 3.2 节；deferred 的留到第 5 步）；插件文件顶层只能 `return { ... }`，实际逻辑放在 `apply` 里 |
 | 3. 第一帧 | 画出输入框和状态栏，**到这里计为“启动到可以输入”** |
 | 4. `ui/ready` | 第一帧画完、事件循环空闲后触发，用来启动**不影响第一次请求**的后台工作：预热到当前 provider 的 HTTP 连接（只做 DNS 和 TLS 握手，放进连接池；WebSocket 不预热，第一次请求时才建立，第 4 节）、刷新模型目录、后台更新 skills 和会话列表的索引（启动时先用磁盘缓存）、加载语法集 |
+| 5. 延后插件 | `ui/ready` 之后 `loader:start_deferred()` 启动 `startup = "deferred"` 的插件（上面的“延后启动”）；在这之前对它们服务的查找等这一步完成 |
 
 **“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动测量。第 6.7 节的性能数值仅供参考，不作为默认配置或项目完成的硬门槛；第三方插件和用户配置的耗时由 `/profile` 如实报告。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、AGENTS.md、skills 的索引、标为 `required = true` 的 MCP server）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“Connecting MCP: github”，只会是 `required` 的 server），就绪后自动发送。**MCP 的 `direct` 级别不在屏障里**（用户决定，照 Claude Code：不等）：提示立刻发出，还在连接的 server 从它连上之后的下一轮起提供工具（工具清单只在两轮之间变，第 5.5 节），`/mcp` 和 `mcp` 服务的状态显示 “connecting”；只有 `required = true` 的 server 才等，不设时限，等到连上或失败，失败就拒绝请求并写明原因（Codex 的 `required` 同样如此）。依据：Claude Code v2.1.322 实测，一个 stdio server 启动后睡 25 秒，提示约 1 秒内就得到回答，`/mcp` 同时显示该 server 仍在连接（“… slow”）；Claude Code `CHANGELOG.md` 第 3001 行（v2.1.122）“Fixed ToolSearch missing MCP tools that connected after session start in nonblocking mode”，第 1004 行（v2.1.224）“Fixed MCP tools that connect mid-turn being deferred for tool search without their names announced to the model”；jcode `crates/jcode-app-core/src/agent.rs:313-321`：“we deliberately do NOT block the first turn on MCP connection, so the user can talk to the agent immediately”；Codex `codex-rs/codex-mcp/src/connection_manager/required.rs` 的 `validate_required_servers` 只等 `required` 的 server，失败汇总成 “required MCP servers failed to initialize: …”。
 
@@ -337,6 +369,74 @@ return {
 
 - **字节码**：内置插件在构建时由 `build.rs` 预编译成字节码嵌进二进制；用户插件和包里的插件，字节码缓存在 `~/.cache/mare/luac/`（照 Neovim 的 `vim.loader`），按修改时间、大小和 mare 的版本判断是否失效；这个缓存和 `init.lua` 一样被信任（能写它的人也能改 `init.lua`，照 Neovim `vim.loader` 只按 mtime 和大小校验，`runtime/lua/vim/loader.lua:14-15`），插件和用户代码自己的 `load` 只接受文本；
 - **启动耗时分析**：`/profile` 按阶段和插件列出耗时；`mare --startuptime <文件>` 照 Neovim 的同名参数，把时间戳写进文件。
+
+### 3.2.2 mare 宿主对 Cordis 的扩展与偏离清单
+
+插件作者按 Cordis 写插件，下面是在 mare 上与上游 Cordis 不同、或 Cordis 没有的全部地方。cordis-lua 自己的偏离登记在它仓库的 `docs/deviations.md`（D 语言级、F 修正、X 宿主扩展）；mare 引用其编号，不在本仓库修改库。新增一项偏离或扩展，先改本节。
+
+**一、库层偏离（cordis-lua 登记，对插件作者可见的部分）**
+
+| 编号 | 内容 | 对插件作者 |
+|---|---|---|
+| F5、F6 | 采用 dsh V6 的两项修正（cordis-lua `docs/deviations.md` F5、F6）：PENDING fiber 的 effect 在卸载时回收；卸载时等待已开始的内部清理 | “卸载即静止”成立（第 3.2 节“清理顺序”） |
+| D1 | Promise 换成 `cordis.Future`；`then` 拼作 `next`；`await` 是 `future:await()` / `cordis.await(x)` | mare 上 `cordis.async` **没有同步前缀**（宿主的 spawn 总是推迟启动，见第三部分）：异步回调里上游写在第一个 `await` 之前的代码，要写在返回 Future 之前。`apply` 由 `loader` 放进独立宿主任务，照旧写阻塞式代码；只有要并发等待多件事才用 `Future.all` |
+| D2 | 没有隐式 `this`：一律冒号调用；带 `thisArg` 的分发（把表或函数放在事件名**之前**），监听者收到 `(thisArg, ...)` | `ctx:on(...)`、`ctx.svc:m()`；可调用的服务用点调用；`ctx:emit("ev", payload)` 的 payload 不是 `thisArg` |
+| D3、D8 | Context 是带元方法的代理；`rawget`、`next`、`pairs` 看到空表；用作字典的普通 Lua 表按键排序读取 | 检查 Context 只用 `cordis.proto` |
+| D4 | 类用 `cordis.class(name, parent)`；装饰器换成 `cordis.Inject(Class, ...)` | 服务写 `cordis.class("X", mare.Service)` |
+| D6、D7 | Symbol 用 `cordis.symbol`；只有一个空值，上游的 `null` 用 `cordis.null`；`bail` 与 `isBailed` 的“非空”是 `v ~= nil and v ~= false and v ~= cordis.null` | `bail` 监听者返回 `false` 不再算结果 |
+| D9 | 库抛的错误是表 `{ name, message, traceback, code?, cause?, errors?, issues? }` | 由错误规范化映射到 mare 的错误码（第四部分） |
+| F1–F4 | 四处上游缺陷的修正：effect 先登记再执行；`UNLOADING` 时也拒绝新 effect；子 fiber 先有 `dispose` 再发 `internal/plugin`；卸载路径上 `internal/plugin` 的观察者彼此隔离 | 无需感知 |
+
+**二、宿主扩展（cordis-lua 里登记为 X 编号，库不认识 mare）**
+
+| 编号 | 内容 | 为什么 |
+|---|---|---|
+| X1 | `host.capture() -> scope`（`scope.run(fn, ...)` 同步、`scope.spawn(fn)` 异步）：用户回调在交给库时捕获执行上下文并在其中运行；同步分发点用 `run`，组件、清理、Future 反应、`cordis.async`、定时器回调用 `spawn`；`parallel` 的监听者各自作为任务在其 scope 里启动再汇合，没有同步前缀（裁决 B2-2）；库的作业队列只跑库的记账 | mare 的权限与沙箱随任务走（第 3.2 节“执行上下文跟登记者走”）；也让原生阻塞的回调不卡住别的 fiber |
+| X2 | `root:close()`：root 的终态关闭。上游 root 的 dispose 是重启；`close` 之后一切登记报错，清理全部等完 | VM 关闭（`Kernel::shutdown`）与子代理 VM 结束时要真正结束整棵树 |
+
+**三、宿主限制**
+
+- 插件环境没有 `debug` 库；cordis-lua 已按此适配（traceback 等由宿主给出）。
+- 宿主的 `spawn` 是推迟启动的（tokio `spawn_local`），只有 deferred 模式，没有参考调度器的 eager 模式；D1 的“没有同步前缀”由此而来。
+- `host.sleep` 在正的小数毫秒上向上取整（`mare.task.sleep` 以整毫秒计），定时器不会提前触发；`host.now` 是 `mare.task.clock`，没有虚拟时间，依赖虚拟时间的上游用例只在参考调度器上跑。
+- host 与 `capture` 只交给库，不作为插件可调用的原语公开；插件因此不能 `cordis.Context.new` 自建 root。库在内核环境里只加载一份，所有插件共用（两份副本的 `Context.is` 互不识别）。
+- 库起的内部任务不归任何插件，用不挂在任何 fiber 上的内核 spawn 启动，在宿主自己的（root）执行上下文里运行。
+
+**四、mare 的扩展（不改库，全部是普通内置插件或公开原语）**
+
+| 扩展 | 由谁提供 | 内容 |
+|---|---|---|
+| 安全投票 `ctx.policy` | 宿主插件 `policy` | 登记型服务：`voter`、`rewriter`、`decide`、`rewrite`、`policy_epoch`；汇总规则见第 3.2 节；ctx 上因此没有上游以外的分发方法 |
+| 契约准入与守卫 | `mare.Service`、宿主插件 `contracts` | 构造时按契约准入；提供时把服务值换成守卫代理，一切读取路径拿到的都是它；`internal/service` 上记录绕过契约的提供（第 3.2 节、第 5.8.1 节） |
+| 事件注册表与日志 | 宿主插件 `eventlog` | `internal/listener` 上检查订阅、`internal/dispatch` 上检查发射（未声明的事件、动词与声明的 `mode` 不一致、发射方不是 owner 服务的提供者即抛错）；发射方身份由宿主从当前执行 scope 取（`prims.events.emitter()`：scope 的 owner fiber，Rust 与 root 发射为 host），不取 `thisArg` 或参数，不可伪造；公开事件对同步分发只做非阻塞入队，由异步任务写入 Rust 的事件日志，`seq` 在入日志时分配（第 5.8.3 节） |
+| `ctx:spawn(fn, ...)` | 宿主插件 `task`（上游 `ctx:mixin`；组件包装器统一注入 `task`） | 后台任务作为 effect，fiber 卸载时取消；返回可等待、可取消的任务句柄 |
+| 定时器 | 上游 `timer`，由内核在 root 上 `use`，组件包装器统一注入 | `ctx:timeout`、`ctx:interval`、`ctx:throttle`、`ctx:debounce`，取代 `ctx:after` / `ctx:every` |
+| 内省与日志导出 | 宿主插件 `kernel`（契约化服务） | 插件状态、问题列表、profile、`reload`；`ctx.logger` 的导出器写到 tracing，`error` 级转成 `kernel/error`；取代 `ctx:log`、`ctx:problems`、`ctx:plugins` 等 ctx 方法 |
+| 插件树 | 宿主插件 `loader` | 挂载 cordis-lua 的 loader；import 钩子接 Rust 的定义求值；加载前的重复提供检查（第 3.2 节） |
+| 连接 fiber | 宿主插件 `rpc` | 每个 RPC / ACP / peer 连接是一个 fiber，会话是其下的子 fiber；`registration_id → 清理函数` 的表在桥里（第 5.8 节） |
+| 定义表扩展字段 | 定义求值、`loader` | `contracts`、`flags`、`tags`、`wires`、`override`、`required`、`config_types`、`config_api` |
+| 错误规范化 | 守卫 | 库的错误表映射到 mare 错误码：`CordisError` 的 `INACTIVE_EFFECT` → `inactive_ctx`；`service ... has been registered` → `conflict`；`cannot get property ... without inject`、`cannot get required service ... in inactive context` → `unavailable`；`ValidationError` → `invalid_arguments`；`parallel` 的聚合错误保留 `errors` 列表；其余按第 5.8.1 节归 `internal`。词表是否新增码由契约负责方定（待定） |
+| 命名例外 | — | `cordis` 模块与 Context 上的上游方法保持上游的 camelCase（`getEffects`、`assertActive`、`forEach`、`withResolvers`）；mare 的服务方法、事件名、线上字段继续 snake_case（第 5.8.1 节） |
+
+**五、相对 mare 原插件内核的语义变化（迁移须知）**
+
+| 原来 | 现在 |
+|---|---|
+| 清理严格串行、后进先出 | 反序启动，会让出的清理并发；顺序敏感的写进同一个 effect |
+| 同名服务按来源入栈，遮盖与回落；每次调用解析当前提供者 | 单槽，重复提供报错；提供者换代时声明 `inject` 的消费方重载 |
+| 缺依赖的插件失败且不重试；启动拓扑排序 | PENDING，提供者出现后自动加载 |
+| `emit` 逐个等待监听者，出错只报告并继续 | `emit` 同步，监听者出错抛给发出者且后面的不再运行；要等全部并隔离错误用 `parallel` 加 `catch` |
+| `bail` 第一个非 nil 生效 | 第一个非空（`false` 不算）生效 |
+| 传值式 `waterfall(ev, value, ...)`，按登记序依次改写 | 环绕式：`waterfall(ev, ..., inner)`，监听者 `(..., next)` 调 `next()` 才放行，先登记的在最外层 |
+| 数值 `priority`，`once` 选项，`{checked = true}`，`*_local` 变体，监听者 `fn(data, ev)` | 登记序加 `prepend`；`ctx:once`；`emit` / `serial` 本来就把错误交给发出者；“只在进程内”由事件声明 `expose = "spi"` 表达；监听者收到发射方给的参数 |
+| policy 与 rewrite 是事件的分发方式，`ctx:on("tool/before", fn, {timeout_ms, slot})` | `ctx.policy:voter("tool/before", fn, {timeout_ms, slot})` |
+| 提供者方法 `function(self, caller, ...)`，`caller:on_dispose(remove)` | `mare.Service` 子类方法，`self.ctx:effect(...)` |
+| 服务在 `provide` 返回时即可用 | 提供者 `apply` 跑完、fiber 进入 ACTIVE 之后才对消费方可见；`apply` 里做长时间 I/O 会推迟所有依赖方 |
+| 失败的插件在提供者重载时一并重试 | FAILED 的消费方不会因提供者换代自动重试，只有对它的 `update`（重载协调层显式发起，第 3.6 节第五部分）能恢复 |
+
+ctx 上消失的方法与去向：`ctx:on_dispose(fn)` → `ctx:effect(function() return fn end)`；`ctx:with_service(name, fn)` → `ctx:inject({ name }, fn)`；`ctx:inject(name)` 取代理 → `ctx.<name>`（已声明）或 `ctx:get(name)`；`ctx:service(name)` 删除（单槽下没有另一个提供者）；`ctx:after` / `ctx:every` → `ctx:timeout` / `ctx:interval`；`ctx:log(level, msg)` → `ctx.logger:info(...)` 等；`ctx:provides`、`ctx:permitted`、`ctx:validate`、`ctx:reload`、`ctx:plugins`、`ctx:problems`、`profile*` → `kernel` 服务；`emit_local` / `on_local` / `declare_local` 等 → 事件声明的 `expose`。
+
+**六、过渡期**：迁移期间（决策批 10 的 CK-2 到 CK-5）有一个内置插件 `legacy` 把旧写法转写到 Cordis 上：与 Context 已有 accessor 不冲突的新名字（`on_dispose`、`with_service`、`after`/`every` 等）用上游 `ctx:mixin` 给出；与已登记的 accessor 同名的旧写法（`inject(name)`、`emit`、`waterfall`、`on` 的旧选项等，再 `mixin` 会抛 `property "x" is already declared as accessor`）在旧组件的 `apply` 边界给一个兼容 ctx 包装，经它登记的东西仍落在原 fiber；另外承接 `optional` 名单的宽松读取（`optional` 只用于宽松读取，不进 `inject`，原因见第 3.2 节“服务”）、`ctx:inject({ names }, fn)` 转到 Cordis 的 `ctx:inject`，以及非 `cordis.Service` 服务值的 `(self, caller, ...)` 调用约定。底下只有 Cordis 一套 fiber 与 effect；`legacy` 的用量逐段计数并递减，CK-5 删除它，不删不算完成。本节第五部分写的是删除之后的语义。
 
 ### 3.3 包管理和项目信任（核心）
 
@@ -509,7 +609,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | 接口 | 等级 | 当前契约和依据 |
 |---|---|---|
 | 工具执行和权限 | 安全敏感，改动要先审契约 | 内置 Lua `tools:execute` 跑策略流水线，持久会话要求传 `on_state`。默认 agent 要求明确的持久化确认，收不到就阻止工具；它还负责持久化结果和完成标记。Rust 执行上下文在工具运行期间强制执行选定的策略。替换 Lua `tools` 服务、绕过它、传一个不做持久化的回调或虚报持久化，都可能绕过这些 Lua 层的保证。`--no-session` 和子代理模式没有持久的工具状态日志。见第 3.6 节和 `suite::plugins` 里的第三方工具契约测试。 |
-| 请求就绪 | 安全敏感，属于 Lua agent 的契约 | 内置 agent 用 `{checked = true}` 的 `emit` 发 `request/prepare`，遵守 fail-closed 的 `request/ready`，从组装请求到 provider 流结束一直持有宿主的请求租约。各项检查按第 3.6 节第六部分“就绪契约”的固定顺序进行（宿主、llm、mcp、context、第三方），结果统一是 “not sent: <原因>”。已定（2026-11-11）：每一段只由当前的服务提供者判断（Codex `model-provider/src/provider.rs:172-179`）；context 插件失败只警告，系统提示建不出来才拒绝（Codex `core/src/agents_md.rs:69-77`）；provider `prepare` 的临时失败先短暂重试（见第 3.6 节第六部分）。持有租约期间不能开始配置重载、完整重载或单个插件重载。替换的 agent 必须调用并遵守这些机制；宿主不会强制绕过它们的插件。 |
+| 请求就绪 | 安全敏感，属于 Lua agent 的契约 | 内置 agent 按就绪步骤表逐步执行准备与就绪检查（第 3.6 节第六部分；`request/prepare` 不再是事件），遵守 fail-closed 的就绪决定，从组装请求到 provider 流结束一直持有宿主的请求租约。各项检查按第 3.6 节第六部分“就绪契约”的固定顺序进行（宿主、llm、mcp、context、第三方），结果统一是 “not sent: <原因>”。已定（2026-11-11）：每一段只由当前的服务提供者判断（Codex `model-provider/src/provider.rs:172-179`）；context 插件失败只警告，系统提示建不出来才拒绝（Codex `core/src/agents_md.rs:69-77`）；provider `prepare` 的临时失败先短暂重试（见第 3.6 节第六部分）。持有租约期间不能开始配置重载、完整重载或单个插件重载。替换的 agent 必须调用并遵守这些机制；宿主不会强制绕过它们的插件。 |
 | 会话 JSONL | 有版本的持久化格式 | 会话记录带版本；读取和续接只接受当前格式，不认识的版本明确拒绝并保留原文件和备份；用户可经确认按路径显式删除不支持版本的会话。写入成功不代表任何旧的或损坏的会话都能恢复。见 `mare-store` 和 `suite::session`。 |
 | provider 和传输 | 可替换，仍在演进 | `llm` 和 provider 钩子是公开的集成点；协议字段、取消、终止状态和错误语义每次改动都要有兼容测试。见 `suite::providers`；RPC 线上接口单独定版本，见 `docs/rpc.md`。 |
 | UI 组件和钩子 | 可替换，仍在演进 | 插件可以覆盖或包装组件、注册钩子。布局和呈现可以演进；保持文档里的签名或提供迁移，并用 `suite::render` 和 `suite::tui` 验证渲染结果。 |
@@ -598,13 +698,13 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 类别 | 例子 | 出错、超时、断连、返回无效结果时 |
 |---|---|---|
 | 观察类 | `status/changed`、`agent/turn-end`、日志、通知 | 记日志，照常继续 |
-| 策略类 | `tool/before`、审批、RPC 宿主的 `canUseTool` 回调 | **一律按拒绝处理**（fail-closed，规则见第 3.2 节 `policy`） |
+| 策略类 | `policy` 服务的投票者（`tool/before`、审批、`net/approval` 等决定点，含经契约回调登记的远端投票者）、RPC 宿主的 `canUseTool` 回调 | **一律按拒绝处理**（fail-closed，规则见第 3.2 节 `policy`） |
 
-这条规则对本机插件和 RPC 回调一样适用（第 5.10 节的回调超时按这里的分类处理）。策略类事件用 `policy` 分发，结果按 `deny` > `ask` > `allow` 汇总。
+这条规则对本机插件和 RPC 回调一样适用（第 5.10 节的回调超时按这里的分类处理）。安全决定点由 `policy` 服务汇总（不是事件分发），结果按 `deny` > `ask` > `allow` 汇总。
 
 审批的决定照 Codex 的 `ReviewDecision` 分五种：`allow`（只允许这一次）、`allow_session`（这个会话里同一类调用都允许）、`allow_amend`（允许，并附一条要持久化的规则 `amendment`）、`deny`、`abort`（拒绝并结束当前这一轮）。前三种汇总时都算 `allow`，结果里用 `grant` 标明；`abort` 算 `deny`，结果里带 `abort = true`。核心只负责传递和上报（`tool/approval-result`、`net/approval-result` 事件），会话内的缓存和规则的持久化由权限插件做；网络主机的会话内缓存在核心里（照 Codex `network_approval.rs` 的 `HostApprovalKey`）。被拒绝的调用绝不自动重跑。
 
-**扩展点**：投票的一方可以是任何插件或 RPC 宿主（`tool/before`、`tool/approval`、`net/approval` 都是 policy 事件）；结果事件 `tool/approval-result`、`net/approval-result` 供观察；`amendment` 对核心是不透明的表，字段由权限插件定义，核心原样传递。投票格式：`decision` 只取 `allow` / `deny` / `ask`；`allow_session`、`allow_amend` 放在 `grant` 字段（配合 `decision = "allow"`），`abort` 是 `abort = true`（配合 `deny`），没人能回答是 `unavailable = true`（配合 `deny`）；其余允许的字段只有 `reason`、`amendment`、`sandbox`、`arguments`（改写后的工具参数）。格式演进：不认识的决定值和字段都算无效投票（fail-closed，等于 `deny`，照 Cursor CLI 的严格校验）；新增字段或取值要先在这里加上，不能改已有的含义。
+**扩展点**：投票的一方可以是任何插件或 RPC 宿主（`tool/before`、`tool/approval`、`net/approval` 都是 `policy` 服务的决定点，投票者用 `ctx.policy:voter` 登记）；结果事件 `tool/approval-result`、`net/approval-result` 供观察；`amendment` 对核心是不透明的表，字段由权限插件定义，核心原样传递。投票格式：`decision` 只取 `allow` / `deny` / `ask`；`allow_session`、`allow_amend` 放在 `grant` 字段（配合 `decision = "allow"`），`abort` 是 `abort = true`（配合 `deny`），没人能回答是 `unavailable = true`（配合 `deny`）；其余允许的字段只有 `reason`、`amendment`、`sandbox`、`arguments`（改写后的工具参数）。格式演进：不认识的决定值和字段都算无效投票（fail-closed，等于 `deny`，照 Cursor CLI 的严格校验）；新增字段或取值要先在这里加上，不能改已有的含义。
 
 #### 四、工具调用的持久化和崩溃恢复（参考 dsh 的 `session-checkpoint-policy`、pi 的 `packages/durable`）
 
@@ -664,8 +764,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **错误隔离**：普通的 Lua 错误被隔离，不影响其他插件和主循环；具体做法参照 lazy.nvim、WezTerm 和 Neovim（只借鉴做法，没有复制代码）：
   - **逐个插件、逐个阶段隔离**（lazy.nvim `core/util.lua` 的 `M.try` 和 `core/loader.lua` 的 “Failed to run `config` for <name>”）：定义、`apply`（setup）、包的 `init`/`config` 钩子、事件回调各自在保护调用里运行，一个插件失败不妨碍其余插件加载；消息写明插件名、阶段和位置，如 “plugin `ap` setup failed (~/.config/mare/plugins/ap.lua:1): apply exploded — requests continue without it; fix it and /reload (or start clean: mare --clean)”。路径在家目录下写成 `~/…`，否则相对配置目录；traceback（mlua 附带）只进 `/plugins`、`mare doctor` 和日志，不进提示；
   - **每个失败只报一次**：启动时每个失败的插件或配置文件在交互界面只出一条提示（会阻止请求的合成一条 “startup is incomplete: …”，级别为错误），启动前不往终端 stderr 打印任何东西（启动画面上不能留下杂行）；headless 和 RPC 在 stderr 各打印一行。请求因此被拒绝时，回复写 “not sent: <原因>”，不显示 “stopped after 0s”；
-  - **没发出去的提示放回输入框**（2026-11-11 用户决定，照 Claude Code：被 hook 拦下的提示显示 “… blocked by hook … Original prompt: …”，文字回到输入框；Kimi `apps/kimi-code/src/tui/controllers/cache-hint-controller.ts` 的 `restoreInput`）：凡是没发出去的提示——启动还没完成或被阻止、必需插件失败、`init.lua` 出错、`request/prepare` 出错、`request/ready` 被否决（hook 拦下）——对话记录里都写一行 “not sent: <原因>”（启动还没完成时对话记录还在建立、恢复会话会替换它，这一行改为一张通知卡片），提示的文字放回输入框；用户已经又输入了内容时放在前面，中间空一行。没发出去的提示不进会话（再发一次不会重复）；用户中断的照旧记下，通知组成的轮次也照旧记下，等待中的通知留给下一个提示。图片附件不放回；
-  - **回调错误每次都显示，显示在本轮提示下面**（2026-11-11 用户决定，照 Claude Code：它每轮都在提示下面显示 “UserPromptSubmit hook error / Failed with non-blocking status code: …”；pi `interactive-mode.ts:3165`、Codex `hook_cell.rs:821`、Kimi `tool-call.ts:449` 也都是每次报，没有一家去重）：插件的回调（监听器、后台任务、定时器、清理钩子）每次出错都记日志并发 `kernel/error {message, plugin, event, what, error}`（`error` 只有首行，不带 traceback）；插件不会因此被停用。出错发生在一轮对话里时，`ui` 插件把它作为一行短提示放在这一轮的提示下面，样式同 mare 的提示行：“⎿ plugin `x` hook `agent/start` failed: <首行>”，不弹通知卡片、不带 traceback；同一轮里同一插件的同一回调再出错不重复显示（流式监听器每个分块都会出错），下一轮再出错再显示。轮次之外的错误（启动、后台任务、定时器）仍是一条通知。traceback 只在 `/plugins`、`mare doctor` 和日志里；问题列表每个回调一行，写最近一次的错误（“plugin x: listener for `ev` failed: …”）；
+  - **没发出去的提示放回输入框**（2026-11-11 用户决定，照 Claude Code：被 hook 拦下的提示显示 “… blocked by hook … Original prompt: …”，文字回到输入框；Kimi `apps/kimi-code/src/tui/controllers/cache-hint-controller.ts` 的 `restoreInput`）：凡是没发出去的提示——启动还没完成或被阻止、必需插件失败、`init.lua` 出错、就绪步骤的准备出错、就绪检查被否决（含第三方 `request/ready` 投票者）——对话记录里都写一行 “not sent: <原因>”（启动还没完成时对话记录还在建立、恢复会话会替换它，这一行改为一张通知卡片），提示的文字放回输入框；用户已经又输入了内容时放在前面，中间空一行。没发出去的提示不进会话（再发一次不会重复）；用户中断的照旧记下，通知组成的轮次也照旧记下，等待中的通知留给下一个提示。图片附件不放回；
+  - **回调错误每次都显示，显示在本轮提示下面**（2026-11-11 用户决定，照 Claude Code：它每轮都在提示下面显示 “UserPromptSubmit hook error / Failed with non-blocking status code: …”；pi `interactive-mode.ts:3165`、Codex `hook_cell.rs:821`、Kimi `tool-call.ts:449` 也都是每次报，没有一家去重）：插件的回调（监听器、后台任务、定时器、清理钩子）每次出错都记日志并发 `kernel/error {message, plugin, event, what, error}`（监听器的错误照 Cordis 到达发出方，发出方经 `catch` 交给 `ctx.logger:error`；后台任务、定时器、清理的错误由宿主插件交给 logger；`kernel` 插件的导出器把 `error` 级日志转成这条事件，第 3.2 节）（`error` 只有首行，不带 traceback）；插件不会因此被停用。出错发生在一轮对话里时，`ui` 插件把它作为一行短提示放在这一轮的提示下面，样式同 mare 的提示行：“⎿ plugin `x` hook `agent/start` failed: <首行>”，不弹通知卡片、不带 traceback；同一轮里同一插件的同一回调再出错不重复显示（流式监听器每个分块都会出错），下一轮再出错再显示。轮次之外的错误（启动、后台任务、定时器）仍是一条通知。traceback 只在 `/plugins`、`mare doctor` 和日志里；问题列表每个回调一行，写最近一次的错误（“plugin x: listener for `ev` failed: …”）；
   - **重载保留上次可用的状态**（WezTerm `config/src/lib.rs` `ConfigInner::reload`：失败时保留现有配置、只替换错误信息）：`/reload`（全部或单个）或配置变化触发的重载里，某个插件的新定义加载或校验失败就继续用正在运行的定义（完整重载也不因定义文件坏了而卸载正在运行的插件）；新定义的 `apply` 失败则以旧定义重新启用（新实例，状态不保留），不让插件处于卸载状态，并报告错误；`/reload config` 的提交语义见第三部分；
   - **重载和启动用同一条阻止规则**（2026-11-11 用户决定）：重载跑完之后，没能运行起来的插件按第 3.3 节的规则处理——核心插件、声明 `required = true` 的插件、启用包里的插件以及当前所选模型的 provider 插件阻止请求（原因以 “plugins are not ready: …” 开头），其余只警告；继续用旧定义运行的插件只报告错误。只有**重载进行中**或**被中断**（中途取消，新旧状态可能混在一起）时才一律拒绝，直到重试完成；完整重载中包装不上或包钩子失败仍一律拒绝。失败的插件在下一次 `/reload config` 时即使选项没变也会重试；
   - **配置文件出错：界面照常启动，请求一律拒绝**（2026-11-11 用户决定）：用户 `init.lua` 或受信任项目的 `.mare/init.lua` 出现语法错误或运行时错误时，交互界面照常启动、显示错误，斜杠命令和 `/reload` 照常可用——这一点照“继续启动”的做法：WezTerm `config/src/lib.rs:578-628`（重载失败保留现有配置、只替换错误信息）、Neovim `src/nvim/main.c:2131-2146`（`init.lua` 出错报 “Error detected while processing …” 后继续启动）、pi `packages/coding-agent/src/core/extensions/loader.ts:700-716`（扩展加载出错记下后继续加载其余的）。但出错之后的配置（可能包括权限设置）没有执行，所以照“谨慎”的做法（Codex `codex-rs/tui/src/lib.rs:1963-1966`：配置出错直接退出），在修好并成功重载之前，**每个模型请求都拒绝**，回复 “not sent: init.lua has an error (…:行号): … — fix it and /reload (or start clean: mare --clean)”，状态栏显示 “config error · /reload”。**交互界面在主界面之前先弹出配置错误对话框**（2026-11-11 用户决定，照 Claude Code 在 REPL 之前弹出的 “Settings Error” 对话框：“Invalid or malformed JSON … Files with errors are skipped entirely”，选项 Fix with Claude / Exit and fix manually / Continue without these settings；外观用 mare 自己的带边框对话框，实现在 `mare-cli/src/startup_error.rs`）：写明文件和行号、错误的首行，说明出错行之前的部分已经执行、其后没有执行、修好并 `/reload` 成功之前模型请求都被拒绝，给三个选项——① 在编辑器里打开（`mare.o.editor`，否则 `$VISUAL` / `$EDITOR`，否则 vi；认识的编辑器直接跳到出错行：vi/Vim/Neovim/nano/Emacs 等用 `+行号`，VS Code 一系用 `-g 文件:行号`，Sublime/Zed/Helix 用 `文件:行号`），编辑器退出后做一次完整重载重新执行配置，还出错就带着新的错误再弹一次，没错了就直接进入主界面、请求不再被拒绝；② 退出（退出码 2）；③ 继续：进入主界面，按上面的规则拒绝每个模型请求，直到修好并 `/reload` 成功。Esc、Ctrl+C 等于退出。headless 和 RPC 没有界面可以修，不弹对话框，报告错误后以非零状态（2）退出。出错行之前已经执行的部分保留，其后的配置文件照常执行；
@@ -674,7 +774,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **看门狗只保证 Lua 计算**：同步死循环或长时间不让出的 Lua 代码，由指令钩子加进度戳检查（单次回调 10 秒；`watchdog_ms` 只能用 `--set watchdog_ms=…` 或环境变量 `MARE_WATCHDOG_MS` 设置，因为看门狗在 init.lua 之前装好，写在 init.lua 里会警告）中止，该插件被标记为出错；**它中断不了阻塞的 Rust/C 调用**，所以核心原语一律不能在 Lua 所在的线程上阻塞：阻塞的工作放进 `spawn_blocking` 或单独的线程，原语对 Lua 都是可取消的异步调用；
 - **内存上限和慢回调告警**（照 Maki `maki-lua/src/runtime.rs:133,202`）：每个 Lua VM 设内存上限（mlua `set_memory_limit`，默认 512 MiB，`lua_memory_mb` 和 `watchdog_ms` 一样只能用 `--set` 或环境变量设置），超出时当前回调报错、插件标记为出错，不拖垮进程；单次回调超过 1 秒但没到看门狗时限时，记一条带插件名和位置的警告进 `/profile` 和日志，同一回调每轮只记一次；
 - **看门狗触发后锁定**：一旦触发，在运行时真正推进之前，这个协程的每次调用都抛错，`while true do pcall(死循环) end` 不能靠 `pcall` 把它吞掉继续转；
-- **policy 监听者默认超时 30 秒**（`timeout_ms = 0` 或 `false` 表示不设超时），超时按拒绝处理；
+- **policy 投票者默认超时 30 秒**（`ctx.policy:voter` 的 `timeout_ms`；`0` 或 `false` 表示不设超时），超时按拒绝处理；普通事件的监听者没有超时（照 Cordis）；
 - **内核事件通道有界**：容量 4096；声明为 `required` 的事件在通道满时阻塞，最多等 5 秒；其余事件满了就丢弃并计数（线上消费者的缺口由 5.8.3 第五、六部分的 `dropped` / `lagged` 表示）；
 - **运行模型**：主 Lua VM 和 TUI 的线程模型见第 3.2 节；agent 运行器、子代理各自另开线程和 VM。界面响应以第 6.7 节的预算实测为准；
 - **取消的保证分两级**（照 dsh `ptc-runtime-node`、`subagent-acp` 和 Codex `code-mode`：要能强制结束的放进子进程；进程内的只能协作取消）：
@@ -684,15 +784,15 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **实现**：`mare.proc.run` 超时或取消、`job:stop { grace_ms }`、`pty:stop { grace_ms }` 都按“SIGTERM 进程组 → 等宽限期（默认 3 秒，`kill_grace_ms`）→ SIGKILL / 结束 Job Object → 最多再等 2 秒回收、2 秒确认进程组为空”执行；用户中断（第 6.8.1 节第 4 行）时，`mare.proc.run` 的取消和 `job:stop { interrupt = true }`（常驻 shell 里的命令被 Esc 中断）先给进程组发 SIGINT、等 1 秒，再进入这个流程；没回收或进程组里还有成员就返回 `stop_unconfirmed = true`，后台任务保留在列表里不清理，bash 工具结果里写明；MCP、codemode、workflow 的脚本 VM、进程外子代理接入时走同一个实现；
 - **取消**：取消令牌只在 `mare.*` 原语的调用点生效，不配合的纯 Lua 计算靠看门狗兜底；
 - **模块环境**：插件入口和它 `require` 进来的子模块用**同一个插件环境**，子模块写的全局变量不会漏进共享的全局表；
-- **服务覆盖顺序**：同名服务按 `(来源, 加载顺序)` 排序，来源优先级 内置 < 已安装的包 < 用户目录 < 项目目录，同一来源里后加载的覆盖先加载的；**服务引用在每次调用时解析到当前的提供者**，提供者被撤销后自动回落到下一个，没有了就报“服务不可用”；
+- **服务槽位**（单槽，第 3.2 节；原来按 `(来源, 加载顺序)` 排序、遮盖与回落的服务栈作废）：每个服务名同一时刻只有一个提供者，重复提供报错；提供者撤回后没有回落，声明 `inject` 的消费方回到 PENDING，`ctx:get` 读到 nil，在途调用按该领域的契约取消或失败；提供者换代时声明 `inject` 的消费方卸载并按新提供者重载；
 - **热重载**（`/reload [plugin]`；MVP 的保证只有下面写明的这些，不承诺回滚已经发生的事）：
   1. 先**准备并校验**新定义（加载、编译、`apply` 之前的检查），旧插件照常运行；这一步失败就什么都不动，报告错误；全部重载（`/reload` 不带名字）时，某个插件新定义校验失败，它继续用旧定义，其余照常重载；
-  2. 暂停这个插件接收新调用，取消它正在进行的工作，dispose 旧插件；
-  3. 按依赖顺序切换到新定义，依赖它所提供服务的插件跟着重载；
-  4. 切换失败时**尽力重新启用旧定义**（作为新实例重新 apply，运行时状态不保留），并标记失败；**已经取消的任务、已经产生的外部副作用不保证恢复**；旧实例在 dispose 时会恢复它改过的共享状态（例如宿主沙箱策略、共享界面状态），所以新旧实例不能并存，也不能宣称旧实例在切换失败后原样不变；
+  2. 换定义是 `root.registry:replace(旧定义, 新定义)`：暂停这个插件接收新调用，原 fiber 迁移到新定义（fiber 引用与 uid 保持不变，照上游 `replace`）：撤销它在旧定义下的全部 effect、取消进行中的工作，再以新定义重新运行；`replace` 返回受影响的 fiber，重载协调层逐个等待，有失败按第 4 项回退（dsh V25 先例）；
+  3. 依赖它所提供服务的插件因提供者换代自动卸载并重载（照 Cordis），没有另算的依赖闭包。整树更新不能只等仍在树里的 entry：被删除或停用的 entry 先离开树、清理才启动，所以重载协调层保留并等待它们的清理句柄，等完才放行屏障（否则新提供者会撞上旧的单槽）；停在 FAILED 的插件在配置不变时也由协调层显式发起恢复（树更新在配置没有差异时不会重启它）。配置变化不比较差异：`/reload config` 重新求值 `init.lua` 得到新的行列表，对插件树做一次整树 `update`（新增的建 entry，消失的删除，`disabled` 或 `config` 变了的更新），单个插件的配置变化转成 `fiber:update`，插件可以监听 `internal/update` 就地吸收，不监听就是重启；
+  4. 新定义 `apply` 失败时**尽力重新启用旧定义**（`replace` 回旧定义）（作为新实例重新 apply，运行时状态不保留），并标记失败；**已经取消的任务、已经产生的外部副作用不保证恢复**；旧实例在 dispose 时会恢复它改过的共享状态（例如宿主沙箱策略、共享界面状态），所以新旧实例不能并存，也不能宣称旧实例在切换失败后原样不变；
   5. 重载期间到达的工具调用，等重载结束后再执行；
   6. **重载之间要保留的状态放 `mare.g`**（照 WezTerm 的 `wezterm.GLOBAL`，`lua-api-crates/share-data/src/lib.rs:239`；Neovim 的 `vim.g`）：一张由内核持有的表，`/reload` 时保留，退出 mare 就清空（要跨重启请自己落盘）；只能存字符串、数字、布尔值和表（WezTerm 同样限制），读出的是副本；没有读改写的锁，多个插件写同一个键时后写的生效，建议按插件名分键（`mare.g["my-plugin"]`）；`pairs(mare.g)` 遍历的是快照；有环的表拒绝存入。
-  7. **跟随者不重启**：`with_service` 的子作用域在提供者变化时先清理、再绑定新的提供者；仅通过它跟随服务的插件不因此重载。
+  7. **跟随者不重启**：`ctx:inject(deps, fn)` 的子 fiber 在提供者变化时先卸载、再按新提供者运行；仅通过它跟随服务的插件不因此重载。重载的单飞门、工具调用屏障、重载代数和 `mare.g` 保留，包在上述操作外面。
   8. **事务式重载是可后做项**。提出之前须先盘点并实测这些同步影响：权限插件 `apply` 对宿主沙箱策略的修改与恢复、主题准备阶段对共享界面的修改、`mare.g`、选项、事件、任务、包钩子、取消；并说明事务内的读取、旧实例清理不覆盖新实例、受影响依赖组的处理。首次请求所需的策略与工具声明必须在就绪屏障前完成，不能为此移入后台任务。
 
 #### 六、第一次请求和数据新鲜度
@@ -706,24 +806,24 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 标为 `required = true` 的 MCP server | 等它完成连接、工具注册并保持可用，不设时限；每次请求前检查 | 失败或断线则拒绝请求并写明原因；用户可取消等待 |
 | 模型目录 | 用磁盘缓存，后台刷新 | — |
 
-模型切换的进程内 `llm/model-changing` checked 监听器（声明 `expose = spi`，以 `{checked = true}` 派发，见 5.8.3）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。监听器拒绝切换用事件的 `refuse(message)`：调用方得到声明错误 `llm.model_unavailable`，消息即该说明；其他监听器异常属于意外，进程外调用方只得到 `internal`（5.8.1 错误）。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
+模型切换的进程内 `llm/model-changing` 监听器（声明 `expose = spi`，以 `serial` 派发并等待，监听者出错即中止，见 5.8.3）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。监听器拒绝切换用事件的 `refuse(message)`：调用方得到声明错误 `llm.model_unavailable`，消息即该说明；其他监听器异常属于意外，进程外调用方只得到 `internal`（5.8.1 错误）。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
 
-内置 agent 先以 `{checked = true}` 的 `emit` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
+内置 agent 按就绪步骤表执行：先按阶段顺序逐步等待各步的 `prepare`（刷新数据、等必需 MCP server、建系统提示），再按同一顺序做各步的 `ready`，第一个拒绝即原因；准备步骤报错或超时、就绪拒绝都在构建模型请求之前停止；等待用户交互的步骤可显式取消该步骤的时限，但底层连接仍有自己的超时。`request/ready` 保留为第三方插件的 `policy` 决定点，在 `plugin` 阶段由 agent 调 `ctx.policy:decide` 汇总（第三方不登记步骤也能否决请求）。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
 
-**就绪契约**（2026-11-11 核对后定）：每个提示在发出第一个请求之前，按下面**固定的顺序**检查，第一个不满足的条件就是拒绝的原因；`request/prepare` 和 `request/ready` 的内置监听器都按优先级分段（宿主 `i64::MAX` > llm 300 > mcp 200 > context 100 > 没写优先级的插件 0；常量在 `mare-host` 的 `startup::request_gate::HOST_VOTE_PRIORITY` 和 `mare_lib.READY_PRIORITY`），所以顺序不随加载顺序或重载改变（以前按注册顺序，单独重载一个插件就会把它排到后面）。
+**就绪契约**（2026-11-11 核对后定；2026-11-17 改为显式有序）：每个提示在发出第一个请求之前，按下面**固定的顺序**检查，第一个不满足的条件就是拒绝的原因。顺序由拥有请求门的 `agent` 服务执行：它提供登记型方法 `agent:readiness_step(stage, { prepare?, ready?, timeout_ms? })`（`registration = true`，归属调用方 fiber），`stage` 是枚举 `host` → `llm` → `mcp` → `context` → `plugin`，同一阶段内按登记顺序；agent 按阶段顺序逐步等待 `prepare`，再按同一顺序调 `ready`，第一个拒绝即原因，每步的时限由 agent 施加。顺序因此不依赖事件监听顺序、`prepend` 或数值优先级，不随加载顺序或重载改变。`request/prepare` 不再是事件；`request/ready` 只作为第三方的 `policy` 决定点，在 `plugin` 阶段汇总。
 
 | 顺序 | 谁检查（位置） | 条件 | 不满足时的原因 |
 |---|---|---|---|
 | 1 | 宿主投票（`mare-host` `startup/request_gate.rs`，`Host::reload_reason`） | 配置文件没有出错；启用的包都装上、包钩子没失败；没有阻止请求的插件失败（核心插件、提供核心服务的替换插件、`required = true`、包里的插件，第 3.3 节）；没有重载在进行或未完成 | “init.lua has an error …”、“startup is incomplete: …”、“plugins are not ready: …”、“configuration reload is in progress …” 等 |
-| 2 | llm（`plugins/lua/llm/readiness.lua`） | ① 选了模型（pi `agent-session.ts:2243` 发送前先查 “No model selected”）；② 模型的 provider 插件没失败（第 3.3 节的精确归咎）；③ provider 已注册；④ provider 有凭据（pi `agent-session.ts:2247-2259` 发送前查认证）；⑤ provider 的 `prepare` 没有拒绝——它在 `request/prepare` 里运行，`provider-openai` 用它把快过期的 ChatGPT token 先刷新 | “no model configured — …”、“model <ref>: provider … is unavailable: …”、“model <ref>: <Provider> is not configured: run …”、“model <ref>: <刷新失败的原因> — run …” |
-| 3 | mcp（`mcp.lua`） | 标了 `required = true` 的 server 在 `request/prepare` 里等到连上（不设时限，可取消），`request/ready` 时仍然连着 | “required MCP server <名字> is not available: …” |
-| 4 | context（`plugins/lua/context/readiness.lua`） | `request/prepare` 里逐个检查 AGENTS.md、SKILL.md 等的修改时间，有变化就重建；然后就把这次要用的系统提示建好（放在 MCP 之后，工具一节要列出必需 server 注册的工具）。读不了的文件或 skill 跳过并提示（上表）；系统提示整体建不出来（某个 section 或 `context/system` 监听器出错）才拒绝 | “system prompt could not be built: …” |
-| 5 | 第三方监听器（优先级 0，按注册顺序） | 插件自己的条件 | 插件给的原因 |
+| 2 | llm（`plugins/lua/llm/readiness.lua`） | ① 选了模型（pi `agent-session.ts:2243` 发送前先查 “No model selected”）；② 模型的 provider 插件没失败（第 3.3 节的精确归咎）；③ provider 已注册；④ provider 有凭据（pi `agent-session.ts:2247-2259` 发送前查认证）；⑤ provider 的 `prepare` 没有拒绝——它在 llm 步骤的 `prepare` 里运行，`provider-openai` 用它把快过期的 ChatGPT token 先刷新 | “no model configured — …”、“model <ref>: provider … is unavailable: …”、“model <ref>: <Provider> is not configured: run …”、“model <ref>: <刷新失败的原因> — run …” |
+| 3 | mcp（`mcp.lua`） | 标了 `required = true` 的 server 在 mcp 步骤的 `prepare` 里等到连上（不设时限，可取消），`ready` 时仍然连着 | “required MCP server <名字> is not available: …” |
+| 4 | context（`plugins/lua/context/readiness.lua`） | context 步骤的 `prepare` 里逐个检查 AGENTS.md、SKILL.md 等的修改时间，有变化就重建；然后就把这次要用的系统提示建好（放在 MCP 之后，工具一节要列出必需 server 注册的工具）。读不了的文件或 skill 跳过并提示（上表）；系统提示整体建不出来（某个 section 或 `context/system` 监听器出错）才拒绝 | “system prompt could not be built: …” |
+| 5 | 第三方（`plugin` 阶段的步骤按登记顺序，再是 `request/ready` 决定点的投票者） | 插件自己的条件 | 插件给的原因 |
 
-- **结果统一**：任何一步拒绝、`request/prepare` 监听器报错或超时，都在持久化和 provider I/O 之前停下，回复 “not sent: <原因>”，提示文字放回输入框（第五部分）；headless 和 RPC 的结果带 `not_sent = true`。
-- **不会卡住**：每个监听器都有时限（policy 默认 30 秒；llm 的 `request/prepare` 60 秒，够等认证锁加刷新），超时按拒绝处理；唯一不设时限的是必需 MCP server 的等待（第 3.2.1 节，用户可取消）。
-- **token 刷新失败的报告**：刷新在 `request/prepare` 里先做；需要重新登录的失败（401、refresh token 过期/已用/被撤销、已切换账号）按上表拒绝并写明怎么登录；临时失败（429、5xx、网络）先在 `request/prepare` 里重试最多 2 次（间隔 250 ms、1 s，服务器给的 `Retry-After` 不超过 2 秒时照它；累计超过 5 秒不再重试；等待可用 Esc 取消，2026-11-11 用户决定，照 Kimi `packages/oauth/src/oauth.ts:255-283`），仍失败也不拒绝，请求本身再刷新一次并重试——照 Codex `codex-rs/login/src/auth/manager.rs:2036-2041`（主动刷新失败只记日志、继续用缓存的 token）和同文件 `:1366-1374`（只有 401 和已知的 refresh token 错误码算永久失败）。
-- **可替换服务**：每一段只在自己是当前的服务提供者时判断（`ctx:service("llm") == llm`、`ctx:service("context") == context`）；`llm` 或 `context` 被替换后由替换的实现负责自己的就绪检查（内置的不会拿自己的模型、provider 和凭据去拒绝替换实现的请求）。替换插件失败按第 1 步阻止；`/reload` 中途换了提供者由第 1 步的重载状态和下一个提示的重新检查覆盖（服务引用每次调用都解析到当前提供者）。
+- **结果统一**：任何一步拒绝、准备步骤报错或超时，都在持久化和 provider I/O 之前停下，回复 “not sent: <原因>”，提示文字放回输入框（第五部分）；headless 和 RPC 的结果带 `not_sent = true`。
+- **不会卡住**：每一步都有时限，由执行步骤表的异步操作施加（policy 决定点默认 30 秒；llm 的准备一步 60 秒，够等认证锁加刷新），超时按拒绝处理；普通事件监听者没有超时；唯一不设时限的是必需 MCP server 的等待（第 3.2.1 节，用户可取消）。
+- **token 刷新失败的报告**：刷新在 llm 步骤的 `prepare` 里先做；需要重新登录的失败（401、refresh token 过期/已用/被撤销、已切换账号）按上表拒绝并写明怎么登录；临时失败（429、5xx、网络）先在 llm 步骤的 `prepare` 里重试最多 2 次（间隔 250 ms、1 s，服务器给的 `Retry-After` 不超过 2 秒时照它；累计超过 5 秒不再重试；等待可用 Esc 取消，2026-11-11 用户决定，照 Kimi `packages/oauth/src/oauth.ts:255-283`），仍失败也不拒绝，请求本身再刷新一次并重试——照 Codex `codex-rs/login/src/auth/manager.rs:2036-2041`（主动刷新失败只记日志、继续用缓存的 token）和同文件 `:1366-1374`（只有 401 和已知的 refresh token 错误码算永久失败）。
+- **可替换服务**：每一段只由该服务的提供者判断（单槽下提供者唯一，替换走 `override = true` 或关掉内置插件，第 3.2 节）；`llm` 或 `context` 被替换后由替换的实现负责自己的就绪检查（内置的不会拿自己的模型、provider 和凭据去拒绝替换实现的请求）。替换插件失败按第 1 步阻止；`/reload` 中途换了提供者由第 1 步的重载状态和下一个提示的重新检查覆盖（提供者换代时声明 `inject` 的消费方重载）。
 - **provider 的 `prepare`**：`mare.Provider` 的可选字段 `prepare(model, {cancel})`，抛错就拒绝（错误的 `kind = "auth"` 时附上登录提示）；临时失败抛带 `retryable = true`（可带 `retry_after_ms`）的错误，由 `plugins/lua/llm/prepare.lua` 按上面的规则重试，用完后照常发送。
 
 宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、重载被中断待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；重载跑完后没能运行的插件和启动时一样按第 3.3 节区分是否阻止（见第五部分“重载和启动用同一条阻止规则”）。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。租约和重载版本都是公开接口（第 3.5.1 节规则 1：内置插件只用公开接口），类型写在 `types/mare/loader.lua`：`mare.request_lease() -> lease | nil, reason`（拒绝时返回原因；`lease:release()` 或放进 `<close>` 变量释放），`mare.reload_version() -> string`（不透明字符串，每次重载、重载进行中或未完成时都会变）；旧的 `mare._request_lease` / `mare._reload_version` 作为弃用别名保留一个版本（mare 0.2 删除），调用时经 `mare.deprecate` 提示。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
@@ -773,7 +873,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | M4 | 事件与 hook（注册表、模式与投递、命名、载荷、信封、续接） | 5.8.3、5.13.1 第 4 点 | 待落地（进 just accept 后逐条标定稿）：`event_registry` 测试组——声明合法与跨来源冲突、运行时门、发射点扫描、核心无契约事件名、schema 快照与生成物逐字节比较、公开载荷入环校验、协议族穷尽覆盖、派发语义回归、远程权限、续接与基线 | 设计已审、执行待落地（review/mech/M4/fable-v2.md） |
 | M5 | 持久化格式（内置持久化产物：会话与旁路文件、索引、状态与命名空间、凭据、信任与审批、spill、缓存、日志、包锁、远程令牌） | 3.6 第四部分（会话日志与旁路文件、crash-guard）、3.6.1（产物登记与共用规则）、5.8.1 第六部分（item 与记录的关系） | 已生效：mare-store 的会话故障测试、宿主落盘闸门测试。待落地（进 just accept 后逐条标定稿）：产物契约测试、受控场景落盘检查、check_persist 静态扫描、记录读写一致、item 映射行为测试 | 设计已审、执行待落地（review/mech/M5/fable-v2.md） |
 | M6 | 安全栈（决策层序与审批生命周期、沙箱能力、宿主令牌保护、命令工具声明、调用方准入、项目信任、远程令牌） | 3.3、5.9（第零部分是共用规则）、5.13 | 待落地（进 just accept 并在适用平台通过后逐条标定稿）：令牌保护的真实受限进程测试（Linux bwrap 与强制 landlock、Windows 默认档；Seatbelt、Windows 增强档在各平台验收）；沙箱测试期望后端、跳过即失败（全平台）；能力声明与行为一致（当前平台列）；审批生命周期行为测试（全平台）；命令工具声明的真实 shell 用例（bash：Unix，PowerShell：Windows）；访问声明默认关闭（全平台）；高风险入口经执行上下文（全平台） | 设计已审、执行待落地（review/mech/M6/fable-v2.md） |
-| M7 | 插件系统（声明与受限求值、加载顺序、服务注入与跟随、重载、核心通用） | 3.2、3.5、3.6 第五部分 | 待落地（进 just accept 后逐条标定稿）：重载较窄保证的回归（校验失败旧实例不动、apply 失败重启旧定义、`with_service` 跟随者不重启）、声明校验（未知字段、同来源重名、依赖环）、名字槽位与替换（`override`、槽位关闭、跨层显式值、`--clean`、按来源保留的定义声明）、核心内置服务名字面量棘轮 | 设计已审、执行待落地（review/mech/M7/fable-v2.md） |
+| M7 | 插件系统（采用 Cordis：声明与受限求值、插件树、服务单槽与注入、effect 归属、重载、核心通用、宿主扩展清单） | 3.0、3.2、3.2.2、3.5、3.6 第五部分 | 2026-11-17 改为 Cordis 模型（决策批 10）：cordis-lua 的 core 与 events 套件在 mare host 上通过；重载较窄保证的回归（校验失败旧实例不动、apply 失败 `replace` 回旧定义、`ctx:inject` 跟随者不重启）；声明校验（未知字段、同来源重名、重复提供在加载前报出）；单槽三类用例（重复提供报错、`override` 替换、关掉内置后提供）；表驱动的撤销测试（遍历契约里全部 `registration = true` 的方法，登记后卸掉调用方 fiber，断言登记消失）；执行上下文跟登记者走（宿主、工具、peer 三种上下文混排）；插件层不读 cordis-lua 下划线字段的 ast-grep 规则；核心内置服务名字面量棘轮 | 设计已定（review/decisions/batch-10/fable.md），执行待落地 |
 | M8 | 并发与失败语义（取消与归属、超时与宽限、关机、背压、重试、结果与错误形状、测试屏障语义） | 3.6 第七部分；错误值见 5.8.1 第二部分 | 待实施：`just accept` 里的三组行为测试（错误经 Lua/RPC 往返与不可编码错误；重试前落盘、部分流回滚、结果未知不重试；满队列取消、同步清理、提交后收尾、停止未确认）；核心码穷尽表与 schema 快照；`RpcError` 只能由码构造。全仓的 spawn、通道、时长、睡眠规则：待实施，未强制。每组进入 `just accept` 并通过后改为“已生效” | 设计已审、执行待落地（review/mech/M8/fable-v2.md） |
 | M9 | 界面组件、主题、布局与 keymap（区域与布局、组件与回落、状态段、主题覆盖、keymap 解析与提示、前端交互边界） | 6.2、6.3.1、6.5、6.6、6.9；5.8.2 第 8 条 | 待落地（进 just accept 后逐条标定稿，均为全平台）：布局与组件行为（配置布局、裁剪、组件失败时可操作、动画调度、稳定帧不调 Lua）；状态段注册与释放；keymap 解析（查找顺序、分层与优先级、歧义拒绝、解绑、释放恢复、模态不穿透、热加载失败保留、保留键 `Ctrl+C` 的各输入路径且关闭 `keymap-default` 后同样成立）；真实界面的提示改绑；主题覆盖与降级不变量；真实 RPC 的前端交互（回答、更新、取消、断连、输出去向） | 设计已审、执行待落地（review/mech/M9/fable-v2.md） |
 | M10 | Provider 层（协议、传输、provider 适配、通用编排；模型目录与缓存身份；鉴权刷新；错误分类） | 4.1、3.3.2 | 待落地（进 just accept 后逐条标定稿）：四条预期内置协议的离线行为回归（请求编码、用量、工具声明、错误与结束语义；Responses 另测 WebSocket 复用与回退）、目录身份与异常响应、鉴权刷新、错误表、声明校验、发送路径 | 设计已审、执行待落地（review/mech/M10/fable-v2.md） |
@@ -1004,6 +1104,8 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 
 ### 5.3 插件仓库（mare-plugins，之后再开发）
 
+插件仓里的插件和内置插件写法相同：插件文件导出 Cordis 组件（第 3.2 节），`apply` 的 `ctx` 是 `cordis.Context`，提供服务用 `mare.Service` 子类并声明契约，登记一律经 effect 归属；只用第 3.0 节的公开接口（可以 `require("cordis")`，不读 cordis-lua 的下划线字段，不自建 root）。现有 19 个插件在决策批 10 的 CK-5 迁移（含事件写法）；迁移之前由过渡插件 `legacy` 承接旧写法（第 3.2.2 节第六部分）。
+
 | 插件 | 来源 | 核心要提供 |
 |---|---|---|
 | `hooks`：兼容 Claude Code / Codex 格式的 shell hook（复用 herdr 状态 hook） | dsh | proc、事件 |
@@ -1030,7 +1132,7 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 | `mermaid`：在终端里显示 Mermaid 流程图（渲染成图片后用核心的图片原语显示，不支持图片时显示源码），插件仓库以后再做 | jcode（`jcode-tui-mermaid`） | 图片原语（第 6.5.1 节）、组件 `render` |
 | `ralph`：照 dsh 的 `tool-ralph`，做成一个工具，参数是固定的目标和最大轮数（默认 256）。每轮新开一个不继承任何上下文的子 agent，它只能看到目标、当前轮次和上一轮的结构化交接报告（状态是继续、完成或受阻，加上摘要、证据、下一步、受阻原因，大小有上限），工作区本身就是跨轮次的记忆；状态为完成、受阻，或者达到轮数上限时停止。用一段固定的 workflow 脚本实现，模型只提供数据，改不了循环本身；只在用户明确要求时使用 | dsh | agent 运行器原语、`workflow` 插件 |
 
-**`plan-mode` 门禁**（2026-11-16 定，决策批 3 PLAN-GATE）：`plugins.plan-mode.enforce = true`（默认）时是硬门禁，**承诺范围只有“本机文件写入被阻止”**，用 `tool/before` 投票实现，不加核心原语。plan 生效期间按下表顺序判断，命中即止：
+**`plan-mode` 门禁**（2026-11-16 定，决策批 3 PLAN-GATE）：`plugins.plan-mode.enforce = true`（默认）时是硬门禁，**承诺范围只有“本机文件写入被阻止”**，用 `policy` 服务的 `tool/before` 投票者（`ctx.policy:voter`）实现，不加核心原语。plan 生效期间按下表顺序判断，命中即止：
 
 | 序 | 调用 | 投票 |
 |---|---|---|
@@ -1097,7 +1199,7 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 
 两种工具都是插件，`mare.plugin("tools", { edit_mode = "auto" | "apply_patch" | "replace" })` 可以手动指定，默认 `auto`。
 
-**扩展点**：编辑工具可以整体替换；`apply_patch` 的结果带 `details.outcomes`（逐文件 `completed` / `failed` / `unknown` / `skipped`）；`fs/edit-intent`、`fs/write-intent` 是策略类事件；别的编辑工具通过 `tools` 服务复用同一套读取记录（“先读后改”）和同一文件的修改队列；“先读后改”可以关掉（`read_before_edit = false`）或换成自己的实现；原语 `mare.fs.realpath`、`mare.fs.write(p, data, { create_new = true })` 写进类型定义。
+**扩展点**：编辑工具可以整体替换；`apply_patch` 的结果带 `details.outcomes`（逐文件 `completed` / `failed` / `unknown` / `skipped`）；`fs/edit-intent`、`fs/write-intent` 是 `policy` 服务的决定点（`mare.PolicyPoint` 里列出，投票者用 `ctx.policy:voter` 登记）；别的编辑工具通过 `tools` 服务复用同一套读取记录（“先读后改”）和同一文件的修改队列；“先读后改”可以关掉（`read_before_edit = false`）或换成自己的实现；原语 `mare.fs.realpath`、`mare.fs.write(p, data, { create_new = true })` 写进类型定义。
 
 ### 5.3.2 会话界面的完整要求（2026-11-09 逐项对照 pi、Codex、Kimi、Claude Code、Cursor）
 
@@ -1301,11 +1403,11 @@ end
 | 回调 | 作用 | 对应的 SDK 能力 |
 |---|---|---|
 | `tools.register`（宿主调用）加 `tool.call`（mare 回调） | 宿主用自己的语言定义工具：先注册名字、描述和 schema，模型调用时 mare 转发给宿主执行、等结果。无法解析的回包成为工具错误，不能变成空成功。和内置工具完全平等 | Claude Agent SDK 的自定义工具 |
-| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 策略类订阅要求 `initialize.capabilities.hooks = true`；未声明或撤回能力时，所有策略类 hook 一律拒绝，观察类 hook 不干预。宿主订阅 `expose = both` 的事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`，含 `rewrite` 模式；第 5.8.3 节），mare 按插件内核同样规则等待宿主的结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
+| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 远端登记安全投票者（`policy.voter` 的契约回调）要求 `initialize.capabilities.hooks = true`：未声明时拒绝登记，撤回能力时它已登记的投票者一律按拒绝处理；观察类 hook 不受此限。宿主订阅 `expose = both` 且声明允许远端参与的事件（第 5.8.3 节第四部分：远端只挂在异步分发上），mare 按插件内核同样规则等待宿主的结果；安全投票（`tool/before` 等）不走 hook，走 `policy.voter` 的契约回调 | Claude Agent SDK 的 hooks |
 | `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；默认等到回答，不设期限；回合取消、连接断开或 `shutdown` 时立即结束等待并按拒绝处理，无效回答也按拒绝处理；`initialize.approvalTimeoutMs` 可以另设期限 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
 | `ui.select` / `ui.input` / `ui.confirm` / `ui.notify`（mare 回调） | 插件或 agent 需要交互时，转发给宿主显示 | pi 的 `rpc-extension-ui`、Kimi 的 reverse-rpc |
 
-- 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有策略类 hook（`mode = "policy"`，含所有经 `ctx:policy` / `Kernel::policy` 派发的事件，以实际派发类别为准，不按事件名或订阅 mode 判断）和 `approval.request` 按拒绝处理**；其他 `bail` / `waterfall` hook 视为不干预；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
+- 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有远端安全投票者（`policy.voter` 的契约回调，以决定点为准，不按事件名判断）和 `approval.request` 按拒绝处理**；其他远端 hook 视为不干预（`parallel` / `serial` 里算该监听者失败、异步 `waterfall` 里算放行）；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
 - **主连接输出失败**（stdout 写入或 flush 出错）：取消本宿主当前回合（按 `turn_id` 条件取消），清理全部待回复的反向请求；不跟踪回合属于哪条连接。peer 断开只撤销它自己的注册和待回复请求，不取消回合（Codex `app-server/src/request_processors/thread_processor.rs:3021-3034`：连接关闭只移除订阅）。
 - **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流只发 `expose = both` 的事件；含鉴权信息或原始请求的 `provider/*` 事件，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，声明为 `expose = spi`，只给进程内监听器，RPC 的 `events.subscribe` 和 `hooks.subscribe` 都收不到（第 5.8.3 节）。内核不按插件名或事件名判断私密性。
@@ -1341,13 +1443,13 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 **二、映射规则**
 
-- **命名**：操作名 `service.method`，全部 snake_case（Lua `ctx.theme:cancel_preview()`，RPC `theme.cancel_preview`）；**线上字段名也全部 snake_case**（事件、工具和服务参数原样透传，只有这条能全局成立）；事件名规则见第 5.8.3 节；通知和方法同样命名（`fs.changed`、`process.output_delta`），`$/cancelRequest` 是唯一协议级例外；下划线开头的名字不进公开类型。
+- **命名**：操作名 `service.method`，全部 snake_case（Lua `ctx.theme:cancel_preview()`，RPC `theme.cancel_preview`）；例外：`cordis` 模块与 Context 上的上游方法保持上游的 camelCase（`getEffects`、`assertActive`、`forEach`、`withResolvers`），这是忠实移植的一部分；**线上字段名也全部 snake_case**（事件、工具和服务参数原样透传，只有这条能全局成立）；事件名规则见第 5.8.3 节；通知和方法同样命名（`fs.changed`、`process.output_delta`），`$/cancelRequest` 是唯一协议级例外；下划线开头的名字不进公开类型。
 - **一个领域一个根名，以 Lua 侧的名字为准**：`pkg`（不是 `packages`）、`proc`（不是 `process`）、`spill`（不是 `save`），`commands.run`（不是 `command.run`）。CLI 子命令用同一名词。
-- **注册与释放**：契约方法以 `registration = true` 声明“调用方获得可释放的归属”。Lua 返回幂等的释放函数，RPC 返回 `{registration_id}`；内核为两类调用方记录归属，归属方释放时自动调用（第 3.2 节“ctx 与归属”）。**唯一的** `registrations.release {registration_id}` 取代各领域的 unregister / unsubscribe / unwatch，调用方只能释放自己的登记；连接关闭立即释放该连接的全部登记并取消进行中的调用，会话关闭只撤销该会话范围的登记。
+- **注册与释放**：契约方法以 `registration = true` 声明“调用方获得可释放的归属”。归属由 Cordis 的 effect 承担：目标态是提供者方法里用 `self.ctx:effect(...)` 登记，`self.ctx` 是追踪到的调用方 ctx（第 3.2 节“服务”一条的验收）；过渡期守卫也可在返回时替调用方包一层 effect，这条路径上调用方若已卸载，提供者已经登记完，守卫要像 RPC 桥那样立即调清理函数；内核不为 Lua 调用方记账。Lua 调用方拿到的就是 effect 的清理函数（幂等、可等待），调用方 fiber 卸载时自动撤销；调用方已卸载或正在卸载时登记被拒绝（`inactive_ctx`）。RPC 侧以连接 fiber 为调用方进入守卫，登记于是落在连接 fiber 上；桥把返回的清理函数存进该连接的 `registration_id → 清理函数` 表，回给远端 `{registration_id}`；结果没能交付（取消、返回值校验失败）时桥立即调清理函数。**唯一的** `registrations.release {registration_id}` 取代各领域的 unregister / unsubscribe / unwatch，调用方只能释放自己的登记；连接关闭即卸载连接 fiber，释放该连接的全部登记并取消进行中的调用；会话是连接 fiber 下的子 fiber，会话关闭只卸它。远端 `services.register` 等于在连接 ctx 上 `provide`，单槽下只能提供没人提供的名字，连接断开时依赖它的本地插件回到 PENDING；连接 fiber 要等这些依赖方卸载完才清理，所以断连后对该服务的调用立即以 `unavailable` 失败，依赖方的清理不会卡在已断开的远端上。契约里的 `registration = true` 因此只用于 RPC 派生和文档，不再驱动内核记账。
 - **Lua 专用参数**：只在进程内暴露（`expose = "lua"`）的方法可以用 `lua = { 参数名 = "LuaLS 类型" }` 声明没有线上形式的参数（函数、含函数的表），位置参数和 opts 字段都可以。它们不经 JSON 准入，原样交给提供者，类型只用于 LuaLS 生成；其余参数照常按 `params` 校验。导出给 JSON 调用方的方法不能声明。
 - **回调**：契约里声明函数类型的参数及其参数和结果 schema；Lua 直接传函数，RPC 变成带 `registration_id` 的反向请求，受能力声明约束，沿用现有超时和 `$/cancelRequest`。压缩阶段、Markdown presenter 等由此自然具备远程注册能力。
-- **转换严格**：任何方向的值不能编码就让调用失败，策略类 hook 一律拒绝，不替换成 null。默认行为属于派发类别，由生产者声明（例如“必须明确决定”），RPC 层不按事件名判断。
-- **错误**：公开契约方法的错误值是 `{code, message, data?}`。核心码由核心词表声明（`mare-protocol` 的 `ErrorCode`，合并 `StateErrorCode`、`net`、服务调用错误），服务领域码由服务契约的 `errors` 声明、写作 `<服务>.<名字>`；二者同一字符串码空间。Lua 抛出带字符串形式的表。RPC 用 JSON-RPC 错误，`error.data.code` 与 Lua 的 `code` 相同，附加数据放在 `error.data.data`。数字码只有 JSON-RPC 标准五个、`-32000`（其余一切错误）和 `-32800`（取消；mare 约定）。未知、未声明或无法编码的错误转为 `internal`，从不带原始错误值（表、`data`）；进程外的调用方（RPC、peer、远程 provider 的回调方）只得到固定说明“`<服务>.<方法> failed`”，原文只进日志；同进程的 Lua 调用方受信（5.13.1），消息里保留截断（≤ 1 KiB，首行）的原文，便于诊断。服务领域码在契约的 `errors` 里声明：服务级 `errors = { 名字 = { doc, data? } }`（`data` 为附加数据的 JSON Schema，抛出时必须符合），方法级 `errors = { 名字… }` 列出该方法会抛的码（缺省为该服务全部）。重试提示（如 `retryable`、`retry_after_ms`）是该码声明的附加数据，不是允许重试的充分条件（3.6 第七部分）。预期结果（busy、conflict、stale）是结果里的 `status`，状态集合由各方法的结果 schema 声明；尚未进入任何方法的准入过载是错误 `overloaded`。
+- **转换严格**：任何方向的值不能编码就让调用失败，远端安全投票者的这类失败一律按拒绝处理，不替换成 null。默认行为属于派发类别，由生产者声明（例如“必须明确决定”），RPC 层不按事件名判断。
+- **错误**：公开契约方法的错误值是 `{code, message, data?}`；cordis-lua 抛出的错误表按第 3.2.2 节第四部分映射。核心码由核心词表声明（`mare-protocol` 的 `ErrorCode`，合并 `StateErrorCode`、`net`、服务调用错误），服务领域码由服务契约的 `errors` 声明、写作 `<服务>.<名字>`；二者同一字符串码空间。Lua 抛出带字符串形式的表。RPC 用 JSON-RPC 错误，`error.data.code` 与 Lua 的 `code` 相同，附加数据放在 `error.data.data`。数字码只有 JSON-RPC 标准五个、`-32000`（其余一切错误）和 `-32800`（取消；mare 约定）。未知、未声明或无法编码的错误转为 `internal`，从不带原始错误值（表、`data`）；进程外的调用方（RPC、peer、远程 provider 的回调方）只得到固定说明“`<服务>.<方法> failed`”，原文只进日志；同进程的 Lua 调用方受信（5.13.1），消息里保留截断（≤ 1 KiB，首行）的原文，便于诊断。服务领域码在契约的 `errors` 里声明：服务级 `errors = { 名字 = { doc, data? } }`（`data` 为附加数据的 JSON Schema，抛出时必须符合），方法级 `errors = { 名字… }` 列出该方法会抛的码（缺省为该服务全部）。重试提示（如 `retryable`、`retry_after_ms`）是该码声明的附加数据，不是允许重试的充分条件（3.6 第七部分）。预期结果（busy、conflict、stale）是结果里的 `status`，状态集合由各方法的结果 schema 声明；尚未进入任何方法的准入过载是错误 `overloaded`。
 - **取消**：Lua `opts.cancel`、RPC `$/cancelRequest`、两边的归属释放，结束码都是 `cancelled`。超时的结束码是 `timed_out`。
 - **版本**：一个 API 版本同时适用于 Lua 和 RPC，`initialize` 返回、Lua 可读；保留 schema 快照测试；发布前不加 `since`、废弃级别或实验开关。
 
@@ -1409,15 +1511,36 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 ### 5.8.3 事件与 hook（M4；设计见 review/mech/M4/fable-v2.md）
 
-**一、注册表。** 每个事件有且只有一份声明：协议事件族和核心自己发射的事件在 `mare-protocol` 的 `protocol_events!` 表（照 Codex `server_notification_definitions!`），其余事件在所属服务契约的 `events` 里，第三方插件用同样方式声明。加载时并入一个运行时注册表，同名即拒绝；协议表占用的根是保留根，每个根在表里写明 owner：owner 以外的契约不得在该根下声明事件，也不得把它用作服务名；owner 是某个服务时，该服务可以用同名作为服务名并声明方法，也可以在该根下声明不与协议表重名的事件（`status` 服务与 `status/changed`、`ui` 服务与 `ui/*` 即如此）。内置声明在进程内一直存在，发射权属于 owner 服务的当前提供者；第三方声明随插件加载和卸载。契约之间用 Lua 值共享形状，协议层组件由内核以展开后的 schema 提供，不使用 `$ref`。`mare rpc schema` 描述内置静态集合，`events.list` 描述当前已加载的集合。
+**一、注册表。** 每个事件有且只有一份声明：协议事件族和核心自己发射的事件在 `mare-protocol` 的 `protocol_events!` 表（照 Codex `server_notification_definitions!`），其余事件在所属服务契约的 `events` 里，第三方插件用同样方式声明。加载时并入一个运行时注册表，同名即拒绝；协议表占用的根是保留根，每个根在表里写明 owner：owner 以外的契约不得在该根下声明事件，也不得把它用作服务名；owner 是某个服务时，该服务可以用同名作为服务名并声明方法，也可以在该根下声明不与协议表重名的事件（`status` 服务与 `status/changed`、`ui` 服务与 `ui/*` 即如此）。内置声明在进程内一直存在，发射权属于 owner 服务的提供者；第三方声明随插件 fiber 加载和卸载。契约之间用 Lua 值共享形状，协议层组件由内核以展开后的 schema 提供，不使用 `$ref`。`mare rpc schema` 描述内置静态集合，`events.list` 描述当前已加载的集合。
 
-**二、声明内容。** `doc`、`data`（JSON Schema）、`mode`（`emit` / `bail` / `waterfall` / `rewrite` / `policy`）、`expose`（`spi` 只给进程内监听器，可带本地值；`lua` 加进程内前端；`both` 加线上事件流和远程 hook）、`scope`（`host` / `session` / `turn`）、`delivery`（`required` / `lossy`）、`ignorable`、`retain`、`on_error`、`example`；bail 和 policy 另有 `result`。公开事件必须有 schema、投递类别、`ignorable` 和样例，载荷必须可编码并通过校验。`lossy` 只用于有 `retain` 或可忽略的事件。`ignorable` 只表示不认识该类型的客户端能否跳过；不认识且不可忽略时客户端报告需要升级。内核、RPC、headless、ACP 不出现契约事件的名字；必达、公开与否、默认决定都读声明。
+**二、声明内容。** `doc`、`data`（JSON Schema）、`mode`（上游五种：`emit` / `parallel` / `serial` / `bail` / `waterfall`；安全类决定点不是事件，在 `policy` 服务的契约里声明，第 3.2 节）、`expose`（`spi` 只给进程内监听器，可带本地值；`lua` 加进程内前端；`both` 加线上事件流和远程 hook）、`scope`（`host` / `session` / `turn`）、`delivery`（`required` / `lossy`）、`ignorable`、`retain`、`on_error`、`example`；bail、serial 与 waterfall 另有 `result`。公开事件必须有 schema、投递类别、`ignorable` 和样例，载荷必须可编码并通过校验。`lossy` 只用于有 `retain` 或可忽略的事件。`ignorable` 只表示不认识该类型的客户端能否跳过；不认识且不可忽略时客户端报告需要升级。内核、RPC、headless、ACP 不出现契约事件的名字；必达、公开与否、默认决定都读声明。
 
 **三、命名。** `<契约根>/<kebab-name>`。起止成对用 `started` / `completed`；状态变化以 `changed` 结尾并声明 `retain`。载荷字段 snake_case，id 写作 `<资源>_id`。
 
-**四、派发与订阅。** `ctx:emit / bail / waterfall / rewrite / policy`，动词必须与声明的模式一致；已登记的根下不能发射或订阅未声明的事件；发射方必须是 owner 服务的当前提供者。`emit` 与 `waterfall` 可带 `{checked = true}`，监听器出错或超时即中止并向调用方报错。监听器按 `priority` 从高到低、同值按注册顺序串行执行，核心监听器最先；`timeout_ms`、`slot`、`once` 照旧。迁移完成后每个事件一个载荷表，监听器为 `fn(data, ev)`，`ev` 带 `type`、`session_id`、`session_epoch`、`seq`、`turn_id`。
+**四、派发与订阅。**（2026-11-17 用户拍板：完全对齐 Cordis；引擎就是 cordis-lua 的事件服务，Rust 里没有普通事件的分发，Rust 自己的事件调进 Lua 的 root。）`ctx:emit / parallel / serial / bail / waterfall`，动词必须与声明的 `mode` 一致；已登记的根下不能发射或订阅未声明的事件；发射方必须是 owner 服务的提供者。这三条检查由宿主插件 `eventlog` 在上游的 `internal/listener`（订阅）与 `internal/dispatch`（发射）钩子上做，不合规即抛错，中止这次登记或分发。上游的 `internal/dispatch` 不带发射方，`thisArg` 是调用方可提供的过滤对象，不能当身份：发射方由宿主从当前执行 scope 取（scope 的 owner fiber；Rust 从 root 发射记为 host），不可伪造；服务方法在调用方的任务里执行，守卫在方法入口把 owner 切到提供者的 fiber（第 3.2 节“服务”），所以 agent 调 `ctx.tools:execute()` 时 tools 发出的 `tool/*` 的发射方是 tools，RPC 调进服务方法同样如此。
 
-**五、信封与日志。** 线上 `event {type, session_id, session_epoch, seq, turn_id?, ignorable?, data}`，由内核和宿主填写。宿主为每个会话保留有界事件日志（默认 4096 条 / 8 MiB），所有线上消费者都是它上面的游标；`seq` 在事件入日志时分配，每会话每 epoch 从 1 连续递增。`seq`、`session_epoch` 和日志不落盘。单条事件超过上限（默认 1 MiB）或不能编码时不入日志，发射方收到错误。日志满且有固定游标的消费者（headless）未读走时：`required` 事件让生产方等待，最多 5 秒，超时该流失败；`lossy` 事件不入日志，有 `retain` 的稍后以最新值补发，其余计数后以 `dropped {count}` 报告。被订阅过滤掉的事件照常占 `seq`。
+| 项 | 规则（上游语义） |
+|---|---|
+| `ctx:on(name, fn, opts)`、`ctx:once` | 返回所在 fiber 的 effect 清理函数；`opts` 是 `true`（即 `prepend`）或 `{ prepend, global }`；没有数值优先级，没有超时 |
+| 顺序 | 登记顺序；`prepend` 置前。插件加载顺序由服务可用性决定，跨插件的先后不能靠登记序：顺序敏感的步骤放进同一个监听者或一个登记型服务 |
+| `emit` | 同步依次调用；监听者抛错抛给发出者，后面的监听者不再运行；返回值忽略；不等监听者返回的 Future |
+| `parallel` | 返回 Future；所有监听者都被调用，全部结束后完成；有失败以聚合错误拒绝（`errors` 字段）。通知类事件的默认写法是 `ctx:parallel(...):catch(...):await()`，不等的逐个说明理由（第 3.2 节“错误隔离”）；在 mare 上调用返回时监听者还没跑（各自作为任务启动） |
+| `serial` | 返回 Future；逐个等待；第一个非空结果即结束并作为结果；监听者失败即拒绝。需要“监听者出错即中止并报给发出方”的准备类事件用它；这类事件的监听者不得有返回值（Lua 里尾部 `return f()` 也算），事件声明不写 `result`，发出方拿到非空结果按契约错误处理并停止 |
+| `bail` | 同步；第一个非空结果（`v ~= nil and v ~= false and v ~= cordis.null`）生效 |
+| `waterfall` | 环绕式：`waterfall(name, ..., inner)`，监听者收到 `(..., next)`，`next()` 无参、只能调一次，不调即短路；先登记的在最外层，所以两个都写 `return transform(next())` 的改写者 A、B（A 先登记）得到 `A(B(value))`，旧的传值式是 `B(A(value))`；`inner` 给出基础值。迁移时逐处确认非交换的改写（盘点 review/ck/inventory.md §2.5：`request/build`、`context/transform`、`tool/result`、`input/transform` 等） |
+| `thisArg` | 只有把表或函数放在事件名**之前**（`ctx:emit(this, "ev", ...)`）才是 `thisArg`，监听者收到 `(thisArg, ...)`，它的 `[cordis.Context.filter]` 决定哪些监听者可见；`ctx:emit("ev", payload)` 的 payload 不是 `thisArg` |
+| 只在进程内 | 由声明的 `expose = "spi"` 表达，调用点不带后缀，没有 `_local` 变体 |
+| 同步与远端 | 同步分发（`emit`、`bail`、同步 `waterfall`）只接本进程监听者：上游 `bail` 把监听者返回的 Future 当成非空结果，同步 `waterfall` 的 `next()` 返回形状也不能变成 Future。远端参与者只挂在异步分发上：`parallel`、`serial`，以及声明为异步、由发射方等待其结果的 `waterfall`（照 dsh gateway 的远端 waterfall：发射方等待一个 Future，远端回答 `next` / `result` / `rejected`，所在 ctx 释放即取消，只有 owner 的连接能回答）。需要远端回答的决定点用 `serial` 或 `policy` 服务。注意“同步”不等于“不等待”：同步分发经 `scope.run` 等监听者返回，监听者阻塞时发出方被拖住 |
+
+**数值优先级的迁移**（盘点见协调记录 review/ck/inventory.md §2：内置插件 28 处、Rust 4 处、插件仓 9 处，另有测试夹具约 66 处）。不机械替换，按三类处理：
+- **置前**：只要求“排在最前”的（会话变化时先重置文档、在途轮次计数 +1、宿主投票、子代理转录持久化、Esc 停止包操作）改 `prepend`；上游后来的 `prepend` 排在更前，`prepend` 不能保证“永远最先”：宿主投票由 `policy` 服务的 `core = true` 保证排在最前，`agent/persist` 的宿主监听者由发射方（agent）在派发前直接调用，不靠监听顺序。
+- **置后与跨插件次序**：Cordis 没有“置后”，插件加载顺序由服务可用性决定，登记序不能当跨插件的排序依据。要求“排在最后”或“在某插件之后”的，改成显式结构：由发射方在派发前后自己维护（在途计数 −1、回合落定后的延迟会话切换改由 agent 服务在派发后发一个专门的“已落定”事件）；顺序是契约的，交给一个登记型服务持有步骤表（就绪链由 `agent:readiness_step` 的阶段枚举定序，第 3.6 节第六部分）；“最后看一眼请求”的观察者改成发射点之后的观察事件。
+- **handled 链**：`input/submit`（斜杠命令、`!cmd`、插件命令路由，默认提交兜底）与 `key/interrupt`（停止评审、shell 命令、压缩，默认中断兜底）现在靠“全部监听者都跑、在共享表上设 `handled`”。改成 `bail`：认领的监听者返回 `true` 即结束，默认处理作为兜底放在最后（由发射方在 `bail` 没有结果时执行，不靠登记序）。这是事件对齐里最大的语义改动。
+- 远程 `hooks.subscribe` 的 `priority` 字段取消，改为 `prepend: bool`；policy 投票者的次序见第 3.2 节（核心投票者由服务排在最前，其余登记序加 `prepend`，安全快照等“须先于任何 deny”的观察移到工具管线的执行前步骤，不做投票者）。
+
+监听者收到的就是发射方给的参数；进程内监听者需要 `session_id`、`turn_id` 的，由发射方放进载荷（信封字段 `seq` 只在进日志时分配，见第五部分）。远程 hook 是连接 fiber 上的普通监听者，回调体是一次反向请求，只能订阅声明允许远端参与的事件（照 dsh 的远端事件白名单：每个可转发事件写明模式）：`emit` 为单向转发，不等回答；`parallel`、`serial` 为请求，回答即该监听者的结果；异步 `waterfall` 的请求带一个只能用一次的 `next_id`，远端三选一回答：`{ next = true }`（放行）、`{ value }`（短路），或先发 `hooks.next { next_id }` 取到内层值再回 `{ value }`（改写；这一种是 mare 的扩展，dsh 只有放行、给结果、拒绝）；超时或连接断开时，`parallel` / `serial` 算该监听者失败，`waterfall` 算放行。远端的安全投票者不走 hook，走 `policy.voter` 的契约回调。
+
+**五、信封与日志。** 线上 `event {type, session_id, session_epoch, seq, turn_id?, ignorable?, data}`，由内核和宿主填写：宿主插件 `eventlog` 在 root 上监听上游的 `internal/dispatch`，把每个公开事件送进 Rust 的事件日志。`internal/dispatch` 是同步 `emit`，不等待监听者，所以 `eventlog` 对同步分发只做非阻塞入队，由一个异步任务写入日志；声明校验拒绝 `delivery = "required"` 与同步 `mode`（`emit`、`bail`、同步 `waterfall`）的组合（`expose = "spi"` 除外），必达事件只能走异步分发；`eventlog` 的 `internal/dispatch` 监听者按收到的 `mode` 区分：`parallel` / `serial` 时原生阻塞等待入队（最多 5 秒，超时抛错，中止这次分发），同步 mode 不等（mare 上 `scope.run` 会等原生让出的监听者，所以这能成立）；下面“`required` 事件让生产方最多等 5 秒”的背压只作用于异步发射路径（`parallel` / `serial` 与 Rust 的异步发射入口），同步发射方不被阻塞，入队失败按 `dropped` 计数。宿主为每个会话保留有界事件日志（默认 4096 条 / 8 MiB），所有线上消费者都是它上面的游标；`seq` 在事件入日志时分配，每会话每 epoch 从 1 连续递增。`seq`、`session_epoch` 和日志不落盘。单条事件超过上限（默认 1 MiB）或不能编码时不入日志，发射方收到错误。日志满且有固定游标的消费者（headless）未读走时：`required` 事件让生产方等待，最多 5 秒，超时该流失败；`lossy` 事件不入日志，有 `retain` 的稍后以最新值补发，其余计数后以 `dropped {count}` 报告。被订阅过滤掉的事件照常占 `seq`。
 
 **六、续接。** `events.subscribe {session_id, session_epoch?, last_seq?}`：epoch 相同且其后的事件仍在日志里就补发；否则建立基线。基线是同一会话实例的一个切面 `seq = S`：宿主在不让出的一步里记下 `S`、全部 `retain` 值、条目视图的标记和活动 item 截至 `S` 的内容，发 `snapshot {session_epoch, seq, baseline_id, retained, parts}`；条目和活动 item 内容用 `baseline.read {baseline_id, part, cursor}` 分页读取，都固定在该切面。`S` 之后的事件照常发送，客户端先缓存，读完基线后按序应用。基线过期（读完、空闲超时、连接关闭、epoch 改变）后读取返回 `stale`；收到 `stale`，或基线期间游标被淘汰收到 `lagged {from_seq, to_seq}`，客户端重新订阅。`snapshot`、`lagged`、`dropped` 是保留的流记录，不是事件。创建或加载会话的连接默认订阅该会话（`subscribe: false` 关闭）。
 
@@ -2450,7 +2573,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 - **只测会坏、而且坏了不容易察觉的东西**：
   - SSE、Responses API（HTTP 和 WebSocket）的解析，以及各 provider 的**终态映射**（截断时有工具调用也必须报 `length`）；
   - `apply_patch` 的解析和应用、字符串替换的唯一匹配、“先读后改”的版本检查；
-  - 插件内核的生命周期（dispose 之后必须把东西回收干净）、服务覆盖和回落、热重载失败时的行为；
+  - 插件内核的生命周期（fiber 卸载之后它的 effect 必须回收干净，登记型方法的撤销）、服务单槽（重复提供报错、替换途径）、提供者换代时消费方重载、PENDING 与自动加载、热重载失败时的行为；
   - 会话 JSONL 的读写往返、版本拒绝、尾部半行修复；
   - 命令解析（`shell_parse`）的拆段和“无法分析”判定；
   - RPC 协议的 schema 快照。
