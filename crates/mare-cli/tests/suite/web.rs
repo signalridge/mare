@@ -1653,7 +1653,7 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
     std::fs::write(&init, "").unwrap();
     std::fs::write(
         home.path().join("config/plugins/reload-gate.lua"),
-        r#"return { name = "reload-gate", cordis = true, apply = function(ctx)
+        r#"return { name = "reload-gate", apply = function(ctx)
   ctx:effect(function() return function()
     local gate = os.getenv("MARE_TEST_RELOAD_GATE")
     local f = assert(io.open(gate .. "/started", "w")); f:close()
