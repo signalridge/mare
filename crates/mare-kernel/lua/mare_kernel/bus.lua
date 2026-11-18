@@ -241,10 +241,12 @@ return function(root, prims)
 	function bus.taps_changed(is_dynamic)
 		tapped, dynamic = {}, is_dynamic == true
 	end
+	-- the events service's listener table, read once: `events` is a traced service, where every read
+	-- costs, and the table is the service's for its life (events.lua constructor)
+	local hooks = events._hooks
 	function bus.quiet(event)
 		-- cordis drops an event's key with its last listener (events.lua `unregister`); a mare
 		-- event also reaches every `internal/dispatch` listener (events.lua `_resolve`)
-		local hooks = events._hooks
 		if hooks[event] or (hooks["internal/dispatch"] and event:sub(1, 9) ~= "internal/") then
 			return false
 		end
