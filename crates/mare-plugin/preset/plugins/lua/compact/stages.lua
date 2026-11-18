@@ -164,7 +164,7 @@ return function(D)
 			return nil, cerr
 		end
 		local before = measure()
-		local handled = ctx:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
+		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
 		if not my_token:is_cancelled() then
 			if handled == false then
 				return nil, "compaction cancelled by a plugin"
@@ -190,14 +190,14 @@ return function(D)
 				local fn = stages[name]
 				if fn then
 					local tb = measure()
-					ctx:emit("compact/stage", { stage = name, phase = "before", tokens = tb })
+					ctx.bus:emit("compact/stage", { stage = name, phase = "before", tokens = tb })
 					if my_token:is_cancelled() then
 						errs[#errs + 1] = "cancelled"
 						break
 					end
 					local good, why = fn(st)
 					local ta = measure()
-					ctx:emit("compact/stage", {
+					ctx.bus:emit("compact/stage", {
 						stage = name,
 						phase = "after",
 						changed = good == true,
@@ -313,7 +313,7 @@ return function(D)
 				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
 				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
 			):format(attempts, after, limit, model.context_window, oh, summary, kept)
-			ctx:emit("compact/stalled", {
+			ctx.bus:emit("compact/stalled", {
 				tokens = after,
 				threshold = limit,
 				window = model.context_window,
@@ -326,7 +326,7 @@ return function(D)
 			ctx.agent:halt(text)
 		end
 		release_admission()
-		ctx:emit("compact/end", {
+		ctx.bus:emit("compact/end", {
 			summary = st.summary,
 			tokens_before = before,
 			tokens_after = after,
@@ -336,7 +336,7 @@ return function(D)
 			changed = did or S.version > version_before,
 			cancelled = cancelled or nil,
 		})
-		ctx:emit("compact/after", {
+		ctx.bus:emit("compact/after", {
 			reason = reason,
 			ok = success,
 			error = err,

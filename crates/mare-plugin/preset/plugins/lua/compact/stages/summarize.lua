@@ -309,7 +309,8 @@ return function(D)
 			end
 			dropped, kind = dropped2, kind2
 		end
-		local alt = ctx:waterfall("compact/summary-error", { error = dropped, kind = kind, messages = flatten(units) })
+		local alt =
+			ctx.bus:waterfall("compact/summary-error", { error = dropped, kind = kind, messages = flatten(units) })
 		if type(alt) == "table" and type(alt.summary) == "string" and alt.summary:find("%S") then
 			return alt.summary, {}
 		end

@@ -33,7 +33,8 @@
 
 return {
 	name = "compact",
-	inject = { "agent", "llm" },
+	cordis = true,
+	inject = { "agent", "llm", "bus", "task" },
 	provide = { "compact" },
 	config_schema = {
 		auto = { type = "boolean", default = true, desc = "Compact automatically when the threshold is reached." },
@@ -132,25 +133,14 @@ return {
 		}
 		-- the optional services, read on each call (ck2-interface §14.4): S.svc.<name> is the
 		-- service while it is up, nil otherwise (each held by a follower fiber)
-		do
-			local follow = require("mare_lib").follow
-			local get = {}
-			for _, name in ipairs({ "session", "usage", "context", "tools", "todo" }) do
-				get[name] = follow(ctx, name)
-			end
-			S.svc = setmetatable({}, {
-				__index = function(_, name)
-					return get[name] and get[name]()
-				end,
-			})
-		end
+		S.svc = require("mare_lib").followers(ctx, { "session", "usage", "context", "tools", "todo" })
 		-- Every path that clears `busy` calls this: work deferred while compacting (the agent's
 		-- woken notifications) waits on `compact/idle`, not on a result event some paths skip.
 		-- Spawned: callers include `<close>` handlers, which must not yield.
 		function S.released()
 			ctx:spawn(function()
 				if not S.busy then
-					ctx:emit_local("compact/idle", {})
+					ctx.bus:emit("compact/idle", {})
 				end
 			end)
 		end
@@ -176,7 +166,7 @@ return {
 				S.usage_version = S.version
 			end
 		end)
-		ctx:on_local("llm/model-changed", function(ev)
+		ctx:on("llm/model-changed", function(ev)
 			if not (ev and ev.params_only) then
 				metrics.check_model(ev and ev.model)
 			end

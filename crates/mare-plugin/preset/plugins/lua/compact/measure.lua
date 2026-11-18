@@ -72,13 +72,13 @@ function M.create(ctx, cfg, S)
 	-- Their failure cannot turn an already committed context into a discarded result.
 	function m.notify(new)
 		local ok, err = pcall(function()
-			ctx:emit("agent/messages-replaced", { messages = new })
+			ctx.bus:emit("agent/messages-replaced", { messages = new })
 			if S.svc.usage then
-				ctx:emit("usage/changed", S.svc.usage:totals())
+				ctx.bus:emit("usage/changed", S.svc.usage:totals())
 			end
 		end)
 		if not ok then
-			pcall(ctx.log, ctx, "warn", "context committed; observer failed: " .. tostring(err))
+			pcall(mare.log, "warn", "context committed; observer failed: " .. tostring(err))
 		end
 	end
 
@@ -140,7 +140,7 @@ function M.create(ctx, cfg, S)
 	function m.check_model(model)
 		local _, err = m.budgets(model)
 		if err then
-			ctx:emit("agent/notice", { level = "error", text = err })
+			ctx.bus:emit("agent/notice", { level = "error", text = err })
 			if mare.ui.connected() then
 				ui.notify(err, "error")
 			end

@@ -4,7 +4,7 @@ local M = {}
 
 local function setup_model_admission(ctx, S, metrics, compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
-	ctx:on_local("llm/model-changing", function(ev)
+	ctx:on("llm/model-changing", function(ev)
 		-- refusals are expected outcomes: ev.refuse makes them the declared llm.model_unavailable
 		-- (a dispatch without it, such as a resume, raises them as they are)
 		local refuse = ev.refuse or function(message)
@@ -103,8 +103,10 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 	end
 
 	-- before each request (and so after each batch of tool results): compact when over the
-	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder)
-	ctx:on("context/transform", function(msgs, model)
+	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder). A waterfall
+	-- step in the around form (`next` passes the messages on); prepended, so it runs before the
+	-- other listeners and they see the compacted context.
+	ctx:on("context/transform", function(msgs, model, next)
 		if cfg.auto and model and model.context_window then
 			local limit = metrics.threshold(model)
 			local used = metrics.measure(msgs)
@@ -130,7 +132,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 				end
 			elseif limit and used > limit * 0.9 and not S.warned_near then
 				S.warned_near = true
-				ctx:emit("compact/approaching", { tokens = used, threshold = limit })
+				ctx.bus:emit("compact/approaching", { tokens = used, threshold = limit })
 				if mare.ui.connected() then
 					ui.notify("Context is nearly full — it will be compacted soon", "info")
 				end
@@ -138,8 +140,8 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 		end
 		-- Old tool outputs are NOT rewritten per request: that would change the request prefix
 		-- and defeat prompt caching (SPEC §5.5); they shrink only in a compaction stage.
-		return msgs
-	end, { priority = 10 })
+		return next(msgs, model)
+	end, { prepend = true })
 
 	ctx:on("session/new", function()
 		S.warned_near = false
@@ -147,7 +149,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 		reset_compaction_guard()
 	end)
 	ctx:on("session/loaded", reset_compaction_guard)
-	ctx:on_local("llm/model-changed", function(ev)
+	ctx:on("llm/model-changed", function(ev)
 		if not (type(ev) == "table" and ev.params_only) then
 			reset_compaction_guard()
 		end

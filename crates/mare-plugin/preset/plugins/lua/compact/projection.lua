@@ -148,7 +148,7 @@ return function(deps)
 			st.stop = before or "failed to persist pruning"
 			return false, st.stop
 		end
-		ctx:emit("compact/pruned", { count = n, tokens_before = before, tokens_after = after })
+		ctx.bus:emit("compact/pruned", { count = n, tokens_before = before, tokens_after = after })
 		return true
 	end
 
@@ -232,7 +232,10 @@ return function(deps)
 			st.stop = before or "failed to persist image offload"
 			return false, st.stop
 		end
-		ctx:emit("compact/offloaded", { count = n, tokens_before = before, tokens_after = after, reason = st.reason })
+		ctx.bus:emit(
+			"compact/offloaded",
+			{ count = n, tokens_before = before, tokens_after = after, reason = st.reason }
+		)
 		st.offloaded = n
 		return true
 	end
