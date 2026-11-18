@@ -749,9 +749,14 @@ fn services_call_reaches_a_mare_service_method_as_the_connection() {
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
+        home.join("config/init.lua"),
+        r#"mare.setup { peer = { allow = {"hooks.subscribe", "services.call", "svc-probe.echo"} } }"#,
+    )
+    .unwrap();
+    std::fs::write(
         home.join("config/plugins/svc-probe.lua"),
         r#"return {name="svc-probe",provide={"svc-probe"},contracts={["svc-probe"]={errors={refused={doc="refused"}},
-    methods={echo={doc="echo",expose="both",errors={"refused"},
+    methods={echo={doc="echo",expose="both",access="peer",errors={"refused"},
     params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
     order={"text"},result={type="object"}}}}},apply=function(ctx)
     local lib = require("mare_lib")
@@ -773,21 +778,47 @@ end}
         ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(
-        &["--rpc", "--yolo", "--model", "faux/echo", "--no-session"],
+        &["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"],
         &env,
         root.path(),
     );
-    client.call("initialize", json!({ "capabilities": { "services": true } }));
-    let value = client
-        .call("services.call", json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } }));
+    let initialized = client.call("initialize", json!({ "capabilities": { "services": true, "hooks": true } }));
+    let hook = json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] });
+    let primary_hook = client.call("hooks.subscribe", hook.clone());
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    let peer_init = peer.call(
+        "initialize",
+        json!({ "protocolVersion": initialized["protocolVersion"],
+        "capabilities": { "services": true, "hooks": true } }),
+    );
+    assert!(peer_init["error"].is_null(), "{peer_init}");
+    let peer_hook = peer.call("hooks.subscribe", hook);
+    assert!(peer_hook["error"].is_null(), "{peer_hook}");
+    // Hook registration IDs encode the owning connection's ctx_id independently of services.call.
+    let caller_for = |id: &Value| {
+        let id = id.as_str().unwrap();
+        let (ctx, _) = id.strip_prefix("hook-").unwrap().split_once('-').unwrap();
+        ctx.parse::<u64>().unwrap();
+        format!("rpc:{ctx}")
+    };
+    let primary_caller = caller_for(&primary_hook["ids"][0]);
+    let peer_caller = caller_for(&peer_hook["result"]["ids"][0]);
+    assert_ne!(primary_caller, peer_caller);
+    let args = json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } });
+    let value = client.call("services.call", args.clone());
     assert_eq!(value["text"], json!("hi"), "{value}");
-    assert_ne!(value["caller"], json!("svc-probe"), "the method ran as the provider: {value}");
+    assert_eq!(value["caller"], primary_caller, "primary connection: {value}");
+    let value = peer.call("services.call", args);
+    assert!(value["error"].is_null(), "{value}");
+    assert_eq!(value["result"]["text"], json!("hi"), "{value}");
+    assert_eq!(value["result"]["caller"], peer_caller, "peer connection: {value}");
     // a declared code raised inside the method keeps its code through the service's guard
     let err = client.call_err(
         "services.call",
         json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "refuse" } }),
     );
     assert_eq!(err["data"]["code"], json!("svc-probe.refused"), "{err}");
+    drop(peer);
     client.shutdown_and_wait();
 }
 

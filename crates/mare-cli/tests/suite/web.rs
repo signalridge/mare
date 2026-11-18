@@ -1648,18 +1648,34 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
     let target = format!("{}/plain", server.base);
     server.route("/redirect", vec![redirect_resp(&target); 4]);
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
     let init = home.path().join("config/init.lua");
     std::fs::write(&init, "").unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/reload-gate.lua"),
+        r#"return { name = "reload-gate", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function()
+    local gate = os.getenv("MARE_TEST_RELOAD_GATE")
+    local f = assert(io.open(gate .. "/started", "w")); f:close()
+    for _ = 1, 3000 do
+      if mare.fs.exists(gate .. "/release") then return end
+      mare.task.sleep(10)
+    end
+    error("reload gate timed out")
+  end end)
+end }"#,
+    )
+    .unwrap();
     let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
+        .env("MARE_TEST_RELOAD_GATE", home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _init = rpc.call("initialize", json!({}), |_| json!(null));
     // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
     let owner = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
@@ -1672,19 +1688,40 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
     for text in ["/web fetch http-text", "/web fetch auto"] {
         let r = rpc.call("command.run", json!({ "text": text }), |_| json!(null));
         assert!(r["error"].is_null(), "{text}: {r}");
+        assert_eq!(r["result"]["ok"], true, "{text}: {r}");
     }
     std::fs::write(&init, r#"mare.plugin("web-fetch-http", { redirect = "manual" })"#).unwrap();
     let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
     assert!(reload["error"].is_null(), "{reload}");
-    let mut resumed = json!(null);
-    for _ in 0..100 {
-        resumed = rpc.call("session.resume", json!({ "session": owner["id"] }), |_| json!(null));
-        if resumed["error"].is_null() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !home.path().join("started").exists() {
+        assert!(std::time::Instant::now() < deadline, "reload never entered plugin cleanup");
+        // sleep-ok: bounded poll for the cleanup's explicit entry marker
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // status.get is exempt from the reload gate; its reply proves the single resume request was
+    // read while cleanup was held, without discarding a premature resume response.
+    let resume_id = rpc.request("session.resume", json!({ "session": owner["id"] }));
+    let status_id = rpc.request("status.get", json!({}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let msg = rpc.read_timeout(deadline).expect("status barrier during reload");
+        assert_ne!(msg["id"], resume_id, "resume finished before reload was released: {msg}");
+        if msg["id"] == status_id {
+            assert!(msg["error"].is_null(), "{msg}");
             break;
         }
-        // sleep-ok: retry interval for session.resume (bounded, 100 tries)
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        match rpc.read_timeout(deadline) {
+            Ok(msg) => assert_ne!(msg["id"], resume_id, "resume did not wait for reload: {msg}"),
+            Err(error) if error == "timed out waiting for RPC line" => break,
+            Err(error) => panic!("waiting for resume during reload: {error}"),
+        }
+    }
+    std::fs::write(home.path().join("release"), "").unwrap();
+    let resumed = rpc.wait_timeout(resume_id, std::time::Duration::from_secs(20), |_| json!(null)).unwrap();
     assert!(resumed["error"].is_null(), "{resumed}");
     let after = rpc.call("web.fetch", json!({ "url": url }), |_| json!(null));
     drop(rpc);
@@ -1722,44 +1759,29 @@ end }"#,
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--yolo", "--rpc"])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call("events.subscribe", json!({ "include": ["agent/tool-start"] }), |_| json!(null));
-    let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }), |_| json!(null));
-    assert!(started["error"].is_null(), "{started}");
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.path().display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut rpc = crate::common::rpc::RpcClient::spawn(&["--model", "faux/echo", "--yolo", "--rpc"], &env, home.path());
+    rpc.call("initialize", json!({}));
+    rpc.call("events.subscribe", json!({ "include": ["agent/tool-start"] }));
+    let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }));
+    assert_eq!(started["started"], true, "{started}");
     // the turn is in its long bash tool (it no longer holds the request lease) before /reload; the
     // timings are measured from t0 after this
-    loop {
-        let m = rpc.read();
-        if m["method"] == "event" && m["params"]["type"] == "agent/tool-start" {
-            break;
-        }
-    }
+    rpc.wait_event("agent/tool-start");
     let t0 = std::time::Instant::now();
-    let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
-    assert!(reload["error"].is_null(), "{reload}");
-    let aborted = rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("command.run", json!({ "text": "/reload" }));
+    rpc.call("abort", json!({}));
     let abort_ms = t0.elapsed().as_millis();
-    assert!(aborted["error"].is_null(), "{aborted}");
-    let info = rpc.call("session.messages", json!({}), |_| json!(null));
+    rpc.call("session.messages", json!({}));
     let info_ms = t0.elapsed().as_millis();
-    assert!(info["error"].is_null(), "{info}");
     // the reloaded faux provider plays its script from the start: this time the tool returns
     std::fs::write(home.path().join("reloaded"), "").unwrap();
-    let next = rpc.call("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    let next = rpc.call("prompt", json!({ "text": "again", "wait": true }));
+    rpc.shutdown_and_wait();
     assert!(abort_ms < 2000, "abort waited for the reload: {abort_ms} ms");
     assert!(info_ms >= 2500, "session.messages did not wait for the reload: {info_ms} ms");
-    assert_eq!(next["result"]["result"]["text"], "after the reload", "the next prompt runs: {next}");
+    assert_eq!(next["result"]["text"], "after the reload", "the next prompt runs: {next}");
 }

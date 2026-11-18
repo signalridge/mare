@@ -404,3 +404,50 @@ impl Drop for RpcClient {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    // Feed the existing client's real reader a known wire order, including the case where the
+    // notification has already been consumed while waiting for the prompt reply.
+    fn event_and_reply_in_order(event_first: bool) {
+        let event = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"agent/tool-start"}}"#;
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"started":true}}"#;
+        let (first, second) = if event_first { (event, reply) } else { (reply, event) };
+        let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
+        let mut child =
+            Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut client = RpcClient {
+            child,
+            stdin: Some(stdin),
+            lines: Some(spawn_line_reader(stdout)),
+            next_id: 0,
+            events: Vec::new(),
+            tool_calls: Vec::new(),
+            hook_calls: Vec::new(),
+            statuses: Vec::new(),
+            approvals: Vec::new(),
+            notices: Vec::new(),
+            on_tool: None,
+            on_hook: None,
+            on_approval: None,
+            on_method: None,
+        };
+        assert_eq!(client.call("prompt", json!({}))["started"], true);
+        assert_eq!(client.wait_event("agent/tool-start")["type"], "agent/tool-start");
+        client.wait_exit();
+    }
+
+    #[test]
+    fn web_rpc_event_before_prompt_reply_is_retained() {
+        event_and_reply_in_order(true);
+    }
+
+    #[test]
+    fn web_rpc_event_after_prompt_reply_is_read() {
+        event_and_reply_in_order(false);
+    }
+}
