@@ -95,7 +95,10 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
         // the provider plugin goes (its registrations with it) while its owners keep running: a
         // rows-driven unload, not a user's full /reload (which restarts O and D too, 520e66ea)
         unload_plugin(&h.kernel, "ctx-p").await;
+        assert!(!plugin_active(&h.kernel, "ctx-p"));
         let restored: bool = eval(&h, r##"
+            assert(O == mare._pctx.o and D == mare._pctx.d, "document owners must remain active")
+            assert(not pcall(function() return P.ui end), "provider context must be disposed")
             local current = doc_wait(O,"same-id", C_REV_BEFORE_DISPOSE + 1)
             assert(current.node.child.type == "presented_markdown")
             assert(current.node.child.blocks[1].node.code:find("lower:",1,true))
