@@ -993,6 +993,103 @@ async fn rpc_revoked_waterfall_reply_cannot_rewrite_after_capability_is_restored
     tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("initialize", true, true)).await;
 }
 
+async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
+    let _host_guard = HOST_LOCK.lock().await;
+    let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+    let allowed = request(
+        &mut cr,
+        &mut cw,
+        "allow-providers",
+        methods::OPTIONS_SET,
+        json!({"values": {"peer": {"allow": ["providers.register", "provider-register:hostprov"]}}}),
+    )
+    .await;
+    assert!(allowed["error"].is_null(), "{allowed}");
+    let (peer, peer_server) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(peer_server);
+    let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+    let (pr, mut pw) = tokio::io::split(peer);
+    let mut pr = BufReader::new(pr);
+    let init =
+        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"providers": true}})).await;
+    assert!(init["error"].is_null(), "{init}");
+    host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
+    for (index, model) in ["m1", "m2"].into_iter().enumerate() {
+        let reg = request(
+            &mut pr,
+            &mut pw,
+            if index == 0 { "register" } else { "replace" },
+            methods::PROVIDERS_REGISTER,
+            json!({"name":"hostprov", "defaultModel":model, "replace":replace_first || index != 0,
+                "models":[{"id":model,"name":"Host Model 1","contextWindow":128000,"maxOutput":4096}]}),
+        )
+        .await;
+        assert!(reg["error"].is_null(), "granted peer provider registration: {reg}");
+        let models = request(&mut cr, &mut cw, "models", methods::MODELS_LIST, json!({})).await;
+        assert!(
+            models["result"]["models"].as_array().unwrap().iter().any(|m| m["ref"] == format!("hostprov/{model}")),
+            "provider model missing: {models}"
+        );
+        host.lua().load(format!("WEAK_PROVIDERS[{}] = rb_llm:provider('hostprov')", index + 1)).exec().unwrap();
+    }
+    drop((pr, pw));
+    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+    let models = request(&mut cr, &mut cw, "models-after", methods::MODELS_LIST, json!({})).await;
+    assert!(
+        !models["result"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["ref"].as_str().is_some_and(|r| r.starts_with("hostprov/"))),
+        "the disconnected peer's provider remains: {models}"
+    );
+    host.lua().gc_collect().unwrap();
+    host.lua().gc_collect().unwrap();
+    let retained: bool = host.lua().load("return next(WEAK_PROVIDERS) ~= nil").eval().unwrap();
+    assert!(!retained, "a disconnected peer's provider table is still retained");
+    finish(host, server).await;
+}
+
+#[tokio::test]
+async fn rpc_granted_peer_registers_and_replaces_a_provider_without_retaining_it() {
+    tokio::task::LocalSet::new().run_until(granted_peer_provider_is_owned_by_connection(false)).await;
+}
+
+#[tokio::test]
+async fn rpc_granted_peer_can_register_a_provider_with_replace_true() {
+    tokio::task::LocalSet::new().run_until(granted_peer_provider_is_owned_by_connection(true)).await;
+}
+
+#[tokio::test]
+async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let init = request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE,
+                json!({"capabilities": {"hooks": true, "providers": true}})).await;
+            assert!(init["error"].is_null(), "{init}");
+            let effect_count = || -> i64 {
+                host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()
+            };
+            let before = effect_count();
+            let reg = request(&mut cr, &mut cw, "register", methods::PROVIDERS_REGISTER,
+                json!({"name":"hostprov", "defaultModel":"m1", "models":[{"id":"m1", "name":"Host Model 1",
+                    "contextWindow":128000, "maxOutput":4096}]})).await;
+            assert!(reg["error"].is_null(), "{reg}");
+            host.lua().load("WEAK_PROVIDER = setmetatable({rb_llm:provider('hostprov')}, {__mode='v'}); assert(WEAK_PROVIDER[1] ~= nil, 'provider was not captured')").exec().unwrap();
+            assert_eq!(effect_count(), before + 1, "provider effect does not belong to the connection");
+            drop((cr, cw));
+            tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+            host.lua().gc_collect().unwrap();
+            host.lua().gc_collect().unwrap();
+            let retained: bool = host.lua().load("return WEAK_PROVIDER[1] ~= nil").eval().unwrap();
+            assert!(!retained, "a disconnected primary's provider table is still retained");
+            host.shutdown().await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn rpc_revoked_voter_reply_stays_denied_after_capability_is_restored() {
     tokio::task::LocalSet::new()
