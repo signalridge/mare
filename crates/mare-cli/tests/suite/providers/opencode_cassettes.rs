@@ -231,3 +231,53 @@ async fn opencode_cassettes_error_bodies_reach_the_caller_without_retry() {
     })
     .await
 }
+
+/// terra review #4 (opencode http-recorder test/http.test.ts:50: a wrong request does not consume
+/// an interaction): with request matching, a recorded request serves only the request it recorded.
+/// mare's real request is captured first; replayed against itself it is served, and the same
+/// request with only `model` changed is refused with the JSON path that differs, and nothing is
+/// consumed.
+#[tokio::test]
+async fn request_matching_serves_only_the_recorded_request() {
+    local(async {
+        let rel = "openai-compatible-chat/togetherai-streams-tool-call.json";
+        let (prefix, model) = Wire::Chat.route();
+        // mare's own request for this call
+        let sent = {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let replay = server.cassette(prefix, opencode(rel), MatchMode::ResponseOnly);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+            ask(&h, model).await;
+            h.shutdown().await;
+            replay.assert_done();
+            server.requests().into_iter().find(|r| r.path.starts_with(prefix)).expect("a request")
+        };
+        let with_request = |body: &str| -> Cassette {
+            let mut c = serde_json::to_value(opencode(rel)).unwrap();
+            c["interactions"][0]["request"] =
+                json!({ "method": "POST", "url": format!("https://example.test{}", sent.path), "body": body });
+            serde_json::from_value(c).unwrap()
+        };
+        let mut wrong: Value = serde_json::from_str(&sent.body).unwrap();
+        wrong["model"] = json!("some-other-model");
+        for (cassette, served) in [(with_request(&sent.body), true), (with_request(&wrong.to_string()), false)] {
+            assert_eq!(cassette.mode(), MatchMode::RequestAndResponse);
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let replay = server.cassette(prefix, cassette, MatchMode::RequestAndResponse);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+            let msg = ask(&h, model).await;
+            h.shutdown().await;
+            if served {
+                assert_eq!(msg["stop_reason"], "tool_use", "{msg}");
+                replay.assert_done();
+            } else {
+                assert_eq!(msg["stop_reason"], "error", "{msg}");
+                let unmatched = replay.unmatched().join("\n");
+                assert!(unmatched.contains("$.model"), "the miss names the differing field: {unmatched}");
+            }
+        }
+    })
+    .await
+}

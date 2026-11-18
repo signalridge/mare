@@ -140,4 +140,4 @@ record model="glm-5.3-flash" route="anthropic":
     set -euo pipefail
     OPENCODE_API_KEY="$(gopass show --password opencode-go/api_key)"
     export OPENCODE_API_KEY MARE_RECORD_MODEL={{model}} MARE_RECORD_ROUTE={{route}}
-    cargo nextest run -p mare-cli --run-ignored only --no-capture -E 'test(=suite::replay_corpus::record_opencode_go_corpus)'
+    cargo nextest run -p mare-cli --profile live --run-ignored only --no-capture -E 'test(=suite::replay_corpus::record_opencode_go_corpus)'

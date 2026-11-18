@@ -598,7 +598,8 @@ async fn run_replay_case_from_path(
         resp.chunks = Some(split_chunks(resp.bytes(), &mid_utf8_split_offset(&resp.body)));
     }
     let server = MockServer::start().await;
-    let replay = server.cassette(route_prefix, cassette, MatchMode::ResponseOnly);
+    let mode = cassette.mode();
+    let replay = server.cassette(route_prefix, cassette, mode);
     write_opencode_config(&env, &server.base, route, has_compact);
 
     let model_ref = format!("opencode-go/{model}");
@@ -782,13 +783,59 @@ async fn replay_corpus_opencode_go_gpt_5_6_luna() {
     local(run_replay_case("opencode-go-gpt-5.6-luna.json", "gpt-5.6-luna", "responses", "/openai/v1", true)).await;
 }
 
-/// Replays an external cassette when `MARE_REPLAY_CORPUS_PATH` is set (a hand-made or recorded cassette).
-/// Re-record a corpus from the live opencode Go endpoint (`just record [model] [route]`): the same
-/// three phases the replay runs (turn 1 with a tool call, compaction, resume + turn 2), each `mare`
-/// child recording through the HTTP recorder (`MARE_RECORD_CASSETTE`, mare-binding
-/// `http_record.rs`). The new cassette replaces the fixture only after it replays here.
-/// The key comes from `OPENCODE_API_KEY` in the environment (`just record` reads it from gopass);
-/// it is never printed, and the recorder refuses to write a cassette that contains it.
+fn route_prefix(route: &str) -> &'static str {
+    match route {
+        "anthropic" => "/anthropic",
+        "responses" | "openai-completions" => "/openai/v1",
+        other => panic!("unexpected route {other}"),
+    }
+}
+
+/// Records the three phases the replay runs (turn 1 with a tool call, compaction, resume + turn 2)
+/// against `upstream` into `cassette`, each `mare` child recording through the HTTP recorder
+/// (`MARE_RECORD_CASSETTE`, mare-binding `http_record.rs`). The cassette is started with the
+/// metadata the replay reads (`model`, `route`) before the first interaction is appended.
+async fn record_corpus(upstream: &str, key: &str, model: &str, route: &str, cassette: &Path) {
+    let name = cassette.file_stem().unwrap().to_string_lossy().into_owned();
+    let head = serde_json::json!({
+        "version": 1,
+        "metadata": { "name": name, "source": "mare-record", "provider": "opencode-go", "model": model, "route": route },
+        "interactions": [],
+    });
+    std::fs::write(cassette, format!("{head:#}\n")).unwrap();
+    let mut env = TestEnv::new().await;
+    prepare_workspace(&env.cwd);
+    write_opencode_config(&env, upstream, route, true);
+    env.set_var("MARE_TEST_ALLOW_LIVE", "1");
+    env.set_var("MARE_RECORD_CASSETTE", cassette);
+    let model_ref = format!("opencode-go/{model}");
+    let (home, cwd, key) = (env.home.path().to_path_buf(), env.cwd.clone(), key.to_string());
+
+    env.set_var("MARE_RECORD_PHASE", "turn_1");
+    let prompt_turn1 =
+        "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
+    let (events, stdout) =
+        run_headless_turn_async(home.clone(), cwd.clone(), model_ref.clone(), prompt_turn1.into(), None, key.clone())
+            .await;
+    let sid = events
+        .iter()
+        .find(|e| e["type"] == "session")
+        .and_then(|e| e["data"]["id"].as_str())
+        .unwrap_or_else(|| panic!("turn 1 started no session: {stdout}"))
+        .to_string();
+    let sess_path = find_session_file(&home, &sid).expect("saved session");
+
+    env.set_var("MARE_RECORD_PHASE", "compact");
+    run_rpc_compact_async(home.clone(), cwd.clone(), model_ref.clone(), sess_path.clone(), key.clone()).await;
+
+    env.set_var("MARE_RECORD_PHASE", "turn_2");
+    run_headless_turn_async(home, cwd, model_ref, "请用中文简短确认会话已恢复。".into(), Some(sess_path), key).await;
+}
+
+/// Re-record a corpus from the live opencode Go endpoint (`just record [model] [route]`); the new
+/// cassette replaces the fixture only after it replays here. The key comes from
+/// `OPENCODE_API_KEY` in the environment (`just record` reads it from gopass); it is never printed,
+/// and the recorder refuses to write a cassette that contains it.
 #[tokio::test]
 #[ignore = "live: run through `just record` (needs OPENCODE_API_KEY)"]
 async fn record_opencode_go_corpus() {
@@ -796,52 +843,49 @@ async fn record_opencode_go_corpus() {
     let var = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string());
     let (model, route) = (var("MARE_RECORD_MODEL", "glm-5.3-flash"), var("MARE_RECORD_ROUTE", "anthropic"));
     let upstream = var("MARE_RECORD_UPSTREAM", "https://opencode.ai/inference/go");
-    let route_prefix = match route.as_str() {
-        "anthropic" => "/anthropic",
-        "responses" | "openai-completions" => "/openai/v1",
-        other => panic!("unexpected route {other}"),
-    };
     let name = format!("opencode-go-{model}.json");
     let out = tempfile::tempdir().unwrap();
     let cassette = out.path().join(&name);
-    local(async {
-        let mut env = TestEnv::new().await;
-        prepare_workspace(&env.cwd);
-        write_opencode_config(&env, &upstream, &route, true);
-        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
-        env.set_var("MARE_RECORD_CASSETTE", &cassette);
-        let model_ref = format!("opencode-go/{model}");
-        let (home, cwd) = (env.home.path().to_path_buf(), env.cwd.clone());
-
-        env.set_var("MARE_RECORD_PHASE", "turn_1");
-        let prompt_turn1 =
-            "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
-        let (events, stdout) =
-            run_headless_turn_async(home.clone(), cwd.clone(), model_ref.clone(), prompt_turn1.into(), None, key.clone())
-                .await;
-        let sid = events
-            .iter()
-            .find(|e| e["type"] == "session")
-            .and_then(|e| e["data"]["id"].as_str())
-            .unwrap_or_else(|| panic!("turn 1 started no session: {stdout}"))
-            .to_string();
-        let sess_path = find_session_file(&home, &sid).expect("saved session");
-
-        env.set_var("MARE_RECORD_PHASE", "compact");
-        run_rpc_compact_async(home.clone(), cwd.clone(), model_ref.clone(), sess_path.clone(), key.clone()).await;
-
-        env.set_var("MARE_RECORD_PHASE", "turn_2");
-        run_headless_turn_async(home, cwd, model_ref, "请用中文简短确认会话已恢复。".into(), Some(sess_path), key).await;
-    })
-    .await;
+    local(record_corpus(&upstream, &key, &model, &route, &cassette)).await;
 
     // replace the fixture only once the new cassette replays
-    local(run_replay_case_from_path(&cassette, &model, &route, route_prefix, false)).await;
+    local(run_replay_case_from_path(&cassette, &model, &route, route_prefix(&route), false)).await;
     let target = fixture_path(&name);
     let staged = target.with_extension("json.new");
     std::fs::copy(&cassette, &staged).unwrap();
     std::fs::rename(&staged, &target).unwrap();
     eprintln!("recorded {}", target.display());
+}
+
+/// terra review #3/#4 (dsh session-snapshot suite.spec.ts:177/244 runs record mode and checks the
+/// output): the whole record → replay chain without a live provider. Recording runs against a mock
+/// upstream that serves the glm-5.3-flash fixture; the recorded cassette carries the model, the
+/// route and every request, and replays with request matching (what `just record` does before it
+/// replaces a fixture).
+#[tokio::test]
+async fn a_recorded_corpus_replays_with_request_matching() {
+    local(async {
+        let (model, route) = ("glm-5.3-flash", "anthropic");
+        let server = MockServer::start().await;
+        let upstream = server.cassette(
+            route_prefix(route),
+            Cassette::load(&fixture_path("opencode-go-glm-5.3-flash.json")),
+            MatchMode::ResponseOnly,
+        );
+        let out = tempfile::tempdir().unwrap();
+        let cassette = out.path().join(format!("opencode-go-{model}.json"));
+        record_corpus(&server.base, "mock-opencode-key-0000", model, route, &cassette).await;
+        upstream.assert_done();
+
+        let recorded = Cassette::load(&cassette);
+        assert_eq!(
+            (recorded.metadata["model"].as_str(), recorded.metadata["route"].as_str()),
+            (Some(model), Some(route))
+        );
+        assert_eq!(recorded.mode(), MatchMode::RequestAndResponse, "every recorded interaction has its request");
+        run_replay_case_from_path(&cassette, model, route, route_prefix(route), false).await;
+    })
+    .await
 }
 
 #[tokio::test]
@@ -853,11 +897,7 @@ async fn replay_corpus_from_env_path() {
     let cassette = Cassette::load(&path);
     let model = cassette.metadata["model"].as_str().expect("metadata.model").to_string();
     let route = cassette.metadata["route"].as_str().expect("metadata.route").to_string();
-    let route_prefix = match route.as_str() {
-        "anthropic" => "/anthropic",
-        "responses" | "openai-completions" => "/openai/v1",
-        other => panic!("unexpected route in MARE_REPLAY_CORPUS_PATH: {other}"),
-    };
+    let route_prefix = route_prefix(&route);
     local(run_replay_case_from_path(&path, &model, &route, route_prefix, false)).await;
 }
 

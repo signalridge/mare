@@ -9,10 +9,12 @@
 //!
 //! Redaction follows opencode `src/redaction/redactor.ts` and `secrets.ts`: request headers are an
 //! allowlist (content-type, accept, anthropic-version, anthropic-beta, openai-beta), response
-//! headers keep content-type only, URL userinfo and credential-like query parameters and JSON
-//! fields are replaced, and the whole cassette is scanned for secrets (known key shapes and the
-//! value of every credential-like environment variable) before it is written: a hit refuses the
-//! write and leaves the existing file untouched. `MARE_RECORD_PHASE=<label>` tags interactions
+//! headers keep content-type only, URL userinfo and credential-like query parameters are replaced,
+//! and bodies go through mare's own redaction (`mare_shared::redact`: credential-named JSON and
+//! form fields, token shapes in text). A body that redaction changed keeps no raw `chunks` (they
+//! would hold the original bytes, possibly split mid-secret). The whole cassette is then scanned
+//! for secrets (known key shapes, JWTs and the value of every credential-like environment
+//! variable) before it is written: a hit refuses the write and leaves the existing file untouched. `MARE_RECORD_PHASE=<label>` tags interactions
 //! with a session phase (`metadata.phases`, one label per interaction).
 
 use std::pin::Pin;
@@ -28,19 +30,8 @@ use serde_json::{Value, json};
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 
 const REQUEST_HEADERS: &[&str] = &["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta"];
-const SECRET_QUERY: &[&str] = &["key", "api_key", "apikey", "token", "access_token", "signature", "sig", "code"];
-const SECRET_FIELDS: &[&str] = &[
-    "access_token",
-    "refresh_token",
-    "id_token",
-    "api_key",
-    "apikey",
-    "password",
-    "secret",
-    "client_secret",
-    "token",
-    "authorization",
-];
+const SECRET_QUERY: &[&str] =
+    &["key", "api_key", "api-key", "apikey", "token", "access_token", "signature", "sig", "code"];
 const REDACTED: &str = "[REDACTED]";
 
 /// The cassette path, when recording is on.
@@ -152,20 +143,26 @@ fn interaction(
             headers.insert(k, Value::String(v.clone()));
         }
     }
-    let body = req.body.as_deref().map(redact_body).unwrap_or_default();
+    let body = req.body.as_deref().map(|b| redact_body(b).0).unwrap_or_default();
     let all: Vec<u8> = chunks.iter().flat_map(|(_, b)| b.iter().copied()).collect();
     let mut response = json!({ "status": status, "headers": {} });
     if let Some(ct) = content_type {
         response["headers"]["content-type"] = Value::String(ct.to_string());
     }
+    let mut redacted = false;
     match String::from_utf8(all) {
-        Ok(text) => response["body"] = Value::String(redact_body(text.as_bytes())),
+        Ok(text) => {
+            let (body, changed) = redact_body(text.as_bytes());
+            redacted = changed;
+            response["body"] = Value::String(body);
+        }
         Err(e) => {
             response["body"] = Value::String(base64::engine::general_purpose::STANDARD.encode(e.as_bytes()));
             response["bodyEncoding"] = Value::String("base64".into());
         }
     }
-    if chunks.len() > 1 {
+    // the raw pieces would carry what redaction removed from the body
+    if chunks.len() > 1 && !redacted {
         response["chunks"] = Value::Array(
             chunks
                 .iter()
@@ -206,31 +203,22 @@ fn redact_url(url: &str) -> String {
     u.to_string()
 }
 
-/// A JSON body with credential-like fields replaced; any other body as text.
-fn redact_body(body: &[u8]) -> String {
-    fn walk(v: &mut Value) {
-        match v {
-            Value::Object(m) => {
-                for (k, x) in m.iter_mut() {
-                    if SECRET_FIELDS.contains(&k.to_ascii_lowercase().as_str()) && x.is_string() {
-                        *x = Value::String(REDACTED.into());
-                    } else {
-                        walk(x);
-                    }
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(walk),
-            _ => {}
-        }
-    }
+/// A body with credentials removed (`mare_shared::redact`): a JSON body's credential-named fields and
+/// token shapes in its strings; in any other text (a form included: `refresh_token=…`) credential
+/// `key=value` pairs and token shapes.
+/// Returns the body unchanged (formatting kept) when nothing was redacted, and whether anything was.
+fn redact_body(body: &[u8]) -> (String, bool) {
+    use mare_shared::redact::{redact_json, redact_str};
     let text = String::from_utf8_lossy(body).into_owned();
-    match serde_json::from_str::<Value>(&text) {
-        Ok(mut v) if v.is_object() || v.is_array() => {
-            walk(&mut v);
-            v.to_string()
-        }
-        _ => text,
+    if let Ok(v) = serde_json::from_str::<Value>(&text)
+        && (v.is_object() || v.is_array())
+    {
+        let r = redact_json(&v);
+        return if r == v { (text, false) } else { (r.to_string(), true) };
     }
+    let r = redact_str(&text);
+    let changed = r != text;
+    (r, changed)
 }
 
 /// Secrets left in `text`: known key shapes and credential-like environment values
@@ -243,6 +231,7 @@ pub(crate) fn find_secrets(text: &str) -> Vec<String> {
             (r"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}", "sk- key"),
             (r"\bAIza[0-9A-Za-z_-]{30,}", "Google API key"),
             (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS access key"),
+            (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "JWT"),
             (r"\bgh[pousr]_[A-Za-z0-9]{30,}", "GitHub token"),
             (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key"),
         ]
@@ -342,5 +331,55 @@ mod tests {
             "{\"version\":1,\"metadata\":{},\"interactions\":[]}\n",
             "the existing cassette is untouched"
         );
+    }
+
+    /// terra review #1 (Codex login oauth diagnostics.rs:90, client_tests.rs:128): an OAuth refresh
+    /// is a form (provider-openai auth.lua:164); its refresh_token never reaches the cassette.
+    #[test]
+    fn an_oauth_refresh_form_is_written_without_its_token() {
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://auth.example.com/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(
+                b"grant_type=refresh_token&refresh_token=rt-mock-refresh-0123456789&client_id=app_mock".to_vec(),
+            ),
+        };
+        let it = interaction(&req, 429, Some("application/json"), &[(0, Bytes::from_static(b"{}"))], None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        append(&path, it, None).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("rt-mock-refresh"), "{written}");
+        assert!(written.contains("grant_type=refresh_token") && written.contains("client_id=app_mock"), "{written}");
+    }
+
+    /// terra review #2: a token response that arrives in several pieces is written redacted and
+    /// without its raw pieces (they hold the original bytes, here a JWT split across two of them).
+    #[test]
+    fn a_multi_chunk_oauth_response_keeps_no_raw_chunks() {
+        let req = RequestSnapshot {
+            method: "POST".into(),
+            url: "https://auth.example.com/oauth/token".into(),
+            headers: vec![],
+            body: None,
+        };
+        let chunks = [
+            (0, Bytes::from_static(br#"{"access_token":"eyJhbGciOiJub25lIn0.eyJzdWIi"#)),
+            (
+                3,
+                Bytes::from_static(
+                    br#"OiJtb2NrIn0.c2lnbmF0dXJlMDEy","refresh_token":"rt-mock-0123456789","expires_in":3600}"#,
+                ),
+            ),
+        ];
+        let it = interaction(&req, 200, Some("application/json"), &chunks, None);
+        assert!(it["response"].get("chunks").is_none(), "{it}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        append(&path, it, None).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("eyJhbGci") && !written.contains("rt-mock-0123456789"), "{written}");
+        assert!(written.contains("expires_in"), "{written}");
     }
 }

@@ -107,6 +107,22 @@ impl Cassette {
     pub fn name(&self) -> &str {
         self.metadata["name"].as_str().unwrap_or("<unnamed>")
     }
+
+    /// How to replay it: request+response when every interaction has its request (mare's own
+    /// recordings), response-only when none has (public response recordings, a mare extension to
+    /// opencode's schema, where `request` is required). A mix is refused.
+    pub fn mode(&self) -> MatchMode {
+        let with = self.interactions.iter().filter(|it| it.request.is_some()).count();
+        match with {
+            0 => MatchMode::ResponseOnly,
+            n if n == self.interactions.len() => MatchMode::RequestAndResponse,
+            n => panic!(
+                "cassette {}: {n} of {} interactions have a request: all or none",
+                self.name(),
+                self.interactions.len()
+            ),
+        }
+    }
 }
 
 impl RecordedResponse {
@@ -162,7 +178,9 @@ fn chunk_bytes(c: &Chunk) -> Vec<u8> {
 
 // --- volatile-field table and canonical form --------------------------------------------------
 
-/// Keys whose values vary run to run or by configuration and are left out of the comparison.
+/// Top-level request keys whose values vary run to run or by configuration and are left out of the
+/// comparison. Only at the top: the same names inside the history (an Anthropic `thinking` block
+/// with its text and signature, a Responses `reasoning` item) are content and are compared.
 const VOLATILE_KEYS: &[&str] = &[
     "max_tokens",
     "max_output_tokens",
@@ -187,6 +205,8 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
             (r"(/tmp|/mnt|/home|/Users|/private|/var/folders)/[^\s\x22]*", "<PATH>"),
             (r"[A-Za-z]:\\[^\s\x22]*", "<PATH>"),
             (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>"),
+            // session entry ids (compaction summaries name the range they replaced)
+            (r"\b[0-9a-f]{16}\b", "<ID16>"),
         ]
         .into_iter()
         .map(|(p, r)| (regex::Regex::new(p).unwrap(), r))
@@ -195,17 +215,21 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
 }
 
 fn normalize(v: &Value) -> Value {
+    normalize_at(v, true)
+}
+
+fn normalize_at(v: &Value, top: bool) -> Value {
     match v {
         Value::Object(m) => {
             let mut out = serde_json::Map::new();
-            let mut keys: Vec<_> = m.keys().filter(|k| !VOLATILE_KEYS.contains(&k.as_str())).collect();
+            let mut keys: Vec<_> = m.keys().filter(|k| !(top && VOLATILE_KEYS.contains(&k.as_str()))).collect();
             keys.sort();
             for k in keys {
-                out.insert(k.clone(), normalize(&m[k]));
+                out.insert(k.clone(), normalize_at(&m[k], false));
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(normalize).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| normalize_at(x, false)).collect()),
         Value::String(s) => {
             let mut s = s.clone();
             for (re, rep) in volatile_strings() {
@@ -256,6 +280,20 @@ pub fn json_diff(expected: &Value, actual: &Value, limit: usize) -> Vec<String> 
                         (None, None) => {}
                     }
                 }
+            }
+            (Value::String(x), Value::String(y)) if x.len() > 120 || y.len() > 120 => {
+                // long strings: where they part, with some context
+                let at = x
+                    .char_indices()
+                    .zip(y.chars())
+                    .find(|((_, c), d)| c != d)
+                    .map_or(x.len().min(y.len()), |((i, _), _)| i);
+                let from = x.floor_char_boundary(at.saturating_sub(60));
+                let window = |t: &str| {
+                    let end = t.floor_char_boundary((at + 60).min(t.len()));
+                    format!("{:?}", t.get(from..end).unwrap_or(""))
+                };
+                out.push(format!("{path} differs at byte {at}: expected …{}…, received …{}…", window(x), window(y)));
             }
             _ => {
                 let short = |v: &Value| {
@@ -354,6 +392,11 @@ impl Replay {
         }
     }
 
+    /// What did not match so far (each with its JSON-path differences).
+    pub fn unmatched(&self) -> Vec<String> {
+        self.misses.lock().unwrap().clone()
+    }
+
     /// Every interaction was used and every request matched.
     pub fn assert_done(&self) {
         let name = self.cassette.name();
@@ -378,5 +421,19 @@ mod tests {
         let c = r#"{"model":"m","messages":[{"tool_call_id":"call_abcdef123","content":"other"}]}"#;
         let d = json_diff(&canonical_body(a), &canonical_body(c), 8);
         assert_eq!(d, vec![r#"$.messages[0].content expected "<PATH>", received "other""#.to_string()]);
+    }
+
+    /// terra review: `thinking` is dropped only as the top-level request option; a history block's
+    /// thinking text (and signature) still has to match.
+    #[test]
+    fn thinking_in_the_history_is_compared() {
+        let with = |sig: &str| {
+            format!(
+                r#"{{"thinking":{{"type":"enabled"}},"messages":[{{"role":"assistant","content":[{{"type":"thinking","thinking":"t","signature":"{sig}"}}]}}]}}"#
+            )
+        };
+        let a = canonical_body(&with("s1"));
+        assert_eq!(a, canonical_body(&with("s1").replace(r#""type":"enabled""#, r#""type":"adaptive""#)));
+        assert_ne!(a, canonical_body(&with("s2")), "a changed history signature must not match");
     }
 }
