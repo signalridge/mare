@@ -63,11 +63,12 @@ fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
     let (_, t) = load_file_at(p)?;
     let rr = mare_shared::project::resource_root(cwd);
     let subject = mare_shared::project::trust_subject(&rr);
+    let deny_bound = rr.bound.as_deref().unwrap_or(subject);
     for d in rr.start.ancestors() {
         if let Some(false) = t.get(&key(d)).and_then(|v| v.as_bool()) {
             return Ok(Some(false));
         }
-        if d == subject {
+        if d == deny_bound {
             break;
         }
     }
@@ -119,19 +120,18 @@ pub fn set_dir(dir: &Path, trusted: bool) -> Result<()> {
 pub fn protected_resources(cwd: &Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
     let rr = mare_shared::project::resource_root(cwd);
-    if let Some(root) = &rr.root {
-        let m = root.join(".mare");
-        if !rr.rejected.contains(&m) {
-            for name in ["plugins", "init.lua", "skills", "prompts", "SYSTEM.md", "APPEND_SYSTEM.md"] {
-                let p = m.join(name);
-                if p.exists() {
-                    out.push(p);
-                }
+    if let Some(m) = rr.mare_dir() {
+        for name in ["plugins", "init.lua", "skills", "prompts", "SYSTEM.md", "APPEND_SYSTEM.md"] {
+            let p = m.join(name);
+            if p.exists() {
+                out.push(p);
             }
         }
     }
     // `.agents/skills` up to the git root (to the filesystem root outside a repo), never the
-    // user-level `~/.agents/skills` (pi package-manager.ts:507-520, :2665-2668)
+    // user-level `~/.agents/skills` (pi package-manager.ts:507-520, :2665-2668).
+    // Intentionally differs from `mare_shared::project::resource_root`'s `bound` (`git_root`, which
+    // returns `None` on `Marker::Stop` instead of stopping the walk on the invalid-gitfile dir).
     let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let user_skills = home_dir().map(|h| canon(&h.join(".agents").join("skills")));
     let mut d = Some(cwd);
@@ -241,9 +241,10 @@ impl DefaultTrust {
     }
 }
 
-/// Resolve trust for `cwd` (pi security.md order): a command-line `--approve` / `--no-approve`
-/// first; otherwise the nearest saved decision; otherwise the global default, which is to ask —
-/// when protected resources exist, and in the TUI also for any git repository (Codex onboarding). Asking never happens here: `interactive` (the TUI) gives
+/// Resolve trust for `cwd`: a command-line `--approve` / `--no-approve` first; otherwise the
+/// CFG-ROOT saved decision (`false` anywhere on `start..=bound`, else `true` on `trust_subject`);
+/// otherwise the global default, which is to ask — when protected resources exist, and in the TUI
+/// also for any git repository (Codex onboarding). Asking never happens here: `interactive` (the TUI) gives
 /// [`Source::Pending`] and the TUI shows the trust overlay after its first frame (after Codex
 /// `onboarding/trust_directory.rs`); elsewhere nothing protected loads ([`Source::Undecided`]).
 /// The plugin layer (`trust/resolve`, between the command line and saved decisions) runs once
@@ -485,7 +486,7 @@ mod tests {
         assert_eq!(DefaultTrust::parse("Always"), Some(DefaultTrust::Trust));
         assert_eq!(DefaultTrust::parse("never"), Some(DefaultTrust::Distrust));
         assert_eq!(DefaultTrust::parse("maybe"), None);
-        set_dir(&repo.join("src"), false).unwrap();
+        set(&repo, false).unwrap();
         assert_eq!(resolve_with(&repo.join("src"), true, None).source, Source::Saved, "answered once: never again");
 
         // trust.json is versioned, written atomically, keeps unknown fields and reads the flat v0
@@ -671,5 +672,22 @@ mod tests {
         std::fs::create_dir_all(exact_dir.join(".mare")).unwrap();
         set_dir(&exact_dir, false).unwrap();
         assert_eq!(decision(&exact_dir), Some(false));
+    }
+
+    #[test]
+    fn deny_on_git_root_overrides_nested_resource_root() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let sub = repo.join("sub");
+        let leaf = sub.join("leaf");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(sub.join(".mare/prompts")).unwrap();
+        std::fs::create_dir_all(&leaf).unwrap();
+
+        set_dir(&sub, true).unwrap();
+        set_dir(&repo, false).unwrap();
+        assert_eq!(decision(&leaf), Some(false), "deny recorded on git root must override nested resource root");
     }
 }

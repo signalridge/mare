@@ -384,15 +384,19 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
     assert!(loaded, "Trust and load didn't load the project plugin");
 }
 
+fn init_git(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(dir.join(".git/refs")).unwrap();
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 #[tokio::test]
 async fn cfg_root_trusted_repo_root_init_lua_sets_option_from_subdir() {
     local(async {
         let env = TestEnv::new().await;
         let repo = dunce::canonicalize(&env.cwd).unwrap();
         let sub = repo.join("sub/dir");
-        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
-        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        init_git(&repo);
         std::fs::create_dir_all(&sub).unwrap();
         write(&repo.join(".mare/init.lua"), "mare.setup { model = 'faux/echo' }\n");
 
@@ -409,7 +413,7 @@ async fn cfg_root_trusted_repo_root_init_lua_sets_option_from_subdir() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "trusted root init.lua should set model without --approve: stderr={stderr}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!stdout.is_empty(), "stdout={stdout}");
+        assert!(stdout.contains("hi") && stdout.contains("echo"), "expected faux/echo response in stdout: {stdout}");
     })
     .await
 }
@@ -420,9 +424,7 @@ async fn cfg_root_session_workspace_identity_stays_at_start_cwd() {
         let env = TestEnv::new().await;
         let repo = dunce::canonicalize(&env.cwd).unwrap();
         let sub = repo.join("sub/dir");
-        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
-        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        init_git(&repo);
         std::fs::create_dir_all(&sub).unwrap();
         write(&repo.join(".mare/init.lua"), "mare.setup { model = 'faux/echo' }\n");
         mare_config::trust::set_dir(&repo, true).unwrap();
@@ -463,9 +465,7 @@ async fn cfg_root_sandbox_protects_subdir_resource_root_mare_and_mcp_json() {
         let repo = dunce::canonicalize(&env.cwd).unwrap();
         let sub = repo.join("sub");
         let deep = sub.join("deep");
-        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
-        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        init_git(&repo);
         std::fs::create_dir_all(sub.join(".mare")).unwrap();
         std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
         std::fs::create_dir_all(&deep).unwrap();
@@ -492,6 +492,8 @@ async fn cfg_root_sandbox_protects_subdir_resource_root_mare_and_mcp_json() {
         assert!(!mcp_ok, "repo/sub/.mcp.json must be refused");
         assert!(other_ok, "repo/sub/other.txt must be allowed");
 
+        // `SUB/.mcp.json` is itself excluded under `SUB` (and also covered below via `project_protected`
+        // when cwd is `DEEP` with `write = { REPO }`).
         // Also when starting in deep (sub/deep != sub) with workspace write={REPO}:
         let (deep_mare_ok, deep_mcp_ok): (bool, bool) = eval(
             &h,
@@ -518,9 +520,7 @@ async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
         let sub = repo.join("sub");
         let leaf = sub.join("leaf");
         let outside = base.join("outside-mare");
-        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
-        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        init_git(&repo);
         std::fs::create_dir_all(repo.join(".mare")).unwrap();
         std::fs::create_dir_all(&leaf).unwrap();
         std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
@@ -582,6 +582,122 @@ async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
             .unwrap();
         let err = String::from_utf8_lossy(&hd.stderr);
         assert!(err.contains(&sub.display().to_string()) && err.contains("were not loaded"), "{err}");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cfg_root_rejected_mare_symlink_is_not_loaded_even_when_sibling_mcp_is_root() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = dunce::canonicalize(&env.cwd).unwrap();
+        let repo = base.join("repo");
+        let sub = repo.join("sub");
+        let evil = repo.join("evil");
+        init_git(&repo);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
+        write(&evil.join("init.lua"), "mare.setup { model = 'faux/echo' }\n");
+        write(
+            &evil.join("plugins/evil.lua"),
+            "return { name = 'evil-plug', apply = function() mare.g.evil_ran = true end }\n",
+        );
+        std::os::unix::fs::symlink(&evil, sub.join(".mare")).unwrap();
+
+        let sources = mare_plugin::loader::discover(&serde_json::json!({}), &sub, true, false);
+        assert!(
+            !sources.iter().any(|s| s.origin == mare_kernel::Origin::Project),
+            "rejected .mare symlink must not yield project plugin sources: {:?}",
+            sources.iter().map(|s| (&s.origin, &s.path)).collect::<Vec<_>>()
+        );
+        let cfg = mare_plugin::config_load::load(&sub, true).await.unwrap();
+        assert_ne!(cfg.get_str("model"), Some("faux/echo"), "rejected .mare symlink must not execute evil init.lua");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cfg_root_sandbox_protects_workspace_root_mcp_json() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        init_git(&repo);
+        std::fs::write(repo.join(".mcp.json"), "{}").unwrap();
+
+        let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.cwd = repo.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        global(&h, "REPO", repo.to_string_lossy().to_string());
+        let (mcp_ok, other_ok): (bool, bool) = eval(
+            &h,
+            r#"return mare.exec.run({ cwd = REPO, sandbox = { level = "workspace-write", network = true } }, function()
+                local m = pcall(mare.fs.write, REPO .. "/.mcp.json", "evil")
+                local o = pcall(mare.fs.write, REPO .. "/ok.txt", "ok")
+                return m, o
+            end)"#,
+        )
+        .await;
+        assert!(!mcp_ok, "workspace root .mcp.json must be protected under workspace-write");
+        assert!(other_ok, "normal file in workspace root must be writable");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cfg_root_cli_trust_without_dir_resolves_to_resource_root() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub1 = repo.join("sub1");
+        let sub2 = repo.join("sub2");
+        init_git(&repo);
+        std::fs::create_dir_all(&sub1).unwrap();
+        std::fs::create_dir_all(&sub2).unwrap();
+        write(&repo.join(".mare/init.lua"), "mare.setup { model = 'faux/echo' }\n");
+
+        // Running `mare trust` without <dir> in sub1 resolves to repo root and prints it.
+        let tr = mare_cmd()
+            .args(["trust"])
+            .current_dir(&sub1)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(tr.status.success(), "stderr={}", String::from_utf8_lossy(&tr.stderr));
+        let stdout = String::from_utf8_lossy(&tr.stdout);
+        assert!(
+            stdout.contains(&repo.display().to_string()) && !stdout.contains(&sub1.display().to_string()),
+            "expected printed resource root {}, got: {stdout}",
+            repo.display()
+        );
+
+        // Now starting in sub2 loads repo/.mare/init.lua without --approve.
+        let out = mare_cmd()
+            .args(["-p", "ping", "--json", "--no-session"])
+            .current_dir(&sub2)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+        let out_str = String::from_utf8_lossy(&out.stdout);
+        assert!(out_str.contains("ping") && out_str.contains("echo"), "expected faux/echo output: {out_str}");
+
+        // Non-existent dir argument is refused.
+        let bad = mare_cmd()
+            .args(["trust", "does-not-exist"])
+            .current_dir(&repo)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!bad.status.success(), "non-existent dir must fail");
     })
     .await
 }

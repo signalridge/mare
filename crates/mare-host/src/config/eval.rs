@@ -102,8 +102,8 @@ pub(crate) async fn evaluate_config(
         mare.set("config", old_config)?;
     }
     let mut files = vec![(mare_config::user_init(), "user")];
-    if project_trusted && let Some(root) = mare_shared::project::resource_root(cwd).root {
-        files.push((root.join(".mare/init.lua"), "project"));
+    if project_trusted && let Some(mare_dir) = mare_shared::project::resource_root(cwd).mare_dir() {
+        files.push((mare_dir.join("init.lua"), "project"));
     }
     // keymaps and subcontexts bound by the previous evaluation are dropped so /reload config doesn't stack them
     if mare.get::<Value>("_config_stage")?.is_nil() {

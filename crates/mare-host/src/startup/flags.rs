@@ -20,8 +20,8 @@ fn has_extension_sources(cwd: &Path, trusted: bool) -> bool {
         || mare_pkg::extras_path().exists()
         || (trusted
             && mare_shared::project::resource_root(cwd)
-                .root
-                .is_some_and(|root| root.join(".mare/init.lua").exists() || root.join(".mare/plugins").exists()))
+                .mare_dir()
+                .is_some_and(|m| m.join("init.lua").exists() || m.join("plugins").exists()))
 }
 
 async fn discover_inner(cwd: &Path, trusted: bool, no_plugins: bool) -> Result<Vec<FlagSpec>> {

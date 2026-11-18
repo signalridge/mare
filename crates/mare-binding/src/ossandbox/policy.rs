@@ -13,6 +13,13 @@ use super::{ASKPASS_SOCK_ENV, Network, Policy};
 use crate::netproxy::NetPolicy;
 use crate::realpath::{expand, gitdir_from_file, resolve};
 
+fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        out.push(resolve(&path));
+    }
+    out.push(path);
+}
+
 impl Policy {
     pub(super) fn build(level: Level, cwd: &Path, t: Option<&Table>, net: &Value) -> mlua::Result<Self> {
         let list = |k: &str| -> mlua::Result<Vec<String>> {
@@ -82,20 +89,14 @@ impl Policy {
             },
             project_protected: {
                 let mut v = vec![];
-                if let Some(proj_root) = mare_shared::project::resource_root(cwd).root {
-                    let mare = proj_root.join(".mare");
-                    if std::fs::symlink_metadata(&mare).is_ok_and(|m| m.file_type().is_symlink()) {
-                        v.push(resolve(&mare));
-                    }
-                    v.push(mare);
+                let rr = mare_shared::project::resource_root(cwd);
+                if let Some(mare) = rr.mare_dir() {
+                    push_with_target(&mut v, mare);
+                }
+                if let Some(proj_root) = rr.root {
                     let mcp = proj_root.join(".mcp.json");
                     match std::fs::symlink_metadata(&mcp) {
-                        Ok(m) => {
-                            if m.file_type().is_symlink() {
-                                v.push(resolve(&mcp));
-                            }
-                            v.push(mcp);
-                        }
+                        Ok(_) => push_with_target(&mut v, mcp),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             // A missing `<root>/.mcp.json` is not protected because bwrap only
                             // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
@@ -300,24 +301,16 @@ impl Policy {
                 {
                     out.push(gitdir);
                 }
-                if std::fs::symlink_metadata(&git).is_ok_and(|m| m.file_type().is_symlink()) {
-                    out.push(resolve(&git));
-                }
-                out.push(git);
+                push_with_target(&mut out, git);
             }
-            let mare = root.join(".mare");
-            if std::fs::symlink_metadata(&mare).is_ok_and(|m| m.file_type().is_symlink()) {
-                out.push(resolve(&mare));
-            }
-            out.push(mare);
+            push_with_target(&mut out, root.join(".mare"));
         }
-        // When the resource root is inside a writable workspace root (and not itself a workspace
-        // root, whose `.mare` is already covered above), protect `<root>/.mare` and existing
-        // `<root>/.mcp.json`.
+        // Protect `<root>/.mare` and existing `<root>/.mcp.json` whenever the resource root is
+        // inside (or equal to) a writable workspace root (`dedup` collapses workspace `.mare`).
         let ws = self.workspace_roots();
         for p in &self.project_protected {
             if let Some(parent) = p.parent()
-                && ws.iter().any(|w| parent.starts_with(w) && parent != w)
+                && ws.iter().any(|w| parent.starts_with(w))
             {
                 out.push(p.clone());
             }

@@ -216,7 +216,7 @@ async fn run_init_layers(
         })
     }
     let user_root = mare_config::user_init().parent().unwrap_or_else(|| Path::new(".")).join("lua");
-    let project_root = mare_shared::project::resource_root(cwd).root.map(|r| r.join(".mare/lua"));
+    let project_root = mare_shared::project::resource_root(cwd).mare_dir().map(|m| m.join("lua"));
     let user_modules = user_root.is_dir();
     let project_modules = project_root.as_ref().is_some_and(|r| r.is_dir());
     let (user_require, project_require): (mlua::Function, mlua::Function) = lua
@@ -295,8 +295,8 @@ async fn run_init_layers(
 /// Run `init.lua` (and the trusted project's `.mare/init.lua`) and collect the settings.
 pub async fn load(cwd: &Path, project_trusted: bool) -> Result<Config> {
     let mut files = vec![mare_config::user_init()];
-    if project_trusted && let Some(root) = mare_shared::project::resource_root(cwd).root {
-        files.push(root.join(".mare/init.lua"));
+    if project_trusted && let Some(mare_dir) = mare_shared::project::resource_root(cwd).mare_dir() {
+        files.push(mare_dir.join("init.lua"));
     }
     load_files(cwd, &files).await
 }

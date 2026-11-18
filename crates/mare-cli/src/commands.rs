@@ -19,10 +19,21 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
         }
         Cmd::Trust { dir, revoke } => {
             let target = match dir {
-                Some(d) => cwd.join(d),
-                None => cwd.to_path_buf(),
+                Some(d) => {
+                    let target = cwd.join(d);
+                    if !target.is_dir() {
+                        anyhow::bail!("not a directory: {}", target.display());
+                    }
+                    mare_config::trust::set_dir(&target, !revoke)?;
+                    target
+                }
+                None => {
+                    let rr = mare_shared::project::resource_root(cwd);
+                    let subject = mare_shared::project::trust_subject(&rr).to_path_buf();
+                    mare_config::trust::set(cwd, !revoke)?;
+                    subject
+                }
             };
-            mare_config::trust::set_dir(&target, !revoke)?;
             println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, target.display());
             Ok(Some(0))
         }

@@ -93,10 +93,18 @@ fn inspect_marker(path: &Path, candidate_canon: &Path, expect_dir: bool, rejecte
     }
 }
 
-/// Directory on which project trust is recorded and checked: the discovered resource root, or
-/// `start` when no root was found.
+impl ResourceRoot {
+    /// Path to `<root>/.mare` when `root` is present and `.mare` was not rejected as a symlink
+    /// pointing outside `root`.
+    pub fn mare_dir(&self) -> Option<PathBuf> {
+        let m = self.root.as_ref()?.join(".mare");
+        (!self.rejected.contains(&m)).then_some(m)
+    }
+}
+
+/// Directory on which project trust is recorded and checked: `root -> bound -> start`.
 pub fn trust_subject(r: &ResourceRoot) -> &Path {
-    r.root.as_deref().unwrap_or(&r.start)
+    r.root.as_deref().or(r.bound.as_deref()).unwrap_or(&r.start)
 }
 
 #[cfg(test)]
@@ -194,6 +202,7 @@ mod tests {
 
         let r = resource_root(&sub);
         assert_eq!(r.root, None);
+        assert_eq!(r.mare_dir(), None);
         assert_eq!(r.rejected, vec![sub.join(".mare")]);
     }
 
@@ -243,5 +252,29 @@ mod tests {
             assert_eq!(r_link.root, None);
             assert!(r_link.ignored.is_empty());
         }
+    }
+
+    #[test]
+    fn trust_subject_falls_back_root_then_bound_then_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let repo = base.join("repo");
+        let sub = repo.join("sub/leaf");
+        init_git(&repo);
+        std::fs::create_dir_all(&sub).unwrap();
+
+        // Inside a git repo without markers, trust_subject falls back to the git bound.
+        let r_no_marker = resource_root(&sub);
+        assert_eq!(r_no_marker.root, None);
+        assert_eq!(r_no_marker.bound.as_deref(), Some(repo.as_path()));
+        assert_eq!(trust_subject(&r_no_marker), repo.as_path());
+
+        // Outside a git repo without markers, trust_subject falls back to start.
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let r_plain = resource_root(&plain);
+        assert_eq!(r_plain.root, None);
+        assert_eq!(r_plain.bound, None);
+        assert_eq!(trust_subject(&r_plain), plain.as_path());
     }
 }

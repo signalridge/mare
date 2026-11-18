@@ -257,8 +257,8 @@ pub fn discover(cfg: &serde_json::Value, cwd: &Path, project_trusted: bool, no_u
     }
     out.extend(package_sources(cfg));
     out.extend(dir_sources(&mare_shared::paths::user_plugins_dir(), Origin::User, None));
-    if project_trusted && let Some(root) = mare_shared::project::resource_root(cwd).root {
-        out.extend(dir_sources(&root.join(".mare/plugins"), Origin::Project, None));
+    if project_trusted && let Some(mare_dir) = mare_shared::project::resource_root(cwd).mare_dir() {
+        out.extend(dir_sources(&mare_dir.join("plugins"), Origin::Project, None));
     }
     out
 }
