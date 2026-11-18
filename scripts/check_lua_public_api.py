@@ -1187,18 +1187,18 @@ def self_test(base_dir: Path | None = None) -> None:
     print("public Lua type isolation: positive and negative fixtures passed")
 
 
-PROTOCOL_HEADLESS = ROOT / "crates/mare-protocol/src/headless.rs"
+PROTOCOL_EVENT_REGISTRY = ROOT / "crates/mare-protocol/src/event_registry.rs"
 # a bare cordis dispatch (a call through `ctx.bus` is the entry, §14.12 ①)
 BARE_DISPATCH_MODES = {"emit", "emit_checked", "serial", "parallel", "bail", "waterfall", "waterfall_checked"}
 
 
 def public_events() -> set[str]:
-    """The public event list (mare-protocol headless PUBLIC_EVENTS): the one source of publicity."""
-    text = PROTOCOL_HEADLESS.read_text()
-    block = re.search(r"PUBLIC_EVENTS: &\[&str\] = &\[(.*?)\];", text, re.S)
-    if block is None:
-        raise ValueError(f"cannot find PUBLIC_EVENTS in {PROTOCOL_HEADLESS}")
-    return set(re.findall(r'"([^"]+)"', block[1]))
+    """The public event list (mare-protocol protocol_events!): the one source of publicity."""
+    text = PROTOCOL_EVENT_REGISTRY.read_text()
+    start = text.find("protocol_events! {")
+    if start == -1:
+        raise ValueError(f"cannot find protocol_events! in {PROTOCOL_EVENT_REGISTRY}")
+    return set(re.findall(r'^\s*"([^"]+)"\s*=>\s*[A-Za-z0-9_]+\(', text[start:], re.M))
 
 
 def string_literal(text: str) -> str | None:

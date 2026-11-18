@@ -91,6 +91,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::STATE_COMPARE_EXCHANGE,
     methods::COMPACT,
     methods::SHUTDOWN,
+    methods::EVENTS_LIST,
     methods::EVENTS_SUBSCRIBE,
     methods::SANDBOX_RUN,
     methods::SANDBOX_START,

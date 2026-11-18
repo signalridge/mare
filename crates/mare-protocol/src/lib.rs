@@ -27,6 +27,9 @@ pub use state_namespace::{
 
 /// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
 pub mod agent;
+/// Single source of truth for protocol built-in public events (`protocol_events!`).
+pub mod event_registry;
+pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventsListResult};
 /// Typed built-in event payloads.
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
@@ -377,6 +380,7 @@ pub mod methods {
     pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
     pub const COMPACT: &str = "compact";
     pub const SHUTDOWN: &str = "shutdown";
+    pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const SANDBOX_START: &str = "sandbox.start";
     pub const SANDBOX_WAIT: &str = "sandbox.wait";

@@ -183,3 +183,47 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn events_list_returns_the_registry() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
+    assert!(init.get("error").is_none(), "{init}");
+    let listed = rpc.call("events.list", json!({}), |_| panic!("unexpected callback"));
+    assert!(listed.get("error").is_none(), "{listed}");
+    let result: mare_protocol::EventsListResult =
+        serde_json::from_value(listed["result"].clone()).expect("events.list decodes into EventsListResult");
+    let expected: Vec<mare_protocol::EventInfo> = mare_protocol::event_registry::list_events();
+    assert_eq!(result.data, expected, "events.list must equal PROTOCOL_EVENTS");
+
+    let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
+    let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    let listed_names: Vec<&str> = result.data.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(schema["headless"]["publicEvents"], json!(listed_names));
+
+    for entry in &result.data {
+        mare_protocol::validate_schema_at(&entry.data_schema, "#", &entry.example)
+            .unwrap_or_else(|e| panic!("{} example failed data_schema: {e}", entry.name));
+        let envelope = json!({ "type": entry.name, "data": entry.example });
+        for pointer in ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"] {
+            mare_protocol::validate_schema_at(&schema, pointer, &envelope)
+                .unwrap_or_else(|e| panic!("{} example failed {pointer}: {e}", entry.name));
+        }
+    }
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

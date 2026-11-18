@@ -147,6 +147,12 @@ Result: `OkResult`
 
 ### events
 
+#### `events.list`
+
+No parameters.
+
+Result: `EventsListResult`
+
 #### `events.subscribe`
 
 `events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.

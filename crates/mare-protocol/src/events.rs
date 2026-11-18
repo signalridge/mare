@@ -299,19 +299,6 @@ pub struct ModelChanged {
     #[serde(flatten)]
     pub extra: Extra,
 }
-payload!(QuotaWindow {
-    used_percent: f64,
-    window_minutes: Option<f64>,
-    reset_at: Option<f64>
-});
-payload!(RateLimit {
-    at: f64,
-    primary: Option<QuotaWindow>,
-    secondary: Option<QuotaWindow>,
-    credits: Option<String>,
-    reached: Option<String>,
-    limit_name: Option<String>
-});
 payload!(UsageChanged {
     input: f64,
     output: f64,
@@ -324,8 +311,7 @@ payload!(UsageChanged {
     subscription_requests: f64,
     side_requests: f64,
     last_context: f64,
-    last_cache_read: f64,
-    rate_limits: Option<BTreeMap<String, RateLimit>>
+    last_cache_read: f64
 });
 payload!(WebProvidersChanged { kind: String });
 
@@ -338,6 +324,28 @@ pub enum HookMode {
     Policy,
     Rewrite,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookStatus {
+    Completed,
+    Error,
+    Timeout,
+    Denied,
+    Bailed,
+}
+
+payload!(HookStart { id: NonEmptyString, event: NonEmptyString, plugin: String, mode: HookMode });
+
+payload!(HookEnd {
+    id: NonEmptyString,
+    event: NonEmptyString,
+    plugin: String,
+    mode: HookMode,
+    status: HookStatus,
+    duration_ms: f64,
+    error: Option<String>
+});
 
 /// Provider-defined stream values are open, but known incremental variants have a
 /// checked shape; unknown variants are preserved exactly.
@@ -379,88 +387,7 @@ impl JsonSchema for StreamPayload {
     }
 }
 
-/// Discriminated built-ins. `agent/stream` remains open to provider-defined variants; it is
-/// reliable and is never assumed to be a safe-to-discard text delta.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", content = "data")]
-pub enum BuiltinEvent {
-    #[serde(rename = "agent/start")]
-    AgentStart(AgentStart),
-    #[serde(rename = "agent/turn-start")]
-    TurnStart(TurnStart),
-    #[serde(rename = "agent/stream")]
-    Stream(StreamPayload),
-    #[serde(rename = "agent/message-start")]
-    MessageStart(MessageStart),
-    #[serde(rename = "agent/message-update")]
-    MessageUpdate(MessageUpdate),
-    #[serde(rename = "agent/message")]
-    Message(Message),
-    #[serde(rename = "agent/message-end")]
-    MessageEnd(MessageEnd),
-    #[serde(rename = "agent/tool-start")]
-    ToolStart(ToolStart),
-    #[serde(rename = "agent/tool-update")]
-    ToolUpdate(ToolUpdate),
-    #[serde(rename = "agent/tool-end")]
-    ToolEnd(ToolEnd),
-    #[serde(rename = "agent/tool-result")]
-    ToolResult(ToolResult),
-    #[serde(rename = "agent/turn-end")]
-    TurnEnd(TurnEnd),
-    #[serde(rename = "agent/end")]
-    AgentEnd(AgentEnd),
-    #[serde(rename = "agent/error")]
-    AgentError(AgentError),
-    #[serde(rename = "agent/request-error")]
-    RequestError(RequestError),
-    #[serde(rename = "agent/notice")]
-    Notice(Notice),
-    #[serde(rename = "agent/steer")]
-    Steer(Steer),
-    #[serde(rename = "agent/child-start")]
-    AgentChildStart(AgentChildStart),
-    #[serde(rename = "agent/child-end")]
-    AgentChildEnd(AgentChildEnd),
-    #[serde(rename = "tool/approval-result")]
-    ApprovalResult(ApprovalResult),
-    #[serde(rename = "llm/retry")]
-    Retry(Retry),
-    #[serde(rename = "compact/start")]
-    CompactStart(CompactStart),
-    #[serde(rename = "compact/pruned")]
-    CompactPruned(CompactPruned),
-    #[serde(rename = "compact/offloaded")]
-    CompactOffloaded(CompactOffloaded),
-    #[serde(rename = "compact/stage")]
-    CompactStage(CompactStage),
-    #[serde(rename = "compact/end")]
-    CompactEnd(CompactEnd),
-    #[serde(rename = "compact/after")]
-    CompactAfter(CompactAfter),
-    #[serde(rename = "compact/stalled")]
-    CompactStalled(CompactStalled),
-    #[serde(rename = "jobs/changed")]
-    JobsChanged(JobsChanged),
-    #[serde(rename = "status/changed")]
-    StatusChanged(StatusChanged),
-    #[serde(rename = "approval/changed")]
-    ApprovalChanged(ApprovalChanged),
-    #[serde(rename = "approval/review-result")]
-    ApprovalReviewResult(ApprovalReviewResult),
-    #[serde(rename = "permission/changed")]
-    PermissionChanged(PermissionChanged),
-    #[serde(rename = "session/changed")]
-    SessionChanged(SessionChanged),
-    #[serde(rename = "session/entry")]
-    SessionEntry(SessionEntry),
-    #[serde(rename = "model/changed")]
-    ModelChanged(ModelChanged),
-    #[serde(rename = "usage/changed")]
-    UsageChanged(UsageChanged),
-    #[serde(rename = "web/providers-changed")]
-    WebProvidersChanged(WebProvidersChanged),
-}
+pub use crate::event_registry::BuiltinEvent;
 
 /// Validate built-in payloads before delivery. An extension name stays open, but cannot override
 /// the validation for a known event. Validation never reconstructs or strips unknown fields.
@@ -744,6 +671,21 @@ mod tests {
     }
 
     #[test]
+    fn realtime_audio_delta_builtin_validates() {
+        assert!(
+            validate_builtin(
+                "realtime/audio-delta",
+                &json!({
+                    "sessionId": "rt-1",
+                    "audio": { "data": "AA==", "sampleRate": 24000, "numChannels": 1 }
+                }),
+            )
+            .is_ok()
+        );
+        assert!(validate_builtin("realtime/audio-delta", &json!({ "sessionId": "rt-1" })).is_err());
+    }
+
+    #[test]
     fn all_public_events_have_typed_builtin_contracts() {
         let cases = [
             ("agent/start", json!({"turn_id": "t-1", "text": "hi"})),
@@ -818,6 +760,14 @@ mod tests {
                     "last_cache_read": 0.0
                 }),
             ),
+            ("realtime/started", json!({"sessionId": "rt-1"})),
+            (
+                "realtime/audio-delta",
+                json!({"sessionId": "rt-1", "audio": {"data": "AA==", "sampleRate": 24000, "numChannels": 1}}),
+            ),
+            ("realtime/transcript-delta", json!({"sessionId": "rt-1", "role": "assistant", "delta": "hi"})),
+            ("realtime/error", json!({"sessionId": "rt-1", "message": "err"})),
+            ("realtime/closed", json!({"sessionId": "rt-1"})),
             ("web/providers-changed", json!({"kind": "added"})),
         ];
 
@@ -855,24 +805,6 @@ mod tests {
 
     #[test]
     fn usage_changed_roundtrips_cache_write_1h() {
-        let mut rate_limits = BTreeMap::new();
-        rate_limits.insert(
-            "openai".to_string(),
-            RateLimit {
-                at: 1700000000.0,
-                primary: Some(QuotaWindow {
-                    used_percent: 42.0,
-                    window_minutes: Some(300.0),
-                    reset_at: Some(1700001000.0),
-                    extra: Default::default(),
-                }),
-                secondary: None,
-                credits: Some("unlimited".to_string()),
-                reached: None,
-                limit_name: None,
-                extra: Default::default(),
-            },
-        );
         let ev = BuiltinEvent::UsageChanged(UsageChanged {
             input: 1.0,
             output: 2.0,
@@ -886,21 +818,10 @@ mod tests {
             side_requests: 0.0,
             last_context: 16.0,
             last_cache_read: 3.0,
-            rate_limits: Some(rate_limits),
             extra: Default::default(),
         });
         let val = serde_json::to_value(&ev).unwrap();
         assert_eq!(val["data"]["cache_write_1h"], 4.0);
         assert_eq!(val["data"]["cost_unknown"], true);
-        assert_eq!(val["data"]["rate_limits"]["openai"]["primary"]["used_percent"], 42.0);
-        assert!(validate_builtin("usage/changed", &val["data"]).is_ok());
-
-        let mut without_limits = val["data"].clone();
-        without_limits.as_object_mut().unwrap().remove("rate_limits");
-        assert!(validate_builtin("usage/changed", &without_limits).is_ok());
-
-        let mut invalid_limits = val["data"].clone();
-        invalid_limits["rate_limits"]["openai"]["at"] = json!("not-a-number");
-        assert!(validate_builtin("usage/changed", &invalid_limits).is_err());
     }
 }

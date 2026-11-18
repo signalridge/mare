@@ -1860,6 +1860,7 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
     s.shutdown();
 }
 
+<<<<<<< HEAD
 #[test]
 fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
     let mut s = session_ui(json!([{ "text": "ok" }, { "text": "ok" }]), "", true);
@@ -1914,4 +1915,33 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
         );
     }
     s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn events_list_peer_requires_grant_and_matches_primary() {
+    let denied_session = session(json!([]), "");
+    let _wd = watchdog(denied_session.child.id(), 45);
+    let mut ungranted_peer = denied_session.peer();
+    let denied = ungranted_peer.request("events.list", json!({}));
+    let denied_msg = loop {
+        let m = ungranted_peer.read();
+        if m.get("id").and_then(Value::as_u64) == Some(denied) {
+            break m;
+        }
+    };
+    assert_eq!(denied_msg["error"]["code"], -32601, "{denied_msg}");
+    drop(ungranted_peer);
+    denied_session.shutdown();
+
+    let mut allowed_session = session(json!([]), "allow = { 'events.list' }");
+    let _wd2 = watchdog(allowed_session.child.id(), 45);
+    let primary_list = allowed_session.primary.call("events.list", json!({}), |_| json!(null));
+    assert!(primary_list.get("error").is_none(), "{primary_list}");
+    let mut peer = allowed_session.peer();
+    let peer_list = peer.call("events.list", json!({}), |_| json!(null));
+    assert!(peer_list.get("error").is_none(), "{peer_list}");
+    assert_eq!(peer_list["result"], primary_list["result"]);
+    drop(peer);
+    allowed_session.shutdown();
 }

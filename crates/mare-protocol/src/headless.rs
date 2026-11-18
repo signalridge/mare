@@ -13,46 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Kernel events forwarded to the headless stream (everything else stays internal).
-pub const PUBLIC_EVENTS: &[&str] = &[
-    "agent/start",
-    "agent/turn-start",
-    "agent/stream",
-    "agent/message-start",
-    "agent/message-update",
-    "agent/message",
-    "agent/message-end",
-    "agent/tool-start",
-    "agent/tool-update",
-    "agent/tool-end",
-    "agent/tool-result",
-    "agent/turn-end",
-    "agent/end",
-    "agent/error",
-    "agent/request-error",
-    "agent/notice",
-    "agent/steer",
-    "agent/child-start",
-    "agent/child-end",
-    "tool/approval-result",
-    "llm/retry",
-    "compact/start",
-    "compact/pruned",
-    "compact/offloaded",
-    "compact/stage",
-    "compact/end",
-    "compact/after",
-    "compact/stalled",
-    "jobs/changed",
-    "status/changed",
-    "permission/changed",
-    "approval/changed",
-    "approval/review-result",
-    "session/changed",
-    "session/entry",
-    "model/changed",
-    "usage/changed",
-    "web/providers-changed",
-];
+pub use crate::event_registry::PUBLIC_EVENTS;
 
 /// Events a remote participant may attach to, each with the dispatch mode its emitter uses (SPEC
 /// 5.8.3 parts four and seven; fidelity A3: remote participants attach to asynchronous dispatch

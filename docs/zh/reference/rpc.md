@@ -147,6 +147,12 @@
 
 ### events
 
+#### `events.list`
+
+无参数。
+
+结果: `EventsListResult`
+
 #### `events.subscribe`
 
 `events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.

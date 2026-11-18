@@ -196,14 +196,10 @@ pub(crate) async fn resume_error(host: &Host) -> Option<String> {
     }
 }
 
-/// Per-token (chunk) events: only with `--stream-deltas`. Plain `--json` is item level —
-/// starts, finished messages, tool calls and their results, usage (Codex `exec --json`; Claude
-/// Code keeps partial messages behind `--include-partial-messages`).
-const DELTA_EVENTS: &[&str] = &["agent/stream", "agent/message-update", "agent/tool-update"];
-
-/// Whether a public event goes to the `--json` stream.
+/// Whether a public event goes to the `--json` stream (`--stream-deltas` includes ignorable
+/// delta events; plain `--json` is item level per Codex `exec --json` / Claude Code).
 pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
-    headless::is_public_with(name, extra) && (stream_deltas || !DELTA_EVENTS.contains(&name))
+    headless::is_public_with(name, extra) && (stream_deltas || !mare_protocol::event_registry::is_ignorable(name))
 }
 
 /// These selected records define the transcript/result projection; best-effort events may be

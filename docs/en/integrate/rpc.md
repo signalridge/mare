@@ -119,7 +119,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Prompting | `prompt`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact` `{instructions?}` |
 | State | `state.get`, `status.get`, `models.list`, `command.run` `{text}` |
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
-| Extension | `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
+| Extension | `events.list`, `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
 | Services | `services.list`, `services.call`, `services.register`, `services.unregister`, `registrations.release`; every remote contract method as `service.method` (`theme.*`, `llm.*`, `usage.get`; see `mare rpc schema`) |
 | Output recovery | `output.backends`, `output.spill`, `output.spillBytes`, `output.read`, `output.readBytes`, `output.release` |
 | Lifecycle | `initialize`, `shutdown` |

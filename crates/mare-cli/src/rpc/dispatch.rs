@@ -1617,6 +1617,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             conn.shutdown_requested.set(true);
             Ok(ok())
         }
+        methods::EVENTS_LIST => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
+            Ok(serde_json::to_value(proto::EventsListResult { data: proto::event_registry::list_events() })
+                .unwrap_or(J::Null))
+        }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
             *conn.event_filter.write().expect("event filter poisoned") =

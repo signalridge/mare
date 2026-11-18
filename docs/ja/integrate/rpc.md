@@ -119,7 +119,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | プロンプト | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
 | 状態 | `state.get`、`status.get`、`models.list`、`command.run` `{text}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
-| 拡張 | `events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
+| 拡張 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |
 | 出力の復元 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
 | ライフサイクル | `initialize`、`shutdown` |

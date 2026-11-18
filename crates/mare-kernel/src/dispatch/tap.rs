@@ -257,6 +257,9 @@ impl Tap {
 /// deltas, status, UI notices) is dropped when the tap is full and coalesced into one
 /// `kernel/tap-dropped {count}` event.
 fn must_deliver(event: &str) -> bool {
+    if let Some(delivery) = mare_protocol::event_registry::delivery_of(event) {
+        return delivery == mare_protocol::event_registry::EventDelivery::Required;
+    }
     event.ends_with("/approval-result")
         || event.ends_with("/approval")
         || matches!(event, "tool/before" | "tool/rewrite" | "agent/turn-end" | "app/shutdown" | "trust/changed")

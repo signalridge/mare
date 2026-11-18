@@ -93,6 +93,7 @@ async fn contracts_match_the_rpc_schema_and_the_runtime_catalog() {
 const PROTOCOL_LAYER: &[&str] = &[
     "initialize",
     "shutdown",
+    "events.list",
     "events.subscribe",
     "services.list",
     "services.call",
