@@ -1020,3 +1020,55 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
     assert_eq!(get(&mut client)["context_tokens"], 7, "the old usage provider was withdrawn before the refusal");
     client.shutdown_and_wait();
 }
+
+#[test]
+fn rpc_rate_limits_are_pushed_with_usage_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(
+        home.join("config/plugins/push_limits.lua"),
+        r#"return {
+    name = "push_limits",
+    inject = { "bus", "commands" },
+    apply = function(ctx)
+        ctx.commands:register("push-limits", {
+            description = "emit llm/rate-limits for test",
+            run = function()
+                ctx.bus:emit("llm/rate-limits", {
+                    provider = "openai",
+                    limits = {
+                        primary = { used_percent = 42, window_minutes = 300, reset_at = 1700000000 },
+                    },
+                })
+                return "ok"
+            end,
+        })
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let init = client.call("initialize", json!({}));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+    client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
+    client.call("command.run", json!({ "text": "/push-limits" }));
+    let ev = client.wait_event("usage/changed");
+    let pushed = &ev["data"]["rate_limits"]["openai"];
+    assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
+    assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
+    assert_eq!(pushed["primary"]["reset_at"], 1700000000, "{ev}");
+    assert!(pushed["at"].is_number(), "{ev}");
+
+    let usage = client.call("usage.get", json!({ "session_id": session }));
+    assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
+    client.shutdown_and_wait();
+}

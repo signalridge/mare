@@ -255,7 +255,7 @@ end)
 | `tool/after` | waterfall | 在工具运行之后修改结果。`result.sandbox_denials` 列出被拒绝的操作。 |
 | `provider/request` | waterfall | 发送之前的 `{ provider, url, headers, body, model }`。 |
 | `model/changed` | 通知 | `{ ref, provider, id }` |
-| `usage/changed` | 通知 | token 或费用总计发生变化（`input`、`output`、`cache_read`、`cache_write`、作为 `cache_write` 子集的 `cache_write_1h?`、`cost`、`cost_unknown?` 等）。 |
+| `usage/changed` | 通知 | token、费用总计或速率限制发生变化（`input`、`output`、`cache_read`、`cache_write`、作为 `cache_write` 子集的 `cache_write_1h?`、`cost`、`cost_unknown?`、`rate_limits?` 等）。 |
 | `llm/usage` | 通知 | 每次 provider 请求之后的用量（`usage.cache_write_1h?` 为 `cache_write` 子集、`usage.cost?`）。 |
 | `compact/before` | bail | `false` 取消一次压缩。 |
 | `compact/end` | 通知 | `{ summary, tokens_before, tokens_after, error, ... }` |

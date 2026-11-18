@@ -83,10 +83,30 @@ return {
 			return (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
 		end
 
+		local function snapshot_limits()
+			if next(limits) == nil then
+				return nil
+			end
+			local rate = {}
+			for provider, snapshot in pairs(limits) do
+				rate[provider] = table.copy(snapshot)
+			end
+			return rate
+		end
+
+		local function emit_changed()
+			local payload = table.copy(U)
+			local rate = snapshot_limits()
+			if rate ~= nil then
+				payload.rate_limits = rate
+			end
+			ctx.bus:emit("usage/changed", payload)
+		end
+
 		-- provider-only helpers stay local: the contract is the service's whole surface
 		local function reset()
 			zero()
-			ctx.bus:emit("usage/changed", U)
+			emit_changed()
 		end
 
 		local usage = {}
@@ -100,7 +120,7 @@ return {
 		function usage.set_context(_, _, n, opts)
 			U.last_context = n
 			if not (opts and opts.notify == false) then
-				ctx.bus:emit("usage/changed", U)
+				emit_changed()
 			end
 		end
 		--- rate_limits() -> { [provider] = {primary?, secondary?, credits?, limit_name?, reached?, at} }
@@ -109,11 +129,7 @@ return {
 		end
 		--- get() -> {totals, context_tokens, rate_limits}: one detached snapshot
 		function usage.get(_, _)
-			local rate = {}
-			for provider, snapshot in pairs(limits) do
-				rate[provider] = table.copy(snapshot)
-			end
-			return { totals = table.copy(U), context_tokens = U.last_context, rate_limits = rate }
+			return { totals = table.copy(U), context_tokens = U.last_context, rate_limits = snapshot_limits() or {} }
 		end
 		--- cost_text() -> "$0.1234", "subscription, not billed", or both when mixed
 		function usage.cost_text(_, _, fmt)
@@ -144,7 +160,7 @@ return {
 			add(u, model_of(m), m.subscription)
 			U.last_context = context_of(u)
 			U.last_cache_read = u.cache_read or 0
-			ctx.bus:emit("usage/changed", U)
+			emit_changed()
 		end)
 		-- requests outside the conversation (llm reports them; compaction summaries, /btw)
 		ctx:on("llm/usage", function(ev)
@@ -191,13 +207,14 @@ return {
 					warn_unsaved(err)
 				end
 			end
-			ctx.bus:emit("usage/changed", U)
+			emit_changed()
 		end)
 		ctx:on("llm/rate-limits", function(ev)
 			if type(ev) == "table" and type(ev.limits) == "table" then
 				local snap = table.copy(ev.limits)
 				snap.at = mare.task.now()
 				limits[ev.provider or "?"] = snap
+				emit_changed()
 			end
 		end)
 
@@ -254,7 +271,7 @@ return {
 					end
 				end
 			end
-			ctx.bus:emit("usage/changed", U)
+			emit_changed()
 		end)
 		ctx:on("session/new", function()
 			reset()

@@ -299,6 +299,19 @@ pub struct ModelChanged {
     #[serde(flatten)]
     pub extra: Extra,
 }
+payload!(QuotaWindow {
+    used_percent: f64,
+    window_minutes: Option<f64>,
+    reset_at: Option<f64>
+});
+payload!(RateLimit {
+    at: f64,
+    primary: Option<QuotaWindow>,
+    secondary: Option<QuotaWindow>,
+    credits: Option<String>,
+    reached: Option<String>,
+    limit_name: Option<String>
+});
 payload!(UsageChanged {
     input: f64,
     output: f64,
@@ -311,7 +324,8 @@ payload!(UsageChanged {
     subscription_requests: f64,
     side_requests: f64,
     last_context: f64,
-    last_cache_read: f64
+    last_cache_read: f64,
+    rate_limits: Option<BTreeMap<String, RateLimit>>
 });
 payload!(WebProvidersChanged { kind: String });
 
@@ -874,6 +888,24 @@ mod tests {
 
     #[test]
     fn usage_changed_roundtrips_cache_write_1h() {
+        let mut rate_limits = BTreeMap::new();
+        rate_limits.insert(
+            "openai".to_string(),
+            RateLimit {
+                at: 1700000000.0,
+                primary: Some(QuotaWindow {
+                    used_percent: 42.0,
+                    window_minutes: Some(300.0),
+                    reset_at: Some(1700001000.0),
+                    extra: Default::default(),
+                }),
+                secondary: None,
+                credits: Some("unlimited".to_string()),
+                reached: None,
+                limit_name: None,
+                extra: Default::default(),
+            },
+        );
         let ev = BuiltinEvent::UsageChanged(UsageChanged {
             input: 1.0,
             output: 2.0,
@@ -887,10 +919,21 @@ mod tests {
             side_requests: 0.0,
             last_context: 16.0,
             last_cache_read: 3.0,
+            rate_limits: Some(rate_limits),
             extra: Default::default(),
         });
         let val = serde_json::to_value(&ev).unwrap();
         assert_eq!(val["data"]["cache_write_1h"], 4.0);
         assert_eq!(val["data"]["cost_unknown"], true);
+        assert_eq!(val["data"]["rate_limits"]["openai"]["primary"]["used_percent"], 42.0);
+        assert!(validate_builtin("usage/changed", &val["data"]).is_ok());
+
+        let mut without_limits = val["data"].clone();
+        without_limits.as_object_mut().unwrap().remove("rate_limits");
+        assert!(validate_builtin("usage/changed", &without_limits).is_ok());
+
+        let mut invalid_limits = val["data"].clone();
+        invalid_limits["rate_limits"]["openai"]["at"] = json!("not-a-number");
+        assert!(validate_builtin("usage/changed", &invalid_limits).is_err());
     }
 }
