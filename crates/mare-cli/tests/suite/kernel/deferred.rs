@@ -13,7 +13,7 @@ use serde_json::json;
 // enabled only while the backend serves its operation (session-search's shape)
 // The backend's apply says it entered and holds until the test releases it; the app/ready
 // listener it adds after that is served by the sticky replay only while the start is still on.
-const LATE_BACKEND: &str = r#"return { name = "late-backend", startup = "deferred", inject = { "query" }, apply = function(ctx)
+const LATE_BACKEND: &str = r#"return { name = "late-backend", cordis = true, startup = "deferred", inject = { "query" }, apply = function(ctx)
   mare._backend_entered = true
   while not mare._backend_release do mare.task.sleep(5) end
   ctx:on("app/ready", function() mare._ready_replayed = true end)
@@ -22,7 +22,7 @@ const LATE_BACKEND: &str = r#"return { name = "late-backend", startup = "deferre
   mare._backend_done = true
 end }"#;
 
-const PROBE_TOOL: &str = r#"return { name = "probe-tool", inject = { "tools", "query" }, apply = function(ctx)
+const PROBE_TOOL: &str = r#"return { name = "probe-tool", cordis = true, inject = { "tools", "query" }, apply = function(ctx)
   ctx.tools:register("probe_read", { description = "read", parameters = { type = "object" }, side_effect = "read",
     enabled = function() return ctx.query:supports("probe.read") end,
     execute = function() return ctx.query:call("probe.read", {}).value end })
@@ -45,13 +45,18 @@ fn prompt_tool_results(r: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-const LAZY_SVC: &str = r#"return { name = "lazysvc", startup = "deferred", provide = { "lazysvc" }, apply = function(ctx)
+const LAZY_SVC: &str = r#"return { name = "lazysvc", cordis = true, startup = "deferred", provide = { "lazysvc" }, apply = function(ctx)
   mare.task.sleep(300)
-  ctx:provide("lazysvc", { ping = function() return "pong" end }, { contract = { methods = { ping = { doc = "ping",
-    expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+  local Lazy = require("cordis").class("Lazy", mare.Service)
+  function Lazy:constructor(c)
+    Lazy.super.constructor(self, c, "lazysvc", { contract = { methods = { ping = { doc = "ping",
+      expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } })
+  end
+  function Lazy:ping() return "pong" end
+  ctx:plugin(Lazy)
 end }"#;
 
-const LAZY_CMD: &str = r#"return { name = "lazycmd", startup = "deferred", apply = function(ctx)
+const LAZY_CMD: &str = r#"return { name = "lazycmd", cordis = true, startup = "deferred", apply = function(ctx)
   mare.task.sleep(300)
   ctx:inject({ "commands" }, function(ctx)
     ctx.commands:register("lazy", { description = "a deferred command", run = function() mare._lazy_ran = true end })

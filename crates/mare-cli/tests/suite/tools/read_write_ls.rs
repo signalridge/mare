@@ -125,7 +125,7 @@ async fn edit_and_write_intents_are_decided_by_their_voters() {
             let r = call(&h, tool, attempt("b")).await;
             assert!(r["is_error"] != true, "{tool} with no voter: {r}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n");
-            exec(&h, &format!(r#"OFF = C:on("{point}", function() return {{ decision = "deny", reason = "x" }} end)"#))
+            exec(&h, &format!(r#"OFF = C.cordis:get("policy"):voter("{point}", function() return {{ decision = "deny", reason = "x" }} end)"#))
                 .await;
             let r = call(&h, tool, attempt("c")).await;
             assert!(r["is_error"] == true && text(&r).contains(": x"), "{tool} under a deny voter: {r}");

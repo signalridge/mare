@@ -8,7 +8,7 @@ use super::*;
 /// A wire that answers with what it was handed: the endpoint's url and auth, and the `level`
 /// field its params route mapped into the body.
 const ECHO_WIRE: &str = r#"return {
-  name = "echo-wire", inject = { "llm" }, wires = { "echo-chat" },
+  name = "echo-wire", cordis = true, inject = { "llm" }, wires = { "echo-chat" },
   apply = function(ctx)
     ctx.llm:register_wire("echo-chat", function(e, req, sink)
       local w = { body = {}, headers = {} }
@@ -51,7 +51,7 @@ async fn wire_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Arc<
 async fn doctor_routes(h: &Host) -> String {
     eval(
         h,
-        r#"local checks = {} C:emit("doctor", checks)
+        r#"local checks = {} C.cordis:get("bus"):emit("doctor", checks)
            for _, c in ipairs(checks) do if c.name == "opencode Go routes" then return c.detail end end"#,
     )
     .await

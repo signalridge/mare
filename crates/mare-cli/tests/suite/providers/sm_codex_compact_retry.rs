@@ -45,7 +45,7 @@ async fn run_responses(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     exec(
         &h,
         r#"RETRY = {}
-           C:on("llm/retry", function(e) RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end)"#,
+           C.cordis:on("llm/retry", function(e) RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end)"#,
     )
     .await;
     let res = h.prompt("go", json!({})).await.unwrap();

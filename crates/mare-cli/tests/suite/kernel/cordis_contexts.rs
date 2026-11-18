@@ -232,16 +232,28 @@ async fn cordis_contexts_peer_trigger_neither_restricts_nor_inherits_the_registr
 async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(serde_json::json!([])).build().await;
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("peer-probe.lua"),
+            r#"return { name = "peer-probe", cordis = true, provide = { "peer-probe" }, apply = function(ctx)
+  local Probe = require("cordis").class("Probe", mare.Service)
+  function Probe:constructor(c)
+    Probe.super.constructor(self, c, 'peer-probe', { contract = { methods = {
+      op = { doc = 'o', expose = 'both', access = 'primary', result = { type = 'object' } } } } })
+  end
+  function Probe:op() mare._calls = (mare._calls or 0) + 1 end
+  ctx:plugin(Probe)
+end }"#,
+        )
+        .unwrap();
+        let host = env.host().faux(serde_json::json!([])).user_plugins().build().await;
         host.kernel.expose_test_boot();
         expose(&host);
         exec(
             &host,
             r#"
-            CALLS = 0
-            C:provide('peer-probe', { op = function() CALLS = CALLS + 1 end }, { contract = { methods = {
-                op = { doc = 'o', expose = 'both', access = 'primary', result = { type = 'object' } } } } })
-            PROBE = C:inject('peer-probe')
+            PROBE = C.cordis:get('peer-probe')
             local booted = require("mare_kernel.test").boot()
             CORDIS = booted.cordis
             R = CORDIS.Context.new({ host = booted.host })
@@ -277,7 +289,7 @@ async fn cordis_contexts_peer_grant_is_kept_across_a_host_listener() {
         let (after, reacted): (bool, bool) = mare_shared::authority::scope(peer, run.call_async(())).await.unwrap();
         // the host emits to the listener the peer registered: it still runs for the peer
         exec(&host, r#"R:emit("ck0/pong"); mare.task.sleep(20)"#).await;
-        let (out, calls): (String, i64) = eval(&host, "return table.concat(OUT, ','), CALLS").await;
+        let (out, calls): (String, i64) = eval(&host, "return table.concat(OUT, ','), mare._calls or 0").await;
         assert!(!after, "after triggering a host listener the peer still may not call a primary method");
         assert!(!reacted, "a reaction the peer registered runs for the peer");
         assert_eq!(out, "host-listener:true,peer-listener:false", "listeners run for their registrant");

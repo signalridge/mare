@@ -247,7 +247,7 @@ async fn google_rejects_missing_and_non_object_tool_arguments_in_sse_and_json() 
                 expose(&h);
                 exec(&h, r#"RAN, VOTES = 0, 0
                     T:register("root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
-                    C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
+                    C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
                 let result = h.prompt("go", json!({})).await.unwrap();
                 let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
                 assert_eq!((ran, votes), (0, 0), "{label}, sse={as_sse}: {result}");
@@ -330,7 +330,7 @@ async fn streamed_function_calls_handle_empty_and_missing_json_arguments() {
             expose(&h);
             exec(&h, &format!(r#"RAN, VOTES = 0, 0
                 T:register("root_args_probe", {{ description = "probe", parameters = {{ type = "object", required = {} }}, execute = function(args) RAN = RAN + 1 ARG_X = args.x ARG_JSON = mare.json.encode_strict(args) return "ran" end }})
-                C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#, if kind == "required" { "{\"x\"}" } else { "mare.json.array()" })).await;
+                C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#, if kind == "required" { "{\"x\"}" } else { "mare.json.array()" })).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
             let expected = i64::from(explicit_empty);
@@ -508,7 +508,7 @@ async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
             })).await;
             expose(&h);
             exec(&h, r#"COMPACTED = 0
-                K = C:inject("compact")
+                K = C.cordis:get("compact")
                 K.run = function(_, opts) COMPACTED = COMPACTED + 1 return true end"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let compacted: i64 = eval(&h, "return COMPACTED").await;
@@ -685,7 +685,7 @@ async fn payload_too_large_413_offloads_images_and_retries() {
             &h,
             r#"OFFLOAD_CALLS = 0
             COMPACT_CALLS = 0
-            K = C:inject("compact")
+            K = C.cordis:get("compact")
             K.offload_images = function(_, opts)
                 OFFLOAD_CALLS = OFFLOAD_CALLS + 1
                 if OFFLOAD_CALLS == 1 then return 2 end
@@ -807,7 +807,7 @@ async fn minute_rate_limit_429_retries_without_compaction() {
         exec(
             &h,
             r#"COMPACTED = 0
-            K = C:inject("compact")
+            K = C.cordis:get("compact")
             K.run = function(_, opts) COMPACTED = COMPACTED + 1 return true end"#,
         )
         .await;
@@ -923,7 +923,7 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                     r#"local m = LLM:resolve("deepseek/deepseek-reasoner")
                     RETRY_EVENTS = {}
                     ON_ATTEMPT_CALLS = 0
-                    C:on("llm/retry", function(ev) table.insert(RETRY_EVENTS, ev) end)
+                    C.cordis:on("llm/retry", function(ev) table.insert(RETRY_EVENTS, ev) end)
                     return LLM:stream({
                         model = m,
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},

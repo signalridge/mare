@@ -41,7 +41,7 @@ async fn disposing_a_tools_owner_cancels_its_calls_in_flight() {
             &h,
             r#"
             -- the owner is a child fiber of the test ctx: the tool is an effect of it
-            OWNER = C:plugin({ name = "stubborn-owner", apply = function(ctx) OWNER_CTX = ctx end })
+            OWNER = C.cordis:plugin({ name = "stubborn-owner", apply = function(ctx) OWNER_CTX = ctx end })
             while not OWNER_CTX do mare.task.sleep(5) end
             -- ignores its cancel token: cut off after the grace period
             OWNER_CTX:get("tools"):register("stubborn", { description = "x", parameters = { type = "object", properties = {} },

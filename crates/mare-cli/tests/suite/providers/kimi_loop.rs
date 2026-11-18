@@ -207,7 +207,7 @@ async fn terminal_503_after_earlier_429_preserves_final_status_and_kind() {
         exec(
             &h,
             r#"RETRIES = {}
-               C:on("llm/retry", function(e) RETRIES[#RETRIES + 1] = tostring(e.kind) end)"#,
+               C.cordis:on("llm/retry", function(e) RETRIES[#RETRIES + 1] = tostring(e.kind) end)"#,
         )
         .await;
         let res = h.prompt("Hello", json!({})).await.unwrap();
@@ -431,7 +431,7 @@ async fn post_abort_mid_stream_preserves_partial_and_continues_cleanly() {
         exec(
             &h,
             r#"GOT_DELTA = false
-               C:on("agent/stream", function(ev)
+               C.cordis:on("agent/stream", function(ev)
                    if ev.type == "text_delta" then GOT_DELTA = true end
                end)"#,
         )
@@ -605,7 +605,7 @@ async fn retry_after_zero_seconds_retries_without_exponential_backoff() {
         exec(
             &h,
             r#"DELAYS = {}
-               C:on("llm/retry", function(e) DELAYS[#DELAYS + 1] = math.floor(e.delay_ms or -1) end)"#,
+               C.cordis:on("llm/retry", function(e) DELAYS[#DELAYS + 1] = math.floor(e.delay_ms or -1) end)"#,
         )
         .await;
         let t0 = Instant::now();
@@ -647,7 +647,7 @@ async fn retry_after_past_http_date_and_invalid_header_edge_cases() {
         exec(
             &h,
             r#"DELAYS = {}
-               C:on("llm/retry", function(e) DELAYS[#DELAYS + 1] = math.floor(e.delay_ms or -1) end)"#,
+               C.cordis:on("llm/retry", function(e) DELAYS[#DELAYS + 1] = math.floor(e.delay_ms or -1) end)"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();
@@ -721,7 +721,7 @@ async fn abort_during_retry_backoff_cancels_immediately_without_second_request()
         exec(
             &h,
             r#"IN_BACKOFF = false
-               C:on("llm/retry", function() IN_BACKOFF = true end)"#,
+               C.cordis:on("llm/retry", function() IN_BACKOFF = true end)"#,
         )
         .await;
         let t0 = Instant::now();

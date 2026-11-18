@@ -22,7 +22,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 const OWN: &str = r#"
-return { name = "own",
+return { name = "own", cordis = true,
   config_schema = {
     flag = { type = "boolean", default = true, apply = "live", desc = "a switch" },
     num = { type = "integer", apply = "live", desc = "no default" },
@@ -61,13 +61,6 @@ return { name = "own",
       end
       TX.LIVE[ev.name] = ev.value
     end)
-    -- B7: a listener with a short timeout that blocks on the barrier when scripted "slow"
-    ctx:on("option/apply", function(ev)
-      if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
-        TX.arrive:send(ev.name)
-        TX.release:recv()
-      end
-    end, { timeout_ms = 200 })
     ctx:on("option/current", function(ev)
       if TX.STATEFUL and ev.name:sub(1, 12) == "plugins.own." then return TX.LIVE[ev.name] end
     end)
@@ -82,8 +75,24 @@ return { name = "own",
 }
 "#;
 
+/// B7's slow owner: a listener with a short timeout that blocks on the barrier when scripted
+/// "slow". Left as a legacy definition on purpose: a listener timeout has no native form.
+const OWN_SLOW: &str = r#"
+return { name = "own-slow",
+  apply = function(ctx)
+    ctx:on("option/apply", function(ev)
+      local TX = mare.__tx_test
+      if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
+        TX.arrive:send(ev.name)
+        TX.release:recv()
+      end
+    end, { timeout_ms = 200 })
+  end,
+}
+"#;
+
 const SECOND: &str = r#"
-return { name = "second",
+return { name = "second", cordis = true,
   config_schema = { opt = { type = "string", apply = "live", desc = "the second plugin's option" } },
   apply = function(ctx)
     -- plugins have their own globals; the `mare` table is shared with the test
@@ -102,7 +111,7 @@ return { name = "second",
 const HELPERS: &str = r#"
 TX = mare.__tx_test
 CHANGED = {}
-C:on("option/changed", function(e)
+C.cordis:on("option/changed", function(e)
   if e.name:find("^plugins%.") then CHANGED[#CHANGED + 1] = { name = e.name, value = e.value, redacted = e.redacted } end
 end)
 TX.arrive, TX.arrive_rx = nil, nil
@@ -132,6 +141,7 @@ async fn host(init: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     std::fs::write(env.config_dir().join("plugins/own.lua"), OWN).unwrap();
     std::fs::write(env.config_dir().join("plugins/second.lua"), SECOND).unwrap();
+    std::fs::write(env.config_dir().join("plugins/own-slow.lua"), OWN_SLOW).unwrap();
     std::fs::write(env.config_dir().join("init.lua"), format!("mare.setup {{ model = 'faux/echo' }}\n{init}")).unwrap();
     let h = env.host().user_config(false).no_session().build().await;
     expose(&h);
@@ -688,7 +698,7 @@ async fn f4_a_write_from_option_changed_completes() {
         let (_env, h) = host("").await;
         exec(
             &h,
-            "C:on('option/changed', function(e)
+            "C.cordis:on('option/changed', function(e)
                if e.name == 'plugins.own.num' then INNER = W(function() mare.plugin('own', { str = 'inner' }) end) end
              end)
              RESET()",
@@ -734,7 +744,7 @@ async fn h_runtime_write_triggering_reload_failure_reports_error_without_rolling
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/coldplug.lua"),
-            r#"return { name = "coldplug",
+            r#"return { name = "coldplug", cordis = true,
                 config_schema = {
                     mode = { type = "string", default = "ok", desc = "mode" },
                 },
@@ -771,10 +781,10 @@ async fn i_same_value_retry_after_busy_reload_schedules_reload_and_applies() {
         let (_env, h) = host("").await;
         exec(
             &h,
-            r#"C:on('request/build', function(req)
+            r#"C.cordis:on('request/build', function(req, next)
                 mare._busy_started = true
                 for _ = 1, 12000 do if mare._busy_release then break end mare.task.sleep(5) end
-                return req
+                return next()
             end)"#,
         )
         .await;

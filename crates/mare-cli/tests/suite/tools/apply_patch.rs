@@ -126,7 +126,7 @@ async fn apply_patch_write_error_that_changed_the_file_is_unknown_and_inexact() 
         for f in ["a.txt", "u.txt", "c.txt"] {
             call(&h, "read", json!({ "path": f })).await;
         }
-        exec(&h, r#"INEXACT = nil; C:on("fs/changes-inexact", function(ev) INEXACT = ev end)"#).await;
+        exec(&h, r#"INEXACT = nil; C.cordis:on("fs/changes-inexact", function(ev) INEXACT = ev end)"#).await;
         let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** Update File: u.txt\n@@\n-unchanged line\n+a much longer replacement line\n*** Update File: c.txt\n@@\n-three\n+THREE\n*** End Patch";
         let r = call(&h, "apply_patch", json!({ "input": patch })).await;
         assert_eq!(r["is_error"], true, "{r}");

@@ -62,7 +62,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
             &h,
             r#"local info = S:info()
             assert(info.leaf == nil)
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;
@@ -70,7 +70,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         exec(
             &h,
             r#"local info = S:info()
-            C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "btw",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "btw",
                 provider = "faux", model = "faux/echo", usage = { input = 111, output = 1 } })"#,
         )
         .await;
@@ -79,7 +79,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
             &h,
             r#"
             local info = S:info()
-            C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "compact",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "compact",
                 provider = "faux", model = "faux/echo", usage = { input = 222, output = 2 } })
             local before = U:totals().side_requests
             local before_id, first_answer
@@ -137,7 +137,7 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
             r#"
             local old_id = S:info().id
             S:new()
-            C:emit("llm/usage", { session_id = old_id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = old_id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 123, output = 4 } })"#,
         )
         .await;
@@ -184,7 +184,7 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
         exec(
             &h,
             r#"local info = S:info()
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;
@@ -221,7 +221,7 @@ async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
                 return record(...)
             end
             local info = S:info()
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })
             return CALLS, U:totals().side_requests, S:info().path, table.concat(N, "\n")"#,
         )
@@ -246,7 +246,7 @@ async fn ephemeral_side_usage_stays_in_memory_without_a_session_file() {
         exec(
             &h,
             r#"local info = S:info()
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;
@@ -302,7 +302,7 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
             S:load(PATH)
             local info = S:info()
             assert(info.readonly)
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+            C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
         .await;

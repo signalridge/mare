@@ -12,11 +12,11 @@ async fn tool_result_listener_error_does_not_leak_raw_exception_text() {
         let (is_error, error_code, content): (bool, String, String) = eval(
             &h,
             r#"
-            C:on("tool/result", function(result, call)
+            C.cordis:on("tool/result", function(result, call, next)
                 if call.name == "sanitize-probe" then
                     error("INTERNAL_LISTENER_SECRET: token=secret-123\nstack traceback:\n\tinternal.lua:42")
                 end
-                return result
+                return next()
             end)
             C.tools:register("sanitize-probe", {
                 description = "test",

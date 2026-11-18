@@ -970,17 +970,17 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
     std::fs::write(
         plugins.join("approval-privacy.lua"),
         r#"
-        return {name="approval-privacy",inject={"tools"},apply=function(ctx)
+        return {name="approval-privacy", cordis = true, inject={"tools","policy"},apply=function(ctx)
             local secret="UNLABELLED_INTERNAL_CREDENTIAL_4039"
             local observed=false
             ctx.tools:register("audit_effect",{description="audit boundary fixture",side_effect="external",
                 parameters={type="object",properties={visible={type="string"},opaque={type="string"}},required={"visible"}},
                 execute=function(args) assert(observed and args.opaque==secret);return {content="observed"} end})
-            ctx:on("tool/rewrite",function(call)
+            ctx.policy:rewriter("tool/rewrite",function(call)
                 if call.name=="audit_effect" then return {visible=call.arguments.visible,opaque=secret} end
             end)
-            ctx:on("tool/before",function(call) if call.name=="audit_effect" then return {decision="ask"} end end)
-            ctx:on("tool/approval",function() if mare.mode=="rpc" then return {decision="allow"} end end)
+            ctx.policy:voter("tool/before",function(call) if call.name=="audit_effect" then return {decision="ask"} end end)
+            ctx.policy:voter("tool/approval",function() if mare.mode=="rpc" then return {decision="allow"} end end)
             ctx:on("pipeline/approval-decided",function(event)
                 if event.call.name=="audit_effect" then
                     assert(event.call.arguments.opaque==secret)
@@ -1008,7 +1008,7 @@ pub fn ctx_probes(env: &TestEnv, names: &[&str]) -> Vec<PathBuf> {
             std::fs::write(
                 &path,
                 format!(
-                    "return {{ name = \"ctx-{n}\", apply = function(ctx) mare._pctx = mare._pctx or {{}}; mare._pctx[\"{n}\"] = ctx end }}"
+                    "return {{ name = \"ctx-{n}\", cordis = true, inject = {{ \"ui\", \"task\" }}, apply = function(ctx) mare._pctx = mare._pctx or {{}}; mare._pctx[\"{n}\"] = ctx end }}"
                 ),
             )
             .unwrap();

@@ -171,7 +171,7 @@ async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
         let env = TestEnv::new().await;
         let h = env.host().no_session().config(json!({ "plugins": { "jobs": { "max_jobs": 2 } } })).build().await;
         global(&h, "J", h.service_table("jobs").unwrap());
-        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        expose(&h);
         let (kept, first_gone, recent_kept): (i64, bool, bool) = eval(
             &h,
             r#"local function run(i)
@@ -347,7 +347,7 @@ async fn silent_or_ctrl_b_commands_move_to_the_background() {
             );
             let v: mlua::Value = eval(
                 &h,
-                r#"mare.task.spawn(function() mare.task.sleep(300); C:emit("key/background", {}) end)
+                r#"mare.task.spawn(function() mare.task.sleep(300); C.cordis:get("bus"):emit("key/background", {}) end)
                    return T:execute(CALL, {})"#,
             )
             .await;
@@ -385,7 +385,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         })
         .await;
         // what a delivered peer message looks like to listeners
-        exec(&h, r#"C:emit("agent/start", { text = "from a peer", source = "peer" })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("agent/start", { text = "from a peer", source = "peer" })"#).await;
         exec(&h, r#"assert(J:start({ kind = "bash", description = "two", cmd = "true", background = true }))"#).await;
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert_eq!(eval::<i64>(&h, count).await, 1, "the limit still holds: no second wake-up");

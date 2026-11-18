@@ -118,49 +118,8 @@ async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
     .await
 }
 
-/// The rule behind it, whatever order the registrants start in: higher priority first, equal in
-/// registration order, a native listener counting as 0.
-#[tokio::test]
-async fn legacy_priorities_order_the_bus_regardless_of_start_order() {
-    local(async {
-        let env = TestEnv::new().await;
-        let dir = env.home.path().join("config/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, prio) in [("p100", 100), ("p300", 300), ("pneg", -100), ("p200", 200), ("p200b", 200)] {
-            std::fs::write(
-                dir.join(format!("{name}.lua")),
-                format!(
-                    r#"return {{ name = "{name}", apply = function(ctx)
-  ctx:on("custom/order", function() table.insert(mare._order, "{name}") end, {{ priority = {prio} }})
-end }}"#
-                ),
-            )
-            .unwrap();
-        }
-        std::fs::write(
-            dir.join("native.lua"),
-            r#"return { name = "native", cordis = true, apply = function(ctx)
-  ctx:on("custom/order", function() table.insert(mare._order, "native") end)
-end }"#,
-        )
-        .unwrap();
-        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
-        expose(&h);
-        exec(&h, "mare._order = {}").await;
-        h.kernel.emit_json("custom/order", serde_json::json!({})).await;
-        let order: Vec<String> = eval(&h, "return mare._order").await;
-        let pos = |n: &str| order.iter().position(|o| o == n).unwrap_or_else(|| panic!("{n} missing: {order:?}"));
-        assert!(pos("p300") < pos("p200") && pos("p200") < pos("p100"), "{order:?}");
-        assert!(pos("p100") < pos("native") && pos("native") < pos("pneg"), "{order:?}");
-        assert_eq!(pos("p200") + 1, pos("p200b"), "equal priority keeps registration order: {order:?}");
-        h.shutdown().await;
-    })
-    .await
-}
-
 /// cordis-lua X1 (fidelity B2-1): a native listener registered under a restricted scope stays
-/// restricted when an unrestricted host emitter fires it; a legacy listener runs in the emitter's
-/// context (the old engine's semantics, transitional).
+/// restricted when an unrestricted host emitter fires it.
 #[tokio::test]
 async fn a_restricted_registrants_native_listener_does_not_get_the_emitters_rights() {
     local(async {
@@ -175,16 +134,14 @@ async fn a_restricted_registrants_native_listener_does_not_get_the_emitters_righ
                 deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}
             assert(mare.exec.run(restricted, function()
                 C.cordis:on("custom/x1", function() NATIVE = pcall(mare.spill.read, "owner", ITEM.handle) end)
-                C:on("custom/x1", function() LEGACY = pcall(mare.spill.read, "owner", ITEM.handle) end)
                 return true
             end))
             "#,
         )
         .await;
         h.kernel.emit_json("custom/x1", serde_json::json!({})).await;
-        let (native, legacy): (Option<bool>, Option<bool>) = eval(&h, "return NATIVE, LEGACY").await;
+        let native: Option<bool> = eval(&h, "return NATIVE").await;
         assert_eq!(native, Some(false), "the native listener must have run and been refused (nil = never ran)");
-        assert_eq!(legacy, Some(true), "the legacy listener runs in the (unrestricted) emitter's context");
         h.shutdown().await;
     })
     .await

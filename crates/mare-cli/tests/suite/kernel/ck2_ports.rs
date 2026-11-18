@@ -122,7 +122,7 @@ async fn a_registration_made_during_unload_does_not_outlive_the_plugin() {
         let h = host(&env).await;
         std::fs::remove_file(&f).unwrap();
         h.reload_all().await.unwrap();
-        exec(&h, r#"C:emit("probe/late")"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("probe/late")"#).await;
         let (entered, reg_ok, ran): (Option<bool>, Option<bool>, bool) =
             eval(&h, "return mare._cleanup_entered, mare._late_reg_ok, mare._late_ran == true").await;
         h.shutdown().await;
@@ -154,7 +154,7 @@ async fn turning_a_plugin_off_waits_for_its_cleanup() {
     .await
 }
 
-const ZERO_INTERVAL: &str = r#"return { name = "zero-every", apply = function(ctx)
+const ZERO_INTERVAL: &str = r#"return { name = "zero-every", cordis = true, inject = { "task" }, apply = function(ctx)
   mare._ticks = 0
   ctx:every(0, function() mare._ticks = mare._ticks + 1 end)
 end }"#;
@@ -221,7 +221,7 @@ async fn a_cleanup_shared_by_two_plugins_runs_once_per_registration() {
     .await
 }
 
-const HOST_PROBE: &str = r#"return { name = "host-probe", apply = function(ctx)
+const HOST_PROBE: &str = r#"return { name = "host-probe", inject = { "tools" }, apply = function(ctx)
   local function leaks(x)
     if type(x) ~= "table" and type(x) ~= "userdata" then return nil end
     for _, k in ipairs({ "host", "_host", "root_spawn" }) do
@@ -269,13 +269,13 @@ async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
     .await
 }
 
-const BAIL_A: &str = r#"return { name = "bail-a", apply = function(ctx)
+const BAIL_A: &str = r#"return { name = "bail-a", cordis = true, apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "a"; return nil end)
 end }"#;
-const BAIL_B: &str = r#"return { name = "bail-b", apply = function(ctx)
+const BAIL_B: &str = r#"return { name = "bail-b", cordis = true, apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "b"; return "B" end)
 end }"#;
-const BAIL_C: &str = r#"return { name = "bail-c", apply = function(ctx)
+const BAIL_C: &str = r#"return { name = "bail-c", cordis = true, apply = function(ctx)
   ctx:on("probe/bail", function() mare._bail_calls = (mare._bail_calls or "") .. "c"; return "C" end)
 end }"#;
 
@@ -291,20 +291,19 @@ async fn bail_returns_the_first_answer_in_registration_order_and_stops_there() {
         write_plugin(&env, "bail-c", BAIL_C);
         let h = host(&env).await;
         let (answer, calls): (String, String) =
-            eval(&h, r#"local r = C:bail("probe/bail") return tostring(r), mare._bail_calls"#).await;
+            eval(&h, r#"local r = C.cordis:bail("probe/bail") return tostring(r), mare._bail_calls"#).await;
         h.shutdown().await;
         assert_eq!((answer.as_str(), calls.as_str()), ("B", "ab"), "first non-nil answer, later listeners not asked");
     })
     .await
 }
 
-const CFG: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting" } },
+const CFG: &str = r#"return { name = "cfg", cordis = true, config_schema = { greeting = { type = "string", default = "default", desc = "a greeting" } },
   apply = function(ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting
   end }"#;
-const OTHER: &str =
-    r#"return { name = "other", apply = function() mare._other_applied = (mare._other_applied or 0) + 1 end }"#;
+const OTHER: &str = r#"return { name = "other", cordis = true, apply = function() mare._other_applied = (mare._other_applied or 0) + 1 end }"#;
 
 /// A host reading init.lua (and the user plugins), with `init` written first.
 async fn configured(env: &TestEnv, init: &str) -> Arc<mare_host::Host> {
@@ -345,7 +344,7 @@ async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_ap
     .await
 }
 
-const CFG_STRICT: &str = r#"return { name = "cfg", config_schema = { greeting = { type = "string", default = "default", desc = "a greeting", on_invalid = "error" } },
+const CFG_STRICT: &str = r#"return { name = "cfg", cordis = true, config_schema = { greeting = { type = "string", default = "default", desc = "a greeting", on_invalid = "error" } },
   apply = function(ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting
@@ -488,13 +487,34 @@ fn assert_no_overlap(ev: &[String]) {
     }
 }
 
-const SWAPPING_PROVIDER: &str = r#"return { name = "echo", provide = { "echo" }, apply = function(ctx)
+const SWAPPING_PROVIDER: &str = r#"return { name = "echo", cordis = true, inject = { "task" }, provide = { "echo" }, apply = function(ctx)
   mare._ev = mare._ev or {}
   local contract = { contract = { methods = { who = { doc = "who", expose = "lua",
     params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } }
-  local function serve(who) return ctx:provide("echo", { who = function() return who end }, contract) end
-  local drop = serve("one")
-  ctx:on("probe/swap", function(who) drop(); drop = serve(who) end)
+  local function serve(who)
+    local Echo = require("cordis").class("Echo", mare.Service)
+    function Echo:constructor(c) Echo.super.constructor(self, c, "echo", contract) end
+    function Echo:who() return who end
+    return ctx:plugin(Echo)
+  end
+  local fiber = serve("one")
+  -- a swap asked while the dependent's cleanup is held must not block the asker: one worker
+  -- replaces the service with the latest request
+  local latest, running
+  ctx:on("probe/swap", function(who)
+    latest = who
+    if running then return end
+    running = true
+    ctx:spawn(function()
+      while latest do
+        local next_who = latest
+        latest = nil
+        require("cordis").await(fiber:dispose())
+        fiber = serve(next_who)
+      end
+      running = false
+    end)
+  end)
 end }"#;
 
 /// The provider replaces its service again while the dependent's cleanup for the previous
@@ -509,13 +529,13 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
         write_plugin(&env, "dependent", CHURN_DEPENDENT);
         let h = host(&env).await;
         exec(&h, "mare._release = false").await;
-        exec(&h, r#"C:emit("probe/swap", "two")"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("probe/swap", "two")"#).await;
         wait_until(10, "the dependent's cleanup to begin", || {
             let h = h.clone();
             async move { events(&h).await.iter().any(|e| e == "cleanup begin one") }
         })
         .await;
-        exec(&h, r#"C:emit("probe/swap", "three")"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("probe/swap", "three")"#).await;
         // sleep-ok: negative window: the swap must not start while the cleanup holds it; `held` is read after it
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let held = events(&h).await;

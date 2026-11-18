@@ -835,7 +835,7 @@ async fn openai_host_compat_prompt_cache_key_honors_none_and_explicit_false() {
             &h,
             r#"
             local bodies = {}
-            C:on("provider/transport", function(t)
+            C.cordis:on("provider/transport", function(t)
                 bodies[#bodies + 1] = t.request.body
                 local evs = {}
                 for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do

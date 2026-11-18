@@ -230,9 +230,9 @@ assert(msg and not msg.error, tostring(msg and msg.error))
         exec(
             &h,
             r#"
-            C:on("provider/request", function(wire)
+            C.cordis:on("provider/request", function(wire, next)
                 wire.body.thinking = { type = "disabled" }
-                return wire
+                return next()
             end)
             "#,
         )

@@ -15,7 +15,7 @@ async fn a_plugin_waiting_for_a_missing_service_names_it() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("needs-conversations.lua"),
-            r#"return { name = "needs-conversations", inject = { "conversations" }, apply = function() end }"#,
+            r#"return { name = "needs-conversations", cordis = true, inject = { "conversations" }, apply = function() end }"#,
         )
         .unwrap();
         let b = env.host().user_plugins().no_session();
@@ -47,7 +47,8 @@ fn mare_plugins_lists_a_same_name_refusal() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("config/plugins/usage");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("init.lua"), r#"return { name = "usage", apply = function() end }"#).unwrap();
+    std::fs::write(dir.join("init.lua"), r#"return { name = "usage", cordis = true, apply = function() end }"#)
+        .unwrap();
     let out = mare_cmd()
         .args(["plugins", "--json"])
         .env("MARE_HOME", home.path())

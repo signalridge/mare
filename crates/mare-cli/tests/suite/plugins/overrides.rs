@@ -6,7 +6,7 @@ fn user_review(env: &TestEnv, override_line: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("review.lua"),
-        format!("return {{ name = 'review', {override_line} apply = function() mare.g.user_review = true end }}"),
+        format!("return {{ name = 'review', cordis = true, {override_line} apply = function() mare.g.user_review = true end }}"),
     )
     .unwrap();
 }
@@ -71,7 +71,6 @@ async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
         assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
         assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
         assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let overrides: Option<String> = eval(&h, "return mare.plugins.status('review').overrides").await;
         assert_eq!(overrides.as_deref(), Some("builtin"));
         // the /plugins command renders the "overrides built-in review" note without error
@@ -89,7 +88,8 @@ fn doctor_shows_overrides_and_refused_collisions() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("config/plugins");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', {override_line} }}")).unwrap();
+        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', cordis = true, {override_line} }}"))
+            .unwrap();
         let out = mare_cmd()
             .arg("doctor")
             .env("MARE_HOME", home.path())

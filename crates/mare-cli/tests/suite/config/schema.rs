@@ -9,7 +9,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 const PROBE: &str = r#"
-return { name = "probe",
+return { name = "probe", cordis = true,
   config_schema = {
     count = { type = "integer", default = 1, min = 0, max = 10, desc = "how many" },
     mode = { type = "enum", choices = { "fast", "deep" }, default = "fast", desc = "how" },
@@ -339,7 +339,7 @@ async fn sources_are_recorded_leaf_by_leaf_in_every_layer() {
 }
 
 const LIVE: &str = r#"
-return { name = "live",
+return { name = "live", cordis = true,
   config_schema = {
     rate = { type = "integer", default = 1, min = 1, apply = "next_op", desc = "read on every use" },
     boot = { type = "string", default = "a", desc = "read once at apply" },
@@ -351,7 +351,10 @@ return { name = "live",
   apply = function(ctx, cfg)
     mare.g.live_applies = (mare.g.live_applies or 0) + 1
     -- the running plugin's own cfg table, read when asked
-    ctx:provide("live", { read = function(_, _, key) return cfg[key] end })
+    local Live = require("cordis").class("Live", mare.Service)
+    function Live:constructor(c) Live.super.constructor(self, c, "live") end
+    function Live:read(key) return cfg[key] end
+    ctx:plugin(Live)
   end,
 }
 "#;
@@ -369,10 +372,10 @@ async fn runtime_plugin_writes_validate_emit_and_apply() {
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         expose(&h);
-        exec(&h, "CHANGED = {} C:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
+        exec(&h, "CHANGED = {} C.cordis:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
 
         exec(&h, "mare.plugin('live', { rate = 5 })").await;
-        exec(&h, "LIVE = C:inject('live')").await;
+        exec(&h, "LIVE = C.cordis:get('live')").await;
         let (rate, applies): (i64, i64) = eval(&h, "return LIVE:read('rate'), mare.g.live_applies").await;
         assert_eq!((rate, applies), (5, 1), "next_op: the running cfg changes, no reload");
 
@@ -388,12 +391,12 @@ async fn runtime_plugin_writes_validate_emit_and_apply() {
             false
         };
         assert!(applied(h.clone()).await, "an option without live/next_op reloads the plugin");
-        let (boot, rate): (String, i64) = eval(&h, "local L = C:inject('live') return L:read('boot'), L:read('rate')").await;
+        let (boot, rate): (String, i64) = eval(&h, "local L = C.cordis:get('live') return L:read('boot'), L:read('rate')").await;
         assert_eq!((boot.as_str(), rate), ("b", 5), "the reloaded plugin starts with every committed value");
 
         let err: String = eval(&h, "local ok, e = pcall(mare.plugin, 'live', { rate = 0 }) return tostring(e)").await;
         assert!(err.contains("below the minimum 1"), "{err}");
-        assert_eq!(eval::<i64>(&h, "return C:inject('live'):read('rate')").await, 5, "a refused write changes nothing");
+        assert_eq!(eval::<i64>(&h, "return C.cordis:get('live'):read('rate')").await, 5, "a refused write changes nothing");
 
         let changed: Vec<String> = eval(&h, "return CHANGED").await;
         assert_eq!(changed, vec!["plugins.live.rate=5", "plugins.live.boot=b"], "{changed:?}");
@@ -412,7 +415,7 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/old.lua"),
-            "return { name = 'old', config = { n = 1 }, config_types = { m = 'string' }, apply = function() mare.g.old_ran = true end }",
+            "return { name = 'old', cordis = true, config = { n = 1 }, config_types = { m = 'string' }, apply = function() mare.g.old_ran = true end }",
         )
         .unwrap();
         let opts = env.host().user_plugins().no_session().opts;
@@ -426,7 +429,7 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
 }
 
 const GUARD: &str = r#"
-return { name = "guard",
+return { name = "guard", cordis = true,
   config_schema = {
     policy = { type = "union", default = "ask", apply = "live", desc = "a word or a granular table",
       variants = {
@@ -445,8 +448,11 @@ return { name = "guard",
     note = { doc = "the running note", expose = "lua",
       params = { type = "object", properties = {}, additionalProperties = false }, order = {} } } } },
   apply = function(ctx, cfg)
-    ctx:provide("guard", { read = function() return mare.json.encode(cfg.policy) end,
-      note = function() return tostring(cfg.note) end })
+    local Guard = require("cordis").class("Guard", mare.Service)
+    function Guard:constructor(c) Guard.super.constructor(self, c, "guard") end
+    function Guard:read() return mare.json.encode(cfg.policy) end
+    function Guard:note() return tostring(cfg.note) end
+    ctx:plugin(Guard)
     -- an observer (a UI, an RPC event stream): its last view must end on the value in effect, and
     -- at each event the config it reads back must already say the same (b12 #6)
     ctx:on("option/changed", function(ev)
@@ -491,7 +497,7 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         expose(&h);
-        exec(&h, "G = C:inject('guard')").await;
+        exec(&h, "G = C.cordis:get('guard')").await;
         // a refused first write of an option with a default leaves the running value at that
         // default, not nil (the rollback re-syncs an absent key as its declared default)
         let first: String =
@@ -640,17 +646,17 @@ async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
         expose(&h);
         let (motion, src, boot): (String, bool, String) = eval(
             &h,
-            "return tostring(mare.o.reduce_motion), mare.config_sources()['reduce_motion'] ~= nil, C:inject('live'):read('boot')",
+            "return tostring(mare.o.reduce_motion), mare.config_sources()['reduce_motion'] ~= nil, C.cordis:get('live'):read('boot')",
         )
         .await;
         assert_eq!((motion.as_str(), src, boot.as_str()), ("false", false, "a"), "cleared in the file: defaults");
 
-        exec(&h, "CHANGED = {} C:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
+        exec(&h, "CHANGED = {} C.cordis:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
         exec(&h, "mare.plugin('live', { rate = 5 }); mare.o.border = 'double'").await;
         exec(&h, "mare.config_clear('plugins.live.rate'); mare.config_clear('border')").await;
         let (rate, rate_layer, border): (i64, String, String) = eval(
             &h,
-            "return C:inject('live'):read('rate'), mare.config_sources()['plugins.live.rate'].layer, mare.o.border",
+            "return C.cordis:get('live'):read('rate'), mare.config_sources()['plugins.live.rate'].layer, mare.o.border",
         )
         .await;
         assert_eq!(rate, 3, "the startup value shows through, not the default 1");
@@ -660,7 +666,7 @@ async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
         let changed: Vec<String> = eval(&h, "return CHANGED").await;
         assert!(changed.contains(&"plugins.live.rate=3".to_string()), "{changed:?}");
         exec(&h, "mare.config_clear('plugins.live.rate')").await;
-        assert_eq!(eval::<i64>(&h, "return C:inject('live'):read('rate')").await, 3, "a second clear is a no-op");
+        assert_eq!(eval::<i64>(&h, "return C.cordis:get('live'):read('rate')").await, 3, "a second clear is a no-op");
         h.shutdown().await;
     })
     .await
@@ -679,7 +685,8 @@ async fn config_lists_every_declared_option_with_its_default() {
     local(async {
         let (_env, h) = probe_host("").await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "RC = C.cordis").await;
         let (described, view): (String, String) = eval(
             &h,
             r#"
@@ -764,7 +771,7 @@ async fn numeric_enum_choices_are_accepted_and_invalid_values_rejected() {
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/numenum.lua"),
-            r#"return { name = "numenum",
+            r#"return { name = "numenum", cordis = true,
                 config_schema = {
                     scale = { type = "enum", choices = { 1, 2 }, default = 1, desc = "scale" },
                 },

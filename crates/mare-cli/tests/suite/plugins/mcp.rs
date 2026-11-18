@@ -95,7 +95,7 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
         exec(
             &h,
             r#"T:execute({ id = "s1", name = "tool_search", arguments = { query = "echo" } }, {})
-               C:emit("request/prepare", {})"#,
+               C.cordis:get("bus"):emit("request/prepare", {})"#,
         )
         .await;
         h.shutdown().await;
@@ -150,9 +150,9 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
             exec(
                 &h,
                 r#"mare._builds = {}
-                   C:on("request/build", function(req)
-                     table.insert(mare._builds, { C:inject("mcp"):status().servers[1].state, T:get('mcp__fake__echo') ~= nil })
-                     return req
+                   C.cordis:on("request/build", function(req, next)
+                     table.insert(mare._builds, { C.cordis:get("mcp"):status().servers[1].state, T:get('mcp__fake__echo') ~= nil })
+                     return next()
                    end)"#,
             )
             .await;
@@ -177,12 +177,12 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let first: (String, bool) = eval(&h, "return mare._builds[1][1], mare._builds[1][2]").await;
                 assert_eq!(first, ("connecting".to_string(), false), "the first request went out without the tools");
                 // a turn is running when the connect finishes: its tools wait for the boundary
-                exec(&h, r#"C:emit("agent/turn-start", {})"#).await;
+                exec(&h, r#"C.cordis:get("bus"):emit("agent/turn-start", {})"#).await;
                 std::fs::write(&release, "go").unwrap();
                 let during: bool = eval(
                     &h,
                     r#"local deadline = mare.task.clock() + 60000
-                       while C:inject("mcp"):status().servers[1].state ~= "connected" do
+                       while C.cordis:get("mcp"):status().servers[1].state ~= "connected" do
                          assert(mare.task.clock() < deadline, "the server never connected")
                          mare.task.sleep(20)
                        end
@@ -192,8 +192,8 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 assert!(!during, "tools wait for the turn boundary");
                 let after: bool = eval(
                     &h,
-                    r#"C:emit("agent/turn-end", {})
-                       return T:get('mcp__fake__echo') ~= nil and C:inject("mcp"):status().servers[1].state == "connected""#,
+                    r#"C.cordis:get("bus"):emit("agent/turn-end", {})
+                       return T:get('mcp__fake__echo') ~= nil and C.cordis:get("mcp"):status().servers[1].state == "connected""#,
                 )
                 .await;
                 assert!(after, "tools declared from the next turn");

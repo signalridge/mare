@@ -460,7 +460,7 @@ async fn a_package_plugin_colliding_with_a_builtin_needs_override() {
         let repo = package_repo("review", None, "v1.0.0");
         std::fs::write(
             repo.path().join("plugins/review/init.lua"),
-            "return { name = 'review', override = true, apply = function() mare.g.review = true end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() mare.g.review = true end }",
         )
         .unwrap();
         git(repo.path(), &["add", "-A"]);

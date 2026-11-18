@@ -508,7 +508,7 @@ async fn doctor_names_rule_functions_sub_agents_run_without() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({})).await;
-        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        expose(&h);
         exec(
             &h,
             r#"LLM:set_model("openai/gpt-6.1-terra", { save = false })
@@ -522,7 +522,7 @@ async fn doctor_names_rule_functions_sub_agents_run_without() {
         .await;
         let (warn, detail): (bool, String) = eval(
             &h,
-            r#"local checks = {} C:emit("doctor", checks)
+            r#"local checks = {} C.cordis:get("bus"):emit("doctor", checks)
                for _, c in ipairs(checks) do
                  if c.name == "model params" then return c.warn == true, c.detail end
                end"#,

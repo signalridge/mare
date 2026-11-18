@@ -54,7 +54,7 @@ async fn failed_plugin_reload_of_an_optional_plugin_only_warns_and_is_retried() 
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, r#"mare._guard_runs=0; mare._guard_builds=0; C:on('request/build', function(req) mare._guard_builds=mare._guard_builds+1; return req end); T:register('reload_guard_probe', {
+        exec(&h, r#"mare._guard_runs=0; mare._guard_builds=0; C.cordis:on('request/build', function(req, next) mare._guard_builds=mare._guard_builds+1; return next() end); T:register('reload_guard_probe', {
           description='probe', parameters={type='object'}, execute=function() mare._guard_runs=mare._guard_runs+1; return 'ok' end })"#).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
         std::fs::write(&plugin, "invalid Lua source!").unwrap();
@@ -82,7 +82,7 @@ async fn request_during_config_reload_stops_before_build() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, "mare._request_builds=0; C:on('request/build', function(req) mare._request_builds=mare._request_builds+1; return req end)").await;
+        exec(&h, "mare._request_builds=0; C.cordis:on('request/build', function(req, next) mare._request_builds=mare._request_builds+1; return next() end)").await;
         // the reload stays inside init.lua until the test releases it (60 s cap if it never does)
         std::fs::write(
             env.config_dir().join("init.lua"),
@@ -111,7 +111,7 @@ async fn request_holds_reload_lease_through_build_and_releases_afterwards() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, r#"C:on('request/build', function(req) mare._build_lease_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end; return req end)"#).await;
+        exec(&h, r#"C.cordis:on('request/build', function(req, next) mare._build_lease_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end; return next() end)"#).await;
         let (prompt, ()) = tokio::join!(h.prompt("hello", json!({})), async {
             wait_flag(&h, "_build_lease_started").await;
             let error = h.reload_config().await.unwrap_err().to_string();
@@ -140,10 +140,16 @@ async fn failed_single_plugin_reload_keeps_the_plugin_and_readiness() {
         assert!(h.kernel.reload(Some("probe2")).await.is_err());
         assert!(crate::common::plugin_active(&h.kernel, "probe2"));
         assert!(h.kernel.reload_incomplete().is_empty(), "a finished reload leaves no marker");
-        assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
+            "allow"
+        );
         std::fs::write(plugin, PROBE.replace("NAME", "probe2")).unwrap();
         h.kernel.reload(Some("probe2")).await.unwrap();
-        assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
+            "allow"
+        );
         h.shutdown().await;
     })
     .await
@@ -178,8 +184,11 @@ async fn config_reload_reports_apply_failure_and_retries_without_another_config_
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
-        std::fs::write(&plugin, r#"return { name = "probe2", apply = function() error("apply sentinel") end }"#)
-            .unwrap();
+        std::fs::write(
+            &plugin,
+            r#"return { name = "probe2", cordis = true, apply = function() error("apply sentinel") end }"#,
+        )
+        .unwrap();
         std::fs::write(env.config_dir().join("init.lua"), USER_INIT.replace("n = 1,", "n = 2,")).unwrap();
         let failed = h.reload_config().await.unwrap();
         assert!(failed["failures"].to_string().contains("apply sentinel"), "{failed}");
@@ -202,7 +211,7 @@ async fn cancelled_plugin_reload_retries_all_changed_plugins() {
         let plugin = env.config_dir().join("plugins/probe/init.lua");
         std::fs::write(
             &plugin,
-            r#"return { name = "probe", apply = function() mare._reload_started = true; mare.task.sleep(600000) end }"#,
+            r#"return { name = "probe", cordis = true, apply = function() mare._reload_started = true; mare.task.sleep(600000) end }"#,
         )
         .unwrap();
         std::fs::write(
@@ -232,18 +241,27 @@ async fn full_reload_with_an_optional_apply_failure_keeps_requests_running() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let plugin = env.config_dir().join("plugins/probe2/init.lua");
-        std::fs::write(&plugin, r#"return { name = "probe2", apply = function() error("full reload sentinel") end }"#)
-            .unwrap();
+        std::fs::write(
+            &plugin,
+            r#"return { name = "probe2", cordis = true, apply = function() error("full reload sentinel") end }"#,
+        )
+        .unwrap();
         let failed = h.reload_all().await.unwrap();
         assert!(failed["notices"].to_string().contains("full reload sentinel"), "{failed}");
         // probe2 is optional and back on its previous definition: nothing is blocked
         assert!(crate::common::plugin_active(&h.kernel, "probe2"));
         expose(&h);
-        assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
+            "allow"
+        );
         std::fs::write(plugin, PROBE.replace("NAME", "probe2")).unwrap();
         h.reload_all().await.unwrap();
         assert_eq!(eval::<i64>(&h, "return mare._cfg_probe2.n").await, 1);
-        assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
+            "allow"
+        );
         h.shutdown().await;
     })
     .await
@@ -264,14 +282,21 @@ async fn full_reload_with_missing_package_blocks_until_full_retry_succeeds() {
         let failed = h.reload_all().await.unwrap();
         assert!(failed["notices"].to_string().contains("local-missing"), "{failed}");
         let (decision, reason): (String, String) =
-            eval(&h, "local v=C:policy('request/ready', {}); return v.decision, v.reason or ''").await;
+            eval(&h, "local v=C.cordis:get('policy'):decide('request/ready', {}); return v.decision, v.reason or ''")
+                .await;
         assert_eq!(decision, "deny");
         assert!(reason.contains("full reload is incomplete"), "{reason}");
         std::fs::create_dir_all(missing.join("plugins")).unwrap();
-        std::fs::write(missing.join("plugins/available.lua"), "return {name='available', apply=function() end}")
-            .unwrap();
+        std::fs::write(
+            missing.join("plugins/available.lua"),
+            "return {name='available', cordis = true, apply=function() end}",
+        )
+        .unwrap();
         h.reload_all().await.unwrap();
-        assert_eq!(eval::<String>(&h, "return C:policy('request/ready', {}).decision").await, "allow");
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('policy'):decide('request/ready', {}).decision").await,
+            "allow"
+        );
         h.shutdown().await;
     })
     .await
@@ -385,7 +410,7 @@ async fn reject_then_fix_greeting(on_invalid: Option<&str>) -> (Option<String>, 
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     let on_invalid_field = on_invalid.map(|v| format!(", on_invalid = {v:?}")).unwrap_or_default();
     let plugin = format!(
-        r#"return {{ name = "cfg", config_schema = {{ greeting = {{ type = "string", default = "default", desc = "a greeting"{on_invalid_field} }} }},
+        r#"return {{ name = "cfg", cordis = true, config_schema = {{ greeting = {{ type = "string", default = "default", desc = "a greeting"{on_invalid_field} }} }},
   apply = function(_ctx, cfg)
     mare._cfg_applied = (mare._cfg_applied or 0) + 1
     mare._greeting = cfg.greeting

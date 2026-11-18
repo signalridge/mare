@@ -412,7 +412,7 @@ async fn text_streamed_before_an_idle_failure_reaches_the_sink_and_is_reset_on_r
                 &h,
                 &format!(
                     r#"local seen = {{}}
-                       C:on("llm/retry", function(ev) seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end)
+                       C.cordis:on("llm/retry", function(ev) seen[#seen + 1] = "retry reset=" .. tostring(ev.reset) end)
                        local m = assert(LLM:resolve("{model}"))
                        local msg = LLM:stream({{ model = m, system = "S",
                            messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }},

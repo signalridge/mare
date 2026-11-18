@@ -17,13 +17,21 @@ fn user_plugin(env: &TestEnv, name: &str, code: &str) -> std::path::PathBuf {
 async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     local(async {
         let env = TestEnv::new().await;
-        user_plugin(&env, "a_fine", "return { name = 'a_fine', apply = function() mare.g.a_fine = true end }");
+        user_plugin(
+            &env,
+            "a_fine",
+            "return { name = 'a_fine', cordis = true, apply = function() mare.g.a_fine = true end }",
+        );
         let plugin = user_plugin(
             &env,
             "broken_user",
-            "return { name = 'broken_user', apply = function() error('user plugin sentinel') end }",
+            "return { name = 'broken_user', cordis = true, apply = function() error('user plugin sentinel') end }",
         );
-        user_plugin(&env, "z_fine", "return { name = 'z_fine', apply = function() mare.g.z_fine = true end }");
+        user_plugin(
+            &env,
+            "z_fine",
+            "return { name = 'z_fine', cordis = true, apply = function() mare.g.z_fine = true end }",
+        );
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
         let opts = env.host().user_config(false).no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
@@ -44,7 +52,7 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
         assert!(prompt["error"].is_null(), "{prompt}");
         let failed: (String, bool) = eval(&h, "local f = mare.plugins.failures()[1]; return f.plugin, f.blocks").await;
         assert_eq!(failed, ("broken_user".to_string(), false));
-        std::fs::write(&plugin, "return { name = 'broken_user', apply = function() end }").unwrap();
+        std::fs::write(&plugin, "return { name = 'broken_user', cordis = true, apply = function() end }").unwrap();
         let out = h.reload_all().await.unwrap();
         assert_eq!(out["notices"], json!([]), "{out}");
         assert!(h.plugin_warnings().is_empty(), "a full reload clears the warning");
@@ -61,7 +69,11 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
 async fn mare_plugins_reports_failed_disabled_running_and_unknown_plugins() {
     local(async {
         let env = TestEnv::new().await;
-        user_plugin(&env, "broken_user", "return { name = 'broken_user', apply = function() error('probe') end }");
+        user_plugin(
+            &env,
+            "broken_user",
+            "return { name = 'broken_user', cordis = true, apply = function() error('probe') end }",
+        );
         std::fs::write(
             env.config_dir().join("init.lua"),
             "mare.setup { model = 'faux/echo' }\nmare.plugin('jobs', { enabled = false })",
@@ -160,7 +172,7 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
         // reload restarts only plugins whose definition changed (the cordis tree's row
         // fingerprint), so each reload below rewrites the file with a new revision comment.
         let flaky = |name: &str, required: bool, rev: u32| {
-            format!("-- rev {rev}\nreturn {{ name = '{name}', required = {required}, apply = function() if mare.g.break_{name} then error('reload sentinel') end end }}")
+            format!("-- rev {rev}\nreturn {{ name = '{name}', cordis = true, required = {required}, apply = function() if mare.g.break_{name} then error('reload sentinel') end end }}")
         };
         let optional = user_plugin(&env, "optional_one", &flaky("optional_one", false, 0));
         let must = user_plugin(&env, "must_have", &flaky("must_have", true, 0));
@@ -205,20 +217,20 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
         for (name, code, phase) in [
             (
                 "must_have",
-                "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }",
+                "return { name = 'must_have', cordis = true, required = true, apply = function() error('required sentinel') end }",
                 "failed to start",
             ),
             (
                 "permissions",
-                "return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+                "return { name = 'permissions', cordis = true, override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
                 "failed to start",
             ),
             (
                 "session",
-                "return { name = 'session', override = true, apply = function() error('store sentinel') end }",
+                "return { name = 'session', cordis = true, override = true, apply = function() error('store sentinel') end }",
                 "failed to start",
             ),
-            ("tools", "return { name = 'tools', override = true,", "definitions failed"),
+            ("tools", "return { name = 'tools', cordis = true, override = true,", "definitions failed"),
         ] {
             let plugin = user_plugin(&env, name, code);
             let opts = env.host().user_config(false).no_session().opts;
@@ -250,7 +262,7 @@ async fn closing_a_core_builtins_slot_loads_no_source_and_does_not_block() {
         user_plugin(
             &env,
             "session",
-            "return { name = 'session', override = true, apply = function() error('slot sentinel') end }",
+            "return { name = 'session', cordis = true, override = true, apply = function() error('slot sentinel') end }",
         );
         std::fs::write(
             env.config_dir().join("init.lua"),
@@ -305,11 +317,12 @@ fn a_permissions_slot_holder_is_an_explicit_disable_when_it_runs_and_blocks_when
     assert!(disabled.1.contains("Built-in permissions service is off") && disabled.2, "{disabled:?}");
     // the replacement needs an open slot: the closed one loads no source
     std::fs::write(config.join("init.lua"), "").unwrap();
-    std::fs::write(&holder, "return { name = 'permissions', override = true, apply = function() end }").unwrap();
+    std::fs::write(&holder, "return { name = 'permissions', cordis = true, override = true, apply = function() end }")
+        .unwrap();
     assert_eq!(run(), disabled, "a replacement providing nothing is the explicit disable");
     std::fs::write(
         &holder,
-        "return { name = 'permissions', override = true, apply = function() error('perm sentinel') end }",
+        "return { name = 'permissions', cordis = true, override = true, apply = function() error('perm sentinel') end }",
     )
     .unwrap();
     let (code, err, wrote) = run();
@@ -331,7 +344,7 @@ async fn a_failed_provider_plugin_blocks_only_its_selected_models() {
         user_plugin(
             &env,
             "provider-other",
-            "return { name = 'provider-other', inject = { 'llm' }, apply = function() error('provider sentinel') end }",
+            "return { name = 'provider-other', cordis = true, inject = { 'llm' }, apply = function() error('provider sentinel') end }",
         );
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
         let opts = env.host().user_config(false).no_session().opts;
@@ -367,14 +380,14 @@ async fn a_failed_multi_provider_plugin_is_blamed_only_for_the_providers_it_decl
         user_plugin(
             &env,
             "provider-openai-compat",
-            "return { name = 'provider-openai-compat', override = true, inject = { 'llm' },\
+            "return { name = 'provider-openai-compat', cordis = true, override = true, inject = { 'llm' },\
              config_schema = { endpoints = { type = 'map', default = {}, desc = 'endpoints' } },\
              apply = function() error('compat sentinel') end }",
         );
         user_plugin(
             &env,
             "provider-other",
-            "return { name = 'provider-other', inject = { 'llm' }, apply = function() error('other sentinel') end }",
+            "return { name = 'provider-other', cordis = true, inject = { 'llm' }, apply = function() error('other sentinel') end }",
         );
         std::fs::write(
             env.config_dir().join("init.lua"),
@@ -440,7 +453,7 @@ async fn readiness_refuses_in_one_order_and_before_anything_is_sent() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "C:on('request/ready', function() if mare.g.veto then return { decision = 'deny', reason = 'user veto' } end end)").await;
+        exec(&h, "C.cordis:get('policy'):voter('request/ready', function() if mare.g.veto then return { decision = 'deny', reason = 'user veto' } end end)").await;
         let pick = "L:set_model('anthropic/claude-sonnet-5-5', { save = false }); mare.g.veto = true";
         let missing = "model anthropic/claude-sonnet-5-5: Anthropic is not configured: run `mare login anthropic`";
         global(&h, "L", h.service_table("llm").unwrap());
@@ -502,7 +515,7 @@ async fn a_system_prompt_that_cannot_be_built_is_not_sent() {
         expose(&h);
         exec(
             &h,
-            "C:inject('context'):section({ name = 'boom', text = function() if mare.g.boom then error('section sentinel') end end })
+            "C.cordis:get('context'):section({ name = 'boom', text = function() if mare.g.boom then error('section sentinel') end end })
              mare.g.boom = true",
         )
         .await;

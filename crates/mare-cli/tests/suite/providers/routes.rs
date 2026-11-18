@@ -237,7 +237,7 @@ async fn a_disabled_wire_plugin_refuses_only_the_models_on_its_route() {
         let (decision, reason): (String, String) = eval(
             &h,
             r#"LLM:set_model("opencode-go/glm-5.3-flash", { save = false })
-               local v = C:policy("request/ready", {})
+               local v = C.cordis:get("policy"):decide("request/ready", {})
                return v.decision, tostring(v.reason)"#,
         )
         .await;
@@ -281,7 +281,7 @@ async fn configured_opencode_go_route_sets_the_address() {
         assert_eq!(server.requests()[0].path, "/gw/og/responses");
         let check: mlua::Value = eval(
             &h,
-            r#"local checks = {} C:emit("doctor", checks)
+            r#"local checks = {} C.cordis:get("bus"):emit("doctor", checks)
                for _, c in ipairs(checks) do if c.name == "opencode Go routes" then return c end end"#,
         )
         .await;

@@ -3,22 +3,25 @@
 
 use super::{Origin, kernel, src_at};
 
-const LUA_PARAMS: &str = r#"return { name = "lua-svc", provide = {"sections"}, apply = function(ctx)
+const LUA_PARAMS: &str = r#"return { name = "lua-svc", cordis = true, provide = {"sections"}, apply = function(ctx)
   mare._sections = {}
-  ctx:provide("sections", {
-    section = function(_, _caller, name, render, def)
-      mare._sections[name] = render() .. (def and def.suffix() or "")
-      return function() mare._sections[name] = nil end
-    end,
-  }, { contract = { methods = { section = { doc = 'add a section', expose = 'lua', registration = true,
-    params = { type = 'object', properties = { name = { type = 'string' } }, required = { 'name' },
-      additionalProperties = false },
-    order = { 'name', 'render', 'def' },
-    -- Lua values with no wire form: a function, and a table holding one
-    lua = { render = 'fun(): string', def = '{ suffix: fun(): string }?' } } } } })
+  local Sections = require("cordis").class("Sections", mare.Service)
+  function Sections:constructor(c)
+    Sections.super.constructor(self, c, "sections", { contract = { methods = { section = { doc = 'add a section', expose = 'lua', registration = true,
+      params = { type = 'object', properties = { name = { type = 'string' } }, required = { 'name' },
+        additionalProperties = false },
+      order = { 'name', 'render', 'def' },
+      -- Lua values with no wire form: a function, and a table holding one
+      lua = { render = 'fun(): string', def = '{ suffix: fun(): string }?' } } } } })
+  end
+  function Sections:section(name, render, def)
+    mare._sections[name] = render() .. (def and def.suffix() or "")
+    return function() mare._sections[name] = nil end
+  end
+  ctx:plugin(Sections)
 end }"#;
 
-const LUA_USER: &str = r#"return { name = "lua-user", inject = {"sections"}, apply = function(ctx)
+const LUA_USER: &str = r#"return { name = "lua-user", cordis = true, inject = {"sections"}, apply = function(ctx)
   ctx.sections:section("intro", function() return "hi" end, { suffix = function() return "!" end })
   local ok, e = pcall(ctx.sections.section, ctx.sections, 42, function() return "x" end)
   mare._bad_name = ok and "accepted" or e.code

@@ -449,7 +449,7 @@ async fn command_parser_accepts_question_dot_and_non_ascii_names_but_ignores_pat
         let (q_res, dot_res, cjk_res, path_handled, slash_handled): (String, String, String, bool, bool) = eval(
             &h,
             r#"
-            local cmd = C:inject("commands")
+            local cmd = C.cordis:get("commands")
             local log = {}
             cmd:register("?", { description = "q", run = function(a) log.q = a end })
             cmd:register("foo.bar", { description = "d", run = function(a) log.dot = a end })

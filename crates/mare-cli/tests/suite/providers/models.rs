@@ -71,11 +71,11 @@ async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() 
             )],
         );
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
-        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        expose(&h);
         let cached: bool = eval(&h, "local m = LLM:resolve('deepseek/cached-1'); return m.listed == true").await;
         assert!(cached, "the cached list is read at registration");
         assert_eq!(server.count("/compat/models"), 0, "no listing request on the startup path");
-        exec(&h, "C:emit('ui/ready')").await;
+        exec(&h, "C.cordis:get('bus'):emit('ui/ready')").await;
         wait_until(10, "the refreshed model", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "local m = LLM:resolve('deepseek/listed-2'); return m.listed == true").await }
@@ -583,7 +583,7 @@ async fn codex_models_discovery_rejects_cross_origin_hook_rewrite() {
             }),
         )
         .await;
-        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        expose(&h);
         let err_msg: String = eval(
             &h,
             &format!(
@@ -591,9 +591,9 @@ async fn codex_models_discovery_rejects_cross_origin_hook_rewrite() {
 mare.fs.write(mare.paths.auth, mare.json.encode({{
   ["openai-codex"] = {{ type = "oauth", access = "secret-hook-tok", refresh = "secret-hook-ref", expires = 9999999999999, account_id = "acct-hook" }}
 }}), {{ mode = 384 }})
-C:on("provider/request", function(w)
+C.cordis:on("provider/request", function(w, next)
   w.url = {:?} .. "/codex/models"
-  return w
+  return next()
 end)
 local out = LLM:refresh_catalog({{ name = "openai", force = true }})
 return tostring(out.openai)

@@ -29,7 +29,7 @@ fn local_only_commands_are_refused_over_rpc() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("lo.lua"),
-        r#"return { name = "lo", optional = { "commands" }, apply = function(ctx)
+        r#"return { name = "lo", cordis = true, inject = { "commands" }, apply = function(ctx)
   ctx.commands:register("secret", { local_only = true, run = function() mare.g.ran = true end })
 end }"#,
     )

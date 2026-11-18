@@ -194,30 +194,6 @@ async fn shutdown_until_stops_at_the_deadline_and_names_the_cleanup_that_never_r
     .await
 }
 
-const LOGS: &str = r#"return { name = "logs", apply = function(ctx)
-  ctx.logger("logs"):warn("through the cordis logger")
-  mare._logged = true
-end }"#;
-
-/// A cordis built-in service read through the transition layer (here the logger) is not bound to
-/// the caller: `ctx.logger(name)` (the callable LoggerService) works as in cordis (render::theme_auto broke on it).
-#[tokio::test]
-async fn a_legacy_plugin_calls_cordis_built_in_services_without_a_caller() {
-    local(async {
-        let env = TestEnv::new().await;
-        let dir = env.home.path().join("config/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("logs.lua"), LOGS).unwrap();
-        let b = env.host().user_plugins().no_session();
-        let h = mare_host::Host::new(b.opts).await.unwrap();
-        let logged: bool = eval(&h, "return mare._logged == true").await;
-        let problems = h.kernel.problems().join("\n");
-        h.shutdown().await;
-        assert!(logged, "the plugin's apply went through: {problems}");
-    })
-    .await
-}
-
 /// `-r <id>`, then a new session, then a full `/reload` (Fable batch 11):
 /// - the sticky replay of app/ready serves the deferred start only: a full reload restarts every
 ///   plugin, and replayed to them the session plugin would run its startup again and fire

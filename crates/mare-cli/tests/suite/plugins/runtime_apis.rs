@@ -305,7 +305,7 @@ async fn require_never_loads_modules_from_the_working_directory() {
         std::fs::create_dir_all(&pdir).unwrap();
         std::fs::write(
             pdir.join("rq.lua"),
-            "return { name = 'rq', apply = function() mare._rq = { pcall(require, 'evil') } end }",
+            "return { name = 'rq', cordis = true, apply = function() mare._rq = { pcall(require, 'evil') } end }",
         )
         .unwrap();
         let h = env.host().user_plugins().build().await;

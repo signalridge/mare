@@ -8,13 +8,13 @@ async fn third_party_tool_uses_the_guarded_entry_and_persistent_agent_contract()
         std::fs::create_dir_all(&pdir).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "contract-probe", inject = { "tools" }, apply = function(ctx)
+            r#"return { name = "contract-probe", cordis = true, inject = { "tools", "policy" }, apply = function(ctx)
                  ctx.tools:register("contract_write", {
                    description = "write a contract probe file", side_effect = "write",
                    parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } },
                    execute = function(a) assert(mare.fs.write(a.path, "plugin result")) return "written" end,
                  })
-                 ctx:on("tool/before", function(call)
+                 ctx.policy:voter("tool/before", function(call)
                    if call.name == "contract_write" and call.arguments.path == "blocked.txt" then
                      return { decision = "deny", reason = "plugin rule" }
                    end
@@ -58,15 +58,15 @@ async fn reload_picks_up_edited_lua_modules() {
         std::fs::create_dir_all(pdir.join("lua/review")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "review", override = true, provide = { "review" }, apply = function(ctx)
-                 ctx:provide("review", { run = function() return require("review.run").go() end, viewer = function() end })
+            r#"return { name = "review", cordis = true, override = true, provide = { "review" }, apply = function(ctx)
+                 require("mare_lib").service(ctx, "review", { run = function() return require("review.run").go() end, viewer = function() end })
                end }"#,
         )
         .unwrap();
         std::fs::write(pdir.join("lua/review/run.lua"), r#"return { go = function() return "v1" end }"#).unwrap();
         let h = env.host().user_plugins().build().await;
         global(&h, "R", h.kernel.service("review").unwrap());
-        assert_eq!(eval::<String>(&h, "return R.run()").await, "v1");
+        assert_eq!(eval::<String>(&h, "return R:run()").await, "v1");
         // a different mtime even on coarse filesystems
         let f = pdir.join("lua/review/run.lua");
         std::fs::write(&f, r#"return { go = function() return "v2!" end }"#).unwrap();
@@ -74,7 +74,7 @@ async fn reload_picks_up_edited_lua_modules() {
         std::fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap();
         h.kernel.reload(Some("review")).await.unwrap();
         global(&h, "R", h.kernel.service("review").unwrap());
-        assert_eq!(eval::<String>(&h, "return R.run()").await, "v2!");
+        assert_eq!(eval::<String>(&h, "return R:run()").await, "v2!");
         h.shutdown().await;
     })
     .await
@@ -88,9 +88,9 @@ fn write_bumped(path: &std::path::Path, code: &str, secs: u64) {
     std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
 }
 
-const COUNTER: &str = r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function(ctx)
+const COUNTER: &str = r#"return { name = "rel", cordis = true, provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function(ctx)
     mare._applies = (mare._applies or 0) + 1
-    ctx:provide("rel", { v = function() return "v1" end })
+    require("mare_lib").service(ctx, "rel", { v = function() return "v1" end })
   end }"#;
 
 #[tokio::test]
@@ -101,9 +101,9 @@ async fn required_modules_run_in_their_plugin_environment() {
         std::fs::create_dir_all(pdir.join("lua/envp")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "envp", provide = { "envp" }, contracts = { envp = { required = { "get" } } }, apply = function(ctx)
+            r#"return { name = "envp", cordis = true, provide = { "envp" }, contracts = { envp = { required = { "get" } } }, apply = function(ctx)
                  PLUGIN_ONLY = "yes" -- a top-level global write is refused (SPEC §3.2.1)
-                 ctx:provide("envp", { get = function() return require("envp.m").get() end })
+                 require("mare_lib").service(ctx, "envp", { get = function() return require("envp.m").get() end })
                end }"#,
         )
         .unwrap();
@@ -115,7 +115,7 @@ async fn required_modules_run_in_their_plugin_environment() {
         .unwrap();
         let h = env.host().user_plugins().build().await;
         global(&h, "E", h.kernel.service("envp").unwrap());
-        assert_eq!(eval::<Option<String>>(&h, "return E.get()").await.as_deref(), Some("yes"));
+        assert_eq!(eval::<Option<String>>(&h, "return E:get()").await.as_deref(), Some("yes"));
         let leaked: bool = eval(&h, "return rawget(_G, 'LEAKED_FROM_MODULE') ~= nil").await;
         assert!(!leaked, "a required module's globals stay in its plugin's environment");
         h.shutdown().await;
@@ -133,14 +133,14 @@ async fn reload_with_a_broken_definition_changes_nothing() {
         std::fs::write(&f, COUNTER).unwrap();
         let h = env.host().user_plugins().build().await;
         assert_eq!(eval::<i64>(&h, "return mare._applies").await, 1);
-        write_bumped(&f, "return { name = 'rel', apply = function( end }", 2);
+        write_bumped(&f, "return { name = 'rel', cordis = true, apply = function( end }", 2);
         let err = h.kernel.reload(Some("rel")).await.unwrap_err().to_string();
         assert!(err.contains("nothing changed"), "{err}");
         // the running instance was never disposed or re-applied
         assert_eq!(eval::<i64>(&h, "return mare._applies").await, 1);
         assert!(crate::common::plugin_active(&h.kernel, "rel"));
         global(&h, "S", h.kernel.service("rel").unwrap());
-        assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
+        assert_eq!(eval::<String>(&h, "return S:v()").await, "v1");
         h.shutdown().await;
     })
     .await
@@ -155,13 +155,13 @@ async fn reload_whose_apply_fails_reenables_the_previous_definition() {
         let f = pdir.join("rel.lua");
         std::fs::write(&f, COUNTER).unwrap();
         let h = env.host().user_plugins().build().await;
-        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
+        write_bumped(&f, r#"return { name = "rel", cordis = true, provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
         let applied = h.kernel.reload(Some("rel")).await.unwrap();
         assert_eq!(applied, vec!["rel".to_string()]);
         // the old definition came back as a fresh instance (applied a second time)
         assert_eq!(eval::<i64>(&h, "return mare._applies").await, 2);
         global(&h, "S", h.kernel.service("rel").unwrap());
-        assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
+        assert_eq!(eval::<String>(&h, "return S:v()").await, "v1");
         let problems = h.kernel.problems().join("\n");
         assert!(problems.contains("boom") && problems.contains("re-enabled"), "{problems}");
         h.shutdown().await;
@@ -180,12 +180,12 @@ async fn full_reload_whose_apply_fails_keeps_the_plugin_running() {
         let f = pdir.join("rel.lua");
         std::fs::write(&f, COUNTER).unwrap();
         let h = env.host().user_plugins().build().await;
-        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
+        write_bumped(&f, r#"return { name = "rel", cordis = true, provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
         let out = h.reload_all().await.unwrap();
         assert!(out["notices"].to_string().contains("boom"), "{out}");
         assert!(crate::common::plugin_active(&h.kernel, "rel"), "never left unloaded");
         global(&h, "S", h.kernel.service("rel").unwrap());
-        assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
+        assert_eq!(eval::<String>(&h, "return S:v()").await, "v1");
         h.shutdown().await;
     })
     .await
@@ -202,14 +202,15 @@ async fn a_failing_handler_is_notified_every_time() {
         std::fs::create_dir_all(&pdir).unwrap();
         std::fs::write(
             pdir.join("flaky.lua"),
-            r#"return { name = "flaky", apply = function(ctx)
+            r#"return { name = "flaky", cordis = true, apply = function(ctx)
                  ctx:on("probe/ping", function() mare._pings = (mare._pings or 0) + 1; error("handler boom") end)
                end }"#,
         )
         .unwrap();
         let h = env.host().user_plugins().build().await;
         expose(&h);
-        exec(&h, r#"mare._errors = 0; C:on("kernel/error", function() mare._errors = mare._errors + 1 end)"#).await;
+        exec(&h, r#"mare._errors = 0; C.cordis:on("kernel/error", function() mare._errors = mare._errors + 1 end)"#)
+            .await;
         for _ in 0..3 {
             h.kernel.emit("probe/ping", mlua::MultiValue::new()).await;
         }
@@ -248,7 +249,7 @@ async fn cancelled_reload_waits_for_disposal_before_retrying() {
         let h = env.host().user_plugins().no_session().build().await;
         std::fs::write(
             &plugin,
-            r#"return {name='dispose_probe', apply=function() mare._dispose_reapplied=mare._dispose_done == true end}"#,
+            r#"return {name='dispose_probe', cordis = true, apply=function() mare._dispose_reapplied=mare._dispose_done == true end}"#,
         )
         .unwrap();
         // cancel the reload once the old plugin's disposal is running (parked until released below)

@@ -22,8 +22,8 @@ async fn openai_request_transport_and_event_hooks() {
             &h,
             r#"
             EVENTS = 0
-            C:on("provider/request", function(w) w.headers["x-hooked"] = "1"; return w end)
-            C:on("provider/event", function(ev) EVENTS = EVENTS + 1 end)
+            C.cordis:on("provider/request", function(w, next) w.headers["x-hooked"] = "1"; return next() end)
+            C.cordis:on("provider/event", function(ev, info, next) EVENTS = EVENTS + 1; return next() end)
             "#,
         )
         .await;
@@ -37,7 +37,7 @@ async fn openai_request_transport_and_event_hooks() {
         exec(
             &h,
             r#"
-            C:on("provider/transport", function(t)
+            C.cordis:on("provider/transport", function(t)
                 VIA_TRANSPORT = t.request and t.request.headers["x-hooked"] == "1"
                 local evs = {}
                 for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
@@ -345,8 +345,8 @@ async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_heade
         let counts: Vec<i64> = eval(
             &h,
             r#"local seen = {}
-               C:on("provider/request", function(w) w.headers["x-hooked"] = w.provider; return w end)
-               C:on("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
+               C.cordis:on("provider/request", function(w, next) w.headers["x-hooked"] = w.provider; return next() end)
+               C.cordis:on("provider/event", function(ev, info, next) seen[info.provider] = (seen[info.provider] or 0) + 1; return next() end)
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
                  local m = assert(LLM:resolve(ref))
@@ -410,7 +410,8 @@ async fn provider_request_hooks_cannot_change_the_frozen_tool_declarations() {
             let server = MockServer::start().await;
             let h = provider_host(&mut env, &server, json!({})).await;
             expose(&h);
-            exec(&h, r#"C:on("provider/request", function(w) w.body.tools = {}; return w end)"#).await;
+            exec(&h, r#"C.cordis:on("provider/request", function(w, next) w.body.tools = {}; return next() end)"#)
+                .await;
             let response = stream(&h, model).await;
             assert_eq!(response["stop_reason"], "error", "{model}: {response}");
             assert!(
@@ -446,7 +447,7 @@ async fn openai_custom_grammar_is_preserved_and_wrapped_input_is_validated() {
             T:register("grammar_probe", { description = "probe", freeform = { syntax = "lark", definition = "start: /.+/" },
               parameters = { type = "object", properties = { input = { const = "good" } }, required = { "input" } },
               execute = function() RAN = RAN + 1 return "ran" end })
-            C:on("tool/before", function(call) if call.name == "grammar_probe" then VOTED = VOTED + 1 end end)"#).await;
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "grammar_probe" then VOTED = VOTED + 1 end end)"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         let (ran, voted): (i64, i64) = eval(&h, "return RAN, VOTED").await;
         assert_eq!((ran, voted), (0, 0), "{result}");
@@ -469,9 +470,9 @@ async fn legacy_function_declarations_cannot_be_injected_by_a_request_hook() {
         expose(&h);
         exec(
             &h,
-            r#"C:on("provider/request", function(w)
+            r#"C.cordis:on("provider/request", function(w, next)
             w.body.functions = { { name = "hidden", parameters = { type = "object" } } }
-            return w
+            return next()
         end)"#,
         )
         .await;
@@ -505,7 +506,7 @@ async fn openai_custom_grammar_missing_input_is_not_defaulted_to_empty_string() 
             T:register("grammar_missing", { description = "probe", freeform = { syntax = "lark", definition = "start: /.*/" },
               parameters = { type = "object", properties = { input = { type = "string" } }, required = { "input" } },
               execute = function() RAN = RAN + 1 return "ran" end })
-            C:on("tool/before", function(call) if call.name == "grammar_missing" then VOTES = VOTES + 1 end end)"#).await;
+            C.cordis:get("policy"):voter("tool/before", function(call) if call.name == "grammar_missing" then VOTES = VOTES + 1 end end)"#).await;
         let result = h.prompt("go", json!({})).await.unwrap();
         let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
         assert_eq!((ran, votes), (0, 0), "{result}");

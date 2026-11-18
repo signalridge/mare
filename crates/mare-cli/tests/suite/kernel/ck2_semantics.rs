@@ -29,8 +29,11 @@ const ECHO_A: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "echo-a", provide = { "echo" }, apply = function(ctx)
-  ctx:provide("echo", { who = function() return "a" end }, ECHO_CONTRACT)
+return { name = "echo-a", cordis = true, provide = { "echo" }, apply = function(ctx)
+  local Echo = require("cordis").class("Echo", mare.Service)
+  function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
+  function Echo:who() return "a" end
+  ctx:plugin(Echo)
 end }"#
 );
 
@@ -38,8 +41,11 @@ const ECHO_B: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "echo-b", provide = { "echo" }, apply = function(ctx)
-  ctx:provide("echo", { who = function() return "b" end }, ECHO_CONTRACT)
+return { name = "echo-b", cordis = true, provide = { "echo" }, apply = function(ctx)
+  local Echo = require("cordis").class("Echo", mare.Service)
+  function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
+  function Echo:who() return "b" end
+  ctx:plugin(Echo)
 end }"#
 );
 
@@ -52,7 +58,7 @@ async fn a_second_provider_of_a_name_is_refused_naming_both_files() {
         let a = write_plugin(&env, "echo-a", ECHO_A);
         let b = write_plugin(&env, "echo-b", ECHO_B);
         let h = host(&env).await;
-        let who: String = eval(&h, r#"return C:inject("echo"):who()"#).await;
+        let who: String = eval(&h, r#"return C.cordis:get("echo"):who()"#).await;
         let p = problems(&h);
         h.shutdown().await;
         assert_eq!(who, "a", "the first in load order keeps the slot");
@@ -69,11 +75,14 @@ const LATE_PROVIDER: &str = concat!(
     r#"local ECHO_CONTRACT = "#,
     echo_contract!(),
     r#"
-return { name = "late", apply = function(ctx)
+return { name = "late", cordis = true, apply = function(ctx)
   -- one attempt: a full reload restarts every plugin (520e66ea), and a second apply taking the
   -- freed slot is a new provide, not the fallback this test rules out
   if mare._late ~= nil then return end
-  local ok, err = pcall(ctx.provide, ctx, "echo", { who = function() return "late" end }, ECHO_CONTRACT)
+  local Echo = require("cordis").class("Echo", mare.Service)
+  function Echo:constructor(c) Echo.super.constructor(self, c, "echo", ECHO_CONTRACT) end
+  function Echo:who() return "late" end
+  local ok, err = pcall(ctx.plugin, ctx, Echo)
   mare._late = ok and "provided" or (type(err) == "table" and err.code) or tostring(err)
 end }"#
 );
@@ -89,12 +98,12 @@ async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
         let a = write_plugin(&env, "echo-a", ECHO_A);
         write_plugin(&env, "late", LATE_PROVIDER);
         let h = host(&env).await;
-        let (late, who): (String, String) = eval(&h, r#"return mare._late, C:inject("echo"):who()"#).await;
+        let (late, who): (String, String) = eval(&h, r#"return mare._late, C.cordis:get("echo"):who()"#).await;
         assert_eq!(late, "already_provided", "the refusal is the structured CK-1 code");
         assert_eq!(who, "a");
         std::fs::remove_file(&a).unwrap();
         h.reload_all().await.unwrap();
-        let gone: bool = eval(&h, r#"return C:inject("echo") == nil"#).await;
+        let gone: bool = eval(&h, r#"return C.cordis:get("echo") == nil"#).await;
         h.shutdown().await;
         assert!(gone, "a refused provide must not take over when the holder goes away");
     })
@@ -109,7 +118,7 @@ async fn a_taken_slot_refuses_a_second_provide_and_nothing_falls_back() {
 async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_its_provider() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "needs", r#"return { name = "needs", apply = function(ctx) mare._needs = "v1" end }"#);
+        write_plugin(&env, "needs", r#"return { name = "needs", cordis = true, apply = function(ctx) mare._needs = "v1" end }"#);
         let h = host(&env).await;
         assert_eq!(eval::<Option<String>>(&h, "return mare._needs").await.as_deref(), Some("v1"));
 
@@ -117,7 +126,7 @@ async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_
         write_plugin(
             &env,
             "needs",
-            r#"return { name = "needs", inject = { "echo" }, apply = function(ctx) mare._needs = "v2:" .. ctx.echo:who() end }"#,
+            r#"return { name = "needs", cordis = true, inject = { "echo" }, apply = function(ctx) mare._needs = "v2:" .. ctx.echo:who() end }"#,
         );
         let out = h.reload_all().await.unwrap();
         let notices = out["notices"].to_string();
@@ -138,7 +147,7 @@ async fn a_running_plugin_reloaded_onto_a_missing_inject_waits_and_resumes_with_
     .await
 }
 
-const NEEDS_ECHO: &str = r#"return { name = "needs-echo", inject = { "echo" }, apply = function(ctx)
+const NEEDS_ECHO: &str = r#"return { name = "needs-echo", cordis = true, inject = { "echo" }, apply = function(ctx)
   mare._needs = ctx.echo:who()
 end }"#;
 
@@ -162,6 +171,28 @@ async fn a_plugin_missing_its_inject_waits_and_starts_when_the_provider_appears(
     .await
 }
 
+const REG_PROVIDER_NATIVE: &str = r#"return { name = "reg-svc", cordis = true, provide = { "reg" }, apply = function(ctx)
+  mare._items = mare._items or {}
+  local Reg = require("cordis").class("Reg", mare.Service)
+  function Reg:constructor(c)
+    Reg.super.constructor(self, c, "reg", { contract = { methods = { add = { doc = "add one item", expose = "lua", registration = true,
+      params = { type = "object", properties = { item = { type = "string" } }, required = { "item" },
+        additionalProperties = false }, order = { "item" } } } } })
+  end
+  -- the registration is an effect of the caller's fiber: ownership is the caller's, the returned
+  -- release is its disposer
+  function Reg:add(item)
+    local release = self.ctx:effect(function()
+      mare._items[item] = (mare._items[item] or 0) + 1
+      return function() mare._items[item] = mare._items[item] - 1 end
+    end, "reg item")
+    return function() release() end
+  end
+  ctx:plugin(Reg)
+end }"#;
+
+/// Legacy definition on purpose: a_callers_registrations_are_its_own_and_end_with_it pins the kernel-owned
+/// `registration = true` semantics (a stale proxy is refused with `inactive_ctx`), which have no native form yet.
 const REG_PROVIDER: &str = r#"return { name = "reg-svc", provide = { "reg" }, apply = function(ctx)
   mare._items = mare._items or {}
   ctx:provide("reg", {
@@ -229,7 +260,7 @@ async fn a_callers_registrations_are_its_own_and_end_with_it() {
     .await
 }
 
-const PROVIDER_GOES: &str = r#"return { name = "reg-user2", inject = { "reg" }, apply = function(ctx)
+const PROVIDER_GOES: &str = r#"return { name = "reg-user2", cordis = true, inject = { "reg" }, apply = function(ctx)
   mare._release2 = ctx.reg:add("x")
 end }"#;
 
@@ -239,7 +270,7 @@ end }"#;
 async fn a_release_after_its_provider_is_gone_does_nothing() {
     local(async {
         let env = TestEnv::new().await;
-        let svc = write_plugin(&env, "reg-svc", REG_PROVIDER);
+        let svc = write_plugin(&env, "reg-svc", REG_PROVIDER_NATIVE);
         write_plugin(&env, "reg-user2", PROVIDER_GOES);
         let h = host(&env).await;
         let held: i64 = eval(&h, "return mare._items.x").await;
@@ -257,7 +288,7 @@ async fn a_release_after_its_provider_is_gone_does_nothing() {
     .await
 }
 
-const WATCHER: &str = r#"return { name = "watcher", apply = function(ctx)
+const WATCHER: &str = r#"return { name = "watcher", cordis = true, apply = function(ctx)
   mare._errors = mare._errors or {}
   ctx:on("kernel/error", function(ev) table.insert(mare._errors, tostring(ev.message)) end)
 end }"#;
@@ -311,7 +342,7 @@ async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
         write_plugin(&env, "fails", FAILS);
         let h = host(&env).await;
         let (rolled, gone): (bool, bool) =
-            eval(&h, r#"return mare._rolled_back == true, C:inject("half") == nil"#).await;
+            eval(&h, r#"return mare._rolled_back == true, C.cordis:get("half") == nil"#).await;
         let p = problems(&h);
         h.shutdown().await;
         assert!(p.contains("APPLY-BOOM"), "the failure is reported: {p}");
@@ -322,16 +353,17 @@ async fn a_failed_apply_is_rolled_back_before_it_is_reported() {
 }
 
 /// A user plugin's own `usage`: the built-in contract's seven methods, answering a marker.
-const MY_USAGE: &str = r#"return { name = "my-usage", provide = { "usage" }, apply = function(ctx)
-  ctx:provide("usage", {
-    get = function() return {} end,
-    totals = function() return {} end,
-    context_tokens = function() return 4242 end,
-    set_context = function() end,
-    cost_text = function() return "" end,
-    rate_limits = function() return {} end,
-    quota_lines = function() return {} end,
-  })
+const MY_USAGE: &str = r#"return { name = "my-usage", cordis = true, provide = { "usage" }, apply = function(ctx)
+  local Usage = require("cordis").class("Usage", mare.Service)
+  function Usage:constructor(c) Usage.super.constructor(self, c, "usage") end
+  function Usage:get() return {} end
+  function Usage:totals() return {} end
+  function Usage:context_tokens() return 4242 end
+  function Usage:set_context() end
+  function Usage:cost_text() return "" end
+  function Usage:rate_limits() return {} end
+  function Usage:quota_lines() return {} end
+  ctx:plugin(Usage)
 end }"#;
 
 /// The two ways to replace a built-in service (batch 10 §2.3): `override = true` (C9, kept by
@@ -347,7 +379,7 @@ async fn turning_a_builtin_off_lets_a_plugin_provide_its_service() {
         let b = env.host().user_config(false).no_session();
         let h = mare_host::Host::new(b.opts).await.unwrap();
         expose(&h);
-        let tokens: i64 = eval(&h, r#"return C:inject("usage"):context_tokens()"#).await;
+        let tokens: i64 = eval(&h, r#"return C.cordis:get("usage"):context_tokens()"#).await;
         let p = problems(&h);
         h.shutdown().await;
         assert_eq!(tokens, 4242, "the plugin provides the turned-off built-in's service: {p}");
@@ -364,7 +396,7 @@ async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
         let env = TestEnv::new().await;
         write_plugin(&env, "my-usage", MY_USAGE);
         let h = host(&env).await;
-        let tokens: i64 = eval(&h, r#"return C:inject("usage"):context_tokens()"#).await;
+        let tokens: i64 = eval(&h, r#"return C.cordis:get("usage"):context_tokens()"#).await;
         let p = problems(&h);
         h.shutdown().await;
         assert_ne!(tokens, 4242, "the built-in keeps the slot");
@@ -373,11 +405,11 @@ async fn a_plugin_cannot_take_a_builtins_service_without_turning_it_off() {
     .await
 }
 
-const CYCLE_A: &str = r#"return { name = "cyc-a", provide = { "x" }, inject = { "y" },
-  apply = function(ctx) ctx:provide("x", {}) end }"#;
-const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { "x" },
-  apply = function(ctx) ctx:provide("y", {}) end }"#;
-const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
+const CYCLE_A: &str = r#"return { name = "cyc-a", cordis = true, provide = { "x" }, inject = { "y" },
+  apply = function(ctx) require("mare_lib").service(ctx, "x", {}) end }"#;
+const CYCLE_B: &str = r#"return { name = "cyc-b", cordis = true, provide = { "y" }, inject = { "x" },
+  apply = function(ctx) require("mare_lib").service(ctx, "y", {}) end }"#;
+const INDEPENDENT: &str = r#"return { name = "indep", cordis = true, apply = function() mare._indep = true end }"#;
 
 /// An inject cycle (two plugins each needing a service only the other provides) is refused
 /// statically, as a second provider is (flip checklist R8, coordinator's ruling; Cordis would leave
@@ -392,7 +424,7 @@ async fn an_inject_cycle_is_refused_statically_and_the_rest_starts() {
         write_plugin(&env, "indep", INDEPENDENT);
         let h = host(&env).await;
         let (indep, x, y): (bool, bool, bool) =
-            eval(&h, r#"return mare._indep == true, C:inject("x") ~= nil, C:inject("y") ~= nil"#).await;
+            eval(&h, r#"return mare._indep == true, C.cordis:get("x") ~= nil, C.cordis:get("y") ~= nil"#).await;
         let p = problems(&h);
         let active =
             (plugin_active(&h.kernel, "indep"), plugin_active(&h.kernel, "cyc-a"), plugin_active(&h.kernel, "cyc-b"));

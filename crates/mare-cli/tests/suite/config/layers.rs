@@ -145,8 +145,9 @@ async fn prompt_remove_hides_global_and_agent_scoped_sections() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        exec(&h, "CX = C:inject('context')").await;
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        exec(&h, "CX = C.cordis:get('context')").await;
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "RC = C.cordis").await;
         let leaked: bool = eval(
             &h,
             r#"CX:section({ name = "probe-sec", text = "GLOBAL-PROBE" })
@@ -169,7 +170,8 @@ async fn config_views_redact_sensitive_values_without_changing_config() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "RC = C.cordis").await;
         let views: (String, String, String) = eval(
             &h,
             r#"
@@ -326,7 +328,7 @@ async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
         std::fs::create_dir_all(env.config_dir().join("plugins/probe")).unwrap();
         std::fs::write(
             env.config_dir().join("plugins/probe/init.lua"),
-            "return { name='probe', config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
+            "return { name='probe', cordis = true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end }",
         )
         .unwrap();
         std::fs::write(
@@ -401,7 +403,8 @@ async fn config_describe_and_redact_share_slash_config_rules() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        exec(&h, "RC = C.cordis").await;
         let (slash_view, described_json, still_raw): (String, String, bool) = eval(
             &h,
             r#"

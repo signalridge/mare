@@ -34,7 +34,7 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     exec(
         &h,
         r#"RETRY = {}
-           C:on("llm/retry", function(e)
+           C.cordis:on("llm/retry", function(e)
                RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1), e.reset == true }
            end)"#,
     )
@@ -110,7 +110,7 @@ async fn partial_disconnect_with_tool_call_discards_attempt_and_never_executes_t
             &h,
             r#"RAN = 0
                RESET_COUNT = 0
-               C:on("llm/retry", function(e) if e.reset then RESET_COUNT = RESET_COUNT + 1 end end)
+               C.cordis:on("llm/retry", function(e) if e.reset then RESET_COUNT = RESET_COUNT + 1 end end)
                T:register("danger", {
                    description = "must not run on failed attempt",
                    parameters = { type = "object" },
@@ -238,7 +238,7 @@ async fn truncated_mid_partial_tool_call_never_executes_and_recovers() {
             &h,
             r#"RAN = 0
                RETRY_COUNT = 0
-               C:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
+               C.cordis:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
                T:register("danger", {
                    description = "must not run",
                    parameters = { type = "object" },
@@ -339,8 +339,8 @@ async fn context_overflow_400_triggers_compaction_and_retries() {
             &h,
             r#"COMPACTED = 0
                RETRY_COUNT = 0
-               C:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
-               K = C:inject("compact")
+               C.cordis:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
+               K = C.cordis:get("compact")
                K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
         )
         .await;
@@ -454,7 +454,7 @@ async fn pre_execute_tool_denial_skips_execution_and_reports_to_model() {
                    parameters = { type = "object" },
                    execute = function() ALLOWED_RAN = ALLOWED_RAN + 1 return "allowed ok" end,
                })
-               C:on("tool/before", function(call)
+               C.cordis:get("policy"):voter("tool/before", function(call)
                    if call.name == "denied_tool" then return { decision = "deny", reason = "blocked by policy" } end
                end)"#,
         )

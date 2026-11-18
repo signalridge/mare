@@ -186,7 +186,7 @@ async fn interactive_start_blocks_requests_for_a_failed_package_plugin() {
         let repo = package_repo("broken_start", None, "v1.0.0");
         std::fs::write(
             repo.path().join("plugins/broken_start/init.lua"),
-            "return { name = 'broken_start', apply = function() error('startup plugin sentinel') end }",
+            "return { name = 'broken_start', cordis = true, apply = function() error('startup plugin sentinel') end }",
         )
         .unwrap();
         git(repo.path(), &["add", "-A"]);

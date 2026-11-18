@@ -244,7 +244,7 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
         exec(
             &warm,
             r#"T:execute({ id = "w1", name = "tool_search", arguments = { query = "echo" } }, {})
-               C:emit("request/prepare", {})"#,
+               C.cordis:get("bus"):emit("request/prepare", {})"#,
         )
         .await;
         warm.shutdown().await;

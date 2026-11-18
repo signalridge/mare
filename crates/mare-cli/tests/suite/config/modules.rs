@@ -94,7 +94,7 @@ async fn config_modules_and_plugin_config_api_see_the_staged_config() {
         let cfg = env.config_dir();
         std::fs::create_dir_all(cfg.join("lua")).unwrap();
         std::fs::write(cfg.join("lua/checkview.lua"), "assert(mare.config.logo == 'compact'); return true").unwrap();
-        std::fs::write(cfg.join("plugins/probe2/init.lua"), r#"return {name='probe2', config_api={check_view=function(C) assert(mare.config == C and C.logo == 'compact') end}, apply=function() end}"#).unwrap();
+        std::fs::write(cfg.join("plugins/probe2/init.lua"), r#"return {name='probe2', cordis = true, config_api={check_view=function(C) assert(mare.config == C and C.logo == 'compact') end}, apply=function() end}"#).unwrap();
         std::fs::write(cfg.join("init.lua"), format!("{USER_INIT}\nmare.setup {{logo='compact'}}\nassert(require('checkview')); mare.check_view()" )).unwrap();
         h.reload_config().await.unwrap();
         assert_eq!(h.kernel.config()["logo"], "compact");

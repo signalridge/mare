@@ -204,9 +204,9 @@ async fn a_401_rereads_auth_json_before_refreshing() {
             r#"
 LOGIN("old", "r1", mare.task.now() + 3600000, "acct")
 local rotated = false
-C:on("provider/request", function(w)
+C.cordis:on("provider/request", function(w, next)
   if not rotated then rotated = true; LOGIN("rotated", "r9", mare.task.now() + 3600000, "acct") end
-  return w
+  return next()
 end)
 return ASK()"#,
         )

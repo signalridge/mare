@@ -92,7 +92,7 @@ async fn preset_skips_an_override_and_enabled_false_closes_the_whole_slot() {
         user_plugin(
             &env,
             "review",
-            "return { name = 'review', override = true, apply = function() mare.g.user_review = true end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() mare.g.user_review = true end }",
         );
         let h =
             env.host().user_plugins().no_session().config(json!({ "plugins": { "preset": "minimal" } })).build().await;
@@ -162,7 +162,11 @@ async fn the_builtins_key_is_gone() {
 async fn a_plugin_named_preset_is_a_naming_error() {
     local(async {
         let env = TestEnv::new().await;
-        user_plugin(&env, "preset", "return { name = 'preset', apply = function() mare.g.preset_ran = true end }");
+        user_plugin(
+            &env,
+            "preset",
+            "return { name = 'preset', cordis = true, apply = function() mare.g.preset_ran = true end }",
+        );
         let opts = env.host().user_plugins().no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("a refused definition must not stop startup");
         assert!(!eval::<bool>(&h, "return mare.g.preset_ran == true").await, "not loaded");
@@ -184,12 +188,12 @@ async fn two_same_name_definitions_from_one_source_both_stay_out() {
         std::fs::create_dir_all(dir.join("review")).unwrap();
         std::fs::write(
             dir.join("review.lua"),
-            "return { name = 'review', override = true, apply = function() mare.g.dup_a = true end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() mare.g.dup_a = true end }",
         )
         .unwrap();
         std::fs::write(
             dir.join("review/init.lua"),
-            "return { name = 'review', override = true, apply = function() mare.g.dup_b = true end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() mare.g.dup_b = true end }",
         )
         .unwrap();
         let opts = env.host().user_plugins().no_session().opts;
@@ -217,7 +221,7 @@ async fn status_lists_every_source_of_a_name() {
         user_plugin(
             &env,
             "review",
-            "return { name = 'review', override = true, tags = { 'mine' }, apply = function() end }",
+            "return { name = 'review', cordis = true, override = true, tags = { 'mine' }, apply = function() end }",
         );
         let h =
             env.host().user_plugins().no_session().config(json!({ "plugins": { "preset": "minimal" } })).build().await;
@@ -321,11 +325,14 @@ async fn refused_same_source_duplicates_do_not_shield_a_builtin_from_the_preset(
         let env = TestEnv::new().await;
         let dir = env.config_dir().join("plugins");
         std::fs::create_dir_all(dir.join("review")).unwrap();
-        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
-            .unwrap();
+        std::fs::write(
+            dir.join("review.lua"),
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("review/init.lua"),
-            "return { name = 'review', override = true, apply = function() end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
         )
         .unwrap();
         let opts = env.host().user_plugins().no_session().config(json!({ "plugins": { "preset": "minimal" } })).opts;
@@ -354,17 +361,17 @@ async fn a_project_trusted_mid_session_obeys_slots_and_reserved_names() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("jobs.lua"),
-            "return { name = 'jobs', override = true, apply = function() mare.g.proj_jobs = true end }",
+            "return { name = 'jobs', cordis = true, override = true, apply = function() mare.g.proj_jobs = true end }",
         )
         .unwrap();
         std::fs::write(
             dir.join("review.lua"),
-            "return { name = 'review', apply = function() mare.g.proj_review = true end }",
+            "return { name = 'review', cordis = true, apply = function() mare.g.proj_review = true end }",
         )
         .unwrap();
         std::fs::write(
             dir.join("preset.lua"),
-            "return { name = 'preset', apply = function() mare.g.proj_preset = true end }",
+            "return { name = 'preset', cordis = true, apply = function() mare.g.proj_preset = true end }",
         )
         .unwrap();
         let mut b = env
@@ -428,15 +435,18 @@ async fn a_full_reload_refuses_a_new_same_source_twin_of_a_running_plugin() {
         std::fs::create_dir_all(dir.join("review")).unwrap();
         std::fs::write(
             dir.join("review/init.lua"),
-            "return { name = 'review', override = true, apply = function() end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
         )
         .unwrap();
         let init = env.config_dir().join("init.lua");
         std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         assert_eq!(slot(&h, "review"), Some(("user".to_string(), true)));
-        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
-            .unwrap();
+        std::fs::write(
+            dir.join("review.lua"),
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
+        )
+        .unwrap();
         std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
         h.reload_all().await.unwrap();
         assert!(
@@ -467,16 +477,23 @@ async fn an_unreadable_running_plugin_and_its_new_same_source_twin_leave_the_slo
         std::fs::create_dir_all(dir.join("review")).unwrap();
         std::fs::write(
             dir.join("review/init.lua"),
-            "return { name = 'review', override = true, apply = function() end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
         )
         .unwrap();
         let init = env.config_dir().join("init.lua");
         std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         assert_eq!(slot(&h, "review"), Some(("user".to_string(), true)));
-        std::fs::write(dir.join("review/init.lua"), "return { name = 'review', override = true, apply = ").unwrap();
-        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
-            .unwrap();
+        std::fs::write(
+            dir.join("review/init.lua"),
+            "return { name = 'review', cordis = true, override = true, apply = ",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("review.lua"),
+            "return { name = 'review', cordis = true, override = true, apply = function() end }",
+        )
+        .unwrap();
         std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
         let _ = h.reload_all().await;
         assert!(!active(&h, "review"), "no twin runs and the built-in is off by the preset: {:?}", slot(&h, "review"));
@@ -496,12 +513,12 @@ async fn declaring_answers_from_the_effective_definition() {
         std::fs::create_dir_all(dir.join("provider-openai")).unwrap();
         std::fs::write(
             dir.join("provider-openai.lua"),
-            "return { name = 'provider-openai', override = true, apply = function() end }",
+            "return { name = 'provider-openai', cordis = true, override = true, apply = function() end }",
         )
         .unwrap();
         std::fs::write(
             dir.join("provider-openai/init.lua"),
-            "return { name = 'provider-openai', override = true, apply = function() end }",
+            "return { name = 'provider-openai', cordis = true, override = true, apply = function() end }",
         )
         .unwrap();
         let opts = env
@@ -559,7 +576,7 @@ async fn trusting_a_project_that_changes_the_preset_runs_its_replacement() {
         std::fs::write(env.cwd.join(".mare/init.lua"), "mare.setup { plugins = { preset = 'minimal' } }\n").unwrap();
         std::fs::write(
             dir.join("review.lua"),
-            "return { name = 'review', override = true, apply = function() mare.g.proj_review = true end }",
+            "return { name = 'review', cordis = true, override = true, apply = function() mare.g.proj_review = true end }",
         )
         .unwrap();
         let mut b = env.host().user_config(false).args(json!({ "no_session": true, "trust": "undecided" }));

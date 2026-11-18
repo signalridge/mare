@@ -35,7 +35,7 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     exec(
         &h,
         r#"RETRY = {}
-           C:on("llm/retry", function(e)
+           C.cordis:on("llm/retry", function(e)
                RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) }
            end)"#,
     )
@@ -116,7 +116,7 @@ async fn pi_overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
                 json!({ "retry_base_ms": 1, "retries": 1 }),
                 Some(
                     r#"COMPACTED = 0
-                       K = C:inject("compact")
+                       K = C.cordis:get("compact")
                        K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
                 ),
             )
@@ -144,7 +144,7 @@ async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
             json!({ "retry_base_ms": 1, "retries": 1 }),
             Some(
                 r#"COMPACTED = 0
-                   K = C:inject("compact")
+                   K = C.cordis:get("compact")
                    K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
             ),
         )

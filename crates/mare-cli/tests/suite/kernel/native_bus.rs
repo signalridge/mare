@@ -18,11 +18,6 @@ const NATIVE: &str = r#"return { name = "nat", cordis = true, inject = { "bus" }
   ctx:on("probe/wf", function(v, next) return next(v .. "N") end)
 end }"#;
 
-/// An old-style plugin: value passing (the legacy translation).
-const LEGACY: &str = r#"return { name = "old", apply = function(ctx)
-  ctx:on("probe/wf", function(v) return v .. "L" end)
-end }"#;
-
 /// A public event a native plugin emits through ctx.bus reaches an RPC client's event stream.
 #[test]
 fn a_native_bus_emit_of_a_public_event_reaches_the_rpc_client() {
@@ -66,7 +61,7 @@ async fn a_native_bus_turn_event_is_refused_while_turns_are_blocked() {
             .await
             .unwrap();
         expose(&h);
-        exec(&h, "STARTED = false C:on('agent/start', function() STARTED = true end)").await;
+        exec(&h, "STARTED = false C.cordis:on('agent/start', function() STARTED = true end)").await;
         mare_shared::session_barrier::barrier(h.lua()).poison("the session is being replaced");
         let (ok, err, started): (bool, String, bool) = eval(
             &h,
@@ -109,30 +104,6 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
         assert!(emitted.await.unwrap());
         let second = rx.recv().await.unwrap();
         assert_eq!(second.name, "session/probe-must-deliver");
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// ctx.bus:waterfall over a legacy value-passing listener and a native around-form one: each step's
-/// value goes on, in the bus's order (the old engine's semantics for the legacy one).
-#[tokio::test]
-async fn a_native_bus_waterfall_passes_values_through_legacy_and_native_listeners() {
-    local(async {
-        let env = TestEnv::new().await;
-        write_plugin(env.home.path(), "nat", NATIVE);
-        write_plugin(env.home.path(), "old", LEGACY);
-        let h = mare_host::Host::new(env.host().user_plugins().no_session().opts).await.unwrap();
-        expose(&h);
-        let order = h.kernel.listener_owners("probe/wf");
-        let expected: String = std::iter::once("s".to_string())
-            .chain(order.iter().map(|o| if o == "old" { "L".into() } else { "N".into() }))
-            .collect();
-        assert_eq!(order.len(), 2, "{order:?}");
-        let got: String = eval(&h, r#"return mare._nat_bus("waterfall", "probe/wf", "s")"#).await;
-        assert_eq!(got, expected, "order {order:?}");
-        let checked: String = eval(&h, r#"return mare._nat_bus("waterfall_checked", "probe/wf", "s")"#).await;
-        assert_eq!(checked, expected);
         h.shutdown().await;
     })
     .await

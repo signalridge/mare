@@ -69,8 +69,8 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
                 .load_def(&src(
                     "provider-hooks",
                     r#"return {
-            name = "provider-hooks", apply = function(ctx)
-                ctx:on("provider/request", function(w) w.rewritten = true; return w end)
+            name = "provider-hooks", cordis = true, apply = function(ctx)
+                ctx:on("provider/request", function(w, next) w.rewritten = true; return next(w) end)
                 ctx:on("provider/transport", function() return "handled" end)
                 ctx:on("provider/event", function() mare._provider_event = true end)
             end,

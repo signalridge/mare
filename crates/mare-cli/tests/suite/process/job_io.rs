@@ -365,7 +365,7 @@ async fn job_write_does_not_lose_output_when_background_watcher_finishes_first()
                    handle = hdl,
                    background = true,
                })
-               local off = C:on("jobs/changed", function(ev)
+               local off = C.cordis:on("jobs/changed", function(ev)
                    if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
                        tool_tx:send(true)
                    end
@@ -479,11 +479,11 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                local changed_tx, changed_rx = mare.task.channel()
                local wake_ctx_tool = "not-called"
                local woken_tx, woken_rx = mare.task.channel()
-               local off_start = C:on("agent/start", function()
+               local off_start = C.cordis:on("agent/start", function()
                    local cur = mare.exec.current()
                    wake_ctx_tool = cur and (cur.tool or "non-nil") or "host"
                end)
-               local off_end = C:on("agent/end", function(ev)
+               local off_end = C.cordis:on("agent/end", function(ev)
                    if ev and ev.text == "woken-ok" then
                        woken_tx:send(true)
                    end
@@ -531,7 +531,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                        return nil
                    end,
                })
-               local off_chg = C:on("jobs/changed", function(ev)
+               local off_chg = C.cordis:on("jobs/changed", function(ev)
                    if ev and ev.job and ev.job.id == job.id and ev.job.status == "completed" then
                        changed_tx:send(true)
                    end

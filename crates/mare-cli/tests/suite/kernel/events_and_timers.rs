@@ -8,8 +8,8 @@ async fn waterfall_checked_stops_on_listener_error() {
             let err_def = k
                 .load_def(&src(
                     "fail_wf",
-                    r#"return { name = "fail_wf", apply = function(ctx)
-                        ctx:on("ok_wf", function(v) return v .. "+ok" end)
+                    r#"return { name = "fail_wf", cordis = true, apply = function(ctx)
+                        ctx:on("ok_wf", function(v, next) return next(v .. "+ok") end)
                         ctx:on("fail_wf", function() error("boom") end)
                     end }"#,
                 ))
@@ -110,7 +110,7 @@ async fn timers_stop_inner() {
     let def = k
         .load_def(&src(
             "sched",
-            r#"return { name = "sched", apply = function(ctx)
+            r#"return { name = "sched", cordis = true, inject = { "task" }, apply = function(ctx)
               mare._a, mare._b = 0, 0
               local a = ctx:every(2, function() mare._a = mare._a + 1 end)
               ctx:every(2, function() mare._b = mare._b + 1 end)
@@ -161,15 +161,15 @@ async fn policy_default_inner() {
     let def = k
         .load_def(&src(
             "slow",
-            r#"return { name = "slow", apply = function(ctx)
-              ctx:on("check", function() mare.task.sleep(60000); return "allow" end)
+            r#"return { name = "slow", cordis = true, inject = { "policy" }, apply = function(ctx)
+              ctx.policy:voter("agent/step-ready", function() mare.task.sleep(60000); return "allow" end)
             end }"#,
         ))
         .unwrap();
     k.set_defs(vec![def]);
     k.start().await.unwrap();
     let t0 = std::time::Instant::now();
-    let v = k.policy("check", mlua::MultiValue::new()).await.unwrap();
+    let v = k.policy("agent/step-ready", mlua::MultiValue::new()).await.unwrap();
     assert_eq!(v.get::<String>("decision").unwrap(), "deny");
     assert!(v.get::<String>("reason").unwrap().contains("timed out after 200ms"));
     assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
@@ -214,9 +214,9 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
             let def = k
                 .load_def(&src(
                     "channels",
-                    r#"return { name = "channels", apply = function(ctx)
+                    r#"return { name = "channels", cordis = true, apply = function(ctx)
             mare._local_count, mare._public_count = 0, 0
-            ctx:on_local("extension/shared", function(value)
+            ctx:on("extension/shared", function(value)
                 assert(type(value.callback) == "function")
                 mare._local_count = mare._local_count + 1
             end)
@@ -224,7 +224,7 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
                 assert(type(value.callback) == "function")
                 mare._public_count = mare._public_count + 1
             end)
-            ctx:emit_local("extension/shared", { callback = function() end })
+            ctx:emit("extension/shared", { callback = function() end })
         end }"#,
                 ))
                 .unwrap();
@@ -255,15 +255,15 @@ async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported()
             let def = k
                 .load_def(&src(
                     "hook_probe",
-                    r#"return { name = "hook_probe", apply = function(ctx)
+                    r#"return { name = "hook_probe", cordis = true, inject = { "policy" }, apply = function(ctx)
             mare._errors = {}
             ctx:on("kernel/error", function(ev) table.insert(mare._errors, ev.plugin .. " " .. ev.event) end)
             ctx:on("test/emit-ok", function() end)
             ctx:on("test/emit-err", function() error("boom") end)
             ctx:on("test/bail", function() return { handled = true } end)
-            ctx:on("test/waterfall", function(v) return v end)
-            ctx:on("test/policy-deny", function() return { decision = "deny", reason = "nope" } end)
-            ctx:on("test/rewrite", function(c) return c.arguments end)
+            ctx:on("test/waterfall", function(v, next) return next(v) end)
+            ctx.policy:voter("agent/step-ready", function() return { decision = "deny", reason = "nope" } end)
+            ctx.policy:rewriter("tool/rewrite", function(c) return c.arguments end)
         end }"#,
                 ))
                 .unwrap();
@@ -274,10 +274,10 @@ async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported()
             k.emit_json("test/emit-err", serde_json::json!({})).await;
             let bailed = k.bail_json("test/bail", serde_json::json!({})).await;
             let _ = k.waterfall("test/waterfall", mlua::Value::Integer(1), mlua::MultiValue::new()).await;
-            let _ = k.policy("test/policy-deny", mlua::MultiValue::new()).await.unwrap();
+            let _ = k.policy("agent/step-ready", mlua::MultiValue::new()).await.unwrap();
             let call = k.lua().create_table().unwrap();
             call.set("arguments", k.lua().create_table().unwrap()).unwrap();
-            let _ = k.rewrite("test/rewrite", call).await.unwrap();
+            let _ = k.rewrite("tool/rewrite", call).await.unwrap();
             tokio::task::yield_now().await;
             assert_eq!(bailed.as_ref().map(|v| v["handled"].clone()), Some(serde_json::json!(true)), "{bailed:?}");
 
@@ -290,7 +290,7 @@ async fn listener_calls_of_every_dispatch_mode_are_timed_and_failures_reported()
                 .map(|r| (r.get("plugin").unwrap(), r.get("event").unwrap(), r.get("count").unwrap()))
                 .collect();
             for event in
-                ["test/emit-ok", "test/emit-err", "test/bail", "test/waterfall", "test/policy-deny", "test/rewrite"]
+                ["test/emit-ok", "test/emit-err", "test/bail", "test/waterfall", "agent/step-ready", "tool/rewrite"]
             {
                 assert!(
                     timed.iter().any(|(p, e, n)| p == "hook_probe" && e == event && *n == 1),
@@ -314,7 +314,7 @@ async fn a_listener_failure_reaches_no_public_event() {
             let def = k
                 .load_def(&src(
                     "hook_leak_probe",
-                    r#"return { name = "hook_leak_probe", apply = function(ctx)
+                    r#"return { name = "hook_leak_probe", cordis = true, apply = function(ctx)
             mare._seen = {}
             ctx:on("kernel/error", function(ev) table.insert(mare._seen, ev.event) end)
             ctx:on("test/leak", function()
@@ -385,7 +385,10 @@ async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
             ("test/ud-tap", "return { tok = mare_test_ctx }"),
             ("test/cycle-tap", "local t = {}; t.self = t; return t"),
         ] {
-            k.lua().globals().set("mare_test_ctx", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+            k.lua()
+                .globals()
+                .set("mare_test_ctx", k.lua().load("return io.stdout").eval::<mlua::Value>().unwrap())
+                .unwrap();
             let v: mlua::Value = k.lua().load(expr).eval().unwrap();
             let mut args = mlua::MultiValue::new();
             args.push_back(v);
@@ -423,7 +426,7 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
         assert!(k.problems().is_empty(), "unexpected problems: {:?}", k.problems());
 
         // 2. Non-token userdata in `request/prepare.cancel` is still rejected.
-        k.lua().globals().set("tap_test_ctx", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+        k.lua().globals().set("tap_test_ctx", k.lua().load("return io.stdout").eval::<mlua::Value>().unwrap()).unwrap();
         let invalid: mlua::Value = k.lua().load(r#"return { model = "m", cancel = tap_test_ctx }"#).eval().unwrap();
         let mut bad_args = mlua::MultiValue::new();
         bad_args.push_back(invalid);

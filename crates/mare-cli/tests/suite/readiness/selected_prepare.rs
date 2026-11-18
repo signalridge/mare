@@ -42,8 +42,8 @@ async fn fixture(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
             end,
             stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
         L:set_model('prepare-primary/main',{save=false})
-        C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
-        C:inject('approvals'):register_reviewer('prepare-fixture',function() return {decision='deny'} end,{
+        C.cordis:on('request/build',function(req, next) BUILDS=BUILDS+1; return next() end)
+        C.cordis:get('approvals'):register_reviewer('prepare-fixture',function() return {decision='deny'} end,{
             admit=function(cancel)
                 return L:prepare(L:resolve('prepare-review/review'),{cancel=cancel})
             end,
@@ -181,7 +181,7 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
             end,
             stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
         L:set_model('prepare-primary/main',{save=false})
-        C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
+        C.cordis:on('request/build',function(req, next) BUILDS=BUILDS+1; return next() end)
     "#,
     )
     .await;
@@ -261,11 +261,11 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
                 prepare=function() SIDE_PREPARED = SIDE_PREPARED + 1 end,
                 stream=function() error('side model must not stream') end})
             L:set_model('primary-auth/main', {save=false})
-            C:on('request/build', function(req) BUILDS = BUILDS + 1; return req end)
-            C:on('request/prepare', function()
+            C.cordis:on('request/build', function(req, next) BUILDS = BUILDS + 1; return next() end)
+            C.cordis:get('llm'):readiness('side-prepare', { order = 5, prepare = function()
                 local ok, reason = L:prepare(L:resolve('side-auth/side'))
                 assert(ok, tostring(reason))
-            end)
+            end })
         "#,
         )
         .await;
