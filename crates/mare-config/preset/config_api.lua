@@ -9,6 +9,7 @@ mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 -- plugin name → its `config_schema` (SPEC 5.8.2 第 2 条): what check_plugin checks values against
 mare._plugin_schemas = mare._plugin_schemas or {}
+mare._deferred_plugins = {}
 mare._pending_on = mare._pending_on or {}
 -- Plugins may mark configuration paths as sensitive for user-facing diagnostics. Keep old
 -- marks across reloads: failing to unmark a field is safer than showing a previously hidden key.
@@ -782,7 +783,7 @@ local function check_enabled(name, v)
 	return true
 end
 
-local deferred_plugins = {}
+local plugins_declared = false
 local rechecking_deferred = false
 
 local function check_plugin(name, t)
@@ -824,10 +825,15 @@ local function check_plugin(name, t)
 	end
 	local defaults = mare._plugin_defaults[name]
 	if next(mare._plugin_defaults) ~= nil and defaults == nil then
-		if not collecting and not rechecking_deferred then
+		if
+			(mare._in_config or (validation_layer ~= nil and not plugins_declared))
+			and not collecting
+			and not rechecking_deferred
+		then
 			-- Package plugins are declared only after config files/CLI layers finish (merge_package_opts),
-			-- so defer unknown names with their original location instead of falsely warning mid-eval.
-			deferred_plugins[#deferred_plugins + 1] = {
+			-- so defer unknown names during config evaluation instead of falsely warning mid-eval.
+			-- Non-config calls warn immediately.
+			mare._deferred_plugins[#mare._deferred_plugins + 1] = {
 				name = name,
 				opts = type(t) == "table" and mare._deepcopy(t) or t,
 				at = validation_layer or where(),
@@ -908,11 +914,12 @@ end
 --- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts.
 --- Uses each entry's saved location `at` and prunes invalid keys from `plugins`.
 function mare._check_deferred_plugins(plugins)
-	if #deferred_plugins == 0 then
+	plugins_declared = true
+	local entries = mare._deferred_plugins or {}
+	mare._deferred_plugins = {}
+	if #entries == 0 then
 		return nil
 	end
-	local entries = deferred_plugins
-	deferred_plugins = {}
 	local prev_layer = validation_layer
 	local prev_recheck = rechecking_deferred
 	rechecking_deferred = true

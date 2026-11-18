@@ -411,6 +411,73 @@ async fn init_lua_declared_package_checks_table_form_and_still_warns_unknown_plu
     .await
 }
 
+#[tokio::test]
+async fn package_opts_for_an_unknown_plugin_still_warn() {
+    local(async {
+        let (_env, h) = package_host(("probe", PROBE), "{ ghost = { x = 1 } }").await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let (_, w) = cfg_and_warnings(&h).await;
+        assert!(
+            w.contains("unknown plugin `ghost`") && w.contains("package x/pkg"),
+            "package opts targeting an unknown plugin must warn: {w}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn non_config_setup_with_unknown_plugin_warns_immediately() {
+    local(async {
+        let (_env, h) = local_package_host(("probe", PROBE), "", "").await;
+        eval::<()>(&h, "mare.setup { plugins = { runtime_ghost = { x = 1 } } }").await;
+        let (_, w) = cfg_and_warnings(&h).await;
+        assert!(
+            w.contains("unknown plugin `runtime_ghost`"),
+            "non-config mare.setup must warn immediately instead of deferring: {w}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_reload_does_not_leak_deferred_plugins_into_the_next_reload() {
+    local(async {
+        let (env, h) = local_package_host(
+            ("probe", PROBE),
+            "",
+            "mare.plugin('probe', { count = 5 })\n",
+        )
+        .await;
+        let pkg = env.cwd.join("pkg");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg' }} }}\nmare.plugin('probe', {{ cont = 1 }})\nerror('boom')\n",
+                pkg.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(h.reload_config().await.is_err());
+
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg' }} }}\nmare.plugin('probe', {{ count = 7 }})\n",
+                pkg.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        h.reload_config().await.unwrap();
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.is_empty(), "failed reload must not leak deferred warnings: {w}");
+        assert_eq!(cfg["count"], 7);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The fixture `git` (`fixture_git`) ignores a `GIT_DIR` the test process inherited: initializing
 /// the fixture checkout above must not write into the repository `GIT_DIR` names (a fixture
 /// `git init` once set `core.bare = true` on the developer's checkout that way).
