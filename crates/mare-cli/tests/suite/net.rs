@@ -634,7 +634,8 @@ async fn integration_tests_block_non_loopback_http_by_default() {
 #[test]
 fn only_tests_common_names_the_mare_binary() {
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let common = tests.join("common").join("mod.rs");
+    // tests/common is one module split by responsibility (common-mod-split): any of its files may name the binary
+    let common = tests.join("common");
     // spelled in two halves so this file doesn't match itself
     let needle = format!("{}{}", "CARGO_BIN_EXE_", "mare\"");
     let mut stack = vec![tests];
@@ -644,7 +645,7 @@ fn only_tests_common_names_the_mare_binary() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") && path != common {
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.starts_with(&common) {
                 let src = std::fs::read_to_string(&path).unwrap();
                 if src.contains(&needle) {
                     violations.push(path.display().to_string());
