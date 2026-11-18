@@ -12,22 +12,19 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- tool parameters for escalation requests (shell tools)
 	---------------------------------------------------------------------------
-	local augmented = {}
-	local function augment()
-		if not D.svc.tools then
-			return
-		end
+	-- Shadows the shell tools' current definitions with the two parameters, through a `tools`
+	-- follower (§14.4): the shadows are that follower's effects, so they go with the tools service
+	-- and come back with it. A shadow is revoked with the definition it wraps (a tool re-registered
+	-- by a reload), so after each reload the current definitions are checked again; one that
+	-- already carries the parameters (ours, or a later shadow copied from it) is left alone.
+	local function augment(tools)
 		for name in pairs(SHELL_TOOLS) do
-			if augmented[name] and augmented[name].alive() then
-				goto continue
-			end
-			augmented[name] = nil
-			local def = D.svc.tools:get(name)
+			local def = tools:get(name)
 			if def and type(def.parameters) == "table" then
 				local props = def.parameters.properties or {}
-				def.parameters.properties = props
-				props.sandbox_permissions = props.sandbox_permissions
-					or {
+				if props.sandbox_permissions == nil then
+					def.parameters.properties = props
+					props.sandbox_permissions = {
 						type = "string",
 						-- wording after dsh sandboxPermissionsDescription ("the narrowest wider mode
 						-- for a one-shot retry of the exact command the sandbox just denied") and
@@ -38,20 +35,23 @@ return function(D)
 							.. "nothing narrower works. Reading files and writing inside the workspace never need "
 							.. "it. The retry asks the user for approval.",
 					}
-				props.justification = props.justification
-					or {
-						type = "string",
-						description = "Only together with sandbox_permissions: one short question for the user, "
-							.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
-					}
-				local remove, alive = D.svc.tools:shadow(name, def)
-				augmented[name] = { remove = remove, alive = alive }
+					props.justification = props.justification
+						or {
+							type = "string",
+							description = "Only together with sandbox_permissions: one short question for the user, "
+								.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
+						}
+					tools:shadow(name, def)
+				end
 			end
-			::continue::
 		end
 	end
-	augment()
-	ctx:on("kernel/reloaded", augment)
+	ctx:inject({ "tools" }, function(sub)
+		augment(sub.tools)
+		sub:on("kernel/reloaded", function()
+			augment(sub.tools)
+		end)
+	end)
 
 	---------------------------------------------------------------------------
 	-- custom detection, session lifecycle
