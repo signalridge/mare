@@ -87,61 +87,45 @@ async fn a_follower_reads_the_current_provider_and_ends_with_its_plugin() {
     .await
 }
 
-const BUSY_COMPACT: &str = r#"return {
-  name = "test-compact",
-  inject = { "agent" },
-  provide = { "compact" },
-  apply = function(ctx)
-    require("mare_lib").service(ctx, "compact", {
-      run = function() return true end,
-      abort = function() end,
-      register_stage = function() end,
-      measure = function() return 0 end,
-      busy = function() return true end,
-    })
-  end,
-}"#;
-
-const CONTINUE_ON_COMPACT: &str = r#"return {
-  name = "continue-on-compact",
-  inject = { "compact" },
-  apply = function(ctx)
-    if mare._check_after_reload then
-      mare._continue_res = ctx:get("agent"):continue()
-    end
-  end,
-}"#;
-
-/// Product-level regression (inventory item 3): after a targeted reload of `agent`, while
-/// `compact:busy()` is true, `agent` reads the active `compact` provider through `mare_lib.follow`
-/// without waiting a job hop and refuses admission.
+/// Product-level regression (inventory item 2): during a targeted reload of `changes`, `configure()`
+/// runs synchronously inside `changes`'s `apply` and reads the active `session` through
+/// `mare_lib.follow` at once, pointing `mare.snapshot.configure` at `<session>.snapshots` instead
+/// of falling back to the per-run dir first. Runs in `changes`'s `apply` with no `inject` fiber
+/// ordering dependency.
 #[tokio::test]
-async fn agent_reload_refuses_admission_while_compact_is_busy() {
+async fn changes_reload_configures_session_snapshots_in_apply() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "test-compact", BUSY_COMPACT);
-        write_plugin(&env, "continue-on-compact", CONTINUE_ON_COMPACT);
-        let h = env
-            .host()
-            .faux(serde_json::json!([]))
-            .config(serde_json::json!({ "plugins": { "compact": { "enabled": false } } }))
-            .user_plugins()
-            .no_session()
-            .build()
-            .await;
+        let h = env.host().faux(serde_json::json!([])).build().await;
         expose(&h);
-        let err: Option<String> = eval(
+        let (expected_dir, configured_dirs): (String, Vec<String>) = eval(
             &h,
-            r#"mare._check_after_reload = true
-               local kernel = C.cordis:get("kernel")
-               kernel:reload("agent")
-               kernel:reload_barrier()
-               local r = mare._continue_res or {}
-               return r.error"#,
+            r#"local info = C.cordis:get("session"):info()
+               local expected = (info.path or info.planned) .. ".snapshots"
+               local dirs = {}
+               local orig = mare.snapshot.configure
+               mare.snapshot.configure = function(opts)
+                 if type(opts) == "table" and opts.dir then
+                   dirs[#dirs + 1] = opts.dir
+                 end
+                 return orig(opts)
+               end
+               local ok, err = pcall(function()
+                 local kernel = C.cordis:get("kernel")
+                 kernel:reload("changes")
+                 kernel:reload_barrier()
+               end)
+               mare.snapshot.configure = orig
+               assert(ok, tostring(err))
+               return expected, dirs"#,
         )
         .await;
         h.shutdown().await;
-        assert_eq!(err.as_deref(), Some("compaction in progress; retry"));
+        assert!(!configured_dirs.is_empty(), "changes reload never called mare.snapshot.configure");
+        assert_eq!(
+            configured_dirs[0], expected_dir,
+            "first mare.snapshot.configure inside changes apply used {configured_dirs:?}, expected {expected_dir}"
+        );
     })
     .await
 }

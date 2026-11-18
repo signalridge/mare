@@ -132,8 +132,8 @@ const DEF_FIELDS: &[&str] = &[
 const REMOVED_FIELDS: &[(&str, &str)] = &[
     (
         "optional",
-        "a service the plugin can run without stays out of `inject`: read it with `ctx:get(name)`, \
-         or register into it with `ctx:inject({ name }, fn)` (`mare_lib.follow` follows one)",
+        "a service the plugin can run without stays out of `inject`: read it with `ctx:get(name)` \
+         (`mare_lib.follow` wraps that), or register into it with `ctx:inject({ name }, fn)`",
     ),
     ("cordis", "every plugin is native now; delete the field"),
     ("startup", "every plugin starts before the host is handed out (there is no deferred start); delete the field"),

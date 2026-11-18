@@ -88,8 +88,9 @@ function M.caller_id(caller) end
 ---@return string|nil
 function M.caller_name(caller) end
 
---- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; the getter
---- answers the service while it is up and nil otherwise (a follower fiber holds it).
+--- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; each
+--- call reads the active provider (`ctx:get(name)`) and returns nil once the plugin itself is
+--- unloaded.
 ---@param ctx table
 ---@param name string
 ---@return fun(): table|nil
