@@ -39,6 +39,7 @@ async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
             if eval::<Option<String>>(&h, "return mare._late").await.is_some() {
                 break;
             }
+            // sleep-ok: poll interval for the late service (bounded, 200 tries)
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let made: Option<String> = eval(&h, "return mare._late").await;

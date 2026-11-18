@@ -579,6 +579,7 @@ end }"#;
         assert!(t0.elapsed() < Duration::from_secs(30), "peer/inbound never reached the listener");
         match std::fs::read_to_string(&record_path) {
             Ok(text) if !text.is_empty() => break serde_json::from_str(&text).unwrap(),
+            // sleep-ok: poll interval for the record file the peer process writes (bounded by the 30 s assert)
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     };
@@ -1267,6 +1268,7 @@ end }}"#
         let t0 = Instant::now();
         while !entered.exists() {
             assert!(t0.elapsed() < Duration::from_secs(60), "hooks.next never reached the inner listener");
+            // sleep-ok: poll interval for the marker file another thread writes (bounded by the 60 s assert)
             std::thread::sleep(Duration::from_millis(20));
         }
         withdraw(&mut s);

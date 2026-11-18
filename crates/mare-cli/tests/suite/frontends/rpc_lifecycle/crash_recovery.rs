@@ -114,6 +114,7 @@ fn wait_for_latch(mark: &std::path::Path, mut child_done: impl FnMut() -> Option
             panic!("finished before the latch: {why}");
         }
         assert!(t0.elapsed() < std::time::Duration::from_secs(60), "the latch was never reached");
+        // sleep-ok: poll interval while waiting for the child to write the latch file (bounded by the 60 s assert)
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }

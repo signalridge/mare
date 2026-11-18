@@ -609,6 +609,7 @@ async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
             match h.reload_config().await {
                 Ok(v) => break v,
                 Err(e) if e.to_string().contains("reload already in progress") && std::time::Instant::now() < deadline => {
+                    // sleep-ok: retry interval while the earlier reload is still in progress (bounded by the deadline)
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await
                 }
                 Err(e) => panic!("the command's reload did not finish: {e}"),

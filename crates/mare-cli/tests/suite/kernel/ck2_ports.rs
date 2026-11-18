@@ -516,6 +516,7 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
         })
         .await;
         exec(&h, r#"C:emit("probe/swap", "three")"#).await;
+        // sleep-ok: negative window: the swap must not start while the cleanup holds it; `held` is read after it
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let held = events(&h).await;
         exec(&h, "mare._release = true").await;
@@ -525,6 +526,7 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
             if ev.iter().rev().find(|e| e.starts_with("start ")).is_some_and(|e| e == "start three") {
                 break;
             }
+            // sleep-ok: poll interval for the swap to start (bounded, 200 tries)
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         h.shutdown().await;

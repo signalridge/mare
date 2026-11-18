@@ -1682,6 +1682,7 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
         if resumed["error"].is_null() {
             break;
         }
+        // sleep-ok: retry interval for session.resume (bounded, 100 tries)
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(resumed["error"].is_null(), "{resumed}");
@@ -1735,6 +1736,7 @@ end }"#,
     rpc.call("initialize", json!({}), |_| json!(null));
     let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }), |_| json!(null));
     assert!(started["error"].is_null(), "{started}");
+    // sleep-ok: lets the prompt's long bash tool start before /reload; the timings are measured from t0 after this
     std::thread::sleep(std::time::Duration::from_millis(500));
     let t0 = std::time::Instant::now();
     let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));

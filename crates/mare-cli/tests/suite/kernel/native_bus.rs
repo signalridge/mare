@@ -101,6 +101,7 @@ async fn a_native_bus_emit_of_a_must_deliver_event_waits_for_a_full_tap() {
                 .await
                 .unwrap()
         });
+        // sleep-ok: negative window: a must_deliver emit is still pending after 200 ms while the full tap blocks
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!emitted.is_finished(), "a must_deliver emit did not wait for the full tap");
         let first = rx.recv().await.unwrap();

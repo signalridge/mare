@@ -705,6 +705,7 @@ fn b4_probe(client: &mut crate::common::rpc::RpcClient, started: u64) -> Value {
         if state["started"] == started || std::time::Instant::now() > deadline {
             return state;
         }
+        // sleep-ok: poll interval for the probe state over RPC (bounded by the 10 s deadline)
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
