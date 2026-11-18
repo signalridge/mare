@@ -56,6 +56,7 @@ version = 2
 "crates/mare-kernel/src/dispatch/contract_prims.rs" = "uncovered: prims.contracts refusals (kernel gone, admit with no running owner, an admission or its registrations/methods/method_guard taken twice) and each primitive's ? error returns; not tested on purpose (COV-CK2-FLOORS rule 2)"
 "crates/mare-kernel/src/dispatch/policy_prims.rs" = "uncovered: each primitive's ? error returns and kernel-gone branches, the unlisted-point path through the bus (service_list), and the sandboxed-registration refusal (unconfined), whose test restricted_context_cannot_register_a_voter_directly_or_through_the_rpc_service failed under instrumentation in the measuring run (passes alone)"
 "crates/mare-kernel/src/dispatch/remote.rs" = "uncovered: the ? conversion and transport error returns of notify_hook / call_hook, the default RemoteChannel::revoked (every channel overrides it) and the test-only Null channel"
+"crates/mare-plugin/preset/plugins/lua/llm/readiness_chain.lua" = "provisional: new in CK-3 (llm's ordered request-readiness chain), registered at 0.0 in the formal rebase before a measurement; mare-merge's full gate measures it and the floor is raised to the measured value"
 
 [files]
 "crates/mare-binding/src/activity.rs" = 97.29
@@ -396,7 +397,6 @@ version = 2
 "crates/mare-kernel/src/lua_env/mod.rs" = 0.00
 "crates/mare-kernel/src/lua_env/modules.rs" = 81.34
 "crates/mare-kernel/src/lua_env/watchdog.rs" = 97.43
-"crates/mare-kernel/src/plugins/ctx_api.rs" = 90.42
 "crates/mare-kernel/src/plugins/definitions.rs" = 91.74
 "crates/mare-kernel/src/plugins/graph.rs" = 96.80
 "crates/mare-kernel/src/plugins/lifecycle.rs" = 99.44
@@ -543,6 +543,7 @@ version = 2
 "crates/mare-plugin/preset/plugins/lua/llm/projection.lua" = 92.75
 "crates/mare-plugin/preset/plugins/lua/llm/provider_failure.lua" = 98.30
 "crates/mare-plugin/preset/plugins/lua/llm/readiness.lua" = 95.91
+"crates/mare-plugin/preset/plugins/lua/llm/readiness_chain.lua" = 0.00
 "crates/mare-plugin/preset/plugins/lua/llm/routes.lua" = 94.73
 "crates/mare-plugin/preset/plugins/lua/llm/stream.lua" = 94.26
 "crates/mare-plugin/preset/plugins/lua/llm/tool_constraints.lua" = 93.65
