@@ -18,6 +18,7 @@
 -- handed out once its connection may no longer receive the event. Which events allow which mode is
 -- the protocol's table (`prims.rpc.remote_mode(event)`), one source for both faces.
 local cordis = require("cordis")
+local calls = require("mare_kernel.calls")
 
 local RpcService = cordis.class("RpcService", cordis.Service)
 
@@ -26,6 +27,7 @@ function RpcService:constructor(ctx, config)
 	self.prims = config.prims
 	self.fibers = {}
 	self.contexts = {}
+	self.ids = setmetatable({}, { __mode = "k" }) -- [connection fiber] = connection id
 	self.nexts = {} -- [connection id] = { [nextId] = slot }
 	self.serial = 0
 	-- a withdrawn grant or publicity takes back what the peer holds, not only what it is sent
@@ -54,13 +56,8 @@ function RpcService:invalidate(id, hook, why)
 end
 
 -- a coded error value ({ code, message }); it reads as "<code>: <message>" wherever it is shown
-local CODED = {
-	__tostring = function(e)
-		return e.code .. ": " .. tostring(e.message)
-	end,
-}
 local function fail(code, message)
-	error(setmetatable({ code = code, message = message }, CODED), 0)
+	error(calls.coded(code, message), 0)
 end
 
 -- `fn()` as the connection's owner. Caught inside the owner switch and raised again outside it: a
@@ -95,6 +92,7 @@ function RpcService:connect(id)
 	self.contexts[id] = fiber.ctx
 	self.nexts[id] = {}
 	self.fibers[id] = fiber
+	self.ids[fiber] = id
 	return fiber
 end
 
@@ -239,13 +237,45 @@ function RpcService:provide(id, name, impl, options)
 	if not ctx then
 		fail("inactive_ctx", "the connection is closed")
 	end
-	local contracts = self.ctx.reflect:get("contracts", false)
-	if not contracts then
-		fail("unavailable", "the contracts host plugin is not running")
+	local prims, ids = self.prims, self.ids
+	-- the caller a remote method answers for, as the Ctx handle the RPC side resolves (caller id,
+	-- its lifetime): another connection by its id, a plugin by its row's active owner; the host
+	-- (the root, a test's root ctx) is no caller
+	local function caller(svc)
+		local fiber = svc.ctx and svc.ctx.fiber
+		local owner = fiber and (ids[fiber] or prims.contracts.owner_of(calls.plugin_of(fiber)))
+		return owner and prims.contracts.caller(owner) or nil
 	end
-	local prims = self.prims
+	-- the client's service is a mare.Service (CK-3 kernel contracts item 6): native callers call it
+	-- `svc:m(...)`, the caller being the traced `self.ctx`, as every native service; the methods
+	-- are the RPC side's `(implementation, caller, ...)`
+	local Remote = cordis.class("rpc " .. name, mare.Service)
+	function Remote:constructor(c)
+		Remote.super.constructor(self, c, name, options)
+	end
+	for method, f in pairs(impl) do
+		Remote[method] = function(svc, ...)
+			return f(svc, caller(svc), ...)
+		end
+	end
+	-- a child fiber of the connection: unregistering disposes only it; a refused admission fails
+	-- it, and the refusal is the provide's error
 	return as_owner(prims, id, function()
-		return contracts:provide(ctx, name, impl, options)
+		local fiber = ctx:plugin(Remote)
+		cordis.await(fiber)
+		if fiber.state ~= cordis.FiberState.ACTIVE then
+			local err = fiber._error
+			fiber:dispose()
+			error(err or ("service `" .. name .. "` did not start"), 0)
+		end
+		-- awaited: an unregister is done when the service is withdrawn (a register right after it
+		-- must not still see this one)
+		return function()
+			local done = fiber:dispose()
+			if done then
+				done:await()
+			end
+		end
 	end)
 end
 

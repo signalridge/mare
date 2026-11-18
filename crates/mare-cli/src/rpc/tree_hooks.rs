@@ -171,15 +171,21 @@ return service[method](service, select(4, ...))
 "#;
 
 /// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning the
-/// provision's disposer (released with [`mare_kernel::release_disposer`]).
-pub(super) fn provide(
+/// provision's disposer (released with [`mare_kernel::release_disposer`]). Async: the service's
+/// fiber is started and waited for (a refused admission is this error).
+pub(super) async fn provide(
     conn: &Rc<Conn>,
     name: &str,
     implementation: mlua::Value,
     options: Table,
 ) -> mlua::Result<mlua::Value> {
     let rpc = rpc_service(conn).ok_or_else(|| mlua::Error::runtime("the rpc host plugin is not running"))?;
-    invoker(conn)?.call((rpc, "provide", conn.ctx_id, name, implementation, options))
+    mare_shared::lua::call_async(
+        conn.host.lua(),
+        &invoker(conn)?,
+        (rpc, "provide", conn.ctx_id, name.to_string(), implementation, options),
+    )
+    .await
 }
 
 /// The connection withdrew capabilities.hooks: every continuation it holds (`hooks.next`) is

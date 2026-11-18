@@ -279,16 +279,7 @@ return function(prims)
 	-- report as unconfirmed when its deadline passes. A fiber leaves its runtime's list when its
 	-- disposal starts, so `close()` takes a snapshot of every fiber first.
 	local function nameOf(fiber)
-		while fiber and fiber ~= root.fiber do
-			local rt = fiber.runtime
-			local name = rt and (rt.name or (type(rt.callback) == "table" and rawget(rt.callback, "name")))
-			if type(name) == "string" then
-				return name
-			end
-			-- an anonymous fiber (an inject follower, a with_service scope) is its plugin's
-			fiber = fiber.parent and fiber.parent.fiber
-		end
-		return nil
+		return require("mare_kernel.calls").plugin_of(fiber, root.fiber)
 	end
 	local function snapshot()
 		local out = {}

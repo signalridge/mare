@@ -447,7 +447,6 @@ end}
 /// Split out of the generic registration test above, where these ran through the variant-probe
 /// plugin's `forward` method and the service-probe plugin's `run`.
 #[test]
-#[ignore = "BUG: a native ctx:get of an RPC-registered service returns the legacy-style table whose methods expect (self, caller, ...), so a native plugin cannot call it (mare-cli/src/rpc/services.rs register builds it caller-style) — owner cordis-core"]
 fn a_native_lua_provider_calls_a_service_a_client_registered() {
     use std::collections::BTreeMap;
 

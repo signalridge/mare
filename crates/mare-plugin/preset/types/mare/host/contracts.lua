@@ -70,6 +70,12 @@ function Contracts.remote_methods(handle) end
 ---@return boolean
 function Contracts.take_export(service, method) end
 
+--- The active owner of plugin row `plugin` (nil when it is not running): a native caller's
+--- identity, resolved from the plugin its fiber belongs to.
+---@param plugin string?
+---@return integer?
+function Contracts.owner_of(plugin) end
+
 --- Register what `handle` admitted: the JSON export, the catalog, `permitted` / `validate`. Once
 --- per handle.
 ---@param handle mare.host.ContractHandle

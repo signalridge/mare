@@ -28,6 +28,21 @@ function M.caller_fiber(caller)
 	return ctx and ctx.fiber, ctx
 end
 
+---The name of the plugin a fiber belongs to: the nearest fiber up to `stop` (exclusive) whose
+---runtime is named (a row, a host plugin, an rpc connection); an anonymous fiber (an inject
+---follower, a with_service scope, a child service) is its plugin's.
+function M.plugin_of(fiber, stop)
+	while fiber and fiber ~= stop do
+		local rt = fiber.runtime
+		local name = rt and (rt.name or (type(rt.callback) == "table" and rawget(rt.callback, "name")))
+		if type(name) == "string" then
+			return name
+		end
+		fiber = fiber.parent and fiber.parent.fiber
+	end
+	return nil
+end
+
 ---Whether a fiber has gone (or is going) away.
 function M.inactive(fiber)
 	return fiber.uid == nil or fiber.state == UNLOADING or fiber.state == DISPOSED

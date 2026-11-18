@@ -582,7 +582,8 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         }
     }
     // the cordis tree: provided from the connection's fiber through the contracts host plugin
-    let remove = super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?;
+    let remove =
+        super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options).await?;
     conn.service_registrations
         .borrow_mut()
         .insert(id.clone(), Registration { remove, cancel, name: definition.name.clone() });
