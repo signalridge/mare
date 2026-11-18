@@ -90,12 +90,12 @@ return function(D, projection)
 				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 				end
-				local rewritten, rerr =
-					ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
-				if rerr then
-					return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
+				local rw =
+					D.policy:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
+				if not rw.ok then
+					return { content = "Tool call blocked: " .. tostring(rw.reason), is_error = true, refused = true }
 				end
-				rewritten = mare.projection.project(rewritten)
+				local rewritten = mare.projection.project(rw.arguments)
 				local protected = mare.projection.contains(rewritten)
 				local permitted, reason = projection.check(rewritten, def.sensitive_inputs)
 				if not permitted then
@@ -192,7 +192,7 @@ return function(D, projection)
 				before_info.cwd = snap.cwd
 				before_info.route = route_desc and table.copy(route_desc) or nil
 				before_info.route_snapshot = route_snapshot
-				local verdict = ctx:policy("tool/before", frozen, before_info)
+				local verdict = D.policy:decide("tool/before", table.pack(frozen, before_info))
 				if not metadata_current(def, info) or not frame_current() then
 					return {
 						content = "Tool call blocked: tool metadata changed during policy evaluation",
@@ -240,8 +240,10 @@ return function(D, projection)
 							frozen
 					end
 					if a.decision ~= "retry" and policy_version() ~= snap.policy_version and granted(a.decision) then
-						local recheck =
-							ctx:policy("tool/approval", clone(frozen), clone(info), clone(verdict), opts.cancel)
+						local recheck = D.policy:decide(
+							"tool/approval",
+							table.pack(clone(frozen), clone(info), clone(verdict), opts.cancel)
+						)
 						if recheck.decision == "deny" then
 							a = {
 								decision = recheck.abort and "abort" or "deny",
@@ -398,7 +400,7 @@ return function(D, projection)
 						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
 						scope = permission_scope,
 					}
-					ctx:emit_local("pipeline/approval-decided", approval_event)
+					ctx.bus:emit("pipeline/approval-decided", approval_event)
 					ctx.bus:emit("tool/approval-result", mare.approvals.public_result(approval_event))
 					if a.decision == "unavailable" then
 						local session = D.svc.session

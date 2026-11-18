@@ -124,8 +124,10 @@ return function(D)
 			end
 		end
 		local ev = verb == "edit" and "fs/edit-intent" or "fs/write-intent"
-		local v =
-			ctx:policy(ev, { path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] })
+		local v = D.policy:decide(
+			ev,
+			table.pack({ path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] })
+		)
 		if v.decision ~= "allow" then
 			return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
 		end

@@ -294,13 +294,10 @@ return function(D)
 		end
 		local from = shell_cwd
 		shell_cwd = dir
-		if ctx.session then
-			local ok, saved, err = pcall(
-				ctx.session.record,
-				ctx.session,
-				"working-directory/change",
-				{ from = from, to = dir, reason = reason }
-			)
+		local session = D.svc.session
+		if session then
+			local ok, saved, err =
+				pcall(session.record, session, "working-directory/change", { from = from, to = dir, reason = reason })
 			if not ok or not saved then
 				local message = "Working directory change was not saved: " .. tostring(ok and err or saved)
 				mare.log("warn", message)
@@ -337,8 +334,9 @@ return function(D)
 	end)
 	-- tail reads stop at the newest compaction: write the directory again after one
 	ctx:on("compact/after", function()
-		if shell_cwd ~= start_cwd and ctx.session then
-			pcall(ctx.session.record, ctx.session, "working-directory/change", {
+		local session = D.svc.session
+		if shell_cwd ~= start_cwd and session then
+			pcall(session.record, session, "working-directory/change", {
 				from = start_cwd,
 				to = shell_cwd,
 				reason = "compaction",

@@ -33,7 +33,7 @@ return function(D)
 			.. ":"
 			.. tostring(mare.projection.revision())
 			.. ":"
-			.. tostring(ctx:policy_epoch())
+			.. tostring(D.policy:epoch())
 	end
 
 	--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
@@ -96,9 +96,12 @@ return function(D)
 	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
 	local function approve_now(call, info, verdict, cancel)
-		if ctx:has_listeners("tool/approval-host") then
-			local v =
-				ctx:policy_with("tool/approval-host", { require_explicit_approval = true }, call, info, verdict, cancel)
+		if D.policy:has_voters("tool/approval-host") then
+			local v = D.policy:decide(
+				"tool/approval-host",
+				table.pack(call, info, verdict, cancel),
+				{ require_explicit_approval = true }
+			)
 			if v.unavailable then
 				return { decision = "unavailable", reason = v.reason, source = v.source or "user" }
 			end
@@ -264,12 +267,13 @@ return function(D)
 			local service = D.svc.approvals
 			local policy
 			local function check_policy()
-				policy = ctx:policy("tool/approval", copy(review_call), copy(info), copy(verdict), cancel)
+				policy =
+					D.policy:decide("tool/approval", table.pack(copy(review_call), copy(info), copy(verdict), cancel))
 				return policy
 			end
 			local answer = function(binding)
 				call.approval_binding = copy(binding)
-				local has_host = ctx:has_listeners("tool/approval-host")
+				local has_host = D.policy:has_voters("tool/approval-host")
 				local review_required = service and service.review_required and service:review_required() == true
 				if
 					not has_host

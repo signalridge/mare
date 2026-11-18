@@ -141,7 +141,7 @@ return function(D)
 		local wf_ok, wf_res =
 			pcall(ctx.bus.waterfall_checked, ctx.bus, "tool/result", display, clone_json(call), retention)
 		if not wf_ok then
-			pcall(ctx.log, ctx, "warn", ("tool/result post-processing failed: %s"):format(tostring(wf_res)))
+			pcall(mare.log, "warn", ("tool/result post-processing failed: %s"):format(tostring(wf_res)))
 			display = {
 				content = "Tool result post-processing failed.",
 				is_error = true,

@@ -1,7 +1,7 @@
 -- tools.shell_env: the configured shell, command prelude and the spawned-process environment;
 -- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
-	local ctx, cfg = D.ctx, D.cfg
+	local cfg = D.cfg
 	local tools = D.registry.tools
 
 	-- resolved lazily: a missing Git Bash on Windows only matters once a command runs
@@ -78,13 +78,15 @@ return function(D)
 		-- (SPEC §9.1), so a mare started by a tool would take this session's model over its own
 		-- init.lua (Codex CODEX_THREAD_ID, CC CLAUDE_CODE_SESSION_ID, dsh DSH_SESSION_ID are facts
 		-- for children, never config the nested instance reads)
-		local m = ctx.llm and ctx.llm:current()
+		local llm = D.svc.llm
+		local m = llm and llm:current()
 		if m then
 			env.MARE_SESSION_MODEL = m.ref
-			env.MARE_SESSION_EFFORT = ctx.llm:effort() or ""
+			env.MARE_SESSION_EFFORT = llm:effort() or ""
 		end
 		local ok, st = pcall(function()
-			return ctx.agent and ctx.agent:state()
+			local agent = D.svc.agent
+			return agent and agent:state()
 		end)
 		if ok and st and st.session_id then
 			env.MARE_SESSION_ID = st.session_id

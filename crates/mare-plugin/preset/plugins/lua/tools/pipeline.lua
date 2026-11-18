@@ -69,7 +69,7 @@ return function(D)
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
 		-- a plugin reload in progress finishes first (the tool may be being replaced)
-		ctx:reload_barrier()
+		ctx.kernel:reload_barrier()
 		def = registry[call.name]
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
@@ -231,7 +231,7 @@ return function(D)
 					if mare.agent and mare.agent.permission_commit then
 						mare.agent.permission_commit(frozen, effective_permissions, permission_scope)
 					end
-					ctx:emit_local(
+					ctx.bus:emit(
 						"tool/authorized",
 						{ call = frozen, permissions = effective_permissions, scope = permission_scope }
 					)

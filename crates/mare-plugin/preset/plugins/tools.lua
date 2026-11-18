@@ -13,6 +13,7 @@ local MAX_BYTES = 50 * 1024
 
 return {
 	name = "tools",
+	cordis = true,
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	-- config functions this plugin offers to init.lua (installed by the core before init.lua runs)
@@ -31,7 +32,7 @@ return {
 		end,
 	},
 	provide = { "tools" },
-	inject = { "bus" },
+	inject = { "bus", "policy", "task", "kernel" },
 	config_schema = {
 		edit_mode = {
 			type = "enum",
@@ -145,7 +146,12 @@ return {
 	apply = function(ctx, cfg)
 		MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 		-- structural submodules (plugins/lua/tools/), loaded here in dependency order
-		local D = { ctx = ctx, cfg = cfg }
+		-- mare.Ctx still types `policy` as the transition layer's method
+		local D = {
+			ctx = ctx,
+			cfg = cfg,
+			policy = ctx.policy --[[@as mare.PolicyService]],
+		}
 		-- services this plugin reads when they are up (ck2-interface §14.4): D.svc.<name> or nil
 		D.svc = require("mare_lib").followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs" })
 		D.registry = require("tools.registry")(D)
