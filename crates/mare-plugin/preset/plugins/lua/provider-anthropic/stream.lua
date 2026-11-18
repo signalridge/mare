@@ -124,10 +124,10 @@ return function(D)
 	end
 
 	local function extract(payload)
-		if type(payload) ~= "table" then
+		if type(payload) ~= "table" or type(payload.error) ~= "table" then
 			return nil
 		end
-		local api = type(payload.error) == "table" and payload.error or payload
+		local api = payload.error
 		return {
 			api_code = api.code,
 			api_type = api.type,

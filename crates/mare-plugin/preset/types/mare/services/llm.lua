@@ -97,8 +97,8 @@
 ---@field models? mare.Model[]
 ---@field default_model? string
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
----@field wire? string
----@field endpoint? fun(req: mare.LlmRequest): table
+---@field wire? string wire name (reserved for S6/S11 validation)
+---@field endpoint? fun(req: mare.LlmRequest): table (reserved for S6/S11)
 ---@field login? async fun(lio?: table)
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
@@ -297,22 +297,25 @@ function LlmService:login_api_key(name, title, lio) end
 ---@field route? string
 ---@field path? string
 ---@field auth? string[]
----@field encode fun(req: mare.LlmRequest, endpoint: table): table
----@field decoder fun(sink: fun(ev: mare.StreamEvent)): mare.WireDecoder
----@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string}|nil
+---@field config? table
+---@field encode fun(req: mare.LlmRequest, endpoint: table): table, any?
+---@field finalize? fun(req: mare.LlmRequest, endpoint: table, wire: table, state?: any)
+---@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table}): mare.WireDecoder
+---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string, status?: integer, request_id?: string, trace_id?: string}|nil
+---@field retry? fun(wire: table, err: table): boolean
+---@field legacy_error_options? table temporary until S4
 
 ---@alias mare.LegacyWireStream fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 
---- Registers a spec-based wire another provider can route models over; dropped when the plugin
---- is disposed. The old three-argument registration remains available during migration.
---- A legacy `stream(endpoint, req, sink)` receives
---- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",
---- session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}.
---- `describe` tells others how to use it without knowing its plugin: `route` makes that params
---- route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway
---- route's address, `auth` lists the key styles it sends (the default first). Declare the name
---- in the plugin's definition too (`wires = { name }`).
+--- Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another
+--- provider can route models over; dropped when the plugin is disposed. `spec` provides
+--- `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}`
+--- (`encode` and `decoder` required). The old three-argument registration `register_wire(name,
+--- stream, describe?)` remains available via a temporary adapter during migration (removed in
+--- S9). `route` makes that params route known (init.lua `mare.params` rules may map it), `path`
+--- is appended to a gateway route's address, `auth` lists the key styles it sends (the default
+--- first). Declare the name in the plugin's definition too (`wires = { name }`).
 ---@overload fun(self: mare.LlmService, name: string, stream: mare.LegacyWireStream, describe?: mare.WireDescribe)
 ---@overload fun(self: mare.LlmService, name: string, spec: mare.WireSpec)
 ---@param spec mare.WireSpec

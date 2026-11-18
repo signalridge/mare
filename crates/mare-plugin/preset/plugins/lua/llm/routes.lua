@@ -154,24 +154,21 @@ return function(D)
 			spec = stream
 		else
 			-- Temporary adapter for the old three-argument registration; S9 removes it.
-			spec = {}
+			spec = { legacy_stream = stream }
 			for k, v in pairs(describe or {}) do
 				spec[k] = v
 			end
-			spec.legacy_stream = stream
+		end
+		assert(type(name) == "string" and name ~= "", "register_wire needs a wire name")
+		if not spec.legacy_stream then
+			assert(type(spec.encode) == "function", ("register_wire(%s) needs spec.encode"):format(name))
+			assert(type(spec.decoder) == "function", ("register_wire(%s) needs spec.decoder"):format(name))
 		end
 		local wire_stream = spec.legacy_stream
 			or function(endpoint, req, sink)
 				return D.send(spec, endpoint, req, sink)
 			end
-		local description = {}
-		if spec.legacy_stream then
-			for k, v in pairs(describe or {}) do
-				description[k] = v
-			end
-		else
-			description = { route = spec.route, path = spec.path, auth = spec.auth }
-		end
+		local description = { route = spec.route, path = spec.path, auth = spec.auth }
 		local w = {
 			spec = spec,
 			stream = wire_stream,

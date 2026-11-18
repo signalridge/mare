@@ -35,6 +35,7 @@ return function(D)
 		end
 		return table.unpack(r, 2, r.n)
 	end
+	D.with_response = with_response
 
 	local REQUEST_ID_HEADERS = {
 		"x-request-id",
@@ -152,6 +153,12 @@ return function(D)
 				for k, v in pairs(extracted) do
 					merged[k] = v
 				end
+				if extracted.api_code ~= nil and extracted.code == nil then
+					merged.code = extracted.api_code
+				end
+				if extracted.api_type ~= nil and extracted.type == nil then
+					merged.type = extracted.api_type
+				end
 				api = merged
 			end
 		end
@@ -191,14 +198,15 @@ return function(D)
 		opts = opts or {}
 		e = type(e) == "table" and e or { message = tostring(e) }
 		local msg = e.message or mare.json.encode(e)
-		local code = e.code ~= nil and tostring(e.code) or nil
+		local raw_code = e.code ~= nil and e.code or e.api_code
+		local code = raw_code ~= nil and tostring(raw_code) or nil
 		-- an HTTP status, given as `status` or as a numeric `code` (Google: code 429)
-		local sn = tonumber(e.status) or tonumber(e.code)
+		local sn = tonumber(e.status) or tonumber(raw_code)
 		local status = sn and math.tointeger(sn) or nil
 		if status and (status < 100 or status > 599) then
 			status = nil
 		end
-		local etype = e.type
+		local etype = e.type ~= nil and e.type or e.api_type
 		if etype == nil and type(e.status) == "string" and not tonumber(e.status) then
 			etype = e.status -- Google: "RESOURCE_EXHAUSTED"
 		end

@@ -385,9 +385,99 @@ async fn spec_wire_extracts_the_http_error_from_its_own_payload_shape() {
         "#,
         )
         .await;
-        assert!(message.contains("bad custom input"), "{message}");
+        assert!(message.ends_with(": bad custom input"), "{message}");
+        assert!(!message.contains("issue") && !message.contains('{'), "{message}");
         assert_eq!(kind, "invalid");
         assert_eq!(server.requests().len(), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Returning HTTP 200 with a non-SSE Content-Type on a streaming-only wire (Anthropic) fails as
+/// non-retryable `malformed_response` (fable-v2 §1.2; before S5 this yielded `stream_closed`).
+#[tokio::test]
+async fn anthropic_non_sse_200_response_fails_as_non_retryable_malformed_response() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::status(200, r#"{"type":"error","error":{"message":"unexpected"}}"#)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 2 } } })).await;
+        let (stop, kind, err): (String, String, String) = eval(
+            &h,
+            r#"
+          local m = LLM:resolve("anthropic/claude-sonnet-5-5")
+          local msg = LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            no_fallback = true }, function() end)
+          return tostring(msg.stop_reason), tostring(msg.error_kind), tostring(msg.error)
+        "#,
+        )
+        .await;
+        assert_eq!((stop.as_str(), kind.as_str()), ("error", "malformed_response"), "{err}");
+        assert!(err.contains("unexpected non-streaming response"), "{err}");
+        assert_eq!(server.requests().len(), 1, "malformed_response must not be retried");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A top-level Anthropic HTTP error body without an `error` object must keep the baseline
+/// message/type/code parsing (not promote top-level `type`/`code` into API error classification).
+#[tokio::test]
+async fn anthropic_top_level_error_body_without_error_table_keeps_baseline_classification() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic",
+            vec![Resp::status(
+                400,
+                r#"{"error":"plain string","type":"rate_limit_error","message":"should stay invalid"}"#,
+            )],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 2 } } })).await;
+        let (stop, kind, err): (String, String, String) = eval(
+            &h,
+            r#"
+          local m = LLM:resolve("anthropic/claude-sonnet-5-5")
+          local msg = LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            no_fallback = true }, function() end)
+          return tostring(msg.stop_reason), tostring(msg.error_kind), tostring(msg.error)
+        "#,
+        )
+        .await;
+        assert_eq!((stop.as_str(), kind.as_str()), ("error", "invalid"), "{err}");
+        assert!(err.contains("plain string") && !err.contains("should stay invalid"), "{err}");
+        assert_eq!(server.requests().len(), 1, "invalid 400 must not be retried as rate_limit");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn register_wire_validates_spec_name_encode_and_decoder() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let errs: String = eval(
+            &h,
+            r#"
+          local function err_of(fn)
+            local ok, e = pcall(fn)
+            assert(not ok)
+            return tostring(e)
+          end
+          local e1 = err_of(function() LLM:register_wire({ encode = function() end, decoder = function() end }) end)
+          local e2 = err_of(function() LLM:register_wire({ name = "bad-1", decoder = function() end }) end)
+          local e3 = err_of(function() LLM:register_wire({ name = "bad-2", encode = function() end }) end)
+          return e1 .. "|" .. e2 .. "|" .. e3
+        "#,
+        )
+        .await;
+        assert!(errs.contains("wire name"), "{errs}");
+        assert!(errs.contains("spec.encode"), "{errs}");
+        assert!(errs.contains("spec.decoder"), "{errs}");
         h.shutdown().await;
     })
     .await

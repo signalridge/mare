@@ -3,20 +3,6 @@
 return function(D)
 	local ctx, llm, lib = D.ctx, D.llm, D.lib
 
-	local function extracted(spec, payload)
-		local api = spec.error and spec.error(payload)
-		if type(api) ~= "table" then
-			return nil
-		end
-		local out = {}
-		for k, v in pairs(api) do
-			out[k] = v
-		end
-		out.code = out.api_code or out.code
-		out.type = out.api_type or out.type
-		return out
-	end
-
 	return function(spec, endpoint, req, sink)
 		if type(endpoint) == "function" then
 			endpoint = endpoint(req)
@@ -112,9 +98,7 @@ return function(D)
 			err_opts[k] = v
 		end
 		if spec.error then
-			err_opts.extract = function(payload)
-				return extracted(spec, payload)
-			end
+			err_opts.extract = spec.error
 		end
 		local label = endpoint.label or endpoint.provider or "provider"
 		local response = dispatch()
@@ -130,10 +114,10 @@ return function(D)
 			error(llm.http_error(nil, nil, label, response, err_opts), 0)
 		end
 
-		local result = table.pack(pcall(function()
+		local ok, msg = pcall(D.with_response, response, function(resp)
 			local decoder = spec.decoder(sink, { endpoint = endpoint, request = wire })
 			local ctype = ""
-			for name, value in pairs(response.headers or {}) do
+			for name, value in pairs(resp.headers or {}) do
 				if type(name) == "string" and string.lower(name) == "content-type" then
 					ctype = string.lower(tostring(value))
 					break
@@ -143,11 +127,11 @@ return function(D)
 				if not decoder.body then
 					error({ message = label .. ": unexpected non-streaming response", kind = "malformed_response" }, 0)
 				end
-				decoder.body(response:text(), response.headers or {})
+				decoder.body(resp:text(), resp.headers or {})
 			else
 				local bus, waterfall = ctx.bus, ctx.bus.waterfall
 				while true do
-					local ev = response:next_event()
+					local ev = resp:next_event()
 					if not ev then
 						break
 					end
@@ -158,15 +142,14 @@ return function(D)
 				end
 			end
 			return decoder.finish()
-		end))
-		llm.close_response(nil, nil, response)
-		if not result[1] then
-			local err = result[2]
-			if type(err) == "table" and err.source == "stream" and err.payload ~= nil then
-				err = llm.stream_error(nil, nil, label, extracted(spec, err.payload) or err.payload, err_opts)
+		end)
+		if not ok then
+			if type(msg) == "table" and msg.source == "stream" and msg.payload ~= nil then
+				local payload = (spec.error and spec.error(msg.payload)) or msg.payload
+				msg = llm.stream_error(nil, nil, label, payload, err_opts)
 			end
-			error(err, 0)
+			error(msg, 0)
 		end
-		return table.unpack(result, 2, result.n)
+		return msg
 	end
 end

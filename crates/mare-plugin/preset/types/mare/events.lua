@@ -118,10 +118,11 @@
 -- permission/verdict (policy vote, {call, info, preset, verdict}: participants can only tighten
 --   the permissions plugin's verdict — deny, or ask instead of allow; allow votes change nothing;
 --   errors, timeouts and invalid results count as deny),
--- provider/request (waterfall {provider, url, headers, body, model}: the wire request before it is
---   sent), provider/transport (bail {provider, transport, request, cancel} -> a response with
---   `:next_event()` to take over the transport, e.g. WebSocket), provider/event (waterfall: each raw
---   stream event; dispatched only while someone listens),
+-- provider/request (waterfall {provider, method?, url, headers, body, model}: the wire request
+--   before it is sent), provider/transport (bail {provider, transport, request, cancel, fresh?,
+--   session_id?, credential_id?, proxy?} -> a response with `:next_event()` and `:close()` to take
+--   over the transport, e.g. WebSocket), provider/event (waterfall: each raw stream event;
+--   dispatched only while someone listens),
 -- theme/palette (waterfall: the palette of a flavor after blending, before styles are built;
 --   extra {flavor, background}),
 -- compact/before (bail {reason, tokens, threshold}: false cancels, any other value = handled
