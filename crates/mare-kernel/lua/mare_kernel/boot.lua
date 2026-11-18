@@ -178,6 +178,7 @@ return function(prims)
 	-- wrapped by the transition layer (ck2-interface.md §2)
 	-- the component each plugin was last built from: what a failed reload puts back
 	local components = {}
+	local rowFibers = setmetatable({}, { __mode = "k" })
 	local function component(row)
 		prims.module_dir(row.name)
 		local def = prims.definition(row.name)
@@ -185,6 +186,13 @@ return function(prims)
 			error("module '" .. row.name .. "' not found:", 0)
 		end
 		local c = legacy.component(def, row.origin)
+		-- every row's fiber, weakly, by name: one whose unload is in flight has left its runtime's
+		-- list, and booted.unsettled() still names it
+		local apply = c.apply
+		c.apply = function(ctx, ...)
+			rowFibers[ctx.fiber] = row.name
+			return apply(ctx, ...)
+		end
 		components[row.name] = c
 		return c
 	end
@@ -284,6 +292,14 @@ return function(prims)
 					seen[name] = true
 					out[#out + 1] = name
 				end
+			end
+		end
+		-- a row whose unload began before the close (a reload, a plugin turned off) is in no
+		-- runtime's list any more
+		for fiber, name in pairs(rowFibers) do
+			if fiber.state ~= cordis.FiberState.DISPOSED and not seen[name] then
+				seen[name] = true
+				out[#out + 1] = name
 			end
 		end
 		table.sort(out)

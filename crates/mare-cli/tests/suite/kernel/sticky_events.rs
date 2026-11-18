@@ -88,6 +88,39 @@ async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
     .await
 }
 
+/// A plugin whose unload began before the close (a reload, a plugin turned off) has left its
+/// runtime's list; the close report still names it while it unloads (audit B2 ⑤).
+#[tokio::test]
+async fn an_unload_begun_before_the_close_still_counts_as_unsettled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stuck.lua"), STUCK).unwrap();
+        let b = env.host().user_plugins().no_session();
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        h.kernel.expose_test_boot();
+        let unsettled: Vec<String> = eval(
+            &h,
+            r#"local booted = require("mare_kernel.test").boot()
+               local root = booted.test_ctx().cordis
+               for _, rt in root.registry._internal:pairs() do
+                 if rt.name == "stuck" then
+                   for _, fiber in ipairs(rt.fibers:values()) do fiber:dispose() end
+                 end
+               end
+               booted.close()
+               -- the others' cleanups finish at once; the stuck one sleeps 1.5 s
+               mare.task.sleep(300)
+               return booted.unsettled()"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(unsettled.contains(&"stuck".to_string()), "the unload in flight is not named: {unsettled:?}");
+    })
+    .await
+}
+
 const NEVER: &str = r#"return { name = "never", cordis = true, apply = function(ctx)
   ctx:effect(function() return function() local _, rx = mare.task.channel() rx:recv() end end)
 end }"#;
