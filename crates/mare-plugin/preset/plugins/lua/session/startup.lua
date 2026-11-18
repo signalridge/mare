@@ -34,15 +34,17 @@ return function(D)
 	local CARRY = "session"
 	local carried = mare.g[CARRY]
 	mare.g[CARRY] = nil
-	if type(carried) == "table" and type(carried.path) == "string" then
-		carried = { path = carried.path, generation = ctx.kernel:reload_generation() }
-	else
+	if not (type(carried) == "table" and type(carried.path) == "string" and type(carried.generation) == "number") then
 		carried = nil
 	end
+	-- stamped when this instance is unloaded: the reload running then (its generation moved at
+	-- its start, before any unload) is the one whose kernel/reloaded may reopen it — not whichever
+	-- reload next starts this plugin
+	local kernel = ctx.kernel
 	ctx.cordis:effect(function()
 		return function()
 			if S.path and not disabled then
-				mare.g[CARRY] = { path = S.path }
+				mare.g[CARRY] = { path = S.path, generation = kernel:reload_generation() }
 			end
 		end
 	end, "session: carry the live session across a reload")

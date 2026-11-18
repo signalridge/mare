@@ -274,3 +274,34 @@ async fn a_config_reloads_remembered_session_is_not_reopened_by_a_later_unrelate
     })
     .await
 }
+
+/// CK-2 quick review #2 (lazy-audit 1435): the record is stamped with the generation of the reload
+/// that unloaded the session plugin, at unload. A reload after which the session plugin does not
+/// run (here: disabled) leaves that reload's record behind; the next reload, in which it starts again, is
+/// a different reload and must not reopen the old session from it.
+#[tokio::test]
+async fn a_record_left_by_a_reload_the_session_plugin_did_not_run_after_is_not_reopened_later() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = serde_json::json!([{ "text": "one" }]);
+        let init = |poll: &str| format!(r#"mare.plugin("session", {{ transcript_poll_ms = {poll} }})"#);
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), init("500")).unwrap();
+        let h = env.host().user_config(false).faux(script).build().await;
+        expose(&h);
+        h.prompt("in A", serde_json::json!({})).await.unwrap();
+        let a_id: String = eval(&h, "return C.session:info().id").await;
+        // round 1: the session plugin is unloaded (it saves A) and no new instance starts
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("session", { enabled = false })"#).unwrap();
+        let _ = h.reload_all().await;
+        assert!(h.service_table("session").is_none(), "the session plugin should not be running after round 1");
+        // round 2, a later reload: the plugin starts again; A belongs to round 1
+        std::fs::write(env.config_dir().join("init.lua"), init("501")).unwrap();
+        h.reload_all().await.unwrap();
+        expose(&h);
+        let after: String = eval(&h, "return C.session:info().id").await;
+        h.shutdown().await;
+        assert_ne!(after, a_id, "a later reload reopened the session saved by the reload the plugin did not run after");
+    })
+    .await
+}
