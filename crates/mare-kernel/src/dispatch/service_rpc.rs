@@ -153,7 +153,9 @@ impl ServiceExports {
     }
 }
 
-/// The `mare.Error` value of `error`, for a Lua caller of a bridge (ctx:call_service).
+/// The `mare.Error` value of `error`, for a Lua caller of the export surface (the tests' harness,
+/// Kernel::call_export_from_lua).
+#[cfg(feature = "test-support")]
 pub(crate) fn error_value(lua: &Lua, error: &ServiceCallError) -> mlua::Result<Value> {
     super::service_error::lua_error(lua, &failure_metatable(lua)?, error)
 }
@@ -387,10 +389,12 @@ impl Kernel {
         services.into_values().collect()
     }
 
-    /// A Lua caller of the JSON export surface, as `owner`: the arguments converted strictly (a
-    /// Lua caller's empty tables take the shape the parameters declare), `options` = { cancel? },
-    /// and the outcome as `(true, value)` or `(false, mare.Error value)` (the caller raises it).
-    /// One conversion for every Lua-side caller (the old Ctx's call_service, the tests' harness).
+    /// Test support (feature `test-support`, enabled by mare-cli's dev-dependencies only; no
+    /// product caller): a Lua caller of the JSON export surface, as `owner` — the arguments
+    /// converted strictly (a Lua caller's empty tables take the shape the parameters declare),
+    /// `options` = { cancel? }, and the outcome as `(true, value)` or `(false, mare.Error value)`
+    /// (the caller raises it). Product callers use [`Kernel::call_service_export`].
+    #[cfg(feature = "test-support")]
     pub async fn call_export_from_lua(
         &self,
         owner: u64,

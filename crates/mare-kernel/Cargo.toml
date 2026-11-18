@@ -11,6 +11,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Kernel::call_export_from_lua for mare-cli's tests (enabled by its dev-dependencies only)
+test-support = []
+
 [dependencies]
 mare-shared.workspace = true
 # the process-only event list (headless.rs): those events are never tapped
