@@ -1,6 +1,6 @@
 -- session: session tree persisted as JSONL (every entry has id + parent). Resume, fork, clone,
 -- tree navigation. Entries:
---   {type="session", version=2, id, cwd, created, parent_session?}                 header (first line)
+--   {type="session", version=mare.store.format_version, id, cwd, created, parent_session?}                 header (first line)
 --   {type="message", id, parent, message}
 --   {type="compaction", id, parent, summary, first_kept, tokens_before, tokens_after?, method?,
 --    range?={from, to}, preserved?={user messages kept verbatim}, remote?={provider, model, items}}

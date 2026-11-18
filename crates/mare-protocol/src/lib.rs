@@ -104,6 +104,8 @@ pub use fs_proc::{
 pub mod outcome;
 /// Session-owned custom records.
 pub mod records;
+/// Message components shared by session records and public payloads (M5 R1).
+pub mod session_records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
 pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};

@@ -17,7 +17,9 @@ dunce.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 mare-shared.workspace = true
+mare-protocol.workspace = true
 rusqlite.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 

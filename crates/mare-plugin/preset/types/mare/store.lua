@@ -26,6 +26,10 @@ function mare.crash.release(fingerprint) end
 mare.store = {}
 ---@type string
 mare.store.root = ""
+--- The session format version a header (`{type = "session", version = ...}`) carries; the host
+--- refuses a header with any other version.
+---@type integer
+mare.store.format_version = 0
 ---@class mare.SessionFile
 ---@field append fun(self: mare.SessionFile, entry: table, opts?: {sync?: boolean, ack?: string}): boolean, boolean
 ---@field append_batch fun(self: mare.SessionFile, entries: table[], opts?: {sync?: boolean, ack?: string}): boolean, boolean

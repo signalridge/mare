@@ -54,7 +54,7 @@ return function(D)
 			local id = mare.crypto.uuid()
 			local _, header_lossy = file:append({
 				type = "session",
-				version = 2,
+				version = mare.store.format_version,
 				id = id,
 				cwd = mare.cwd,
 				created = mare.task.now(),

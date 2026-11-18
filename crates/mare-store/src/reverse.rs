@@ -147,11 +147,11 @@ fn tail_from_lines(mut lines: ReverseLines, path: &Path) -> Result<Tail> {
         let Some(v) = crate::parse_line(&raw) else {
             anyhow::bail!("{}: a line of {} does not parse or fails its checksum", crate::CORRUPT, path.display());
         };
-        let is_compaction = v.get("type").and_then(Value::as_str) == Some("compaction");
-        let id = v.get("id").and_then(Value::as_str).map(str::to_string);
+        let is_compaction = crate::record::CoreRecordType::of(&v) == Some(crate::record::CoreRecordType::Compaction);
+        let id = crate::record::entry_id(&v).map(str::to_string);
         if !found_compaction && is_compaction {
             found_compaction = true;
-            need = v.get("first_kept").and_then(Value::as_str).map(str::to_string);
+            need = <crate::record::Compaction as serde::Deserialize>::deserialize(&v).ok().and_then(|c| c.first_kept);
             out.push(v);
             if need.is_none() {
                 stopped = true;

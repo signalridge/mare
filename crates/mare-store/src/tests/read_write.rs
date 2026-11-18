@@ -3,6 +3,142 @@ use crate::files::backup_path;
 use crate::session_file::FAIL_NEXT_SYNC;
 use serde_json::json;
 
+/// The M5 R2 decision's measurement (validation stays always on if it adds at most 5 % to an
+/// append; measured ~32–35 % in release, so release builds gate it behind `MARE_VALIDATE_RECORDS=1`
+/// while debug/test builds keep it on): the median append of a 1 MiB message record, which
+/// validates, against the median validation of the same record alone. Run it on a release build
+/// with `cargo-slot nextest run --cargo-profile release -p mare-store --run-ignored only --no-capture -E 'test(measure_)'`.
+#[test]
+#[ignore = "release-profile measurement"]
+fn measure_one_mib_append_validation_overhead() {
+    use std::time::{Duration, Instant};
+
+    const SIZE: usize = 1024 * 1024;
+    const ITERATIONS: usize = 100;
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = SessionFile::open(&dir.path().join("measure.jsonl")).unwrap();
+    file.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"s"}), true).unwrap();
+    let mut message =
+        json!({"type":"message", "id":"m", "message":{"role":"user", "content":[{"type":"text", "text":""}]}});
+    let overhead = serde_json::to_vec(&message).unwrap().len();
+    message["message"]["content"][0]["text"] = json!("x".repeat(SIZE - overhead));
+    assert_eq!(serde_json::to_vec(&message).unwrap().len(), SIZE);
+    let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim().to_string();
+    println!("load before: {}", load());
+    let (mut appends, mut checks) = (Vec::with_capacity(ITERATIONS), Vec::with_capacity(ITERATIONS));
+    for _ in 0..ITERATIONS {
+        let start = Instant::now();
+        crate::record::validate(&message).unwrap();
+        checks.push(start.elapsed());
+        let start = Instant::now();
+        file.append_batch(std::slice::from_ref(&message), false).unwrap();
+        appends.push(start.elapsed());
+    }
+    fn median(samples: &mut [Duration]) -> Duration {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+    let (append, check) = (median(&mut appends), median(&mut checks));
+    println!(
+        "1 MiB message, {ITERATIONS} iterations: append {append:?} (validation included), validation {check:?}, \
+         overhead {:.1} %",
+        check.as_secs_f64() / (append - check).as_secs_f64() * 100.0
+    );
+    println!("load after: {}", load());
+}
+
+#[test]
+fn every_core_record_type_round_trips_and_a_bad_one_rejects_the_batch() {
+    use crate::record::CoreRecordType::*;
+    let kinds = [Session, Message, ToolState, State, Name, Label, Archive, Compaction, Custom];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("records.jsonl");
+    let mut file = SessionFile::open(&path).unwrap();
+    let mut records: Vec<_> = kinds
+        .into_iter()
+        .map(|kind| match kind {
+            Session => json!({"type":"session", "version":CURRENT_VERSION, "id":"s", "future":{"x":1}}),
+            Message => json!({"type":"message", "id":"m", "message":{"role":"assistant", "content":[{"type":"text", "text":"hello", "future":true}, {"type":"tool_call", "id":"c", "name":"tool", "arguments":{}}, {"type":"vendor_block", "text":42}], "usage":{"input":12, "output":3.5, "future":true}, "future":true}}),
+            ToolState => json!({"type":"tool_state", "state":"started", "call_id":"c"}),
+            State => json!({"type":"state", "state":"closed"}),
+            Name => json!({"type":"name", "name":"title"}),
+            Label => json!({"type":"label", "target":"m", "label":"tag"}),
+            Archive => json!({"type":"archive", "archived":true}),
+            Compaction => json!({"type":"compaction", "id":"c", "first_kept":"m"}),
+            Custom => json!({"type":"custom", "kind":"agent/run-end", "data":{"run_id":"r"}}),
+        })
+        .collect();
+    records.extend([
+        json!({"type":"message", "id":"m-str", "message":{"role":"user", "content":"plain"}}),
+        json!({"type":"custom", "kind":"vendor/opaque", "data":42}),
+        json!({"type":"extension", "arbitrary":[1,2,3]}),
+    ]);
+    for record in records.iter().take(kinds.len() + 1) {
+        let typed: crate::record::Record = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), *record, "typed records retain unknown fields");
+    }
+    let blocks_msg = serde_json::from_value::<crate::record::MessageRecord>(json!({
+        "type":"message", "id":"m2", "message":{"content":[{"type":"tool_call","id":"c","name":"t"},{"type":"text","text":"after"}]}
+    }))
+    .unwrap();
+    assert_eq!(
+        blocks_msg.message.as_ref().and_then(|m| m.content.as_ref()).and_then(|c| c.first_text()),
+        Some("after")
+    );
+    let text_msg = serde_json::from_value::<crate::record::MessageRecord>(
+        json!({"type":"message", "message":{"content":"plain"}}),
+    )
+    .unwrap();
+    assert_eq!(text_msg.message.as_ref().and_then(|m| m.content.as_ref()).and_then(|c| c.first_text()), Some("plain"));
+    assert!(serde_json::from_value::<crate::record::ToolState>(records[2].clone()).unwrap().is_started_for("c"));
+    assert!(serde_json::from_value::<crate::record::State>(records[3].clone()).unwrap().is_closed());
+    assert!(serde_json::from_value::<crate::record::Custom>(records[8].clone()).unwrap().is_run_end());
+    file.append_batch(&records, false).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(read_entries(&path).unwrap(), records);
+    let expected: String =
+        records.iter().map(|record| format!("{}\n", serde_json::to_string(record).unwrap())).collect();
+    assert_eq!(before, expected.as_bytes());
+
+    let invalid = [json!({"type":"name", "name":"not written"}), json!({"type":"archive", "archived":"bad"})];
+    let error = file.append_batch(&invalid, false).expect_err("invalid record must reject the whole batch").to_string();
+    assert!(
+        error.contains("session.invalid_record")
+            && error.contains('1')
+            && error.contains("archive")
+            && error.contains("archived"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    for (record, field) in [
+        (json!({"type":"session", "version":"bad"}), "version"),
+        (json!({"type":"message", "message":{"role":42}}), "role"),
+        (json!({"type":"message", "message":{"content":42}}), "content"),
+        (json!({"type":"message", "message":{"content":[42]}}), "content"),
+        (json!({"type":"message", "message":{"content":[{"type":"text", "text":42}]}}), "text"),
+        (json!({"type":"message", "message":{"content":[{"type":"tool_call", "id":42, "name":"tool"}]}}), "id"),
+        (json!({"type":"tool_state", "call_id":42}), "call_id"),
+        (json!({"type":"state", "state":42}), "state"),
+        (json!({"type":"name", "name":42}), "name"),
+        (json!({"type":"label", "label":42}), "label"),
+        (json!({"type":"compaction", "first_kept":42}), "first_kept"),
+        (json!({"type":"custom", "kind":"agent/run-end", "data":{"run_id":42}}), "run_id"),
+    ] {
+        let kind = record["type"].as_str().unwrap().to_string();
+        let error = file.append(&record, false).expect_err("malformed core record").to_string();
+        assert!(error.contains("session.invalid_record") && error.contains(&kind) && error.contains(field), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    drop(file);
+    OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"type\":\"partial").unwrap();
+    let torn = std::fs::read(&path).unwrap();
+    let mut file = SessionFile::open(&path).unwrap();
+    assert!(file.append_batch(&invalid, false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), torn, "validation must precede torn-tail repair");
+}
+
 #[test]
 fn roundtrip() {
     let dir = tempfile::tempdir().unwrap();

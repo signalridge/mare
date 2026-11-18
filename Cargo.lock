@@ -2310,6 +2310,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "tracing",
 ]
 
@@ -2344,10 +2345,12 @@ dependencies = [
  "dunce",
  "flate2",
  "libc",
+ "mare-protocol",
  "mare-shared",
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "tempfile",
  "windows-sys 0.61.2",
 ]

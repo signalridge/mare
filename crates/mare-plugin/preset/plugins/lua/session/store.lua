@@ -149,7 +149,7 @@ return function(D)
 		local batch = {
 			{
 				type = "session",
-				version = 2,
+				version = mare.store.format_version,
 				id = S.id,
 				cwd = mare.cwd,
 				created = S.created or mare.task.now(),
@@ -316,7 +316,7 @@ return function(D)
 		local batch = {
 			{
 				type = "session",
-				version = 2,
+				version = mare.store.format_version,
 				id = snapshot.id,
 				cwd = mare.cwd,
 				created = snapshot.created,

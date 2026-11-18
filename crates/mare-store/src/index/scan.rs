@@ -2,13 +2,14 @@
 //! truth; the index can always be rebuilt from it). A full parse reads every line; a catch-up
 //! parses only the bytes appended after the row's watermark (`indexed_len`).
 
-use std::borrow::Cow;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use mare_protocol::session_records::Content;
 use serde_json::{Value, json};
+
+use crate::record::Record;
 
 /// Keep shown fields short and single-line (titles and previews come from user text).
 const MAX_FIELD: usize = 160;
@@ -144,56 +145,6 @@ fn truthy(v: &Option<Value>) -> bool {
 
 fn num(v: &Option<Value>) -> Option<i64> {
     v.as_ref().and_then(Value::as_f64).map(|f| f as i64)
-}
-
-/// Only the fields the index needs; everything else (message content above all) is skipped
-/// without allocating.
-#[derive(Deserialize)]
-struct Line<'a> {
-    #[serde(rename = "type", borrow)]
-    ty: Option<Cow<'a, str>>,
-    id: Option<Value>,
-    timestamp: Option<Value>,
-    name: Option<String>,
-    label: Option<String>,
-    target: Option<Value>,
-    archived: Option<bool>,
-    message: Option<Msg>,
-    // the header
-    version: Option<i64>,
-    cwd: Option<String>,
-    created: Option<Value>,
-    parent_session: Option<String>,
-    run_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Msg {
-    role: Option<String>,
-    model: Option<String>,
-    provider: Option<String>,
-    usage: Option<Usage>,
-    compaction: Option<Value>,
-    notification: Option<Value>,
-    turn_aborted: Option<Value>,
-    branch_summary: Option<Value>,
-}
-
-#[derive(Deserialize)]
-struct Usage {
-    input: Option<f64>,
-    output: Option<f64>,
-}
-
-/// The first text of a message's content (a string or `{type = "text"}` blocks).
-fn first_text(content: &Value) -> Option<String> {
-    match content {
-        Value::String(s) => Some(s.clone()),
-        Value::Array(a) => a.iter().find_map(|b| {
-            (b.get("type")?.as_str()? == "text").then(|| b.get("text")?.as_str().map(str::to_string)).flatten()
-        }),
-        _ => None,
-    }
 }
 
 /// Parse state carried across lines.
@@ -366,9 +317,9 @@ fn read_from(path: &Path, from: u64) -> Result<(Vec<u8>, crate::FileStamp, bool)
 /// Apply one line to the row. Returns false for a line that needs a full parse to apply
 /// (only in catch-up mode).
 fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
-    let Ok(l) = serde_json::from_slice::<Line>(raw) else { return true };
-    match l.ty.as_deref() {
-        Some("session") => {
+    let Ok(record) = serde_json::from_slice::<Record>(raw) else { return true };
+    match record {
+        Record::Session(l) => {
             if !full {
                 return false; // a second header: not an append-only file
             }
@@ -384,7 +335,7 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 row.title = l.label.map(|s| one_line(&s));
             }
         }
-        Some("message") => {
+        Record::Message(l) => {
             let Some(m) = l.message else { return true };
             row.message_count += 1;
             acc.new_messages += 1;
@@ -397,8 +348,9 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                     row.provider = m.provider;
                 }
                 if let Some(u) = m.usage {
-                    row.tokens_in += u.input.unwrap_or(0.0) as i64;
-                    row.tokens_out += u.output.unwrap_or(0.0) as i64;
+                    let count = |n: Option<serde_json::Number>| n.and_then(|n| n.as_f64()).unwrap_or(0.0) as i64;
+                    row.tokens_in += count(u.input);
+                    row.tokens_out += count(u.output);
                 }
             }
             let own = m.role.as_deref() == Some("user")
@@ -406,27 +358,23 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 && !truthy(&m.notification)
                 && !truthy(&m.turn_aborted)
                 && !truthy(&m.branch_summary);
-            if own {
-                // the content is decoded only here, for the user's own prompts: the first is the
-                // preview, the latest the last input
-                let v: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
-                if let Some(t) = first_text(&v["message"]["content"])
-                    && !t.starts_with("<bash command=")
-                {
-                    let t = one_line(&t);
-                    if row.preview.is_none() {
-                        row.preview = Some(t.clone());
-                    }
-                    row.last_input = Some(t);
+            if own
+                && let Some(t) = m.content.as_ref().and_then(Content::first_text)
+                && !t.starts_with("<bash command=")
+            {
+                let t = one_line(t);
+                if row.preview.is_none() {
+                    row.preview = Some(t.clone());
                 }
+                row.last_input = Some(t);
             }
         }
-        Some("name") => {
+        Record::Name(l) => {
             if let Some(n) = l.name {
                 row.title = Some(one_line(&n));
             }
         }
-        Some("label") => {
+        Record::Label(l) => {
             if !full {
                 acc.saw_label = true;
                 return false;
@@ -441,7 +389,7 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 acc.labels.push((target, lb));
             }
         }
-        Some("archive") => {
+        Record::Archive(l) => {
             acc.archive_entry = Some(l.archived.unwrap_or(true).then(|| num(&l.timestamp).unwrap_or(0)));
         }
         _ => {}

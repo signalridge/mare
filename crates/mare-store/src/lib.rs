@@ -25,6 +25,7 @@ use serde_json::Value;
 
 pub mod bounded;
 pub mod index;
+pub mod record;
 pub mod reverse;
 pub mod search;
 
@@ -62,6 +63,9 @@ pub const CORRUPT: &str = "session file is corrupt";
 
 /// Error marker for an unsupported or missing session format version.
 pub const UNSUPPORTED_VERSION: &str = "unsupported session format version";
+
+/// Error marker for a malformed core record rejected before its batch is written.
+pub const INVALID_RECORD: &str = "session.invalid_record";
 
 /// Error marker for resuming a session whose file no longer exists (never re-created empty).
 pub const NOT_FOUND: &str = "session file not found";

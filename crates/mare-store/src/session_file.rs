@@ -308,6 +308,16 @@ impl SessionFile {
         if self.len == 0 && !entries.is_empty() {
             crate::format::check_header(&entries[0])?;
         }
+        // a core record is read back through the same types (M5 R2): a malformed one refuses the
+        // whole batch before any byte, the torn-tail cut included, is written
+        if crate::record::validation_enabled() {
+            for (index, entry) in entries.iter().enumerate() {
+                if let Err(error) = crate::record::validate(entry) {
+                    let kind = entry.get("type").and_then(Value::as_str).unwrap_or_default();
+                    anyhow::bail!("{}: record {index} (`{kind}`), {error}", crate::INVALID_RECORD);
+                }
+            }
+        }
         if let Some(at) = self.torn_at {
             // cut the half-written line of an earlier crash before anything lands after it
             self.file.set_len(at)?;

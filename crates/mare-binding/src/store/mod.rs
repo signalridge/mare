@@ -64,6 +64,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     read::install_snapshot_ops(lua, &t)?;
     index::install_index_ops(lua, &t)?;
     t.set("root", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
+    // the session format version a header carries; its one owner is mare_store::CURRENT_VERSION
+    t.set("format_version", mare_store::CURRENT_VERSION)?;
     crate::session_query::install(lua, &t)?;
     mare.set("store", t)?;
     Ok(())

@@ -138,7 +138,7 @@ return function(D)
 		local entries = {
 			{
 				type = "session",
-				version = 2,
+				version = mare.store.format_version,
 				id = S.id,
 				cwd = mare.cwd,
 				created = S.created,
