@@ -50,7 +50,6 @@ Defined in `types/mare/services/ctx.lua`.
 | `ctx:log(level, msg)` |  |
 | `ctx:reload(name)` |  |
 | `ctx:plugins()` |  |
-| `ctx:plugin_row(name)` | plugin `name`'s row (its position in `ctx:plugins()`), 0 if it has none; allowed while working for a peer |
 | `ctx:problems()` |  |
 | `ctx:is_builtin()` |  |
 
