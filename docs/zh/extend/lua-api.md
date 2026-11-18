@@ -24,11 +24,8 @@
 | `ctx:waterfall_local(event, value, ...)` |  |
 | `ctx:waterfall_checked_local(event, value, ...)` |  |
 | `ctx:bail(event, ...)` |  |
-| `ctx:policy(event, ...)` | Security dispatch (SPEC §3.2 `policy`): listeners run in order (priority, then registration) and the **first deny stops it** (final); otherwise ask &gt; allow. Errors, timeouts, cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`, `net/approval`. A vote is nil (no objection), "allow" \| "deny" \| "ask", or a mare.PolicyVote table with only known fields (unknown decisions or fields = invalid = deny). Votes never rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`. |
-| `ctx:policy_with(event, opts, ...)` | Like `Ctx:policy`, with producer-declared options (`require_explicit_approval`: empty dispatches and abstaining `nil` votes produce an `unavailable` `"deny"`). |
 | `ctx:rewrite(event, call)` | Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table result fails the rewrite (the call is refused). |
 | `ctx:has_listeners(event)` |  |
-| `ctx:policy_epoch()` | Monotonic counter bumped whenever any listener is added, removed, or disposed. |
 | `ctx:has_local_listeners(event)` |  |
 | `ctx:reload_barrier()` | Wait until no plugin reload is in progress. |
 | `ctx:profile_mark(label)` | Add a point to the /profile timeline. |
@@ -65,6 +62,7 @@
 | `ctx.agent:steer(text, opts)` |  |
 | `ctx.agent:follow_up(text, opts)` |  |
 | `ctx.agent:abort(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |
+| `ctx.agent:abort_turn(req)` | Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued input stays; the turn ends interrupted. `false` with the reason when no turn is active or the active one is another. |
 | `ctx.agent:queued()` | A detached deep snapshot; mutations use edit_queued or move_queued. |
 | `ctx.agent:edit_queued(id, text, images, image_markers)` |  |
 | `ctx.agent:move_queued(target)` |  |
@@ -108,18 +106,6 @@
 | `ctx.approvals:gate(category)` |  |
 | `ctx.approvals:request(category, action, policy, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
 | `ctx.approvals:register_reviewer(name, review, opts)` | Register a reviewer owned by the calling ctx; automatically withdrawn on dispose. |
-
-## ctx.bus
-
-定义于 `types/mare/host/bus.lua`.
-
-| | |
-|---|---|
-| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. |
-| `ctx.bus:emit_checked(event, ...)` | Like `emit`, but the first failing listener (or one past its timeout_ms) raises. |
-| `ctx.bus:bail(event, ...)` | The first listener's non-nil answer (`false` included), or nil. |
-| `ctx.bus:waterfall(event, value, ...)` | `value` through the listeners in order (each may pass on a replacement); a failure keeps `value`. |
-| `ctx.bus:waterfall_checked(event, value, ...)` | Like `waterfall`, but a failing listener raises instead of keeping `value`. |
 
 ## ctx.changes
 
@@ -278,7 +264,7 @@
 | `ctx.llm:readiness(name, def)` | Register a request-readiness step (SPEC §3.6 part six): `order` ascending (llm 10, mcp 20, context 30: mare_lib.READY_ORDER), equal orders in registration order. `prepare(args)` runs before a prompt's first request (awaited, under `timeout_ms` when it is positive; an error stops the request); `ready(args)` votes like a policy voter (the first non-allow decision refuses). The step ends with the registering plugin, or with the returned dispose. |
 | `ctx.llm:prepare_request(args)` | Run every readiness step's `prepare` in order (agent's preflight); the first error is raised. |
 | `ctx.llm:request_ready(args)` | Run every readiness step's `ready` in order; the first non-allow vote, or nil. |
-| `ctx.llm:classify(err, cancelled)` | One request-readiness step (`llm:readiness`). The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
+| `ctx.llm:classify(err, cancelled)` | The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
 | `ctx.llm:http_error(label, resp, opts)` | An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth. |
 | `ctx.llm:close_response(resp)` | Close a provider response now (its connection is released at once, not at GC); a response without `close` (a transport plugin's) is left alone. |
 | `ctx.llm:stream_error(label, e, opts)` | A provider's mid-stream error event as an error table classified like an HTTP error: `code`, `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth). |

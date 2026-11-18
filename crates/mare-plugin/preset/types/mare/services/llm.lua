@@ -384,6 +384,7 @@ function LlmService:request_ready(args) end
 ---@field prepare? fun(args: mare.ReadinessArgs)
 ---@field ready? fun(args: mare.ReadinessArgs): table|nil
 ---@field timeout_ms? integer a positive cap on `prepare`; absent or 0: none
+
 --- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
 --- limits → retryable → context overflow.
 ---@param err any provider error table or message
