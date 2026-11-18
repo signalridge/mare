@@ -17,6 +17,28 @@ fn problems(h: &mare_host::Host) -> String {
     h.kernel.problems().join("\n")
 }
 
+#[tokio::test]
+async fn mare_lib_caller_identity_uses_native_fiber() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (name, id, no_name, no_id): (String, i64, bool, bool) = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+               local caller = { name = "old-name", id = 17, fiber = { name = "native-name", uid = 42 } }
+               return lib.caller_name(caller), lib.caller_id(caller),
+                   lib.caller_name(nil) == nil and lib.caller_name({}) == nil,
+                   lib.caller_id(nil) == nil and lib.caller_id({}) == nil"#,
+        )
+        .await;
+        assert_eq!(name, "native-name");
+        assert_eq!(id, 42);
+        assert!(no_name && no_id, "missing callers must have no identity");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The `echo` service's contract (a user plugin's service needs one).
 macro_rules! echo_contract {
     () => {

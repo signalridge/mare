@@ -1146,14 +1146,143 @@ LEGACY_PATTERNS = [
     ),
     (re.compile(LEGACY_RECEIVER + r"\s*:\s*inject\s*\(\s*[\"']"), "the old single-name `inject(\"x\")`"),
     (re.compile(r"\bcordis\s*=\s*true\b"), "the removed `cordis = true` switch"),
-    (re.compile(r":on\s*\([^)]*\bpriority\s*="), "a numeric `priority` (listeners run in registration order)"),
 ]
 LEGACY_SCAN = [
-    ("crates/mare-plugin/preset/plugins", ".lua"),
-    ("crates/mare-plugin/preset/tests", ".lua"),
-    ("crates/mare-kernel/lua-specs", ".lua"),
     ("crates/mare-cli/tests", ".rs"),
 ]
+
+ON_PRIORITY_FIELD_RULE = {
+    "any": [
+        {"pattern": {"context": "{ priority = $VALUE }", "selector": "field"}},
+        {"pattern": {"context": '{ ["priority"] = $VALUE }', "selector": "field"}},
+        {"pattern": {"context": "{ ['priority'] = $VALUE }", "selector": "field"}},
+    ]
+}
+ON_PRIORITY_RULE = {
+    "id": "legacy-on-priority",
+    "language": "Lua",
+    "rule": {
+        "any": [
+            {"pattern": "$CTX:on($EVENT, $HANDLER, $OPTS)"},
+            {"pattern": "$CTX:on($EVENT, $HANDLER, $OPTS, $$$EXTRA)"},
+        ]
+    },
+    "constraints": {
+        "OPTS": {
+            "any": [
+                {"kind": "table_constructor", "has": ON_PRIORITY_FIELD_RULE},
+                {
+                    "kind": "parenthesized_expression",
+                    "has": {
+                        "kind": "table_constructor",
+                        "has": ON_PRIORITY_FIELD_RULE,
+                        "stopBy": {"not": {"kind": "parenthesized_expression"}},
+                    },
+                },
+            ]
+        }
+    },
+}
+RUST_LUA_STRING_RULE = {
+    "id": "legacy-lua-string",
+    "language": "Rust",
+    "rule": {
+        "all": [
+            {"any": [{"kind": "raw_string_literal"}, {"kind": "string_literal"}]},
+            {"regex": r"(?s):\s*on\s*\("},
+            {"regex": r"\bpriority\b"},
+        ]
+    },
+}
+
+
+def legacy_ast_scan(source: str, rule: dict, what: str) -> list[dict]:
+    result = subprocess.run(
+        ["ast-grep", "scan", "--inline-rules", json.dumps(rule), "--stdin", "--json=compact"],
+        input=source,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return ast_grep_matches(result.returncode, result.stdout, result.stderr, what)
+
+
+def rust_lua_string(literal: str) -> tuple[str, list[int]]:
+    """Decode a Rust string literal and map each decoded byte to its original byte offset."""
+    data = literal.encode("utf-8")
+    raw = re.match(rb'(?:b|c)?r(#{0,255})"', data)
+    if raw:
+        start = raw.end()
+        end = len(data) - len(raw[1]) - 1
+        return data[start:end].decode("utf-8"), list(range(start, end + 1))
+
+    start = 2 if data.startswith((b'b"', b'c"')) else 1
+    if data[start - 1 : start] != b'"' or not data.endswith(b'"'):
+        raise RuntimeError("unexpected Rust string literal in legacy API scan")
+    end = len(data) - 1
+    decoded = bytearray()
+    offsets = []
+    escapes = {
+        ord("n"): b"\n",
+        ord("r"): b"\r",
+        ord("t"): b"\t",
+        ord("0"): b"\0",
+        ord("\\"): b"\\",
+        ord('"'): b'"',
+        ord("'"): b"'",
+    }
+    i = start
+    while i < end:
+        origin = i
+        if data[i] != ord("\\"):
+            value = data[i : i + 1]
+            i += 1
+        else:
+            i += 1
+            if i >= end:
+                raise RuntimeError("incomplete Rust string escape in legacy API scan")
+            code = data[i]
+            i += 1
+            if code in escapes:
+                value = escapes[code]
+            elif code == ord("x"):
+                value = bytes([int(data[i : i + 2], 16)])
+                i += 2
+            elif code == ord("u") and data[i : i + 1] == b"{":
+                close = data.index(b"}", i + 1, end)
+                value = chr(int(data[i + 1 : close].replace(b"_", b""), 16)).encode("utf-8")
+                i = close + 1
+            elif code in (ord("\n"), ord("\r")):
+                while i < end and data[i] in b" \t\r\n":
+                    i += 1
+                continue
+            else:
+                raise RuntimeError("unsupported Rust string escape in legacy API scan")
+        decoded.extend(value)
+        offsets.extend([origin] * len(value))
+    offsets.append(end)
+    return decoded.decode("utf-8"), offsets
+
+
+def legacy_on_priority_positions(path: Path, source: str) -> list[tuple[int, int]]:
+    if not re.search(r":\s*on\s*\(", source) or not re.search(r"\bpriority\b", source):
+        return []
+    if path.suffix != ".rs":
+        return [
+            (match["range"]["start"]["line"] + 1, match["range"]["start"]["column"] + 1)
+            for match in legacy_ast_scan(source, ON_PRIORITY_RULE, "Lua :on priority parser")
+        ]
+
+    positions = []
+    original = source.encode("utf-8")
+    for literal in legacy_ast_scan(source, RUST_LUA_STRING_RULE, "Rust Lua fixture parser"):
+        lua, offsets = rust_lua_string(literal["text"])
+        for match in legacy_ast_scan(lua, ON_PRIORITY_RULE, "Lua :on priority parser"):
+            start = literal["range"]["byteOffset"]["start"] + offsets[match["range"]["byteOffset"]["start"]]
+            before = original[:start]
+            positions.append((before.count(b"\n") + 1, len(before.rsplit(b"\n", 1)[-1]) + 1))
+    return positions
 
 
 def legacy_api_violations(files: list[Path]) -> list[str]:
@@ -1161,24 +1290,36 @@ def legacy_api_violations(files: list[Path]) -> list[str]:
     the count is 0 and must stay 0)."""
     errors = []
     for path in files:
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        source = path.read_text()
+        found = []
+        for number, line in enumerate(source.splitlines(), 1):
             stripped = line.lstrip()
             if stripped.startswith("--") or stripped.startswith("//"):
                 continue
             for pattern, what in LEGACY_PATTERNS:
                 for match in pattern.finditer(line):
-                    errors.append(
-                        f"{path.relative_to(ROOT)}:{number}:{match.start() + 1}: legacy-api: "
-                        f"{what.format(*match.groups())}"
-                    )
+                    found.append((number, match.start() + 1, what.format(*match.groups())))
+        found += [
+            (line, column, "a numeric `priority` (listeners run in registration order)")
+            for line, column in legacy_on_priority_positions(path, source)
+        ]
+        for line, column, message in sorted(found):
+            errors.append(f"{path.relative_to(ROOT)}:{line}:{column}: legacy-api: {message}")
     return errors
 
 
 def legacy_api_files() -> list[Path]:
     files = []
+    # All in-repository Lua, including evals, examples, fixtures and extracted docs. Build output
+    # and Git's own files are not repository sources; os.walk does not follow directory symlinks.
+    for directory, subdirs, names in os.walk(ROOT):
+        subdirs[:] = [
+            name for name in subdirs if name != ".git" and not (Path(directory) == ROOT and name == "target")
+        ]
+        files += [Path(directory) / name for name in names if name.endswith(".lua")]
     for directory, suffix in LEGACY_SCAN:
         files += sorted((ROOT / directory).rglob(f"*{suffix}"))
-    return files
+    return sorted(files)
 
 
 def self_test_legacy_api(base_dir: Path | None = None) -> None:
@@ -1203,6 +1344,80 @@ def self_test_legacy_api(base_dir: Path | None = None) -> None:
         finally:
             ROOT = saved
         assert lines == ["1", "3", "5", "6", "9"], lines
+
+        priority_probe = Path(directory) / "priority.lua"
+        priority_probe.write_text(
+            'ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { priority = 1000 })\n'
+            'ctx:on("frontend/follow-up", function()\n'
+            '  local a, b = 1, 2\n'
+            '  if a then commands:register("x", { priority = b }) end\n'
+            '  return { error = "refused by test" }\n'
+            'end, {\n'
+            '  prepend = true,\n'
+            '  priority = 1000,\n'
+            '})\n'
+            'ctx:on("legal", function()\n'
+            '  commands:register("go", { priority = 9 })\n'
+            '  keymap:bind("K", { priority = 10 })\n'
+            '  return { priority = 3 }\n'
+            'end, { prepend = true })\n'
+            'ctx.commands:register("go", { priority = 9 })\n'
+            'ctx.keymap:bind("K", { priority = 10 })\n'
+            '-- ctx:on("comment", f, { priority = 1000 })\n'
+            'ctx:on("middle", f, { prepend = true, priority = rank, global = true })\n'
+            'ctx:on("nested", f, { config = { priority = 10 } })\n'
+            'local text = [=[ctx:on("text", f, { priority = 10 })]=]\n'
+            'ctx:on("bracket", f, { ["priority"] = 5 })\n'
+            "ctx:on('bracket', f, { ['priority'] = 5 })\n"
+            'ctx:on("extra", f, { priority = 5 }, extra)\n'
+            'ctx:on("value", f, { other = priority })\n'
+            'ctx:on("paren", f, (({ priority = 5 })))\n'
+            'ctx:on("safe-paren", f, ({ config = { priority = 5 } }))\n'
+            'ctx:on("safe-expression", f, (wrap({ priority = 5 })))\n'
+        )
+        rust_probe = Path(directory) / "priority.rs"
+        rust_probe.write_text(
+            'fn fixture() {\n'
+            '    let plugin = r#"return { apply = function(ctx)\n'
+            '        ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { priority = 1000 })\n'
+            '        ctx:on("multi", function()\n'
+            '            return { error = "refused by test" }\n'
+            '        end, { priority = 1000 })\n'
+            '        ctx.commands:register("ok", { priority = 10 })\n'
+            '    end }"#;\n'
+            '    let other = r#"ctx:on(\'inline\', function() end, { priority = 10 })"#;\n'
+            '    // ctx:on("comment", f, { priority = 1000 })\n'
+            '    let normal = "ctx:on(\'normal\', f, { priority = 10 })";\n'
+            '    let escaped = "ctx:on(\\"escaped\\", f, { priority = 10 })";\n'
+            '}\n'
+        )
+        saved, ROOT = ROOT, Path(directory)
+        try:
+            lua_lines = [error.split(":")[1] for error in legacy_api_violations([priority_probe])]
+            rust_lines = [error.split(":")[1] for error in legacy_api_violations([rust_probe])]
+        finally:
+            ROOT = saved
+        assert lua_lines == ["1", "2", "18", "21", "22", "23", "25"], lua_lines
+        assert rust_lines == ["3", "4", "9", "11", "12"], rust_lines
+
+        # Discovery must include plugins outside the preset, including eval and example plugins.
+        probes = [
+            Path(directory) / "evals/tasks/probe/environment/plugins/probe/init.lua",
+            Path(directory) / "examples/plugins/probe.lua",
+            Path(directory) / "examples/target/plugins/probe.lua",
+            Path(directory) / "docs/extracted/probe.lua",
+            Path(directory) / "crates/mare-cli/tests/fixtures/probe.lua",
+        ]
+        for path in probes:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("ctx:on_local('x', f)\n")
+        saved, ROOT = ROOT, Path(directory)
+        try:
+            discovered = set(legacy_api_files())
+            assert set(probes) <= discovered, set(probes) - discovered
+            assert len(legacy_api_violations(probes)) == len(probes)
+        finally:
+            ROOT = saved
 
 
 def audit(name: str, base_dir: Path | None = None) -> int:

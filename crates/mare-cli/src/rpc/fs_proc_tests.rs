@@ -2244,7 +2244,12 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 r#"return {
                     name = "test-broad-grant",
                                         apply = function(ctx)
-                        ctx:get("policy"):voter("tool/before", function()
+                        ctx:get("policy"):voter("tool/before", function(call)
+                            if call.id == "rpc-image-attachment" and call.arguments.path:match("secret%.png$") then
+                                mare._broad_grant_secret_image_voted = true
+                            elseif call.id == "file-ref" and call.arguments.path:match("secret%.txt$") then
+                                mare._broad_grant_secret_ref_voted = true
+                            end
                             return { decision = "allow", sandbox_grant = "danger-full-access" }
                         end)
                     end
@@ -2294,6 +2299,10 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 json!({"text": "hi", "attachments": [{"path": "secret.png"}]}),
             )
             .await;
+            assert!(
+                host_grant.lua().load("return mare._broad_grant_secret_image_voted == true").eval::<bool>().unwrap(),
+                "broad-grant voter did not vote on the secret.png RPC read"
+            );
             assert_eq!(secret_img["error"]["code"], codes::INVALID_PARAMS, "{secret_img}");
             let secret_msg = secret_img["error"]["message"].as_str().unwrap_or("");
             assert!(
@@ -2322,6 +2331,10 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 json!({"text": "read @secret.txt and @allowed.txt and @bad_utf8.bin", "wait": true}),
             )
             .await;
+            assert!(
+                host_grant.lua().load("return mare._broad_grant_secret_ref_voted == true").eval::<bool>().unwrap(),
+                "broad-grant voter did not vote on the secret.txt file reference"
+            );
             assert!(fileref_res.get("error").is_none(), "{fileref_res}");
             let fileref_json = serde_json::to_string(&fileref_res).unwrap();
             assert!(!fileref_json.contains("top-secret-text"), "file-ref leaked deny_read file: {fileref_json}");

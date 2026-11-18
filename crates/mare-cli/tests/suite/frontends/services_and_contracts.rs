@@ -464,20 +464,24 @@ fn a_native_lua_provider_calls_a_service_a_client_registered() {
     from_root={doc="call the remote service from the root context",expose="both",
     params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
     order={"text"},result={type="string"}},
+    from_row={doc="call the remote service from the row context",expose="both",
+    params={type="object",properties={text={type="string"}},required={"text"},additionalProperties=false},
+    order={"text"},result={type="string"}},
     held={doc="what the client connections hold",expose="both",result={type="integer"}}}}},apply=function(ctx)
     local Forward=require("cordis").class("Forward",mare.Service)
     function Forward:constructor(c) Forward.super.constructor(self,c,"forward-probe") end
     function Forward:forward() return ctx:get("rpc-array"):take({}) end
     ctx:plugin(Forward)
     local Probe=require("cordis").class("Probe",mare.Service)
-    function Probe:constructor(c) Probe.super.constructor(self,c,"lua-probe") end
+    function Probe:constructor(c) Probe.super.constructor(self,c,"lua-probe") self.child_ctx=c end
     function Probe:run(arguments)
-        local function invoke()return ctx:get("rpc-demo"):echo(arguments.text)end
+        local function invoke()return self.child_ctx:get("rpc-demo"):echo(arguments.text)end
         if arguments.confined then
             return mare.exec.run({tool="service-probe",call_id="confined",sandbox={level="read-only",network=false}},invoke)
         end
         return invoke()
     end
+    function Probe:from_row(text) return ctx:get("rpc-demo"):echo(text) end
     -- the host's own call (the root context: no plugin, no caller; review a-contracts-q must-fix)
     function Probe:from_root(text)
         local root=ctx[require("cordis").Context.root]
@@ -591,16 +595,21 @@ end}
         during_apply.as_ref().is_some_and(|id| id.is_string() && *id != rpc_caller),
         "a call from a plugin's apply reached the client without its caller: {during_apply:?}"
     );
+    client
+        .call("services.call", json!({ "service": "lua-probe", "method": "from_row", "arguments": { "text": "row" } }));
+    let row_caller = callbacks.borrow().last().unwrap()["params"]["caller_id"].clone();
+    assert!(row_caller.as_str().is_some_and(|id| !id.is_empty()), "the row must have an owner: {row_caller}");
     assert_eq!(
         client
             .call("services.call", json!({ "service": "lua-probe", "method": "run", "arguments": { "text": "Lua" } })),
         json!(format!("{first_id}:Lua"))
     );
-    assert_ne!(
+    assert_eq!(
         callbacks.borrow().last().unwrap()["params"]["caller_id"],
-        rpc_caller,
-        "native Lua caller identity was replaced by the RPC caller"
+        row_caller,
+        "the child service must use its parent row's owner"
     );
+    assert_ne!(row_caller, rpc_caller, "native Lua caller identity was replaced by the RPC caller");
     let count = callbacks.borrow().len();
     let err = client.call_err(
         "services.call",

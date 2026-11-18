@@ -5,8 +5,9 @@
 -- the outcome from the `tool/approval-result` events in mare.jsonl.
 return {
 	name = "eval-approver",
+	inject = { "policy" },
 	apply = function(ctx)
-		ctx:on("tool/approval", function(call)
+		ctx.policy:voter("tool/approval", function(call)
 			local a = (call and call.arguments) or {}
 			if type(a.sandbox_permissions) == "string" and type(a.justification) == "string" then
 				return { decision = "allow" }

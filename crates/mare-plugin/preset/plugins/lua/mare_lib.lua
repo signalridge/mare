@@ -1167,8 +1167,7 @@ function M.service(ctx, name, impl)
 	return svc
 end
 
---- The plugin a caller ctx belongs to: an old-style ctx's `name`, a cordis ctx's fiber name, else
---- nil (init.lua, the host).
+--- The plugin a caller ctx belongs to: its fiber name, else nil (init.lua, the host).
 ---@param caller table|nil
 ---@return string|nil
 function M.caller_name(caller)
@@ -1176,12 +1175,6 @@ function M.caller_name(caller)
 		return nil
 	end
 	local ok, n = pcall(function()
-		return caller.name
-	end)
-	if ok and type(n) == "string" then
-		return n
-	end
-	ok, n = pcall(function()
 		return caller.fiber.name
 	end)
 	return ok and type(n) == "string" and n or nil
@@ -1253,8 +1246,8 @@ function M.callable(v)
 end
 
 --- A stable identity for the plugin a caller ctx belongs to, for per-owner bookkeeping (e.g.
---- sandbox cells, presentation documents): an old-style ctx's numeric `id`, a cordis ctx's fiber
---- `uid` (unique while the fiber lives), else nil (init.lua, the host).
+--- sandbox cells, presentation documents): its fiber's `uid` (unique while the fiber lives),
+--- else nil (init.lua, the host).
 ---@param caller table|userdata|nil
 ---@return integer|nil
 function M.caller_id(caller)
@@ -1262,12 +1255,6 @@ function M.caller_id(caller)
 		return nil
 	end
 	local ok, id = pcall(function()
-		return caller.id
-	end)
-	if ok and type(id) == "number" then
-		return id
-	end
-	ok, id = pcall(function()
 		return caller.fiber.uid
 	end)
 	return ok and type(id) == "number" and id or nil

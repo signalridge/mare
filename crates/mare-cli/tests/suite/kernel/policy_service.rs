@@ -37,6 +37,35 @@ const DECIDER: &str = r#"return { name = "decider", inject = { "policy" }, apply
 end }"#;
 
 #[tokio::test]
+async fn eval_approver_votes_on_escalation_requests() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "eval-approver",
+            include_str!(
+                "../../../../../evals/tasks/dev-sandbox-escalation/environment/plugins/eval-approver/init.lua"
+            ),
+        );
+        write_plugin(&env, "decider", DECIDER);
+        let h = host(&env).await;
+        let (allow, deny, reason): (String, String, String) = eval(
+            &h,
+            r#"local yes = mare._decide("tool/approval", { arguments = {
+                   sandbox_permissions = "require_escalated", justification = "write report" } })
+               local no = mare._decide("tool/approval", { arguments = { sandbox_permissions = "require_escalated" } })
+               return yes.decision, no.decision, tostring(no.reason)"#,
+        )
+        .await;
+        assert_eq!(allow, "allow", "a complete escalation request must be approved");
+        assert_eq!(deny, "deny", "an incomplete escalation request must be refused: {reason}");
+        assert!(reason.contains("not approved"), "unexpected refusal: {reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn voters_are_registrations_and_the_fold_is_fail_closed() {
     local(async {
         let env = TestEnv::new().await;
