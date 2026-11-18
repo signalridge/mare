@@ -190,7 +190,7 @@ fn required_methods(service: &str) -> String {
 /// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
 /// provide of a service that isn't core still only warns.
 #[tokio::test]
-#[ignore = "BUG: an undeclared mare.Service replacement of llm (built-in off, stand-in with exactly the required methods) is not blamed as a replacement: startup reports session/agent not started and the reason lacks the plugin name and `does not declare it` — owner cordis-core"]
+#[ignore = "CK-3: the runtime provide via mare.Service + ctx:plugin does not take effect (owner cordis-core)"]
 async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     local(async {
         let env = TestEnv::new().await;
@@ -220,6 +220,19 @@ async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
             .unwrap();
             let opts = env.host().user_config(false).no_session().opts;
             let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+            // Precondition: the stand-in must actually have attempted the runtime provide under its
+            // own plugin identity (and failed for not declaring it); otherwise non-attribution
+            // assertions below could pass vacuously with `llm` merely missing.
+            assert!(
+                h.kernel.provided(name).iter().any(|s| s == service),
+                "{name} never recorded a runtime provide of `{service}` (provided: {:?}, problems: {:?})",
+                h.kernel.provided(name),
+                h.kernel.problems()
+            );
+            assert!(
+                !h.kernel.plugin_active(name),
+                "{name} must fail when its undeclared provide of `{service}` is refused"
+            );
             let reason = blocked_reason(&h).await;
             if blocks {
                 let reason = reason.expect("a failed replacement of llm blocks");
