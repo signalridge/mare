@@ -288,13 +288,18 @@ mod tests {
     /// Every Lua source under `dirs` (relative to this crate) with a line holding `needle`.
     fn lua_lines_with(dirs: &[&str], needle: &str) -> Vec<String> {
         fn walk(dir: &std::path::Path, needle: &str, out: &mut Vec<String>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
-            for entry in entries.flatten() {
+            let entries =
+                std::fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot scan {}: {error}", dir.display()));
+            for entry in entries {
+                let entry = entry.unwrap_or_else(|error| panic!("cannot scan {}: {error}", dir.display()));
                 let path = entry.path();
-                if path.is_dir() {
+                let metadata = std::fs::metadata(&path)
+                    .unwrap_or_else(|error| panic!("cannot inspect {}: {error}", path.display()));
+                if metadata.is_dir() {
                     walk(&path, needle, out);
                 } else if path.extension().is_some_and(|e| e == "lua") {
-                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
                     for (i, line) in text.lines().enumerate() {
                         if line.contains(needle) {
                             out.push(format!("{}:{}", path.display(), i + 1));
@@ -309,6 +314,36 @@ mod tests {
             walk(&root.join(dir), needle, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn legacy_scan_reports_unreadable_directory() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("__missing_legacy_scan_fixture__");
+        let error = std::panic::catch_unwind(|| lua_lines_with(&[path.to_str().unwrap()], "needle"))
+            .expect_err("a missing scan directory must fail");
+        let message = error
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+    }
+
+    #[test]
+    fn legacy_scan_reports_unreadable_lua_file() {
+        let dir = std::env::temp_dir().join(format!("mare-legacy-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invalid.lua");
+        std::fs::write(&path, [0xff]).unwrap();
+        let error = std::panic::catch_unwind(|| lua_lines_with(&[dir.to_str().unwrap()], "needle"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = error.expect_err("an unreadable Lua source must fail");
+        let message = error
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap();
+        assert!(message.contains(&path.display().to_string()), "{message}");
     }
 
     /// The legacy registration prim is gone (CK-3 legacy removal step 5): a plugin listens with
