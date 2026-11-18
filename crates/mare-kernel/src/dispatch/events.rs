@@ -105,10 +105,6 @@ impl Kernel {
     /// Notify every listener in order; return values are ignored, a failure is reported and the
     /// rest still run.
     pub async fn emit(&self, event: &str, args: MultiValue) {
-        self.emit_dispatch(event, args).await
-    }
-
-    async fn emit_dispatch(&self, event: &str, args: MultiValue) {
         if self.blocked_turn(event).is_some() {
             return;
         }
@@ -121,10 +117,6 @@ impl Kernel {
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort).
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.emit_checked_dispatch(event, args).await
-    }
-
-    async fn emit_checked_dispatch(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
         if let Some(reason) = self.blocked_turn(event) {
             return Err(mlua::Error::runtime(reason));
         }
@@ -135,10 +127,6 @@ impl Kernel {
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
-        self.bail_dispatch(event, args).await
-    }
-
-    async fn bail_dispatch(&self, event: &str, args: MultiValue) -> Value {
         if let Some(reason) = self.blocked_turn(event) {
             if let Ok(result) = self.lua().create_table() {
                 let _ = result.set("error", reason);
