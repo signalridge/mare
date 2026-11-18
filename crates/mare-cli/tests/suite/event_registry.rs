@@ -3,7 +3,7 @@
 //!   (`crates/*/src/**`) must be declared in `protocol_events!` (or listed in the shrinking
 //!   in-process `INTERNAL_EMITTED_EVENTS` inventory until ServiceContract `events` lands).
 //! - Every `protocol_events!` declaration must have at least one scanned emit site (or a
-//!   `host_emitted` Rust site verified on disk), except `PENDING_REMOVAL_API24`.
+//!   `host_emitted` Rust site verified on disk).
 //! - Dynamic emit sites are enumerated explicitly with reasons.
 //! - Generated `docs/{en,ja,zh}/reference/events.md` documents every registered public event.
 
@@ -289,7 +289,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "mcp/cli",
     "mcp/codemode",
     "mcp/error",
-    "mcp/loaded",
     "mcp/ready",
     "net/approval-result",
     "option/apply",
@@ -336,6 +335,7 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "tool/program-result",
     "tool/snapshot-void",
     "tools/executors-changed",
+    "tools/loaded",
     "trust/changed",
     "trust/resolve",
     "ui/background",
@@ -355,10 +355,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "working-directory/change",
     "workspace/changed",
 ];
-
-/// Empty realtime stub events kept on `main@773488e5` until `api-24-realtime-removal` merges.
-const PENDING_REMOVAL_API24: &[&str] =
-    &["realtime/started", "realtime/audio-delta", "realtime/transcript-delta", "realtime/error", "realtime/closed"];
 
 /// Dynamic emit calls where the event name is computed at runtime rather than a literal.
 const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
@@ -465,9 +461,8 @@ fn event_registry_emitters_match_declarations() {
         "INTERNAL_EMITTED_EVENTS has stale name(s) with no emit site: {stale_internal:?}"
     );
 
-    // Check (b): every declaration in protocol_events! must have at least one emit site, a verified
-    // host_emitted site, or an explicit pending-removal entry.
-    let pending: BTreeSet<&str> = PENDING_REMOVAL_API24.iter().copied().collect();
+    // Check (b): every declaration in protocol_events! must have at least one emit site or a
+    // verified host_emitted site.
     let mut unemitted = Vec::new();
     for def in PROTOCOL_EVENTS {
         let emitted_sites = scan.literals.get(def.name);
@@ -477,14 +472,6 @@ fn event_registry_emitters_match_declarations() {
                 "host_emitted site `{host_site}` for `{}` does not contain a literal emit for it (found: {:?})",
                 def.name,
                 emitted_sites
-            );
-            continue;
-        }
-        if pending.contains(def.name) {
-            assert!(
-                emitted_sites.is_none(),
-                "PENDING_REMOVAL_API24 event `{}` now has emit site(s) {emitted_sites:?}; remove it from PENDING_REMOVAL_API24",
-                def.name
             );
             continue;
         }

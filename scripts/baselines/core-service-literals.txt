@@ -48,12 +48,6 @@ crates/mare-host/src/frontend.rs:message
 crates/mare-host/src/frontend.rs:session
 crates/mare-host/src/frontend.rs:tools
 crates/mare-host/src/plugins/introspect.rs:status
-crates/mare-host/src/plugins/plugin_failures.rs:agent
-crates/mare-host/src/plugins/plugin_failures.rs:approvals
-crates/mare-host/src/plugins/plugin_failures.rs:llm
-crates/mare-host/src/plugins/plugin_failures.rs:permissions
-crates/mare-host/src/plugins/plugin_failures.rs:session
-crates/mare-host/src/plugins/plugin_failures.rs:tools
 crates/mare-host/src/startup/lifecycle.rs:session
 crates/mare-host/src/startup/trust.rs:context
 crates/mare-host/src/ui_wait.rs:ui
@@ -74,9 +68,6 @@ crates/mare-kernel/src/dispatch/service_error.rs:message
 crates/mare-kernel/src/dispatch/service_error.rs:message
 crates/mare-kernel/src/dispatch/service_rpc.rs:llm
 crates/mare-kernel/src/dispatch/service_rpc.rs:message
-crates/mare-kernel/src/lib.rs:agent
-crates/mare-kernel/src/lib.rs:session
-crates/mare-kernel/src/lib.rs:tools
 crates/mare-kernel/src/lua_env/modules.rs:tools
 crates/mare-kernel/src/lua_env/modules.rs:tools
 crates/mare-kernel/src/plugins/definitions.rs:approvals
