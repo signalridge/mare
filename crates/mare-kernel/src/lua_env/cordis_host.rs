@@ -184,8 +184,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     t.set("rpc", crate::dispatch::remote::rpc_prim(lua, kernel.clone())?)?;
     // CK-E (mare-api): the policy fold over the policy host plugin's voters
     t.set("policy", crate::dispatch::policy_prims::policy_prim(lua, kernel.clone())?)?;
-    // interim (until cordis-ext's plugin state replaces it): the kernel's active set follows the
-    // cordis fibers of the transition layer, so the host's startup and /plugins checks see them
+    // a plugin's fiber starting (owner) or unloading (nil): the kernel keeps the `cfg` it received
     let k = kernel.clone();
     t.set(
         "mark_active",
@@ -194,16 +193,13 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         lua.create_function(move |_, (name, owner, cfg): (String, Option<u64>, Option<mlua::Table>)| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 let mut st = kernel.st();
-                match owner {
-                    Some(id) => {
-                        if let Some(cfg) = cfg {
-                            st.cfgs.insert(name.clone(), cfg);
-                        }
-                        st.active.insert(name, id);
+                match (owner, cfg) {
+                    (Some(_), Some(cfg)) => {
+                        st.cfgs.insert(name, cfg);
                     }
-                    None => {
+                    (Some(_), None) => {}
+                    (None, _) => {
                         st.cfgs.remove(&name);
-                        st.active.remove(&name);
                     }
                 }
             }

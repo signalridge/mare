@@ -396,7 +396,7 @@ return {
 
 **四、mare 的扩展（不改库，全部是普通内置插件或公开原语）**
 
-Rust 每个 fiber 只保留用于归因、计时和 RPC 登记表的 owner 记录，其生命周期由 fiber 的 effect 驱动（`crates/mare-kernel/lua/mare_kernel/component.lua:31-40`），服务表每个名字只有一项。
+Rust 每个 fiber 只保留用于归因、计时和 RPC 登记表的 owner 记录，其生命周期由 fiber 的 effect 驱动（`crates/mare-kernel/lua/mare_kernel/component.lua:31-40`；RPC 连接的 owner 由连接断开时回收），服务表每个名字只有一项，owner 回收时连同它未撤下的服务项一起删除。
 
 | 扩展 | 由谁提供 | 内容 |
 |---|---|---|

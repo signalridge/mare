@@ -132,17 +132,6 @@ impl Kernel {
         let mut st = self.st();
         st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
-        let unload = st.active.get(&plugin) == Some(&id);
-        drop(st);
-        if unload {
-            self.unload_modules(&plugin);
-        }
-        let mut st = self.st();
-        if st.active.get(&plugin) == Some(&id) {
-            st.active.remove(&plugin);
-            st.order.retain(|n| n != &plugin);
-        }
-        drop(st);
     }
 
     /// Close the plugin tree for good (cordis-lua X2 `root:close()`: every fiber unloads, their

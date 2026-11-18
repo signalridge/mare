@@ -117,13 +117,9 @@ struct State {
     /// what every definition read for the current config declares, the ones left out
     /// (`enabled = false`, `plugins.preset`) included ([`Kernel::set_declared`])
     declared: Vec<Declared>,
-    /// plugin name -> ctx id (active only)
-    active: HashMap<String, u64>,
     /// plugin name -> the `cfg` table its fiber received (the loader's mark_active): a runtime
     /// write of an option declared `apply = "live"`/`"next_op"` updates it in place (SPEC 5.8.2 第 6 条)
     cfgs: HashMap<String, mlua::Table>,
-    /// activation order (names)
-    order: Vec<String>,
     services: HashMap<String, ServiceEntry>,
     /// Built-in service contracts loaded independently of provider implementations.
     contracts: std::collections::BTreeMap<String, ServiceContract>,

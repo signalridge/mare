@@ -350,9 +350,6 @@ impl Kernel {
             if entry.lifetime.is_cancelled() {
                 continue;
             }
-            if !state.ctxs.get(&entry.ctx).is_some_and(|context| !context.disposed) {
-                continue;
-            }
             let Some(exports) = &entry.exports else { continue };
             let entry_name = name.clone();
             let methods: BTreeMap<_, _> = exports
@@ -455,11 +452,7 @@ impl Kernel {
         let (_, caller_cancel) = self.service_caller(caller)?;
         let (implementation, definition, provider_cancel, unconfined, errors) = {
             let state = self.st();
-            let entry = state
-                .services
-                .get(name)
-                .filter(|entry| !entry.lifetime.is_cancelled())
-                .ok_or(ServiceCallError::Unavailable)?;
+            let entry = state.live_service(name).ok_or(ServiceCallError::Unavailable)?;
             let definition = entry
                 .exports
                 .as_ref()
@@ -548,7 +541,7 @@ impl Kernel {
     /// The contract entry of a method the selected provider exports to JSON callers.
     pub fn service_method(&self, name: &str, method: &str) -> Option<super::contracts::MethodSpec> {
         let state = self.st();
-        let entry = state.services.get(name).filter(|entry| !entry.lifetime.is_cancelled())?;
+        let entry = state.live_service(name)?;
         entry
             .exports
             .as_ref()?
@@ -563,7 +556,7 @@ impl Kernel {
     pub fn permitted(&self, name: &str, method: &str) -> bool {
         let contract = {
             let state = self.st();
-            match state.services.get(name).filter(|entry| !entry.lifetime.is_cancelled()) {
+            match state.live_service(name) {
                 Some(entry) if entry.contract.full => entry.contract.clone(),
                 _ => return true,
             }
@@ -576,11 +569,8 @@ impl Kernel {
     pub fn validate_result(&self, name: &str, method: &str, value: Value) -> Result<(), String> {
         let response = {
             let state = self.st();
-            let entry = state
-                .services
-                .get(name)
-                .filter(|entry| !entry.lifetime.is_cancelled())
-                .ok_or_else(|| format!("unavailable: service `{name}` has no provider"))?;
+            let entry =
+                state.live_service(name).ok_or_else(|| format!("unavailable: service `{name}` has no provider"))?;
             let definition = entry
                 .exports
                 .as_ref()

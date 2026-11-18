@@ -88,13 +88,7 @@ impl Kernel {
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
     /// the one the current runtime provider registered. None when the name is new.
     pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {
-        self.static_contract(name).or_else(|| {
-            self.st()
-                .services
-                .get(name)
-                .filter(|entry| !entry.lifetime.is_cancelled())
-                .map(|entry| entry.contract.clone())
-        })
+        self.static_contract(name).or_else(|| self.st().live_service(name).map(|entry| entry.contract.clone()))
     }
 
     /// The contract declared for `name` (installed or in a plugin definition), not the runtime
@@ -161,12 +155,7 @@ impl Kernel {
                 .into_iter()
                 .chain(st.defs.iter().filter_map(|d| d.contracts.get(name)))
                 .collect();
-            let previous = st
-                .services
-                .get(name)
-                .filter(|_| !replacing)
-                .filter(|entry| !entry.lifetime.is_cancelled())
-                .map(|entry| entry.contract.clone());
+            let previous = st.live_service(name).filter(|_| !replacing).map(|entry| entry.contract.clone());
             let same = |one: &ServiceContract, two: &ServiceContract| {
                 one.required.iter().collect::<BTreeSet<_>>() == two.required.iter().collect::<BTreeSet<_>>()
                     && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
@@ -341,8 +330,12 @@ impl Kernel {
         if !st.ctxs.get(&ctx).is_some_and(|c| !c.disposed) {
             return Err(mlua::Error::runtime("ctx is disposed"));
         }
-        if st.services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled()) {
-            return Err(mlua::Error::runtime(format!("service `{name}` is already provided")));
+        if st.live_service(name).is_some() {
+            // the Lua slot check (calls.refuse_taken) refuses first; this keeps the invariant
+            return Err(mlua::Error::external(mare_shared::errors::Coded {
+                code: "already_provided",
+                message: format!("service `{name}` is already provided"),
+            }));
         }
         let seq = st.next_id;
         st.next_id += 1;
@@ -370,8 +363,7 @@ impl Kernel {
     }
 
     pub fn service(&self, name: &str) -> Option<Value> {
-        let found =
-            self.st().services.get(name).filter(|entry| !entry.lifetime.is_cancelled()).map(|e| e.value.clone());
+        let found = self.st().live_service(name).map(|e| e.value.clone());
         found.or_else(|| self.cordis_service(name))
     }
 
@@ -389,10 +381,17 @@ impl Kernel {
     /// the service; it does not assert that the provider enforces a particular policy.
     pub fn service_provider(&self, name: &str) -> Option<(String, Origin)> {
         let st = self.st();
-        let service = st.services.get(name).filter(|entry| !entry.lifetime.is_cancelled())?;
+        let service = st.live_service(name)?;
         let ctx = st.ctxs.get(&service.ctx)?;
         let def = st.defs.iter().find(|def| def.name == ctx.plugin)?;
         Some((ctx.plugin.clone(), def.source.origin))
+    }
+}
+
+impl crate::State {
+    /// The provider of `name`, unless it is being withdrawn (its owner is disposing).
+    pub(crate) fn live_service(&self, name: &str) -> Option<&crate::ServiceEntry> {
+        self.services.get(name).filter(|entry| !entry.lifetime.is_cancelled())
     }
 }
 
@@ -470,7 +469,21 @@ mod tests {
 
         let error = provide(&kernel, second, "second").unwrap_err();
         assert!(error.to_string().contains("service `slot-test` is already provided"), "{error}");
+        assert_eq!(crate::dispatch::service_error::ServiceCallError::from(error).code(), "already_provided");
         assert_eq!(marker(&kernel).as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_closed_owners_leftover_provider_frees_the_name() {
+        let kernel = kernel();
+        let first = kernel.open_owner("first", "user").unwrap();
+        let second = kernel.open_owner("second", "user").unwrap();
+        provide(&kernel, first, "first").unwrap();
+        // its fiber closed the owner without withdrawing the provider first
+        kernel.owner_close(first);
+        assert!(marker(&kernel).is_none());
+        provide(&kernel, second, "second").unwrap();
+        assert_eq!(marker(&kernel).as_deref(), Some("second"));
     }
 
     #[tokio::test]

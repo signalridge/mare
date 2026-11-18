@@ -80,6 +80,15 @@ impl Kernel {
         let mut st = self.st();
         let Some(c) = st.ctxs.remove(&id) else { return };
         c.cancel.cancel();
+        // a provider its fiber did not withdraw goes with the owner (as in dispose_ctx): one slot
+        // per name, so a leftover entry would keep the name taken
+        st.services.retain(|_, entry| {
+            let mine = entry.ctx == id;
+            if mine {
+                entry.lifetime.cancel();
+            }
+            !mine
+        });
     }
 
     fn owner_live(&self, id: u64) -> mlua::Result<()> {
