@@ -174,6 +174,9 @@ struct Conn {
     initialized: Cell<bool>,
     shutdown_requested: Cell<bool>,
     elicitation_subscribed: Cell<bool>,
+    /// releases of the voters that forward approvals to the host: held while
+    /// `capabilities.approvals` is on (forward_approvals::set_approvals)
+    approval_voters: RefCell<Vec<Function>>,
     /// active `ui.select` `on_highlight` callbacks keyed by `selectId`
     active_selects: RefCell<HashMap<String, Function>>,
     shutdown: Cell<bool>,

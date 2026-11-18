@@ -171,6 +171,7 @@ async fn serve_inner<R, W>(
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
         elicitation_subscribed: Cell::new(false),
+        approval_voters: RefCell::new(vec![]),
         active_selects: RefCell::new(HashMap::new()),
         shutdown: Cell::new(false),
         shutdown_notify: tokio::sync::Notify::new(),
@@ -629,6 +630,9 @@ mod resource_limit_tests;
 #[path = "custom_messages_tests.rs"]
 mod custom_messages_tests;
 
+#[cfg(test)]
+#[path = "approval_capability_tests.rs"]
+mod approval_capability_tests;
 #[cfg(test)]
 #[path = "approval_timeout_tests.rs"]
 mod approval_timeout_tests;

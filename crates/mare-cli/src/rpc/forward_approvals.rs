@@ -2,11 +2,31 @@
 
 use super::*;
 
+/// `capabilities.approvals` as (re-)`initialize` sets it: the forwarding voters are registered
+/// when it turns on and released when it turns off; an unchanged value keeps what is there.
+/// Turning it off also ends the approvals the host is being asked right now: each ends
+/// unanswered, a deny (SPEC §3.6).
+pub(super) fn set_approvals(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
+    if on == !conn.approval_voters.borrow().is_empty() {
+        return Ok(());
+    }
+    if on {
+        return subscribe_approvals(conn);
+    }
+    for release in conn.approval_voters.take() {
+        if let Err(e) = release.call::<()>(()) {
+            tracing::warn!("approval voter release: {e}");
+        }
+    }
+    conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "approvals capability withdrawn");
+    Ok(())
+}
+
 /// The host answers approvals (`capabilities.approvals`, primary connection): a `tool/approval-host`
 /// (fallback after policy/hook `tool/approval` listeners, and required for human-only approvals)
 /// and a `net/approval` policy listener on the connection ctx forward to `approval.request`.
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
-pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
+fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
     let lua = conn.host.lua();
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);
@@ -47,6 +67,11 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let Some(conn) = weak.upgrade() else {
                     return unavailable("RPC host disconnected");
                 };
+                // a decision that took its voters before the host withdrew the capability (as
+                // mcp.rs checks its own at call time)
+                if !conn.caps.borrow().approvals {
+                    return unavailable("RPC host withdrew capabilities.approvals");
+                }
                 if kind != "tool" && args.len() > 1 {
                     return vote("deny", Some(format!("{kind} approval accepts at most 1 arguments")), None);
                 }
@@ -184,7 +209,8 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
             .and_then(|v| v.as_table().cloned())
             .ok_or_else(|| mlua::Error::runtime("the connection is closed"))?;
         let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
-        conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
+        let release = conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
+        conn.approval_voters.borrow_mut().push(release);
     }
     Ok(())
 }

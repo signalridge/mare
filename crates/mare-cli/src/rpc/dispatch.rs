@@ -3,7 +3,7 @@
 
 use super::access::ALL_METHODS;
 use super::custom_messages::{register_entry_renderer, register_markdown_transform, register_message_type};
-use super::forward_approvals::subscribe_approvals;
+use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_tools, unsubscribe_hooks};
 use super::inbound::inbound_message;
@@ -734,9 +734,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if caps.ui {
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
             }
-            if caps.approvals {
-                subscribe_approvals(conn).map_err(|e| internal(e.into()))?;
-            }
+            set_approvals(conn, caps.approvals).map_err(|e| internal(e.into()))?;
             if !caps.tools {
                 conn.active_tool_calls.borrow_mut().clear();
             }
