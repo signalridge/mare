@@ -266,32 +266,33 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
             format!(
                 r#"return {{
     name = "barrier",
+    cordis = true,
     provide = {{ "commands" }},
     apply = function(ctx)
-        local commands = {{
-            register = function() end,
-            local_only = function(_, _, line)
-                if line == "/sideeffect" then
-                    mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
-                end
-                return false
-            end,
-            alias = function() end,
-            run = function(_, _, line)
-                if line == "/sideeffect" then
-                    mare.fs.write(mare.cwd .. "/command-ran", "ran")
-                end
-                return true
-            end,
-            list = function() return mare.json.array() end,
-            get = function() return nil end,
-        }}
-        ctx:provide("commands", commands)
+        local Commands = require("cordis").class("Commands", mare.Service)
+        function Commands:constructor(c) Commands.super.constructor(self, c, "commands") end
+        function Commands:register() end
+        function Commands:local_only(line)
+            if line == "/sideeffect" then
+                mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+            end
+            return false
+        end
+        function Commands:alias() end
+        function Commands:run(line)
+            if line == "/sideeffect" then
+                mare.fs.write(mare.cwd .. "/command-ran", "ran")
+            end
+            return true
+        end
+        function Commands:list() return mare.json.array() end
+        function Commands:get() return nil end
+        ctx:plugin(Commands)
         ctx:on("input/submit", function(ev)
             if ev.text == "/sideeffect" then
-                ev.handled = commands.run(commands, ctx, ev.text)
+                ev.handled = ctx:get("commands"):run(ev.text)
             end
-        end, {{ priority = 100 }})
+        end)
     end,
 }}"#
             )
