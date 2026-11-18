@@ -172,17 +172,27 @@ impl Kernel {
     /// and it leaves the registry. In the cordis tree nothing follows a provider through the
     /// kernel's watchers, so nothing is awaited.
     pub(crate) fn withdraw_now(&self, owner: u64, seq: u64) -> bool {
+        let reloading = *self.0.reloading.borrow() > 0;
         let mut st = self.st();
-        let mut found = false;
-        st.services.retain(|_, entry| {
+        let mut withdrawn = None;
+        st.services.retain(|name, entry| {
             let hit = entry.ctx == owner && entry.seq == seq;
             if hit {
                 entry.lifetime.cancel();
-                found = true;
+                withdrawn = Some(name.clone());
             }
             !hit
         });
-        found
+        // a name nobody provides any more drops its derived exports (a connection's services come
+        // and go by name); during a reload the restart provides it again, and what stays orphaned
+        // is swept when the reload ends (ReloadHold)
+        if let Some(name) = &withdrawn
+            && !reloading
+            && !st.services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled())
+        {
+            st.derived.remove(name);
+        }
+        withdrawn.is_some()
     }
 }
 

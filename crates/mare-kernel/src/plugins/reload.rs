@@ -260,5 +260,16 @@ pub struct ReloadHold(Kernel);
 impl Drop for ReloadHold {
     fn drop(&mut self) {
         self.0.0.reloading.send_modify(|n| *n = n.saturating_sub(1));
+        // the last reload ended: derived exports of names left without a provider go (withdraw_now
+        // keeps them while a reload runs); a busy state is left for the next withdraw
+        if *self.0.0.reloading.borrow() == 0
+            && let Ok(mut st) = self.0.0.state.try_lock()
+        {
+            let st = &mut *st;
+            let services = &st.services;
+            st.derived.retain(|name, _| {
+                services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled())
+            });
+        }
     }
 }

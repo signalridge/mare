@@ -317,6 +317,18 @@ impl Kernel {
         Ok(Admitted { contract, exports, unconfined: options.unconfined, implemented })
     }
 
+    /// How many service names keep derived exports (tests: the cache follows the providers).
+    #[doc(hidden)]
+    pub fn derived_exports_len(&self) -> usize {
+        self.st().derived.len()
+    }
+
+    /// The identity of service `name`'s derived exports (tests: a reload reuses them).
+    #[doc(hidden)]
+    pub fn derived_exports_id(&self, name: &str) -> Option<usize> {
+        self.st().derived.get(name).map(|(_, exports)| std::rc::Rc::as_ptr(exports) as usize)
+    }
+
     /// [`super::service_rpc::ServiceExports::derive`] once per contract of a service name.
     fn derived_exports(
         &self,

@@ -131,6 +131,85 @@ async fn a_new_contract_under_a_name_is_derived_again() {
     .await
 }
 
+/// The derived exports follow the providers: a name nobody provides any more drops its entry, so a
+/// client registering and unregistering services leaves the cache where it was, while a full reload
+/// (which withdraws and provides every service again) keeps the entries it reuses.
+#[tokio::test]
+async fn derived_exports_go_with_the_last_provider_of_a_name_and_stay_through_a_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let names: Vec<String> =
+            std::iter::once("churn-same".to_string()).chain((1..=10).map(|i| format!("churn-{i}"))).collect();
+        svc_plugins(&env, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let base = host.kernel.derived_exports_len();
+        assert!(base > 0, "the built-in services' exports are derived");
+        exec(
+            &host,
+            r#"
+            local function provide(name)
+                return PROVIDE(name, {f = function() return 'ok' end}, {contract = {methods = {
+                    f = {doc = 'f', expose = 'both', result = {type = 'string'}}}}})
+            end
+            -- the disposer starts the service fiber's dispose: wait for it (the withdraw is its end)
+            local function gone(remove)
+                local done = remove()
+                if done and done.await then done:await() end
+            end
+            for _ = 1, 10 do gone(provide('churn-same')) end
+            for i = 1, 10 do gone(provide('churn-' .. i)) end
+            -- the probe plugins provide nothing on their next start (the reload below)
+            mare._specs = {}
+        "#,
+        )
+        .await;
+        let after_churn = host.kernel.derived_exports_len();
+        let llm = host.kernel.derived_exports_id("llm");
+        host.reload_all().await.unwrap();
+        let after_reload = host.kernel.derived_exports_len();
+        let llm_after = host.kernel.derived_exports_id("llm");
+        host.shutdown().await;
+        assert_eq!(after_churn, base, "names without a provider kept their derived exports");
+        assert_eq!(after_reload, base, "a reload dropped or added entries");
+        assert!(llm.is_some() && llm == llm_after, "a reload derived llm's exports again instead of reusing them");
+    })
+    .await
+}
+
+/// A name a reload leaves without a provider (the plugin's new definition no longer provides it)
+/// drops its derived exports when the reload ends.
+#[tokio::test]
+async fn a_name_a_reload_leaves_without_a_provider_drops_its_derived_exports() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join("sweep-probe.lua");
+        std::fs::write(
+            &plugin,
+            r#"return { name = "sweep-probe", apply = function(ctx)
+  local S = require("cordis").class("SweepSvc", mare.Service)
+  function S:constructor(c) S.super.constructor(self, c, "sweep-svc", { contract = { methods = {
+    f = { doc = "f", expose = "both", result = { type = "string" } } } } }) end
+  function S:f() return "ok" end
+  ctx:plugin(S)
+end }"#,
+        )
+        .unwrap();
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        let before = host.kernel.derived_exports_id("sweep-svc");
+        std::fs::write(&plugin, r#"return { name = "sweep-probe", apply = function(ctx) end }"#).unwrap();
+        host.reload_all().await.unwrap();
+        let after = host.kernel.derived_exports_id("sweep-svc");
+        host.shutdown().await;
+        assert!(before.is_some(), "the plugin's service was derived");
+        assert_eq!(after, None, "a name without a provider after the reload kept its derived exports");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn service_exports_validate_arguments_results_and_exact_registration_disposal() {
     local(async {
