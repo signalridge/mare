@@ -63,6 +63,13 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
+fn contract_for<'a>(st: &'a crate::State, service: &str) -> Option<&'a ServiceContract> {
+    st.contracts
+        .get(service)
+        .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
+        .or_else(|| st.live_service(service).map(|entry| &entry.contract))
+}
+
 impl Kernel {
     /// Record or clear a problem with a plugin's service contract.
     fn contract_problem(&self, plugin: &str, name: &str, error: Option<&str>) {
@@ -88,7 +95,8 @@ impl Kernel {
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
     /// the one the current runtime provider registered. None when the name is new.
     pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {
-        self.static_contract(name).or_else(|| self.st().live_service(name).map(|entry| entry.contract.clone()))
+        let st = self.st();
+        contract_for(&st, name).cloned()
     }
 
     /// The contract declared for `name` (installed or in a plugin definition), not the runtime
@@ -108,12 +116,7 @@ impl Kernel {
     /// `poisoned` allowlist pass; guarded ones allow only methods marked `poisoned = "allow"`.
     pub fn allows_when_poisoned(&self, service: &str, method: &str) -> bool {
         let st = self.st();
-        let contract = st
-            .contracts
-            .get(service)
-            .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
-            .or_else(|| st.live_service(service).map(|entry| &entry.contract));
-        match contract.and_then(|c| c.poisoned_allow.as_ref()) {
+        match contract_for(&st, service).and_then(|c| c.poisoned_allow.as_ref()) {
             Some(allowed) => allowed.contains(method),
             None => true,
         }
@@ -123,11 +126,7 @@ impl Kernel {
     /// the service is not guarded by a `poisoned` allowlist).
     pub fn poisoned_allowed_methods(&self, service: &str) -> Option<BTreeSet<String>> {
         let st = self.st();
-        st.contracts
-            .get(service)
-            .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
-            .or_else(|| st.live_service(service).map(|entry| &entry.contract))
-            .and_then(|c| c.poisoned_allow.clone())
+        contract_for(&st, service).and_then(|c| c.poisoned_allow.clone())
     }
 
     /// A dry run of a provide's admission (the same checks, nothing registered): a caller that

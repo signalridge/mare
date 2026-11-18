@@ -334,7 +334,7 @@ mod tests {
     async fn essential_and_poisoned_allowlists_come_from_contracts() {
         let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         let contracts: Table = kernel.lua().load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
-        kernel.install_service_contracts(contracts).unwrap();
+        kernel.install_service_contracts(contracts.clone()).unwrap();
 
         let essential: BTreeSet<String> = kernel.essential_services().into_iter().collect();
         assert_eq!(essential, set(&["agent", "approvals", "llm", "permissions", "session", "tools"]));
@@ -403,6 +403,20 @@ mod tests {
         );
         for blocked in ["execute", "command", "shell_command", "fs_commit"] {
             assert!(!kernel.allows_when_poisoned("tools", blocked), "tools.{blocked} must be blocked");
+        }
+        // Guard against silently default-denying new `tools` methods: every required/optional
+        // method on `tools` must carry an explicit `"allow"` or `"deny"` policy.
+        let tools_contract = contracts.get::<Table>("tools").unwrap();
+        let tools_poisoned = tools_contract.get::<Table>("poisoned").unwrap();
+        for list_key in ["required", "optional"] {
+            for method in tools_contract.get::<Table>(list_key).unwrap().sequence_values::<String>() {
+                let method = method.unwrap();
+                let policy: Option<String> = tools_poisoned.get(method.as_str()).unwrap();
+                assert!(
+                    matches!(policy.as_deref(), Some("allow" | "deny")),
+                    "tools.{method} must explicitly set poisoned = \"allow\" or \"deny\""
+                );
+            }
         }
         assert!(kernel.allows_when_poisoned("llm", "get_model"));
         assert_eq!(kernel.poisoned_allowed_methods("llm"), None);
@@ -489,7 +503,7 @@ mod tests {
                 k2.set_defs(vec![def, working]);
                 k2.start().await.unwrap();
 
-                let failures = start_failures(&k2);
+                let failures = start_failures(&k2, &k2.plugin_tree().unwrap_or_default());
                 assert_eq!(failures.len(), 1);
                 assert!(failures[0].blocks, "failing provider of an essential contract must block");
                 assert_eq!(failures[0].essential, vec!["extra_svc"]);
