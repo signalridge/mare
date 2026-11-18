@@ -29,32 +29,34 @@ return {
 	},
 	apply = function(ctx)
 		local C = mare.config
-		-- tool descriptions: wrap the registered definitions (applied at request time, so tools
-		-- registered later — e.g. by packages — are covered too)
-		local descriptions = {}
-		local function describe_tools()
-			local tools = ctx:get("tools")
-			if not tools or not C.tool_descriptions then
-				return
-			end
-			for name, text in pairs(C.tool_descriptions) do
-				if descriptions[name] and descriptions[name].alive() then
-					goto continue
+		-- Tool shadows belong to the tools follower and are rechecked after plugin reloads,
+		-- which can replace a tool's definition without replacing the tools service.
+		ctx:inject({ "tools" }, function(sub)
+			local tools = sub.tools
+			local descriptions = {}
+			local function describe_tools()
+				if not C.tool_descriptions then
+					return
 				end
-				descriptions[name] = nil
-				local def = tools:get(name)
-				if def then
-					def.description = text
-					local remove, alive = tools:shadow(name, def)
-					descriptions[name] = { remove = remove, alive = alive }
-				else
-					ctx.logger:warn("mare.tool.describe: no tool named " .. name)
+				for name, text in pairs(C.tool_descriptions) do
+					if descriptions[name] and descriptions[name].alive() then
+						goto continue
+					end
+					descriptions[name] = nil
+					local def = tools:get(name)
+					if def then
+						def.description = text
+						local remove, alive = tools:shadow(name, def)
+						descriptions[name] = { remove = remove, alive = alive }
+					else
+						ctx.logger:warn("mare.tool.describe: no tool named " .. name)
+					end
+					::continue::
 				end
-				::continue::
 			end
-		end
-		describe_tools()
-		ctx:on("kernel/reloaded", describe_tools)
+			describe_tools()
+			sub:on("kernel/reloaded", describe_tools)
+		end)
 		-- registered while the optional `context` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "context" }, function(ctx)
 			for _, sec in pairs(C.prompt_sections or {}) do

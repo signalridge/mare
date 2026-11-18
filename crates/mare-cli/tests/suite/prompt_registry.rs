@@ -239,6 +239,50 @@ async fn reloads_re_register_sections() {
 }
 
 #[tokio::test]
+async fn user_tool_description_is_applied_at_startup() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.tool.describe("bash", "user startup description")"#)
+            .unwrap();
+        let h = env.host().user_config(true).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let description: String = eval(&h, r#"return T:definitions({}, { "bash" })[1].description"#).await;
+        assert_eq!(description, "user startup description", "before any reload");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn user_tool_description_is_reapplied_after_its_owner_reloads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "tool_descriptions": { "apply_patch": "user patch description" } }))
+            .no_session()
+            .build()
+            .await;
+        for _ in 0..2 {
+            let report = h.kernel.reload_report(Some("tools-apply-patch")).await.unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert!(
+                !report.applied.iter().any(|name| name == "tools" || name == "user-config"),
+                "{:?}",
+                report.applied
+            );
+            expose(&h);
+            let description: String = eval(&h, r#"return T:get("apply_patch").description"#).await;
+            assert_eq!(description, "user patch description");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn tool_schema_wrappers_follow_their_owners_across_reload() {
     local(async {
         let env = TestEnv::new().await;
