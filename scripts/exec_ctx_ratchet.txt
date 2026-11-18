@@ -9,15 +9,11 @@ crates/mare-binding/src/fs/read.rs
 crates/mare-binding/src/fs/write.rs
 crates/mare-binding/src/http_record.rs
 crates/mare-binding/src/http_serve_auth.rs
-crates/mare-binding/src/http_serve_tests_body.rs
-crates/mare-binding/src/http_serve_tests_limits.rs
-crates/mare-binding/src/http_serve_tests_plain.rs
-crates/mare-binding/src/http_serve_tests_sse.rs
-crates/mare-binding/src/http_serve_tests_websocket_lifecycle.rs
 crates/mare-binding/src/job.rs
 crates/mare-binding/src/mcp/conn_handler.rs
 crates/mare-binding/src/mcp/conn_transport.rs
 crates/mare-binding/src/mcp/oauth.rs
+crates/mare-binding/src/netauth.rs
 crates/mare-binding/src/netproxy.rs
 crates/mare-binding/src/ossandbox/backend.rs
 crates/mare-binding/src/ossandbox/bwrap.rs
@@ -43,6 +39,7 @@ crates/mare-binding/src/platform/term_unix.rs
 crates/mare-binding/src/platform/term_win.rs
 crates/mare-binding/src/realpath.rs
 crates/mare-binding/src/session_query/corpus.rs
+crates/mare-binding/src/spill/local.rs
 crates/mare-binding/src/store/attachments.rs
 crates/mare-binding/src/store/session.rs
 crates/mare-binding/src/trees.rs

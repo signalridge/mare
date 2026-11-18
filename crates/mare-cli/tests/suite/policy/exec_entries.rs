@@ -14,7 +14,11 @@ async fn setup(env: &TestEnv, h: &mare_host::Host) {
             deny_read = { CWD .. "/secret" }, accept_partial = { "fs_deny_read" } } }
         function denied(name, f)
             local ok, value, err = pcall(f)
-            assert(not ok or (value == nil and err ~= nil), name .. " was not refused")
+            local refused = not ok or (value == nil and err ~= nil)
+            local msg = ok and tostring(err) or tostring(value)
+            local is_sandbox = msg:find("sandbox:", 1, true)
+                and (msg:find("denied", 1, true) or msg:find("can't be confined", 1, true))
+            assert(refused and is_sandbox, name .. " was not refused by sandbox: " .. msg)
         end
     "#,
     )
