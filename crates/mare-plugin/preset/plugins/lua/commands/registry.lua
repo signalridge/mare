@@ -121,12 +121,17 @@ function M.create(ctx)
 		-- a pasted newline): `/thinking high ` is `/thinking high`
 		args = string.match(args, "^%s*(.-)%s*$")
 		local def = registry[name]
+		-- an alias whose target is not registered is an unknown command (e.g. /permissions
+		-- without the permissions plugin)
+		local function missing()
+			return not def or (def.alias_of ~= nil and not registry[def.alias_of])
+		end
 		-- CK-2 §13: a command of a plugin with `startup = "deferred"` may not be registered yet
-		if not def and mare.plugins and mare.plugins.deferred and mare.plugins.deferred() then
+		if missing() and mare.plugins and mare.plugins.deferred and mare.plugins.deferred() then
 			mare.plugins.wait_deferred()
 			def = registry[name]
 		end
-		if not def then
+		if missing() then
 			local msg = "Unknown command: /" .. name
 			ui.notify(msg, "warning")
 			return true, { ok = false, message = msg }

@@ -75,12 +75,10 @@ local function register_core(ctx, commands, stacks, registry)
 	alias("quit", "exit")
 	alias("q", "exit")
 
-	-- /permissions = /permission (Claude Code's name), when the permissions plugin has one
-	ctx:on("app/ready", function()
-		if registry.permission and not registry.permissions then
-			alias("permissions", "permission")
-		end
-	end)
+	-- /permissions = /permission (Claude Code's name). Registered now, not on app/ready (a reload
+	-- of commands gets no replay of it): hidden from listings like every alias, it reaches
+	-- /permission when the permissions plugin has one, and a plugin's own /permissions shadows it
+	alias("permissions", "permission")
 
 	reg("status", {
 		description = "Show version, model, session and working directory",
