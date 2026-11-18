@@ -132,7 +132,7 @@ end)
 | 策略 | `ctx:policy`、`ctx:policy_with` | 按顺序。 | 一票。见下文。`ctx:policy_with(event, opts, ...)` 接受生产者选项：设了 `require_explicit_approval` 时，没有监听者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |
 | 重写 | `ctx:rewrite` | 按顺序。 | `nil` 表示保持参数，或新的参数表。 |
 
-插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。`ctx:declare_local`、`ctx:on_local` 和 `*_local` 分发器让一个通道保持在进程内部，不进入 RPC 和 JSON 事件流。
+插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。不在公开事件列表（mare-protocol headless）上的事件留在进程内，不会进入 RPC 和 JSON 事件流；没有单独的本地通道。
 
 ### 策略事件
 
@@ -145,13 +145,15 @@ end)
 - 投票从不重写任何内容。参数在投票前已被冻结。
 
 ```lua
-ctx:on("tool/before", function(call, info)
+ctx:get("policy"):voter("tool/before", function(call, info)
   local command = call.name == "bash" and call.arguments.command or ""
   if command:find("rm%s+%-rf%s+/%s*$") then
     return { decision = "deny", reason = "refusing rm -rf /" }
   end
-end, { priority = 10 })
+end)
 ```
+
+原生插件（`cordis = true`）像上面这样用 policy 服务的 `voter` 投票；决定点上的监听者（`ctx:on`）不是投票者。只有 legacy 插件在 legacy 层删除之前还靠监听投票。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
 
 重写发生得更早，在 `tool/rewrite` 链中。每个监听器收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
 

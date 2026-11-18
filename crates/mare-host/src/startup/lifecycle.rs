@@ -113,6 +113,13 @@ impl Host {
         let t_init = std::time::Instant::now();
         // init.lua errors don't stop startup (WezTerm, Neovim): reported, defaults used
         let mut config_errors = vec![];
+        // the decision points init.lua's `mare.policy.voter` may vote on, checked as it is called
+        // (an error is the evaluation's, rolled back like any other) before the kernel exists
+        let points = lua.create_table()?;
+        for point in mare_kernel::policy_points() {
+            points.set(*point, true)?;
+        }
+        mare.set("_policy_points", points)?;
         let config = if opts.load_init {
             evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config, Some(&mut config_errors))
                 .await?
@@ -283,8 +290,10 @@ impl Host {
         }
         host.startup_problems.replace(host.kernel.problems());
         host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
-        host.install_config_runtime()?;
+        // the host's readiness vote first: it is the first voter of the host segment, ahead of
+        // init.lua's voters (registered in their declaration order, after it, on every reload too)
         host.install_reload_policy()?;
+        host.install_config_runtime()?;
         // Network approval is owned per-session; a child agent does not install its own approver
         // and instead receives an explicit delegation from its parent session.
         if opts.mode != Mode::Child {

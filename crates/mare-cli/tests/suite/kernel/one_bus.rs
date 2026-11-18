@@ -121,41 +121,36 @@ async fn the_old_engines_ordered_chains_keep_their_order_on_the_bus() {
 /// CK-3 step 4: a Rust host listener (Kernel::host_on) is a native registration on the host's fiber:
 /// it runs in the host's context and as `<root>`, not in the emitter's, so a restricted emitter
 /// neither restricts the host's own bookkeeping nor needs the bus's emitter-context branch for it.
+/// The emitter is a restricted peer (an authority grant, which, unlike a Lua thread's exec_ctx,
+/// stays with the dispatch through Rust's re-entry into Lua): the callback must not see it.
 #[tokio::test]
 async fn a_host_listener_runs_in_the_hosts_context_whoever_emits() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
         expose(&h);
-        let f: mlua::Function = eval(
-            &h,
-            r#"ITEM = mare.spill.save("owner", "secret")
-            return function() HOST_READ = pcall(mare.spill.read, "owner", ITEM.handle) end"#,
-        )
-        .await;
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let record = seen.clone();
+        let f = h
+            .lua()
+            .create_function(move |_, _: mlua::MultiValue| {
+                record.set(Some(mare_shared::authority::restricted()));
+                Ok(())
+            })
+            .unwrap();
         let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
         h.kernel.host_on(&ctx, owner, "custom/host-x1", f, mare_kernel::HostOn::default()).unwrap();
-        exec(
-            &h,
-            r#"local restricted = {sandbox={level="read-only",network=true,
-                deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}
-            assert(mare.exec.run(restricted, function()
-                C.cordis.bus:emit("custom/host-x1")
-                return true
-            end))"#,
-        )
-        .await;
-        let read: bool = eval(&h, "return HOST_READ").await;
+        let emit = h.lua().load(r#"C.cordis.bus:emit("custom/host-x1")"#).into_function().unwrap();
+        let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
+        mare_shared::authority::scope(peer, emit.call_async::<()>(())).await.unwrap();
         let owners = h.kernel.listener_owners("custom/host-x1");
         h.shutdown().await;
-        assert!(read, "the host listener ran in the restricted emitter's context");
+        assert_eq!(seen.get(), Some(false), "the host listener ran under the restricted emitter's grant");
         assert_eq!(owners, ["<root>"]);
     })
     .await
 }
 
-/// cordis-lua X1 (fidelity B2-1): a native listener registered under a restricted scope stays
-/// restricted when an unrestricted host emitter fires it.
 #[tokio::test]
 async fn a_restricted_registrants_native_listener_does_not_get_the_emitters_rights() {
     local(async {

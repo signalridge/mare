@@ -26,10 +26,18 @@ return function(root, prims, legacy, bus)
 	function host.ctx()
 		if not ctx then
 			-- the fiber's ctx exists from its construction (its apply runs a job later)
-			fiber = prims.owner.enter(host.owner(), function()
+			local o = host.owner()
+			fiber = prims.owner.enter(o, function()
 				return root:plugin({ name = "<root>", apply = function() end })
 			end)
 			ctx = fiber.ctx
+			-- the owner record goes with the fiber (disposed last: its first effect), as the policy
+			-- fiber's does
+			ctx:effect(function()
+				return function()
+					prims.owner.close(o)
+				end
+			end, "owner")
 		end
 		return ctx
 	end
@@ -48,15 +56,22 @@ return function(root, prims, legacy, bus)
 		end))
 	end
 
+	-- policy:voter's release is already a plain function
 	function host.voter(on, as, point, fn, opts)
 		opts = opts or {}
-		return plain(prims.owner.enter(as, function()
+		return prims.owner.enter(as, function()
 			local policy = on:get("policy")
 			if not policy then
 				error(("the policy service is not running: no voter for `%s`"):format(point), 0)
 			end
-			return policy:voter(point, fn, { prepend = opts.prepend == true, timeout_ms = opts.timeout_ms })
-		end))
+			-- the registrant's scope, captured before the service's own owner switch: the voter
+			-- runs as its registrant (what it emits is attributed to `as`, not to `policy`)
+			local scope = root.host.capture and root.host.capture() or nil
+			local run = scope and function(...)
+				return scope.run(fn, ...)
+			end or fn
+			return policy:voter(point, run, { prepend = opts.prepend == true, timeout_ms = opts.timeout_ms })
+		end)
 	end
 
 	-- whether `f` is the host's fiber (the policy service's host segment: bus.is_host_fiber)

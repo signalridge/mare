@@ -307,10 +307,14 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
     local(async {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
+        expose(&h);
         let good = format!(
             "{USER_INIT}\n{}",
             r#"
             mare.on('probe/reload', function() mare._old_reload_event = (mare._old_reload_event or 0) + 1 end)
+            mare.policy.voter('tool/before', function(call)
+              if call.name == 'blocked' then return { decision = 'deny', reason = 'old deny' } end
+            end)
             mare.keymap.set('editor', '<C-k>', function() return 'old' end)
             mare.ui.renderer('test/reload', { id = 'old' })
             mare.ui.Status:children_add(function() return 'old' end, 100, mare.ui.Status.RIGHT)
@@ -326,6 +330,10 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
                mare.ui.renderer('test/reload', { id = 'new' })
                mare.ui.Status:children_add(function() return 'new' end, 100, mare.ui.Status.RIGHT)
                error('reload sentinel')"#,
+            // a real built-in name, but a rewrite point: refused as mare.policy.voter is called,
+            // so the evaluation fails and nothing is committed (a-rnh4 #1)
+            r#"mare.policy.voter('tool/before', function() end)
+               mare.policy.voter('tool/rewrite', function() end)"#,
         ] {
             std::fs::write(env.config_dir().join("init.lua"), bad).unwrap();
             let err = h.reload_config().await.unwrap_err().to_string();
@@ -336,12 +344,18 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
                 eval(&h, "local s = mare.keymap._maps['ctrl+k']; return mare.keymap.callback(s[#s].action)()").await;
             assert_eq!(key, "old");
             assert_eq!(eval::<String>(&h, "return mare.ui.get_renderer('test/reload').id").await, "old");
+            let (decision, reason): (String, String) = eval(
+                &h,
+                "local v = C.cordis:get('policy'):decide('tool/before', { { name = 'blocked' } }); return v.decision, v.reason or ''",
+            )
+            .await;
+            assert_eq!((decision.as_str(), reason.as_str()), ("deny", "old deny"), "the old voter was withdrawn by a failed reload");
             assert_eq!(eval::<i64>(&h, "local n = 0; for _, item in ipairs(mare.ui.Status._right) do if item[1]() == 'old' or item[1]() == 'new' then n = n + 1 end end; return n").await, 1);
             h.kernel.emit_json("probe/reload", json!({})).await;
         }
         exec(&h, "mare._check_config({ plugins = { approvals = { policy = 42 } } }, 'cli')").await;
         assert!(eval::<Vec<String>>(&h, "return mare.config_warnings()").await.iter().any(|w| w.contains("matches none of its forms")));
-        assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 2);
+        assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 3);
         assert!(!eval::<bool>(&h, "return mare._new_reload_event == true").await);
         assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);
         exec(&h, "mare.prompt.remove('after-failure'); mare.o.icons = 'always'").await;
@@ -350,7 +364,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
         std::fs::write(env.config_dir().join("init.lua"), &good).unwrap();
         h.reload_config().await.unwrap();
         h.kernel.emit_json("probe/reload", json!({})).await;
-        assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 3);
+        assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 4);
         assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);
         assert_eq!(eval::<i64>(&h, "return #mare.ui._renderer_stacks['test/reload']").await, 1);
         h.shutdown().await;

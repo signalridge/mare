@@ -132,7 +132,7 @@ end)
 | Policy | `ctx:policy`、`ctx:policy_with` | 順番に。 | 投票。後述。`ctx:policy_with(event, opts, ...)` はプロデューサーのオプションを受け取ります。`require_explicit_approval` を指定すると、リスナーがいない場合やすべて `nil` の場合は `unavailable` の拒否になります。 |
 | Rewrite | `ctx:rewrite` | 順番に。 | 引数を保持するには `nil`、または新しい引数のテーブル。 |
 
-プラグインも、同じ呼び出しで独自のイベントを発行できます。`name/verb` の形式の名前を使い、プラグイン内で一意にしてください。`ctx:declare_local`、`ctx:on_local` と `*_local` ディスパッチャーは、チャンネルをプロセス内に閉じ込め、RPC と JSON のイベントストリームには出しません。
+プラグインも、同じ呼び出しで独自のイベントを発行できます。`name/verb` の形式の名前を使い、プラグイン内で一意にしてください。公開イベント一覧 (mare-protocol headless) に載っていないイベントはプロセス内にとどまり、RPC や JSON のイベントストリームには届きません。別のローカルチャネルはありません。
 
 ### ポリシーイベント
 
@@ -145,13 +145,15 @@ end)
 - 投票が何かを書き換えることはありません。引数は投票の前に凍結されます。
 
 ```lua
-ctx:on("tool/before", function(call, info)
+ctx:get("policy"):voter("tool/before", function(call, info)
   local command = call.name == "bash" and call.arguments.command or ""
   if command:find("rm%s+%-rf%s+/%s*$") then
     return { decision = "deny", reason = "refusing rm -rf /" }
   end
-end, { priority = 10 })
+end)
 ```
+
+ネイティブプラグイン (`cordis = true`) は上のように policy サービスの `voter` で投票します。決定点のリスナー (`ctx:on`) は投票者ではありません。リスナーで投票するのはレガシー層が残っている間のレガシープラグインだけです。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。
 
 書き換えは、それより前の `tool/rewrite` のチェーンで行われます。各リスナーは、その時点の引数を持つ呼び出しのコピーを受け取り、`nil` または新しい引数のテーブルを返します。エラー、タイムアウト、テーブル以外の結果は書き換えの失敗となり、呼び出しは拒否されます。
 

@@ -132,7 +132,7 @@ The producer chooses the dispatch style. It decides what your return value means
 | Policy | `ctx:policy`, `ctx:policy_with` | In order. | A vote. See below. `ctx:policy_with(event, opts, ...)` takes producer options: with `require_explicit_approval`, no listeners or only `nil` votes give an `unavailable` deny. |
 | Rewrite | `ctx:rewrite` | In order. | `nil` to keep the arguments, or a new arguments table. |
 
-Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. `ctx:declare_local`, `ctx:on_local` and the `*_local` dispatchers keep a channel inside the process, out of the RPC and JSON event streams.
+Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. An event stays inside the process when it is not on the public event list (mare-protocol headless): it never reaches the RPC and JSON event streams. There is no separate local channel.
 
 ### Policy events
 
@@ -145,13 +145,15 @@ A policy event asks plugins to allow or refuse something. It fails closed.
 - Votes never rewrite anything. Arguments are frozen before voting.
 
 ```lua
-ctx:on("tool/before", function(call, info)
+ctx:get("policy"):voter("tool/before", function(call, info)
   local command = call.name == "bash" and call.arguments.command or ""
   if command:find("rm%s+%-rf%s+/%s*$") then
     return { decision = "deny", reason = "refusing rm -rf /" }
   end
-end, { priority = 10 })
+end)
 ```
+
+A native plugin (`cordis = true`) votes with the policy service's `voter`, as above; a listener of a decision point (`ctx:on`) is not a voter. Only legacy plugins still vote by listening, until the legacy layer goes. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
 
 Rewriting happens earlier, in the `tool/rewrite` chain. Each listener gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
 

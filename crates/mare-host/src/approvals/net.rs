@@ -9,7 +9,7 @@ use crate::Host;
 async fn recheck_net_policy(h: &Host, host: &str, port: u16, reply: &mut tokio::sync::oneshot::Sender<bool>) -> bool {
     for _ in 0..4 {
         let check_epoch = h.kernel.policy_epoch();
-        if h.kernel.listener_count("net/approval") > 0 {
+        if h.kernel.voter_count("net/approval") > 0 {
             let lua = h.lua();
             let Ok(t) = lua.create_table() else {
                 return true;
@@ -152,7 +152,7 @@ impl Host {
         let check_policy = lua.create_async_function(move |lua, ()| {
             let (kernel, action, captured) = (policy_kernel.clone(), policy_action.clone(), captured_policy.clone());
             async move {
-                let vote = if kernel.listener_count("net/approval") > 0 {
+                let vote = if kernel.voter_count("net/approval") > 0 {
                     let vote = kernel
                         .policy_with(
                             "net/approval",
@@ -190,7 +190,7 @@ impl Host {
                 if let Some(binding) = binding {
                     action.set("approval_binding", binding)?;
                 }
-                let has_host = kernel.listener_count("net/approval-host") > 0;
+                let has_host = kernel.voter_count("net/approval-host") > 0;
                 if !has_host
                     && let Some(policy) = policy
                     && policy.get::<String>("decision")? == "allow"

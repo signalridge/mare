@@ -1150,6 +1150,12 @@ mare.o = setmetatable({}, {
 --- a waterfall listener is `fn(value, ..., next)` and passes on with `next(...)`; a decision point
 --- is voted on with `mare.policy.voter`, not listened to
 function mare.on(event, fn)
+	if type(event) ~= "string" or event == "" then
+		error("mare.on: the event must be a non-empty string", 2)
+	end
+	if type(fn) ~= "function" then
+		error("mare.on: the listener must be a function", 2)
+	end
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
 		return mare._on_now(event, fn)
@@ -1159,9 +1165,32 @@ end
 
 mare.policy = {}
 --- mare.policy.voter(point, fn, opts?): vote on a decision point (tool/before, tool/approval, …)
---- from init.lua, as a plugin's `ctx.policy:voter`; `opts` = { prepend?, timeout_ms? }
+--- from init.lua, as a plugin's `ctx.policy:voter`; `opts` = { timeout_ms? }. The voters run in
+--- their declaration order, after the host's readiness vote
 function mare.policy.voter(point, fn, opts)
+	-- checked here, as it is called: an error is the config evaluation's (rolled back, the old
+	-- voters stay), never found only after the commit withdrew them
+	local points = rawget(mare, "_policy_points") or {}
+	if type(point) ~= "string" or not points[point] then
+		error(("mare.policy.voter: `%s` is not a decision point"):format(tostring(point)), 2)
+	end
+	if type(fn) ~= "function" then
+		error("mare.policy.voter: the voter must be a function", 2)
+	end
+	if opts ~= nil and type(opts) ~= "table" then
+		error("mare.policy.voter: opts must be a table", 2)
+	end
 	opts = opts or {}
+	for key, value in pairs(opts) do
+		-- no `prepend`: init.lua's voters run in their declaration order, after the host's own
+		if key == "timeout_ms" then
+			if type(value) ~= "number" or value < 0 or value ~= value then
+				error("mare.policy.voter: opts.timeout_ms must be a non-negative number", 2)
+			end
+		else
+			error(("mare.policy.voter: unknown option `%s`"):format(tostring(key)), 2)
+		end
+	end
 	local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
 	if not in_config and mare._on_now then
 		return mare._on_now(point, fn, opts)

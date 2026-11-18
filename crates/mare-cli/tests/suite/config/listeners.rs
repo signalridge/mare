@@ -18,6 +18,8 @@ async fn init_lua_listeners_are_native_and_vote_only_through_policy_voter() {
             end)
             -- a listener on a decision point does not take part in the decision
             mare.on("tool/before", function() mare._init_saw_tool_before = true return { decision = "deny" } end)
+            -- on a point with no other host voter, the voter's owner is the host fiber's
+            mare.policy.voter("tool/approval", function() end)
             "#,
         )
         .unwrap();
@@ -31,12 +33,45 @@ async fn init_lua_listeners_are_native_and_vote_only_through_policy_voter() {
               C:policy("tool/before", { name = "other" }).decision"#,
         )
         .await;
-        let owners = h.kernel.listener_owners("tool/before");
+        let owners = h.kernel.listener_owners("tool/approval");
         h.shutdown().await;
         assert_eq!(wf, "s+init", "the waterfall listener passed on with next ({blocked}, {other}, {owners:?})");
         assert_eq!(blocked, "deny", "mare.policy.voter voted");
         assert_eq!(other, "allow", "mare.on on a decision point is not a voter");
-        assert!(owners.iter().any(|o| o == "<root>"), "the voter is the host fiber's: {owners:?}");
+        assert_eq!(owners, ["<root>"], "the voter is the host fiber's");
+    })
+    .await
+}
+
+/// a-rnh4 #6: the host's readiness vote is the first voter of the host segment, ahead of init.lua's
+/// voters (at a cold start, where the config's voters are installed in the same startup): when both
+/// refuse, the reason is the host's (here an unavailable package), not the config's.
+#[tokio::test]
+async fn the_hosts_readiness_vote_precedes_init_lua_voters() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let missing = env.home.path().join("missing-package");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"mare.policy.voter("request/ready", function() return {{ decision = "deny", reason = "init deny" }} end)
+                mare.packages {{ {{ dir = {:?}, name = "local-missing" }} }}"#,
+                missing.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        // the missing package is a startup problem on purpose: built without the builder's check
+        let h = mare_host::Host::new(env.host().user_config(true).no_session().opts).await.unwrap();
+        expose(&h);
+        let (decision, reason): (String, String) = eval(
+            &h,
+            "local v = C.cordis:get('policy'):decide('request/ready', {}); return v.decision, v.reason or ''",
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(decision, "deny");
+        assert!(reason.contains("local-missing"), "the host's refusal comes first: {reason}");
     })
     .await
 }

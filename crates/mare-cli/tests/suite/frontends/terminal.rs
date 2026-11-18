@@ -331,8 +331,8 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
             .arg("faux/echo")
             .setup("logo = true")
             .init_tail(
-                "mare.on(\"ui/commit:before\", function(e) e.lines[#e.lines + 1] = \"HOOKED-LINE\"; return e end)\n\
-                 mare.on(\"ui/caps\", function(c) c.sync = false; return c end)\n",
+                "mare.on(\"ui/commit:before\", function(e, next) e.lines[#e.lines + 1] = \"HOOKED-LINE\"; return next(e) end)\n\
+                 mare.on(\"ui/caps\", function(c, next) c.sync = false; return next(c) end)\n",
             )
             .env("TERM", "xterm-256color")
             .env_remove("TMUX")

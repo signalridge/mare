@@ -30,6 +30,12 @@ pub use dispatch::bus::{HostOn, HostVoter, ListenOptions};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
+
+/// The policy service's decision points: what a voter may be registered on (init.lua's
+/// `mare.policy.voter` checks its point against them before the config is committed).
+pub fn policy_points() -> &'static [&'static str] {
+    dispatch::policy::POLICY_POINTS
+}
 pub use dispatch::remote::RemoteChannel;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
 pub use dispatch::service_rpc::{

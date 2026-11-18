@@ -104,7 +104,8 @@ async fn check_permissions_read(
             "image path attachment denied: permissions policy cannot adjudicate read access",
         ));
     };
-    if host.kernel.listener_count("tool/before") == 0 {
+    // a voter of tool/before adjudicates the read: a plain observer of it does not (a-rnh4 #3)
+    if host.kernel.voter_count("tool/before") == 0 {
         return Err(rpc_err(
             codes::INVALID_PARAMS,
             "image path attachment denied: permissions policy cannot adjudicate read access",

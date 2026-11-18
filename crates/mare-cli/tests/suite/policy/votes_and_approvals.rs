@@ -178,6 +178,40 @@ async fn unknown_host_asks_net_approval_once_per_session() {
     .await
 }
 
+/// a-rnh4 #3: a plain observer of net/approval (a native listener, init.lua's `mare.on`) is not a
+/// voter: the approval still reaches the host's net/approval-host voter instead of running an empty
+/// explicit-approval vote (unavailable).
+#[tokio::test]
+async fn an_observer_of_net_approval_does_not_stop_the_host_from_being_asked() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"ASKED, OBSERVED = {}, 0
+               C.cordis:on("net/approval", function() OBSERVED = OBSERVED + 1 end)
+               C.cordis:get("policy"):voter("net/approval-host", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)"#,
+        )
+        .await;
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(b"CONNECT observed.invalid:443 HTTP/1.1\r\nHost: observed.invalid:443\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s.read(&mut buf)).await;
+        let asked: Vec<String> = eval(&h, "return ASKED").await;
+        h.shutdown().await;
+        assert_eq!(asked, ["observed.invalid:443"], "the observer made the approval skip the host");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn net_approval_is_isolated_per_session() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

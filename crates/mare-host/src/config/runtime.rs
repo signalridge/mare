@@ -25,7 +25,7 @@ impl Host {
                 None => k.host_on(&ctx, owner, &event, f, mare_kernel::HostOn::default()),
                 Some(o) => {
                     let opts = mare_kernel::HostVoter {
-                        prepend: o.get::<Option<bool>>("prepend")?.unwrap_or(false),
+                        prepend: false,
                         timeout: o
                             .get::<Option<f64>>("timeout_ms")?
                             .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64)),
@@ -35,17 +35,25 @@ impl Host {
             }
         })?;
         mare.set("_on_now", on_now.clone())?;
+        // every release made is kept (the next reload withdraws them) even when a later entry fails
         let unsubs = lua.create_table()?;
+        let mut failed = None;
         if let Ok(Value::Table(pending)) = mare.get::<Value>("_pending_on") {
             for e in pending.sequence_values::<Table>() {
-                let e = e?;
-                let off: Function =
-                    on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?, e.get::<Option<Table>>(3)?))?;
-                unsubs.push(off)?;
+                let installed = e.and_then(|e| {
+                    on_now.call::<Function>((e.get::<String>(1)?, e.get::<Function>(2)?, e.get::<Option<Table>>(3)?))
+                });
+                match installed {
+                    Ok(off) => unsubs.push(off)?,
+                    Err(error) => failed = failed.or(Some(error)),
+                }
             }
             mare.set("_pending_on", lua.create_table()?)?;
         }
         mare.set("_on_unsub", unsubs)?;
+        if let Some(error) = failed {
+            return Err(error.into());
+        }
         // the runtime config writer: one queue, a worker and a notifier (`txn.rs`, SPEC 5.8.2 第
         // 6 条); `option/changed` is emitted only by the notifier
         let notifier = super::txn::install(self, &lua, &mare)?;

@@ -472,7 +472,7 @@ impl Host {
                         return mare_shared::lua::json_to_lua(&lua, &vote);
                     }
                 };
-                let has_host = host.kernel.listener_count("tool/approval-host") > 0;
+                let has_host = host.kernel.voter_count("tool/approval-host") > 0;
                 if !has_host
                     && !effective_review_required
                     && c["protected_arguments"] != true
@@ -583,7 +583,7 @@ impl Host {
     ) -> mlua::Result<Option<serde_json::Value>> {
         let lua = self.lua();
         let j = |v: &serde_json::Value| mare_shared::lua::json_to_lua_lossless(lua, v);
-        if self.kernel.listener_count(event) > 0 {
+        if self.kernel.voter_count(event) > 0 {
             let v = self
                 .kernel
                 .policy_with(

@@ -130,7 +130,7 @@ mare.policy = {}
 --- Dropped and re-registered on `/reload config`.
 ---@param point string
 ---@param fn fun(...): table|nil
----@param opts? { prepend?: boolean, timeout_ms?: number } `timeout_ms`: the answer time, 0 = none
+---@param opts? { timeout_ms?: number } `timeout_ms`: the answer time, 0 = none. Voters run in their declaration order, after the host's readiness vote
 function mare.policy.voter(point, fn, opts) end
 
 ---@class mare.prompt
