@@ -19,6 +19,7 @@ pub mod once;
 pub mod paths;
 pub mod private;
 pub mod profile;
+pub mod project;
 pub mod redact;
 pub mod schema;
 pub mod schema_redaction;

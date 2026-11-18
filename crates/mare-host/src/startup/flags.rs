@@ -18,7 +18,10 @@ fn has_extension_sources(cwd: &Path, trusted: bool) -> bool {
         || cfg_dir.join("plugins").exists()
         || mare_shared::paths::packages_dir().exists()
         || mare_pkg::extras_path().exists()
-        || (trusted && (cwd.join(".mare/init.lua").exists() || cwd.join(".mare/plugins").exists()))
+        || (trusted
+            && mare_shared::project::resource_root(cwd)
+                .root
+                .is_some_and(|root| root.join(".mare/init.lua").exists() || root.join(".mare/plugins").exists()))
 }
 
 async fn discover_inner(cwd: &Path, trusted: bool, no_plugins: bool) -> Result<Vec<FlagSpec>> {
@@ -45,7 +48,7 @@ async fn discover_inner(cwd: &Path, trusted: bool, no_plugins: bool) -> Result<V
 /// Discover extension CLI flags before `clap` parses command-line arguments.
 ///
 /// Untrusted projects (neither saved as trusted nor passed `--approve`) never evaluate
-/// `<cwd>/.mare/init.lua` or `<cwd>/.mare/plugins/`.
+/// `<root>/.mare/init.lua` or `<root>/.mare/plugins/`.
 pub async fn discover_cli_flags(cwd: &Path, no_plugins: bool, cli_trust: Option<bool>) -> Vec<FlagSpec> {
     if no_plugins {
         return vec![];

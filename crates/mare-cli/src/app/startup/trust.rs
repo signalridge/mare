@@ -17,11 +17,17 @@ pub(in crate::app) async fn settle_and_ask_trust(host: &std::sync::Arc<Host>) ->
 /// "Trust and load". Esc means "Not now".
 async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     use mare_host::TrustChoice;
-    let cwd = host.cwd.display().to_string();
+    let rr = mare_shared::project::resource_root(&host.cwd);
+    let subject = mare_shared::project::trust_subject(&rr);
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
     // the same `~` + middle-elision rule as the welcome line and the status bar
-    let shown = mare_shared::style::display_path(&cwd, &home, 56);
-    let mut body = vec![shown, String::new()];
+    let shown = mare_shared::style::display_path(&subject.display().to_string(), &home, 56);
+    let mut body = vec![shown];
+    if subject != rr.start.as_path() {
+        let start_shown = mare_shared::style::display_path(&rr.start.display().to_string(), &home, 56);
+        body.push(format!("started in {start_shown}"));
+    }
+    body.push(String::new());
     let resources = mare_config::trust::summarize(&host.cwd);
     if resources.is_empty() {
         // a git repository without project resources (Codex onboarding): the question is about

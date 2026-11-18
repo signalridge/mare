@@ -419,10 +419,19 @@ fn trust_source(s: mare_config::trust::Source) -> &'static str {
 /// says why.
 pub(crate) async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow::Result<()> {
     if host.settle_trust().await? {
-        eprintln!(
-            "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
-             it isn't trusted yet — pass --approve, or open mare here once and answer the trust question"
-        );
+        let rr = mare_shared::project::resource_root(&host.cwd);
+        if let Some(root) = rr.root.as_deref().filter(|r| *r != rr.start.as_path()) {
+            eprintln!(
+                "mare: this folder has project resources (.mare/…, .agents/skills) at {} that were not loaded: \
+                 it isn't trusted yet — pass --approve, or open mare here once and answer the trust question",
+                root.display()
+            );
+        } else {
+            eprintln!(
+                "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
+                 it isn't trusted yet — pass --approve, or open mare here once and answer the trust question"
+            );
+        }
     }
     Ok(())
 }

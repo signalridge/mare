@@ -167,6 +167,20 @@ async fn check_config(r: &mut Report, cwd: &Path, trusted: bool) {
         }
         Err(e) => r.line(false, "config", &format!("{e:#}")),
     }
+    let rr = mare_shared::project::resource_root(cwd);
+    let root_desc = match &rr.root {
+        Some(root) => format!("{} (started in {})", root.display(), rr.start.display()),
+        None => format!("none (started in {})", rr.start.display()),
+    };
+    r.line(true, "project resource root", &root_desc);
+    if !rr.ignored.is_empty() {
+        let list: Vec<_> = rr.ignored.iter().map(|p| p.display().to_string()).collect();
+        r.check(false, true, "ignored project markers", &list.join(", "));
+    }
+    if !rr.rejected.is_empty() {
+        let list: Vec<_> = rr.rejected.iter().map(|p| p.display().to_string()).collect();
+        r.check(false, true, "ignored symlinks", &format!("target outside the root: {}", list.join(", ")));
+    }
 }
 
 fn check_auth_file(r: &mut Report) {

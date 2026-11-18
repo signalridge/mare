@@ -138,8 +138,9 @@ pub(crate) enum Cmd {
     },
     /// Run as an Agent Client Protocol server over stdio
     Acp,
-    /// Trust (or revoke trust for) the current project
+    /// Trust (or revoke trust for) a directory (default: current working directory)
     Trust {
+        dir: Option<std::path::PathBuf>,
         #[arg(long)]
         revoke: bool,
     },

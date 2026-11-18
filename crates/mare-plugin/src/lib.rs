@@ -257,6 +257,13 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     paths.set("log", mare_shared::paths::log_dir().to_string_lossy().into_owned())?;
     paths.set("crashes", mare_shared::paths::crash_dir().to_string_lossy().into_owned())?;
     mare.set("paths", paths)?;
+    let rr = mare_shared::project::resource_root(&env.cwd);
+    let project = lua.create_table()?;
+    project.set("root", rr.root.as_ref().map(|p| p.to_string_lossy().into_owned()))?;
+    project.set("start", rr.start.to_string_lossy().into_owned())?;
+    project.set("ignored", rr.ignored.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())?;
+    project.set("rejected", rr.rejected.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())?;
+    mare.set("project", project)?;
     // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
     let envt = lua.create_table()?;
     envt.set("get", lua.create_function(|_, k: String| Ok(std::env::var(k).ok()))?)?;

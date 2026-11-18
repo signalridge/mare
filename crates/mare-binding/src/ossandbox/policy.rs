@@ -80,6 +80,32 @@ impl Policy {
                 v.dedup();
                 v
             },
+            project_protected: {
+                let mut v = vec![];
+                if let Some(proj_root) = mare_shared::project::resource_root(cwd).root {
+                    let mare = proj_root.join(".mare");
+                    if std::fs::symlink_metadata(&mare).is_ok_and(|m| m.file_type().is_symlink()) {
+                        v.push(resolve(&mare));
+                    }
+                    v.push(mare);
+                    let mcp = proj_root.join(".mcp.json");
+                    match std::fs::symlink_metadata(&mcp) {
+                        Ok(m) => {
+                            if m.file_type().is_symlink() {
+                                v.push(resolve(&mcp));
+                            }
+                            v.push(mcp);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            // A missing `<root>/.mcp.json` is not protected because bwrap only
+                            // synthesizes a missing `.mare` (`bwrap_guard/mod.rs:664`); MCP project
+                            // servers still need their own approval.
+                        }
+                        Err(_) => v.push(mcp),
+                    }
+                }
+                v
+            },
         };
         p.writable = p.compute_writable();
         Ok(p)
@@ -243,6 +269,11 @@ impl Policy {
             p.extra = vec![];
         }
         p.writable = p.compute_writable();
+        for path in &o.project_protected {
+            if !p.project_protected.contains(path) {
+                p.project_protected.push(path.clone());
+            }
+        }
         p
     }
 
@@ -279,6 +310,17 @@ impl Policy {
                 out.push(resolve(&mare));
             }
             out.push(mare);
+        }
+        // When the resource root is inside a writable workspace root (and not itself a workspace
+        // root, whose `.mare` is already covered above), protect `<root>/.mare` and existing
+        // `<root>/.mcp.json`.
+        let ws = self.workspace_roots();
+        for p in &self.project_protected {
+            if let Some(parent) = p.parent()
+                && ws.iter().any(|w| parent.starts_with(w) && parent != w)
+            {
+                out.push(p.clone());
+            }
         }
         dedup(out)
     }

@@ -17,9 +17,13 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             pkg_cli(action, cli, cwd).await?;
             Ok(Some(0))
         }
-        Cmd::Trust { revoke } => {
-            mare_config::trust::set(cwd, !revoke)?;
-            println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, cwd.display());
+        Cmd::Trust { dir, revoke } => {
+            let target = match dir {
+                Some(d) => cwd.join(d),
+                None => cwd.to_path_buf(),
+            };
+            mare_config::trust::set_dir(&target, !revoke)?;
+            println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, target.display());
             Ok(Some(0))
         }
         Cmd::Session { action } => Ok(Some(crate::session_cmd::run(action, cwd, cli.name.clone()).await?)),

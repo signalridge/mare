@@ -383,3 +383,205 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
     assert!(any_true, "Trust and load wasn't saved: {saved}");
     assert!(loaded, "Trust and load didn't load the project plugin");
 }
+
+#[tokio::test]
+async fn cfg_root_trusted_repo_root_init_lua_sets_option_from_subdir() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub/dir");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        write(&repo.join(".mare/init.lua"), "mare.setup { model = 'faux/echo' }\n");
+
+        mare_config::trust::set_dir(&repo, true).unwrap();
+
+        let out = mare_cmd()
+            .args(["-p", "hi", "--json", "--no-session"])
+            .current_dir(&sub)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "trusted root init.lua should set model without --approve: stderr={stderr}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.is_empty(), "stdout={stdout}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cfg_root_session_workspace_identity_stays_at_start_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub/dir");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        write(&repo.join(".mare/init.lua"), "mare.setup { model = 'faux/echo' }\n");
+        mare_config::trust::set_dir(&repo, true).unwrap();
+
+        let out = mare_cmd()
+            .args(["-p", "hello", "--json"])
+            .current_dir(&sub)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+
+        let sessions_dir = env.home.path().join("state/sessions");
+        let sub_slug = mare_store::cwd_slug(&sub);
+        let repo_slug = mare_store::cwd_slug(&repo);
+        assert!(sessions_dir.join(&sub_slug).is_dir(), "session must be keyed by start cwd slug {sub_slug}");
+        assert!(!sessions_dir.join(&repo_slug).exists(), "session must NOT be keyed by repo root {repo_slug}");
+
+        // Also check mare.project exposure in-process when starting in sub.
+        let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.cwd = sub.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        let (root, start): (Option<String>, String) = eval(&h, "return mare.project.root, mare.project.start").await;
+        assert_eq!(root.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(start, sub.to_string_lossy());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cfg_root_sandbox_protects_subdir_resource_root_mare_and_mcp_json() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = dunce::canonicalize(&env.cwd).unwrap();
+        let sub = repo.join("sub");
+        let deep = sub.join("deep");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(sub.join(".mare")).unwrap();
+        std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+
+        let mut b = env.host().faux(json!([])).no_session().args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.cwd = sub.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        global(&h, "REPO", repo.to_string_lossy().to_string());
+        global(&h, "SUB", sub.to_string_lossy().to_string());
+        global(&h, "DEEP", deep.to_string_lossy().to_string());
+
+        let (mare_ok, mcp_ok, other_ok): (bool, bool, bool) = eval(
+            &h,
+            r#"return mare.exec.run({ cwd = SUB, sandbox = { level = "workspace-write", writable = { REPO }, network = true } }, function()
+                local m = pcall(mare.fs.write, SUB .. "/.mare/x", "bad")
+                local j = pcall(mare.fs.write, SUB .. "/.mcp.json", "bad")
+                local o = pcall(mare.fs.write, SUB .. "/other.txt", "ok")
+                return m, j, o
+            end)"#,
+        )
+        .await;
+        assert!(!mare_ok, "repo/sub/.mare/x must be refused");
+        assert!(!mcp_ok, "repo/sub/.mcp.json must be refused");
+        assert!(other_ok, "repo/sub/other.txt must be allowed");
+
+        // Also when starting in deep (sub/deep != sub) with workspace write={REPO}:
+        let (deep_mare_ok, deep_mcp_ok): (bool, bool) = eval(
+            &h,
+            r#"return mare.exec.run({ cwd = DEEP, sandbox = { level = "workspace-write", write = { REPO }, network = true } }, function()
+                local m = pcall(mare.fs.write, SUB .. "/.mare/y", "bad")
+                local j = pcall(mare.fs.write, SUB .. "/.mcp.json", "bad")
+                return m, j
+            end)"#,
+        )
+        .await;
+        assert!(!deep_mare_ok, "repo/sub/.mare/y from sub/deep must be refused");
+        assert!(!deep_mcp_ok, "repo/sub/.mcp.json from sub/deep must be refused");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cfg_root_doctor_cli_trust_dir_and_headless_message() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = dunce::canonicalize(&env.cwd).unwrap();
+        let repo = base.join("repo");
+        let sub = repo.join("sub");
+        let leaf = sub.join("leaf");
+        let outside = base.join("outside-mare");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&leaf).unwrap();
+        std::fs::write(sub.join(".mcp.json"), "{}").unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, leaf.join(".mare")).unwrap();
+
+        // mare doctor --json reports project resource root, ignored project markers, and ignored symlinks.
+        let doc = mare_cmd()
+            .args(["doctor", "--json"])
+            .current_dir(&leaf)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let doc_out = String::from_utf8_lossy(&doc.stdout);
+        let doc_val: Value = serde_json::from_str(&doc_out).unwrap_or_else(|e| panic!("bad json {e}: {doc_out}"));
+        let checks = doc_val["checks"].as_array().expect("missing checks array");
+        let find_check = |name: &str| checks.iter().find(|c| c["name"].as_str() == Some(name)).cloned();
+        let rr_check = find_check("project resource root").expect("missing project resource root");
+        assert!(
+            rr_check["detail"].as_str().unwrap_or("").contains(&sub.display().to_string())
+                && rr_check["detail"].as_str().unwrap_or("").contains(&leaf.display().to_string()),
+            "{rr_check}"
+        );
+        let ign_check = find_check("ignored project markers").expect("missing ignored project markers");
+        assert!(ign_check["detail"].as_str().unwrap_or("").contains(&repo.display().to_string()), "{ign_check}");
+        #[cfg(unix)]
+        {
+            let rej_check = find_check("ignored symlinks").expect("missing ignored symlinks");
+            assert!(
+                rej_check["detail"].as_str().unwrap_or("").contains("outside the root")
+                    && rej_check["detail"].as_str().unwrap_or("").contains(".mare"),
+                "{rej_check}"
+            );
+        }
+
+        // `mare trust <dir>` sets trust on exact dir without inheriting down to child with own root.
+        let tr = mare_cmd()
+            .args(["trust", repo.to_str().unwrap()])
+            .current_dir(&leaf)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(tr.status.success(), "stderr={}", String::from_utf8_lossy(&tr.stderr));
+        // Still untrusted for `leaf` (whose resource root is `sub`, not `repo`):
+        std::fs::create_dir_all(sub.join(".mare/prompts")).unwrap();
+        std::fs::write(sub.join(".mare/prompts/p.md"), "prompt").unwrap();
+        let hd = mare_cmd()
+            .args(["-p", "hi", "--model", "faux/echo", "--no-session"])
+            .current_dir(&leaf)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&hd.stderr);
+        assert!(err.contains(&sub.display().to_string()) && err.contains("were not loaded"), "{err}");
+    })
+    .await
+}

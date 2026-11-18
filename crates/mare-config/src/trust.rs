@@ -61,15 +61,17 @@ fn key(cwd: &Path) -> String {
 
 fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
     let (_, t) = load_file_at(p)?;
-    let k = key(cwd);
-    let mut dir = Some(Path::new(&k));
-    while let Some(d) = dir {
-        if let Some(v) = t.get(&*d.to_string_lossy()).and_then(|v| v.as_bool()) {
-            return Ok(Some(v));
+    let rr = mare_shared::project::resource_root(cwd);
+    let subject = mare_shared::project::trust_subject(&rr);
+    for d in rr.start.ancestors() {
+        if let Some(false) = t.get(&key(d)).and_then(|v| v.as_bool()) {
+            return Ok(Some(false));
         }
-        dir = d.parent();
+        if d == subject {
+            break;
+        }
     }
-    Ok(None)
+    Ok(t.get(&key(subject)).and_then(|v| v.as_bool()).filter(|v| *v))
 }
 
 fn decision_at(p: &Path, cwd: &Path) -> Option<bool> {
@@ -96,26 +98,36 @@ fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
     Ok(())
 }
 
-/// Recorded decision for a directory (or its nearest recorded ancestor).
+/// Recorded decision under the CFG-ROOT rule (`start..=subject` deny, else `subject` allow).
 pub fn decision(cwd: &Path) -> Option<bool> {
     decision_at(&mare_shared::paths::trust_file(), cwd)
 }
 
 pub fn set(cwd: &Path, trusted: bool) -> Result<()> {
-    set_at(&mare_shared::paths::trust_file(), cwd, trusted)
+    let rr = mare_shared::project::resource_root(cwd);
+    set_at(&mare_shared::paths::trust_file(), mare_shared::project::trust_subject(&rr), trusted)
+}
+
+/// Record trust on `dir` directly (used by `mare trust [<dir>] [--revoke]`).
+pub fn set_dir(dir: &Path, trusted: bool) -> Result<()> {
+    set_at(&mare_shared::paths::trust_file(), dir, trusted)
 }
 
 /// Project resources that only load in a trusted project (SPEC §3.3, after pi
-/// `coding-agent/docs/security.md`): `.mare/plugins`, `.mare/init.lua`, project hooks (part of
-/// `.mare/init.lua`), `.mare/skills`, `.mare/prompts`, `.mare/SYSTEM.md`, `.mare/APPEND_SYSTEM.md`,
-/// and `.agents/skills` in the cwd or an ancestor. A bare `.mare/` needs no decision.
+/// `coding-agent/docs/security.md`): `<root>/.mare/{plugins,init.lua,skills,prompts,SYSTEM.md,APPEND_SYSTEM.md}`,
+/// and `.agents/skills` in the cwd or an ancestor up to the git root. A bare `.mare/` needs no decision.
 pub fn protected_resources(cwd: &Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
-    let m = cwd.join(".mare");
-    for name in ["plugins", "init.lua", "skills", "prompts", "SYSTEM.md", "APPEND_SYSTEM.md"] {
-        let p = m.join(name);
-        if p.exists() {
-            out.push(p);
+    let rr = mare_shared::project::resource_root(cwd);
+    if let Some(root) = &rr.root {
+        let m = root.join(".mare");
+        if !rr.rejected.contains(&m) {
+            for name in ["plugins", "init.lua", "skills", "prompts", "SYSTEM.md", "APPEND_SYSTEM.md"] {
+                let p = m.join(name);
+                if p.exists() {
+                    out.push(p);
+                }
+            }
         }
     }
     // `.agents/skills` up to the git root (to the filesystem root outside a repo), never the
@@ -150,7 +162,7 @@ fn home_dir() -> Option<std::path::PathBuf> {
 pub enum Source {
     /// `--approve` / `--no-approve`
     Cli,
-    /// the nearest saved decision (this directory or a parent)
+    /// the saved decision on the resource root (or a deny on start..=root)
     Saved,
     /// asked now (interactive) and saved
     Asked,
@@ -412,11 +424,24 @@ mod tests {
         let child = parent.join("proj");
         std::fs::create_dir_all(&child).unwrap();
         assert_eq!(decision(&child), None);
-        set(&parent, true).unwrap();
-        assert_eq!(decision(&child), Some(true), "trust is inherited from the nearest recorded ancestor");
-        set(&child, false).unwrap();
-        assert_eq!(decision(&child), Some(false), "a closer decision wins");
+        // Without a git repo + project marker, an allow on a parent does not apply to child.
+        set_dir(&parent, true).unwrap();
+        assert_eq!(decision(&child), None, "allow on ancestor without resource root does not apply");
+        set_dir(&child, false).unwrap();
+        assert_eq!(decision(&child), Some(false), "decision on subject applies");
         assert_eq!(decision(&parent), Some(true));
+        // Inside a git repo with a resource root, set() records on the root and start..=root deny overrides it.
+        let nested_repo = root.path().join("with-root");
+        let nested_sub = nested_repo.join("sub");
+        git_dir(&nested_repo.join(".git"));
+        std::fs::create_dir_all(nested_repo.join(".mare/prompts")).unwrap();
+        std::fs::create_dir_all(&nested_sub).unwrap();
+        set(&nested_sub, true).unwrap();
+        assert_eq!(decision(&nested_repo), Some(true), "set() from sub records on resource root");
+        assert_eq!(decision(&nested_sub), Some(true));
+        set_dir(&nested_sub, false).unwrap();
+        assert_eq!(decision(&nested_sub), Some(false), "deny on start overrides allow on root");
+        assert_eq!(decision(&nested_repo), Some(true));
         // a command-line override beats the saved decision
         assert_eq!(resolve_with(&child, false, Some(true)).source, Source::Cli);
         assert!(resolve_with(&child, false, Some(true)).trusted);
@@ -460,7 +485,7 @@ mod tests {
         assert_eq!(DefaultTrust::parse("Always"), Some(DefaultTrust::Trust));
         assert_eq!(DefaultTrust::parse("never"), Some(DefaultTrust::Distrust));
         assert_eq!(DefaultTrust::parse("maybe"), None);
-        set(&repo, false).unwrap();
+        set_dir(&repo.join("src"), false).unwrap();
         assert_eq!(resolve_with(&repo.join("src"), true, None).source, Source::Saved, "answered once: never again");
 
         // trust.json is versioned, written atomically, keeps unknown fields and reads the flat v0
@@ -575,5 +600,76 @@ mod tests {
                 assert_eq!(t.source, Source::Saved, "source for {raw:?} must not trigger default");
             }
         }
+    }
+
+    #[test]
+    fn deny_on_start_dir_beats_allow_on_root() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let mid = repo.join("private");
+        let leaf = mid.join("sub");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&leaf).unwrap();
+
+        set_dir(&repo, true).unwrap();
+        set_dir(&mid, false).unwrap();
+        // Calling set() from leaf records on the root, not leaf, so mid's deny on start..=root still wins.
+        set(&leaf, true).unwrap();
+        assert_eq!(decision(&leaf), Some(false));
+    }
+
+    #[test]
+    fn old_allow_on_subdir_does_not_trust_root_above() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let sub = repo.join("sub");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        set_dir(&sub, true).unwrap();
+        assert_eq!(decision(&sub), None, "allow recorded on subdir must not trust repo root");
+    }
+
+    #[test]
+    fn allow_above_root_does_not_count() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let tmp = tempfile::tempdir().unwrap();
+        let above = dunce::canonicalize(tmp.path()).unwrap().join("work");
+        let repo = above.join("repo");
+        let sub = repo.join("sub");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        set_dir(&above, true).unwrap();
+        assert_eq!(decision(&sub), None, "allow above resource root must not apply");
+    }
+
+    #[test]
+    fn set_from_subdir_records_on_root_and_set_dir_records_exact() {
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let sub1 = repo.join("sub1");
+        let sub2 = repo.join("sub2");
+        git_dir(&repo.join(".git"));
+        std::fs::create_dir_all(repo.join(".mare")).unwrap();
+        std::fs::create_dir_all(&sub1).unwrap();
+        std::fs::create_dir_all(&sub2).unwrap();
+
+        set(&sub1, true).unwrap();
+        assert_eq!(decision(&sub2), Some(true), "set() from sub1 recorded allow on repo root");
+        let exact_dir = repo.join("standalone");
+        std::fs::create_dir_all(exact_dir.join(".mare")).unwrap();
+        set_dir(&exact_dir, false).unwrap();
+        assert_eq!(decision(&exact_dir), Some(false));
     }
 }

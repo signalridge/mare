@@ -40,6 +40,13 @@ mare.config = {}
 mare.args = {}
 ---@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string, runtime: string, log: string, crashes: string}
 mare.paths = {}
+---@class mare.Project
+---@field root string|nil
+---@field start string
+---@field ignored string[]
+---@field rejected string[]
+---@type mare.Project
+mare.project = {}
 ---@class mare.env
 ---@overload fun(name: string): string|nil
 ---@field os string

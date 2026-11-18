@@ -285,7 +285,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let mut v = v;
             if mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
                 let cwd: String = mare.get("cwd")?;
-                v.push(std::path::Path::new(&cwd).join(".mare/init.lua").to_string_lossy().into_owned());
+                if let Some(root) = mare_shared::project::resource_root(std::path::Path::new(&cwd)).root {
+                    v.push(root.join(".mare/init.lua").to_string_lossy().into_owned());
+                }
             }
             // only the `lua/` modules the config actually required, never the whole directory
             if let Some(m) = lua.app_data_ref::<crate::config_load::ConfigModules>() {

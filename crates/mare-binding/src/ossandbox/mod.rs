@@ -167,6 +167,8 @@ pub struct Policy {
     /// dimensions this policy accepts as unenforced (`accept_partial`); the permissions plugin
     /// supplies `fs_protect` here only when its option is omitted.
     pub accept_partial: Vec<Cap>,
+    /// Protected paths from the policy's project resource root (`.mare/` and existing `.mcp.json`).
+    pub project_protected: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -186,8 +186,11 @@ async fn run_init_layers(
     used: &Used,
     mut errors: Option<&mut Vec<(PathBuf, String)>>,
 ) -> Result<()> {
-    fn resolver(lua: &mlua::Lua, root: PathBuf, used: Used) -> mlua::Result<mlua::Function> {
+    fn resolver(lua: &mlua::Lua, root: Option<PathBuf>, used: Used) -> mlua::Result<mlua::Function> {
         lua.create_function(move |lua, name: String| {
+            let Some(ref root) = root else {
+                return Ok((None, None));
+            };
             let mut relative = PathBuf::new();
             for segment in name.split('.') {
                 if segment.is_empty() || !segment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
@@ -213,9 +216,9 @@ async fn run_init_layers(
         })
     }
     let user_root = mare_config::user_init().parent().unwrap_or_else(|| Path::new(".")).join("lua");
-    let project_root = cwd.join(".mare/lua");
+    let project_root = mare_shared::project::resource_root(cwd).root.map(|r| r.join(".mare/lua"));
     let user_modules = user_root.is_dir();
-    let project_modules = project_root.is_dir();
+    let project_modules = project_root.as_ref().is_some_and(|r| r.is_dir());
     let (user_require, project_require): (mlua::Function, mlua::Function) = lua
         .load(
             r#"
@@ -251,7 +254,7 @@ async fn run_init_layers(
         )
         .set_name("@core/config_require")
         .call((
-            resolver(lua, user_root, used.clone())?,
+            resolver(lua, Some(user_root), used.clone())?,
             resolver(lua, project_root, used.clone())?,
             config_view.cloned(),
         ))?;
@@ -292,8 +295,8 @@ async fn run_init_layers(
 /// Run `init.lua` (and the trusted project's `.mare/init.lua`) and collect the settings.
 pub async fn load(cwd: &Path, project_trusted: bool) -> Result<Config> {
     let mut files = vec![mare_config::user_init()];
-    if project_trusted {
-        files.push(cwd.join(".mare/init.lua"));
+    if project_trusted && let Some(root) = mare_shared::project::resource_root(cwd).root {
+        files.push(root.join(".mare/init.lua"));
     }
     load_files(cwd, &files).await
 }

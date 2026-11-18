@@ -2319,6 +2319,7 @@ name = "mare-shared"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "dunce",
  "file-rotate",
  "jsonschema",
  "mlua",

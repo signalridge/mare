@@ -14,7 +14,7 @@ Usage: mare [OPTIONS] [PROMPT]... [COMMAND]
 Commands:
   pkg         Package manager
   acp         Run as an Agent Client Protocol server over stdio
-  trust       Trust (or revoke trust for) the current project
+  trust       Trust (or revoke trust for) a directory (default: current working directory)
   session     Sessions: create, list, fork, archive, unarchive, or delete saved sessions
   runtime     Print the runtime directory (read-only copies of builtin plugins and types)
   init        Create a default ~/.config/mare/init.lua and .luarc.json
@@ -303,9 +303,12 @@ Options:
 ## mare trust
 
 ```text
-Trust (or revoke trust for) the current project
+Trust (or revoke trust for) a directory (default: current working directory)
 
-Usage: mare trust [OPTIONS]
+Usage: mare trust [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
 
 Options:
       --revoke
