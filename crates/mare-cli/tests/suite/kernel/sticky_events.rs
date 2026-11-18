@@ -213,19 +213,24 @@ async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
         let first = env.host().faux(script.clone()).build().await;
         expose(&first);
         first.prompt("first", serde_json::json!({})).await.unwrap();
-        let resumed_id: String = eval(&first, "return C.session:info().id").await;
+        let resumed_id: String = eval(&first, "return C.cordis:get('session'):info().id").await;
         first.shutdown().await;
 
         let h = env.host().faux(script).args(serde_json::json!({ "resume": resumed_id })).build().await;
         expose(&h);
-        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, resumed_id, "-r opened the session");
-        exec(&h, "C.session:new()").await;
+        assert_eq!(
+            eval::<String>(&h, "return C.cordis:get('session'):info().id").await,
+            resumed_id,
+            "-r opened the session"
+        );
+        exec(&h, "C.cordis:get('session'):new()").await;
         h.prompt("second", serde_json::json!({})).await.unwrap();
-        let new_id: String = eval(&h, "return C.session:info().id").await;
+        let new_id: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         assert_ne!(new_id, resumed_id);
-        exec(&h, r#"mare._starts = 0 C:on("session/start", function() mare._starts = mare._starts + 1 end)"#).await;
+        exec(&h, r#"mare._starts = 0 C.cordis:on("session/start", function() mare._starts = mare._starts + 1 end)"#)
+            .await;
         h.reload_all().await.unwrap();
-        let (after, starts): (String, i64) = eval(&h, "return C.session:info().id, mare._starts").await;
+        let (after, starts): (String, i64) = eval(&h, "return C.cordis:get('session'):info().id, mare._starts").await;
         h.shutdown().await;
         assert_eq!(starts, 0, "the reload fired session/start again");
         assert_eq!(after, new_id, "the reload left the session the user was in");
