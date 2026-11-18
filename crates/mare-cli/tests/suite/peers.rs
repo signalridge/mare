@@ -362,6 +362,20 @@ fn peer_gets_only_the_default_methods() {
     s.shutdown();
 }
 
+/// A peer allowed `session.new` gets a new session: the session service's own `session/before-switch`
+/// decision runs inside the peer's authorized operation (policy.decide is the point owner's check,
+/// access = "peer"). The allow stays narrow: a method it does not name is still refused, and a peer
+/// without the allow is refused session.new itself (peer_gets_only_the_default_methods).
+#[test]
+fn a_peer_allowed_session_new_starts_a_session_and_nothing_else() {
+    let s = session(json!([]), r#"allow = { "session.new" }"#);
+    let mut c = s.peer();
+    let r = c.call("session.new", json!({}), |_| json!(null));
+    assert!(r.get("error").is_none(), "the allowed session.new was refused: {r}");
+    assert_eq!(err_code(&c.call("options.set", json!({ "key": "x", "value": 1 }), |_| json!(null))), METHOD_NOT_FOUND);
+    s.shutdown();
+}
+
 #[test]
 fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     let call = json!({ "tool_calls": [{ "name": "peer_tool", "arguments": { "q": 1 } }] });
