@@ -30,7 +30,7 @@ max_lines = 421
 [[file]]
 path = "scripts/check_lua_public_api.py"
 category = "check"
-max_lines = 565
+max_lines = 210
 
 [[file]]
 path = "scripts/check_new_sleeps.py"
@@ -61,6 +61,31 @@ max_lines = 267
 path = "scripts/check_ui_ratchet.py"
 category = "check"
 max_lines = 1460
+
+[[file]]
+path = "scripts/lua_api_legacy.py"
+category = "check"
+max_lines = 232
+
+[[file]]
+path = "scripts/lua_api_rules.py"
+category = "check"
+max_lines = 482
+
+[[file]]
+path = "scripts/lua_api_runner.py"
+category = "check"
+max_lines = 326
+
+[[file]]
+path = "scripts/lua_api_selftest.py"
+category = "check"
+max_lines = 413
+
+[[file]]
+path = "scripts/lua_api_selftest_rules.py"
+category = "check"
+max_lines = 285
 
 [[file]]
 path = "scripts/test_accept.py"
