@@ -12,11 +12,11 @@ async fn targeted_hint_only_with_sandbox_evidence() {
             r#"
             local call = { name = "bash", arguments = { command = "touch /etc/x" } }
             local a = C.cordis:get("bus"):waterfall("tool/after", { content = "touch: /etc/x: Operation not permitted", is_error = true,
-                details = { sandbox_denials = { { sandbox_denied = "write", path = "/etc/x" } } } }, call)
-            local b = C.cordis:get("bus"):waterfall("tool/after", { content = "make: *** [all] Error 2", is_error = true }, call)
+                details = { sandbox_denials = { { sandbox_denied = "write", path = "/etc/x" } } } }, call, {})
+            local b = C.cordis:get("bus"):waterfall("tool/after", { content = "make: *** [all] Error 2", is_error = true }, call, {})
             local w = C.cordis:get("bus"):waterfall("tool/after", { content = "Access to the path 'C:\\Users\\me\\x.txt' is denied.", is_error = true,
-                details = { sandbox_denials = { { sandbox_denied = "write", path = "C:\\Users\\me\\x.txt" } } } }, call)
-            local u = C.cordis:get("bus"):waterfall("tool/after", { content = "Access is denied.", is_error = true }, call)
+                details = { sandbox_denials = { { sandbox_denied = "write", path = "C:\\Users\\me\\x.txt" } } } }, call, {})
+            local u = C.cordis:get("bus"):waterfall("tool/after", { content = "Access is denied.", is_error = true }, call, {})
             return a.content, b.content, w.content, u.content
             "#,
         )
@@ -58,7 +58,7 @@ async fn a_denied_write_in_the_persistent_shell_names_the_path() {
                  approve = function() return { decision = "allow", source = "user" } end,
                })
                -- what the agent loop does with every result
-               r = C.cordis:get("bus"):waterfall("tool/after", r, call) or r
+               r = C.cordis:get("bus"):waterfall("tool/after", r, call, {}) or r
                return tostring(r.content)"#,
         )
         .await;

@@ -43,3 +43,116 @@ async fn tool_result_listener_error_does_not_leak_raw_exception_text() {
     })
     .await
 }
+
+// Like dsh's post-execute around listener: packages/core/agent-loop/tests/interception.spec.ts:761.
+#[tokio::test]
+async fn native_user_tool_after_observes_and_rewrites_a_faux_tool_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("after-probe.txt"), "original tool result").unwrap();
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("native-probe.lua"),
+            r#"return { name = "native-probe", cordis = true, inject = { "agent" }, apply = function(ctx)
+  mare._after_count = 0
+  mare._request_count = 0
+  ctx:on("request/build", function(req, next)
+    mare._request_count = mare._request_count + 1
+    if type(next) == "function" then return next(req) end
+    return req
+  end)
+  ctx:on("tool/after", function(result, call, op, next)
+    mare._after_count = mare._after_count + 1
+    mare._after_original = result.content
+    mare._after_tool = call.name
+    mare._after_op_type = type(op)
+    if type(next) == "function" then return next("rewritten tool result", call, op) end
+    return "rewritten tool result"
+  end)
+end }"#,
+        )
+        .unwrap();
+        let script = serde_json::json!([
+            { "tool_calls": [{ "id": "after-1", "name": "read", "arguments": { "path": "after-probe.txt" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .user_plugins()
+            .no_session()
+            .build()
+            .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let turn = h.prompt("go", serde_json::json!({})).await.unwrap();
+        assert!(turn["error"].is_null(), "{turn}");
+        let mut tool_result = None;
+        while let Ok(event) = rx.try_recv() {
+            if event.name == "agent/tool-result" {
+                assert!(tool_result.is_none(), "expected one tool result");
+                tool_result = Some(event.payload);
+            }
+        }
+        let tool_result = tool_result.expect("the faux turn must execute the tool");
+        assert_eq!(tool_result["call"]["name"], "read", "{tool_result}");
+        assert_eq!(tool_result["result_status"], "success", "{tool_result}");
+        let (requests, count, original, name, op_type): (i64, i64, String, String, String) = eval(
+            &h,
+            r#"return mare._request_count or 0, mare._after_count or 0, tostring(mare._after_original),
+                     tostring(mare._after_tool), tostring(mare._after_op_type)"#,
+        )
+        .await;
+        assert_eq!(requests, 2, "the active native plugin must receive request/build");
+        assert_eq!(count, 1, "the native tool/after listener must run exactly once");
+        assert!(original.contains("original tool result"), "{original}");
+        assert_eq!(name, "read");
+        assert_eq!(op_type, "table");
+        assert!(tool_result["message"]["content"].to_string().contains("rewritten tool result"), "{tool_result}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// The permissions and context listeners pass `tool/after`'s full arguments (result, call, operation)
+/// on to a later listener, which gets the rewritten result and the same call and operation.
+#[tokio::test]
+async fn native_tool_after_listeners_pass_the_full_arguments_on() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(serde_json::json!({ "plugins": {
+                "permissions": { "enabled": true }, "context": { "enabled": true }
+            } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let (calls, call_id, op_budget, content): (i64, String, i64, String) = eval(
+            &h,
+            r#"
+            local calls, seen_id, seen_budget = 0, "", -1
+            C.cordis:on("tool/after", function(result, call, operation, next)
+                calls = calls + 1
+                seen_id = call.id
+                seen_budget = operation.max_bytes
+                assert(result.content == "original")
+                return next({ content = "rewritten result" }, call, operation)
+            end)
+            local result = C.cordis:get("bus"):waterfall("tool/after",
+                { content = "original" }, { id = "full-1", name = "read" }, { max_bytes = 4096 })
+            return calls, seen_id, seen_budget, result.content
+            "#,
+        )
+        .await;
+        assert_eq!(calls, 1, "the later listener must be reached through the built-in listeners");
+        assert_eq!(call_id, "full-1");
+        assert_eq!(op_budget, 4096, "the operation must be passed on unchanged");
+        assert_eq!(content, "rewritten result");
+        h.shutdown().await;
+    })
+    .await;
+}

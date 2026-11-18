@@ -271,7 +271,7 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- hints after a denial: targeted only with reliable evidence
 	---------------------------------------------------------------------------
-	ctx:on("tool/after", function(res, call)
+	local function after_tool(res, call)
 		local key = call and pending_key(call)
 		if type(key) == "string" then
 			pending[key] = nil
@@ -329,5 +329,10 @@ return function(D)
 			res.content = text .. "\n" .. hint
 		end
 		return res
+	end
+	-- `tool/after` is an around waterfall (result, call, operation — types/mare/events.lua; emitters
+	-- pass all three): the hinted result goes on to the later listeners.
+	ctx:on("tool/after", function(res, call, operation, next)
+		return next(after_tool(res, call), call, operation)
 	end)
 end
