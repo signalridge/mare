@@ -262,7 +262,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             let has_tool = |name: &str| -> bool {
                 let tools = host.service_table("tools").unwrap();
                 let get: Function = tools.get("get").unwrap();
-                get.call::<Value>((tools, Value::Nil, name)).map(|v| !v.is_nil()).unwrap()
+                get.call::<Value>((tools, name)).map(|v| !v.is_nil()).unwrap()
             };
             assert_eq!(msg["error"]["code"], codes::INVALID_PARAMS, "{msg}");
             assert!(!has_tool("atomic_t1"), "atomic_t1 must be rolled back when atomic_t2 fails");

@@ -365,14 +365,14 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
             let (is_error, error_code, content): (bool, String, String) = lua
                 .load(
                     r#"
-                    rev_tools:register(rev_ctx, "redact-probe", {
+                    rev_tools:register("redact-probe", {
                         description = "probe",
                         parameters = { type = "object", properties = {} },
                         side_effect = "read",
                         idempotent = true,
                         execute = function() return { content = "SENSITIVE_SECRET" } end,
                     })
-                    local r = rev_tools:execute(rev_ctx, { id = "tr-1", name = "redact-probe", arguments = {} }, {})
+                    local r = rev_tools:execute({ id = "tr-1", name = "redact-probe", arguments = {} }, {})
                     return r.is_error == true, tostring(r.error_code), tostring(r.content)
                     "#,
                 )
@@ -475,7 +475,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                 rb_llm:set_model("primary-probe/m", { save = false })
                 "#,
             )
-            .exec()
+            .exec_async().await
             .unwrap();
 
             let responder = tokio::task::spawn_local(async move {

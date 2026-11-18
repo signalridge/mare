@@ -165,7 +165,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                     rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
-                .exec()
+                .exec_async().await
                 .unwrap();
 
             let client = tokio::task::spawn_local(async move {
@@ -254,7 +254,7 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                         rb_llm:set_model("primary/m", { save = false })
                         "#,
                     )
-                    .exec()
+                    .exec_async().await
                     .unwrap();
                 let Rig { host, server, mut cr, mut cw, _dir } = rig;
                 // answers every hook call unchanged; a call never sent never gets answered
@@ -309,7 +309,8 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                     rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
-                .exec()
+                .exec_async()
+                .await
                 .unwrap();
             let hook_calls = std::rc::Rc::new(std::cell::Cell::new(0));
             let calls = hook_calls.clone();
@@ -461,7 +462,7 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
                     rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
-                .exec()
+                .exec_async().await
                 .unwrap();
             let votes = std::rc::Rc::new(std::cell::Cell::new(0));
             let counted = votes.clone();
@@ -530,7 +531,7 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
                     rb_llm:set_model("primary/m", { save = false })
                     "#,
                 )
-                .exec()
+                .exec_async().await
                 .unwrap();
             let votes = std::rc::Rc::new(std::cell::Cell::new(0));
             let counted = votes.clone();

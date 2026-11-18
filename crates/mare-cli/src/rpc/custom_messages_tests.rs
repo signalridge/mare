@@ -245,7 +245,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
 
             let msg_svc = host.service_table("message").unwrap();
             let types_fn: Function = msg_svc.get("types").unwrap();
-            let types: Value = types_fn.call_async((msg_svc, Value::Nil)).await.unwrap();
+            let types: Value = types_fn.call_async(msg_svc).await.unwrap();
             let types_json = mare_shared::lua::lua_to_json(host.lua(), types).unwrap();
             assert_eq!(types_json, json!([]), "custom message type must be cleaned up on disconnect: {types_json}");
 
@@ -256,7 +256,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let ui_svc = host.service_table("ui").unwrap();
             let xform_fn: Function = ui_svc.get("transform_markdown").unwrap();
             let ctx_lua = json_to_lua(host.lua(), &json!({ "message_type": "custom" })).unwrap();
-            let out: String = xform_fn.call_async((ui_svc, Value::Nil, "RAW", ctx_lua)).await.unwrap();
+            let out: String = xform_fn.call_async((ui_svc, "RAW", ctx_lua)).await.unwrap();
             assert_eq!(out, "RAW", "markdown transform must be cleaned up on disconnect");
 
             drop(pcw);
