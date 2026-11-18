@@ -118,7 +118,9 @@ async fn a_dependent_waits_when_its_provider_goes_and_returns_with_it() {
 
 const LATE_REGISTRAR: &str = r#"return { name = "late-reg", cordis = true, apply = function(ctx)
   ctx:effect(function() return function()
-    pcall(ctx.on, ctx, "probe/late", function() mare._late_ran = true end)
+    mare._cleanup_entered = true
+    local ok = pcall(ctx.on, ctx, "probe/late", function() mare._late_ran = true end)
+    mare._late_reg_ok = ok
   end end)
 end }"#;
 
@@ -135,8 +137,11 @@ async fn a_registration_made_during_unload_does_not_outlive_the_plugin() {
         std::fs::remove_file(&f).unwrap();
         h.reload_all().await.unwrap();
         exec(&h, r#"C:emit("probe/late")"#).await;
-        let ran: bool = eval(&h, "return mare._late_ran == true").await;
+        let (entered, reg_ok, ran): (Option<bool>, Option<bool>, bool) =
+            eval(&h, "return mare._cleanup_entered, mare._late_reg_ok, mare._late_ran == true").await;
         h.shutdown().await;
+        assert_eq!(entered, Some(true), "the cleanup must have run (else nothing is proven)");
+        assert_eq!(reg_ok, Some(false), "the registration during unload must be refused");
         assert!(!ran, "a listener registered during unload survived it");
     })
     .await
