@@ -316,3 +316,32 @@ async fn readiness_steps_run_in_order_and_go_with_their_plugin() {
     })
     .await
 }
+
+/// The readiness list (mare_lib.ordered): equal orders run in registration order, and the removal
+/// `llm:readiness` returns takes a step out at once (Fable batch 11 item 9).
+#[tokio::test]
+async fn equal_order_readiness_steps_keep_registration_order_and_a_removed_one_is_gone() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).no_session().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"mare._steps = {}
+            local function step(label)
+              return { order = 500, prepare = function() table.insert(mare._steps, label) end }
+            end
+            L:readiness("first", step("first"))
+            local dropped = L:readiness("dropped", step("dropped"))
+            L:readiness("second", step("second"))
+            dropped()"#,
+        )
+        .await;
+        let sent = h.prompt("hello", json!({})).await.unwrap();
+        assert!(sent["error"].is_null(), "{sent}");
+        let order: Vec<String> = eval(&h, "return mare._steps").await;
+        assert_eq!(order, ["first", "second"]);
+        h.shutdown().await;
+    })
+    .await
+}
