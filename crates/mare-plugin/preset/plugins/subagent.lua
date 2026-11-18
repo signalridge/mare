@@ -4,7 +4,8 @@
 
 return {
 	name = "subagent",
-	inject = { "tools" },
+	cordis = true,
+	inject = { "tools", "task" },
 	config_schema = {
 		notify_inline_bytes = {
 			type = "integer",
