@@ -11,9 +11,10 @@
 -- view this plugin didn't open. `keys = { open = false }` leaves one unbound.
 return {
 	name = "agents",
+	cordis = true,
 	-- eager (SPEC 3.2.1): it keeps the sub-agent list from agent/child-* events, which the first
 	-- request can already raise; a deferred start would miss them
-	inject = { "ui" },
+	inject = { "ui", "task" },
 	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",
 	config_schema = {
 		-- open: the editor, on an empty input only; back / prev / next: the agent views (the
@@ -53,9 +54,9 @@ return {
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call (ck2-interface §14.4)
-		local svc = require("mare_lib").followers(ctx, { "session", "jobs" })
+		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands" })
 		local store = require("agents.store")(ctx, svc)
-		local peers = require("agents.peers")(ctx, svc)
+		local peers = require("agents.peers")(svc)
 		local list = require("agents.list")(ctx, cfg, store, peers, svc)
 
 		ctx.ui:action("agents", function()

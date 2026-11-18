@@ -313,7 +313,7 @@ return function(ctx, cfg, store, peers, svc)
 		end
 		local a = cur.maps[tab or 1] and cur.maps[tab or 1][i]
 		if key == "ctrl+g" then
-			if not (ctx.commands and ctx.commands:run("/resume")) then
+			if not (svc.commands and svc.commands:run("/resume")) then
 				ui.notify("/resume needs the session plugin", "warning")
 			end
 			return
@@ -327,7 +327,7 @@ return function(ctx, cfg, store, peers, svc)
 			end
 			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(a.member.label))
 		elseif a.job then
-			if not (ctx.commands and ctx.commands:run("/jobs")) then
+			if not (svc.commands and svc.commands:run("/jobs")) then
 				ui.notify("/jobs needs the jobs plugin", "warning")
 			end
 		elseif a.peer then

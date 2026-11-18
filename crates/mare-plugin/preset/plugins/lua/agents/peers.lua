@@ -3,7 +3,7 @@
 -- busy or idle (the unified status, §5.10), messages held for that user's answer
 -- (`plugins.status.held`) and the session open there (`plugins.session`). Read-only here; Enter
 -- hands over to `/peers` (the peers plugin, mare-plugins) to message it.
-return function(ctx, svc)
+return function(svc)
 	local M = {}
 
 	local STATE = {
@@ -95,7 +95,7 @@ return function(ctx, svc)
 
 	--- Enter: message it through /peers (not a sub-agent: peers are other sessions)
 	function M.message(p)
-		if not (ctx.commands and ctx.commands:run("/peers " .. p.name)) then
+		if not (svc.commands and svc.commands:run("/peers " .. p.name)) then
 			ui.notify(("/peers (the peers plugin) messages %s"):format(p.name), "warning")
 		end
 	end
