@@ -450,6 +450,10 @@ return function(D)
 		if type(batch) ~= "table" or batch.version ~= 1 or type(batch.messages) ~= "table" then
 			return nil, "invalid input commit"
 		end
+		if type(batch.inbox) == "table" then
+			-- Re-project the entire inbox so secrets registered after enqueue never leak into `session/commit-ready`.
+			batch.inbox = require("mare_lib").project_inbox(batch.inbox)
+		end
 		if S.readonly then
 			return nil, "cannot durably queue input in a read-only session"
 		end

@@ -355,6 +355,92 @@ function M.validate_inbox(q)
 	return true
 end
 
+local function reconcile_marker_offsets(text, safe_text, image_markers, safe_markers)
+	if
+		type(text) ~= "string"
+		or type(safe_text) ~= "string"
+		or type(image_markers) ~= "table"
+		or type(safe_markers) ~= "table"
+	then
+		return safe_markers
+	end
+	local cursor, safe_cursor = 0, 0
+	for i, m in ipairs(image_markers) do
+		local safe_m = safe_markers[i]
+		if
+			type(m) == "table"
+			and type(safe_m) == "table"
+			and type(m.text) == "string"
+			and m.text ~= ""
+			and type(safe_m.text) == "string"
+			and type(m.offset) == "number"
+			and m.offset % 1 == 0
+			and m.offset >= cursor
+			and text:sub(m.offset + 1, m.offset + #m.text) == m.text
+		then
+			local safe_gap = mare.projection.project(text:sub(cursor + 1, m.offset))
+			local new_offset = safe_cursor + #safe_gap
+			if safe_text:sub(new_offset + 1, new_offset + #safe_m.text) == safe_m.text then
+				safe_m.offset = new_offset
+			end
+			cursor = m.offset + #m.text
+			safe_cursor = safe_m.offset + #safe_m.text
+		else
+			-- Keep malformed markers invalid so `validate_inbox` continues to reject them.
+			break
+		end
+	end
+	return safe_markers
+end
+
+--- Project `text` and `image_markers`, recalculating marker byte offsets when projection
+--- changes text before a marker.
+function M.project_text_and_markers(text, image_markers, array_copy)
+	local safe_text = mare.projection.project(text)
+	if image_markers == nil then
+		return safe_text, nil
+	end
+	local safe_markers = mare.projection.project(image_markers)
+	if array_copy then
+		safe_markers = array_copy(safe_markers)
+	end
+	return safe_text, reconcile_marker_offsets(text, safe_text, image_markers, safe_markers)
+end
+
+--- Re-project a canonical queue `inbox` table and keep `image_markers` offsets aligned.
+function M.project_inbox(inbox)
+	if type(inbox) ~= "table" then
+		return inbox
+	end
+	local projected = mare.projection.project(inbox)
+	if type(projected) ~= "table" then
+		return projected
+	end
+	for _, kind in ipairs({ "steer", "follow" }) do
+		local raw_list = inbox[kind]
+		local safe_list = projected[kind]
+		if type(raw_list) == "table" and type(safe_list) == "table" then
+			for i, raw_item in ipairs(raw_list) do
+				local safe_item = safe_list[i]
+				if
+					type(raw_item) == "table"
+					and type(safe_item) == "table"
+					and raw_item.image_markers ~= nil
+					and (raw_item.text ~= safe_item.text or raw_item.image_markers ~= safe_item.image_markers)
+				then
+					safe_item.image_markers = reconcile_marker_offsets(
+						raw_item.text,
+						safe_item.text,
+						raw_item.image_markers,
+						safe_item.image_markers
+					)
+				end
+			end
+		end
+	end
+	return projected
+end
+
 --- Truncate `s` on a UTF-8 boundary by lines/bytes (`max_lines`), code points (`max_chars`),
 --- or bytes (`max_bytes`). Returns `(text, truncated)`.
 --- - `max_lines`: delegates to `mare.text.truncate` (`keep = "middle"` by default) and appends

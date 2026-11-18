@@ -274,26 +274,34 @@ return function(D)
 		return msg
 	end
 
-	--- Project queued input text and media metadata through the shared projection path.
-	local function project_entry_fields(text, images, image_markers)
-		return mare.projection.project(text),
+	--- Project all queued entry fields and align `image_markers` offsets with the projected text.
+	local function project_entry_fields(text, images, image_markers, content, custom_message)
+		local safe_text, safe_markers = require("mare_lib").project_text_and_markers(text, image_markers, array_copy)
+		return safe_text,
 			array_copy(images and mare.projection.project(images)),
-			array_copy(image_markers and mare.projection.project(image_markers))
+			safe_markers,
+			array_copy(content and mare.projection.project(content)),
+			custom_message and mare.projection.project(copy(custom_message)) or nil
 	end
 
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
 	local function entry(text, opts)
-		local safe_text, safe_images, safe_markers =
-			project_entry_fields(text, opts and opts.images, opts and opts.image_markers)
+		local safe_text, safe_images, safe_markers, safe_content, safe_custom = project_entry_fields(
+			text,
+			opts and opts.images,
+			opts and opts.image_markers,
+			opts and opts.content,
+			opts and opts.custom_message
+		)
 		return {
 			id = mare.crypto.random_hex(16),
 			text = safe_text,
 			images = safe_images,
-			content = array_copy(opts and opts.content and mare.projection.project(opts.content)),
+			content = safe_content,
 			image_markers = safe_markers,
 			source = opts and opts.source or nil,
 			peer_message = opts and opts.peer_message == true or nil,
-			custom_message = opts and opts.custom_message and mare.projection.project(copy(opts.custom_message)) or nil,
+			custom_message = safe_custom,
 		}
 	end
 

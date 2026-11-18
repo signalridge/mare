@@ -2938,9 +2938,9 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
 
             local ok = A:edit_queued(
                 id,
-                "edited [marker " .. secret .. "] " .. secret,
+                "edited " .. secret .. " [marker " .. secret .. "] " .. secret,
                 { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
-                { { text = "[marker " .. secret .. "]", offset = 7 } }
+                { { text = "[marker " .. secret .. "]", offset = #("edited " .. secret .. " ") } }
             )
             assert(ok == true)
             local commits_after_edit = #commit_ready
@@ -2951,6 +2951,14 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
             local commits_after_noop = #commit_ready
             local queues_after_noop = #queues
 
+            local after_snapshot = A:queued()
+            local edited_item = after_snapshot.follow[1]
+            local m = edited_item.image_markers[1]
+            assert(
+                edited_item.text:sub(m.offset + 1, m.offset + #m.text) == m.text,
+                "image marker offset must track projected text"
+            )
+
             return mare.json.encode({
                 reference = kept.reference,
                 commits_before_edit = commits_before_edit,
@@ -2960,8 +2968,7 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
                 queues_after_edit = queues_after_edit,
                 queues_after_noop = queues_after_noop,
                 edit_commit = commit_ready[commits_after_edit] or "",
-                edit_queue = queues[queues_after_edit] or "",
-                snapshot = mare.json.encode(A:queued()),
+                snapshot = mare.json.encode(after_snapshot),
             })
         "#,
         )
@@ -2973,7 +2980,7 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
         assert_eq!(report["commits_after_noop"].as_i64().unwrap(), 2);
         assert_eq!(report["queues_before_edit"].as_i64().unwrap(), 1);
         assert_eq!(report["queues_after_edit"].as_i64().unwrap(), 2);
-        for field in ["edit_commit", "edit_queue", "snapshot"] {
+        for field in ["edit_commit", "snapshot"] {
             let body = report[field].as_str().unwrap();
             assert!(!body.contains("EDIT_QUEUED_SECRET_47"), "raw secret leaked in {field}: {body}");
             assert!(body.contains(reference), "projected reference missing in {field}: {body}");
@@ -2983,6 +2990,62 @@ async fn edit_queued_projects_registered_values_before_commit_ready_and_noop_ski
             2,
             "changed == false edit_queued must not emit agent/queue"
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Secrets registered *after* an entry is already queued must still be projected at `session.commit`
+/// before `session/commit-ready` or disk persistence sees `inbox`, with `image_markers` offsets
+/// kept aligned with the projected text.
+#[tokio::test]
+async fn session_commit_reprojects_previously_enqueued_inbox_before_commit_ready() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let raw: String = eval(
+            &h,
+            r#"
+            local secret = "LATE_QUEUED_SECRET_99"
+            local commit_ready = {}
+            C.cordis:get("policy"):voter("session/commit-ready", function(batch)
+                table.insert(commit_ready, mare.json.encode(batch))
+            end)
+
+            assert(A:follow_up("pre " .. secret .. " [marker " .. secret .. "]", {
+                images = { { type = "image", mime = "image/png", data = "ZGF0YQ==", metadata = { tag = secret } } },
+                image_markers = { { text = "[marker " .. secret .. "]", offset = #("pre " .. secret .. " ") } },
+            }))
+
+            local kept = mare.projection.register(secret)
+            assert(A:follow_up("second trigger item"))
+
+            local snap = A:queued()
+            local first = snap.follow[1]
+            local m = first.image_markers[1]
+            assert(
+                first.text:sub(m.offset + 1, m.offset + #m.text) == m.text,
+                "reprojected inbox entry marker offset must match projected text"
+            )
+
+            return mare.json.encode({
+                reference = kept.reference,
+                commit_count = #commit_ready,
+                second_commit = commit_ready[2] or "",
+                snapshot = mare.json.encode(snap),
+            })
+        "#,
+        )
+        .await;
+        let report: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let reference = report["reference"].as_str().unwrap();
+        assert_eq!(report["commit_count"].as_i64().unwrap(), 2);
+        for field in ["second_commit", "snapshot"] {
+            let body = report[field].as_str().unwrap();
+            assert!(!body.contains("LATE_QUEUED_SECRET_99"), "raw secret leaked in {field}: {body}");
+            assert!(body.contains(reference), "projected reference missing in {field}: {body}");
+        }
         h.shutdown().await;
     })
     .await

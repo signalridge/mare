@@ -180,6 +180,18 @@ function M.policy_binding(call, info) end
 ---@return boolean
 function M.validate_inbox(inbox) end
 
+--- Project `text` and optional `image_markers`, updating valid marker offsets to track projected text.
+---@param text any
+---@param image_markers? table[]
+---@param array_copy? fun(value: any): any
+---@return any, table[]?
+function M.project_text_and_markers(text, image_markers, array_copy) end
+
+--- Re-project a queue `inbox` table and keep `image_markers` offsets aligned with projected text.
+---@param inbox table
+---@return table
+function M.project_inbox(inbox) end
+
 --- Truncate `s` on a UTF-8 boundary by lines/bytes (`max_lines`), code points (`max_chars`),
 --- or bytes (`max_bytes`). Returns `(text, truncated)` (or `(s, false)` when no limit is set).
 ---@param s string
