@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (split from http_serve.rs; gated by exec_ctx::check at http_serve.rs:773)
 use super::*;
 
 pub(super) struct PumpIo<R, W> {
@@ -115,6 +116,7 @@ pub(super) async fn peer_gone(
             Err(_) => return PeerGone::Reset,
         }
         // Poll again later instead of spinning on cached readiness.
+        // sleep-ok: moved verbatim from http_serve.rs; polls peer socket liveness during streaming
         tokio::time::sleep(PEER_PROBE_INTERVAL).await;
     }
 }

@@ -556,6 +556,7 @@ version = 2
 "crates/mare-plugin/preset/plugins/lua/llm/readiness.lua" = 95.91
 "crates/mare-plugin/preset/plugins/lua/llm/readiness_chain.lua" = 92.68
 "crates/mare-plugin/preset/plugins/lua/llm/routes.lua" = 94.73
+"crates/mare-plugin/preset/plugins/lua/llm/send.lua" = 93.96
 "crates/mare-plugin/preset/plugins/lua/llm/stream.lua" = 94.26
 "crates/mare-plugin/preset/plugins/lua/llm/tool_constraints.lua" = 93.65
 "crates/mare-plugin/preset/plugins/lua/mare_lib.lua" = 82.66

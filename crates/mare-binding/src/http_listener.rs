@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (split from http.rs; gated by exec_ctx::check at http.rs:686)
 use super::*;
 
 const OK_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui;padding:3em\"><h2>Login complete</h2><p>You can close this window and return to mare.</p></body></html>";

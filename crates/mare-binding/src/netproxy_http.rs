@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (HTTP proxy protocol helpers split from netproxy.rs, host sandbox proxy)
 use super::*;
 
 /// How the request body after the head is delimited (RFC 9112 §6).

@@ -5033,12 +5033,18 @@
             "type": "object",
             "properties": {
               "event": {
-                "description": "kernel event, e.g. `tool/before`, `request/build`, `agent/turn-stopping`",
+                "description": "kernel event or decision point, e.g. `tool/before`, `request/build`, `status/changed`",
                 "type": "string"
               },
               "mode": {
-                "$ref": "#/methods/hooks.subscribe/params/$defs/HookMode",
-                "default": "bail"
+                "type": "string",
+                "enum": [
+                  "emit",
+                  "parallel",
+                  "serial",
+                  "waterfall",
+                  "policy"
+                ]
               },
               "priority": {
                 "description": "listeners with higher priority run first (the Rust engine; the cordis tree has none)",
@@ -5053,41 +5059,8 @@
               }
             },
             "required": [
-              "event"
-            ]
-          },
-          "HookMode": {
-            "oneOf": [
-              {
-                "description": "notification: the result is ignored",
-                "type": "string",
-                "const": "emit"
-              },
-              {
-                "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
-                "type": "string",
-                "const": "bail"
-              },
-              {
-                "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
-                "type": "string",
-                "const": "waterfall"
-              },
-              {
-                "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
-                "type": "string",
-                "const": "policy"
-              },
-              {
-                "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
-                "type": "string",
-                "const": "parallel"
-              },
-              {
-                "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
-                "type": "string",
-                "const": "serial"
-              }
+              "event",
+              "mode"
             ]
           }
         }
@@ -10995,38 +10968,6 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "hook/start"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/HookStart"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "hook/end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/HookEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "tool/approval-result"
                 },
                 "data": {
@@ -11994,93 +11935,6 @@
           ],
           "additionalProperties": true
         },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/notifications/event/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/notifications/event/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/notifications/event/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
-        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -12675,6 +12529,15 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
+            },
+            "rate_limits": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "$ref": "#/notifications/event/$defs/RateLimit"
+              }
             }
           },
           "required": [
@@ -12688,6 +12551,84 @@
             "side_requests",
             "last_context",
             "last_cache_read"
+          ],
+          "additionalProperties": true
+        },
+        "RateLimit": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "number",
+              "format": "double"
+            },
+            "primary": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "secondary": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "credits": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reached": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "additionalProperties": true
+        },
+        "QuotaWindow": {
+          "type": "object",
+          "properties": {
+            "used_percent": {
+              "type": "number",
+              "format": "double"
+            },
+            "window_minutes": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "used_percent"
           ],
           "additionalProperties": true
         },
@@ -13702,7 +13643,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "HookCallResult",
-        "description": "`hook.call` result: `null`/absent `value` = don't intervene",
+        "description": "`hook.call` result: a waterfall uses `{\"next\":true}` to continue or `{\"value\":...}` to\nshort-circuit. An empty result is invalid. For `tool/rewrite`, the value is the call object\ncontaining `arguments`. For policy, an absent value is an abstention.",
         "type": "object",
         "properties": {
           "value": {
@@ -15160,38 +15101,6 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "hook/start"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/HookStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "hook/end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/HookEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "tool/approval-result"
             },
             "data": {
@@ -15640,7 +15549,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/43/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/41/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -16338,93 +16247,6 @@
           ],
           "additionalProperties": true
         },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/line/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/line/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/headless/line/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
-        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -17019,6 +16841,15 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
+            },
+            "rate_limits": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "$ref": "#/headless/line/$defs/RateLimit"
+              }
             }
           },
           "required": [
@@ -17032,6 +16863,84 @@
             "side_requests",
             "last_context",
             "last_cache_read"
+          ],
+          "additionalProperties": true
+        },
+        "RateLimit": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "number",
+              "format": "double"
+            },
+            "primary": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "secondary": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "credits": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reached": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "additionalProperties": true
+        },
+        "QuotaWindow": {
+          "type": "object",
+          "properties": {
+            "used_percent": {
+              "type": "number",
+              "format": "double"
+            },
+            "window_minutes": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "used_percent"
           ],
           "additionalProperties": true
         },
@@ -17351,38 +17260,6 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/AgentChildEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "hook/start"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/HookStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "hook/end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/HookEnd"
             }
           },
           "required": [
@@ -18305,93 +18182,6 @@
           ],
           "additionalProperties": true
         },
-        "HookStart": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/builtinEvent/$defs/HookMode"
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode"
-          ],
-          "additionalProperties": true
-        },
-        "HookMode": {
-          "type": "string",
-          "enum": [
-            "emit",
-            "bail",
-            "waterfall",
-            "policy",
-            "rewrite"
-          ]
-        },
-        "HookEnd": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "event": {
-              "type": "string",
-              "minLength": 1
-            },
-            "plugin": {
-              "type": "string"
-            },
-            "mode": {
-              "$ref": "#/headless/builtinEvent/$defs/HookMode"
-            },
-            "status": {
-              "$ref": "#/headless/builtinEvent/$defs/HookStatus"
-            },
-            "duration_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "event",
-            "plugin",
-            "mode",
-            "status",
-            "duration_ms"
-          ],
-          "additionalProperties": true
-        },
-        "HookStatus": {
-          "type": "string",
-          "enum": [
-            "completed",
-            "error",
-            "timeout",
-            "denied",
-            "bailed"
-          ]
-        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -18986,6 +18776,15 @@
             "last_cache_read": {
               "type": "number",
               "format": "double"
+            },
+            "rate_limits": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "$ref": "#/headless/builtinEvent/$defs/RateLimit"
+              }
             }
           },
           "required": [
@@ -18999,6 +18798,84 @@
             "side_requests",
             "last_context",
             "last_cache_read"
+          ],
+          "additionalProperties": true
+        },
+        "RateLimit": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "number",
+              "format": "double"
+            },
+            "primary": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "secondary": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/QuotaWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "credits": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reached": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "additionalProperties": true
+        },
+        "QuotaWindow": {
+          "type": "object",
+          "properties": {
+            "used_percent": {
+              "type": "number",
+              "format": "double"
+            },
+            "window_minutes": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset_at": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "used_percent"
           ],
           "additionalProperties": true
         },

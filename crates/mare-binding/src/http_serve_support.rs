@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (split from http_serve.rs; gated by exec_ctx::check at http_serve.rs:773)
 use super::*;
 
 pub(crate) struct CancelOnDrop(Option<CancellationToken>);

@@ -1,3 +1,4 @@
+// exec-ctx: not a tool entry (anchored-open helpers split from fs/write.rs; gated by callers in fs/lua_api.rs)
 use super::*;
 
 #[cfg(target_os = "linux")]
