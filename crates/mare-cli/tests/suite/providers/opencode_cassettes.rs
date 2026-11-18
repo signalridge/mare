@@ -434,7 +434,6 @@ async fn check_sigs(cases: Vec<SigCase>) {
 /// Venice in front of Claude, where the entry's `id` is the tool call's): Anthropic refuses a
 /// follow-up tool turn whose thinking lost its signature.
 #[tokio::test]
-#[ignore = "BUG: provider-openai-compat.lua reads no reasoning_details: the Claude thinking signature a gateway sends there (OpenRouter, Venice) is dropped, so the next turn cannot replay it (opencode *-preserves-reasoning-through-a-tool-loop recordings)"]
 async fn a_gateways_reasoning_details_signature_reaches_the_message() {
     local(check_sigs(vec![
         (
@@ -451,7 +450,6 @@ async fn a_gateways_reasoning_details_signature_reaches_the_message() {
 /// `tool_calls[i].thought_signature`, on the first of two parallel calls only) — Google's own
 /// OpenAI-compatible placement `extra_content.google.thought_signature` is read today.
 #[tokio::test]
-#[ignore = "BUG: provider-openai-compat.lua:399 reads a Gemini thought signature only from extra_content.google; Venice's tool_calls[i].thought_signature (812 chars) is dropped, so the parallel-call turn cannot be replayed"]
 async fn a_gateways_per_call_gemini_signature_reaches_the_call() {
     local(check_sigs(vec![(
         "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
@@ -465,7 +463,6 @@ async fn a_gateways_per_call_gemini_signature_reaches_the_call() {
 /// Completions (DigitalOcean: top-level `cache_created_input_tokens`, `cache_read_input_tokens`)
 /// — the written tokens are cache writes, not plain input.
 #[tokio::test]
-#[ignore = "BUG: provider-openai-compat.lua:294 parse_usage reads cache writes only from prompt_tokens_details.cache_write_tokens; DigitalOcean's top-level cache_created_input_tokens (5759) is counted as input"]
 async fn a_gateways_anthropic_style_cache_writes_are_cache_writes() {
     local(run_cases(vec![(
         "digitalocean-chat/haiku-reuses-a-cached-prompt.json",
@@ -554,6 +551,122 @@ async fn request_matching_serves_only_the_recorded_request() {
                 assert_eq!(msg["stop_reason"], "error", "{msg}");
                 let unmatched = replay.unmatched().join("\n");
                 assert!(unmatched.contains("$.model"), "the miss names the differing field: {unmatched}");
+            }
+        }
+    })
+    .await
+}
+
+/// The assistant message of mare's second request (turn 1 decoded from the cassette's first
+/// interaction, its tool calls answered `{}`, turn 2 served the second interaction), and the
+/// assistant message of the request opencode recorded for that second interaction.
+async fn second_turn(rel: &str) -> (Value, Value) {
+    let mut env = TestEnv::new().await;
+    let server = MockServer::start().await;
+    let cassette = opencode(rel);
+    let recorded: Value =
+        serde_json::from_str(&cassette.interactions[1].request.as_ref().expect("a recorded request").body).unwrap();
+    // a gateway endpoint (OpenRouter's, pointed at the mock), not DeepSeek, whose own rule adds a
+    // placeholder reasoning_content to every tool turn
+    let (prefix, model) = ("/gateway", "openrouter/anthropic/claude-sonnet-5-5");
+    env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+    let replay = server.cassette(prefix, cassette, MatchMode::ResponseOnly);
+    let gateway = json!({ "base_url": format!("{}{prefix}", server.base) });
+    let h = provider_host(
+        &mut env,
+        &server,
+        json!({ "plugins": { "llm": { "retries": 0 }, "provider-openai-compat": { "endpoints": { "openrouter": gateway } } } }),
+    )
+    .await;
+    global(&h, "MODEL", model);
+    let _: mlua::Value = eval(
+        &h,
+        r#"
+local m = assert(LLM:resolve(nil, MODEL))
+local tool = function(name) return { name = name, description = name, parameters = { type = "object", properties = {} } } end
+local tools = { tool("lookup_rate"), tool("lookup_weather"), tool("get_weather") }
+local user = { role = "user", content = { { type = "text", text = "go" } } }
+local m1 = LLM:stream(nil, { model = m, tools = tools, messages = { user } }, function() end)
+local history = { user, m1 }
+for _, b in ipairs(m1.content) do
+  if b.type == "tool_call" then
+    history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "{}" } } }
+  end
+end
+return LLM:stream(nil, { model = m, tools = tools, messages = history }, function() end)
+"#,
+    )
+    .await;
+    h.shutdown().await;
+    let assistant = |body: &Value| -> Value {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .cloned()
+            .expect("an assistant message")
+    };
+    let sent: Value = serde_json::from_str(
+        &server.requests().iter().filter(|r| r.path.starts_with(prefix)).nth(1).expect("a second request").body,
+    )
+    .unwrap();
+    let _ = replay;
+    (assistant(&sent), assistant(&recorded))
+}
+
+/// What a gateway needs back on the next tool turn goes back as it came, compared with the request
+/// opencode recorded for the same turn: a Gemini thought signature directly on the call it belongs
+/// to and on no other (Venice); the Claude thinking signature, format and id in
+/// `reasoning_details` beside the reasoning text (Venice, OpenRouter); and the reasoning text in the
+/// field it arrived in — `reasoning` for OpenRouter, Groq and Cerebras (terra backlog ②),
+/// `reasoning_content` for Venice.
+#[tokio::test]
+async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
+    local(async {
+        let pick = |m: &Value, path: &[&str]| -> Value {
+            path.iter().fold(m.clone(), |v, k| match k.parse::<usize>() {
+                Ok(i) => v[i].clone(),
+                Err(_) => v[*k].clone(),
+            })
+        };
+        let cases: [(&str, &[&[&str]]); 5] = [
+            (
+                "venice-chat/gemini-preserves-per-call-signatures-through-parallel-tools.json",
+                &[
+                    &["tool_calls", "0", "thought_signature"],
+                    &["tool_calls", "1", "thought_signature"],
+                    &["tool_calls", "0", "extra_content"],
+                ],
+            ),
+            (
+                "venice-chat/claude-opus-4-8-preserves-reasoning-through-a-tool-loop-and-follow-up.json",
+                &[
+                    &["reasoning_content"],
+                    &["reasoning"],
+                    &["reasoning_details", "0", "signature"],
+                    &["reasoning_details", "0", "format"],
+                    &["reasoning_details", "0", "id"],
+                    &["reasoning_details", "0", "text"],
+                ],
+            ),
+            (
+                "openrouter-reasoning-tool-loop.json",
+                &[
+                    &["reasoning"],
+                    &["reasoning_content"],
+                    &["reasoning_details", "0", "signature"],
+                    &["reasoning_details", "0", "format"],
+                ],
+            ),
+            ("groq-chat/replays-gpt-oss-reasoning-through-a-tool-loop.json", &[&["reasoning"], &["reasoning_content"]]),
+            ("cerebras-chat/cerebras-gpt-oss-120b-tool-loop.json", &[&["reasoning"], &["reasoning_content"]]),
+        ];
+        for (rel, paths) in cases {
+            let (sent, recorded) = second_turn(rel).await;
+            for path in paths {
+                let want = pick(&recorded, path);
+                assert_eq!(pick(&sent, path), want, "{rel}: {} in {sent}", path.join("."));
             }
         }
     })

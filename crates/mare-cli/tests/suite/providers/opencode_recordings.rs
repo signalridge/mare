@@ -222,7 +222,6 @@ async fn docker_agent_mistral_single_chunk_tool_call() {
 /// `third_party_recordings::opencode_recorded_provider_responses`; this checks the replay, which
 /// Gemini 3 requires on function calls.
 #[tokio::test]
-#[ignore = "BUG: provider-openai-compat.lua drops tool_calls[].extra_content.google.thought_signature, so the follow-up request cannot replay it (ref opencode gemini-parallel-tool-signatures.json interactions[1].request)"]
 async fn opencode_gemini_compat_thought_signature_is_replayed() {
     local(async {
         let mut env = TestEnv::new().await;

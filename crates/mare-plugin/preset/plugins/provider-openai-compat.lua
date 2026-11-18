@@ -216,14 +216,16 @@ function M.convert_messages(system, messages, endpoint, opts)
 			end
 		elseif m.role == "assistant" then
 			flush_tool_images()
-			local texts, calls, reasoning = {}, {}, {}
+			local same = m.provider == endpoint
+			local texts, calls, reasoning, thinking = {}, {}, {}, nil
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					texts[#texts + 1] = b.text
 				elseif b.type == "thinking" then
 					reasoning[#reasoning + 1] = b.text
+					thinking = thinking or b
 				elseif b.type == "tool_call" then
-					calls[#calls + 1] = {
+					local call = {
 						id = b.id,
 						type = "function",
 						["function"] = {
@@ -231,6 +233,15 @@ function M.convert_messages(system, messages, endpoint, opts)
 							arguments = b.raw_arguments or mare.json.encode(b.arguments or {}),
 						},
 					}
+					-- a call's thought signature goes back where it came (Gemini needs it)
+					if same and type(b.signature) == "string" and b.signature ~= "" then
+						if b.signature_field == "thought_signature" then
+							call.thought_signature = b.signature
+						else
+							call.extra_content = { google = { thought_signature = b.signature } }
+						end
+					end
+					calls[#calls + 1] = call
 				end
 			end
 			local msg = { role = "assistant", content = table.concat(texts) }
@@ -239,10 +250,26 @@ function M.convert_messages(system, messages, endpoint, opts)
 			end
 			-- DeepSeek-style thinking with tools needs the reasoning passed back (same endpoint, or
 			-- a single-space placeholder when missing/cross-provider so relays don't strip it)
-			if #reasoning > 0 and m.provider == endpoint then
+			if #reasoning > 0 and same then
 				local rc = table.concat(reasoning)
-				if rc ~= "" then
-					msg.reasoning_content = rc
+				local field = thinking and thinking.reasoning_field or "reasoning_content"
+				if rc ~= "" and field ~= "reasoning_details" then
+					msg[field == "reasoning" and "reasoning" or "reasoning_content"] = rc
+				end
+				-- the signed reasoning a gateway sent as reasoning_details goes back the same way
+				local rd = thinking and thinking.reasoning_detail
+				if rd or (thinking and thinking.signature) then
+					rd = rd or {}
+					msg.reasoning_details = {
+						{
+							type = rd.type or "reasoning.text",
+							text = rc ~= "" and rc or nil,
+							signature = thinking.signature,
+							format = rd.format,
+							id = rd.id,
+							index = 0,
+						},
+					}
 				end
 			end
 			if is_deepseek and msg.reasoning_content == nil and (#calls > 0 or after_tool or opts.has_tools) then
@@ -288,9 +315,11 @@ end
 
 --- Usage of a Chat Completions chunk (pi openai-completions.ts:1519-1551 parseChunkUsage, MIT —
 --- translated): cache reads from prompt_tokens_details.cached_tokens (OpenAI, OpenRouter),
---- prompt_cache_hit_tokens (DeepSeek) or top-level cached_tokens (Kimi); cache writes from
---- prompt_tokens_details.cache_write_tokens (OpenRouter), never subtracted from the reads; input
---- clamped at 0; completion_tokens already includes the reasoning tokens.
+--- prompt_cache_hit_tokens (DeepSeek), top-level cached_tokens (Kimi) or Anthropic-style
+--- cache_read_input_tokens (DigitalOcean); cache writes from prompt_tokens_details.cache_write_tokens
+--- (OpenRouter) or Anthropic-style cache_created_input_tokens / cache_creation_input_tokens
+--- (DigitalOcean), never subtracted from the reads; input clamped at 0; completion_tokens already
+--- includes the reasoning tokens.
 function M.parse_usage(u, opts)
 	if type(u) ~= "table" or next(u) == nil then
 		return nil
@@ -299,8 +328,12 @@ function M.parse_usage(u, opts)
 	local cached = tonumber(details.cached_tokens)
 		or tonumber(u.prompt_cache_hit_tokens)
 		or tonumber(u.cached_tokens)
+		or tonumber(u.cache_read_input_tokens)
 		or 0
-	local written = tonumber(details.cache_write_tokens) or 0
+	local written = tonumber(details.cache_write_tokens)
+		or tonumber(u.cache_created_input_tokens)
+		or tonumber(u.cache_creation_input_tokens)
+		or 0
 	local cdetails = type(u.completion_tokens_details) == "table" and u.completion_tokens_details or {}
 	local out = {
 		input = math.max(0, (tonumber(u.prompt_tokens) or 0) - cached - written),
@@ -391,10 +424,41 @@ function M.new_parser(sink, on_error, opts)
 			return
 		end
 		local delta = c.delta or {}
-		local r = delta.reasoning_content or delta.reasoning
-		if type(r) == "string" and r ~= "" then
+		-- the field the reasoning text comes in is the one it goes back in (OpenRouter, Groq and
+		-- Cerebras use `reasoning`, DeepSeek-style servers `reasoning_content`)
+		local r, rfield = delta.reasoning_content, "reasoning_content"
+		if type(r) ~= "string" or r == "" then
+			r, rfield = delta.reasoning, "reasoning"
+		end
+		local has_r = type(r) == "string" and r ~= ""
+		if has_r then
+			P.reasoning_field = P.reasoning_field or rfield
 			stream.stream_append(P, "thinking", r)
 			sink({ type = "thinking_delta", delta = r })
+		end
+		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude): the thinking
+		-- signature and its format / id, to be sent back on the next turn. Its text repeats the
+		-- reasoning field when one is sent, so it counts only on its own.
+		if type(delta.reasoning_details) == "table" then
+			for _, d in ipairs(delta.reasoning_details) do
+				if type(d) == "table" then
+					local rd = P.reasoning_detail or { signature = "" }
+					P.reasoning_detail = rd
+					if type(d.signature) == "string" then
+						rd.signature = rd.signature .. d.signature
+					end
+					for _, k in ipairs({ "type", "format", "id" }) do
+						if type(d[k]) == "string" and d[k] ~= "" and rd[k] == nil then
+							rd[k] = d[k]
+						end
+					end
+					if not has_r and type(d.text) == "string" and d.text ~= "" then
+						P.reasoning_field = P.reasoning_field or "reasoning_details"
+						stream.stream_append(P, "thinking", d.text)
+						sink({ type = "thinking_delta", delta = d.text })
+					end
+				end
+			end
 		end
 		local gextra = type(delta.extra_content) == "table"
 				and type(delta.extra_content.google) == "table"
@@ -417,6 +481,18 @@ function M.new_parser(sink, on_error, opts)
 			local fn = tc["function"] or {}
 			local raw_fn = lossless_calls[index]["function"] or {}
 			local cur = call_for(tc, fn)
+			-- a Gemini thought signature on the call: Google's own `extra_content.google`, or
+			-- directly on the call (Venice); it goes back where it came from
+			if not cur.signature then
+				local g = type(tc.extra_content) == "table"
+					and type(tc.extra_content.google) == "table"
+					and tc.extra_content.google
+				if type(tc.thought_signature) == "string" and tc.thought_signature ~= "" then
+					cur.signature, cur.signature_field = tc.thought_signature, "thought_signature"
+				elseif g and type(g.thought_signature) == "string" and g.thought_signature ~= "" then
+					cur.signature, cur.signature_field = g.thought_signature, "extra_content"
+				end
+			end
 			if type(fn.name) == "string" and fn.name ~= "" and cur.name == "" then
 				cur.name = fn.name
 				cur.id = cur.id or ("call_" .. mare.crypto.random_hex(8))
@@ -462,8 +538,16 @@ function M.new_parser(sink, on_error, opts)
 			error({ message = "provider reported finish_reason error", kind = "server", usage = P.usage })
 		end
 		local content = {}
-		if P.thinking ~= "" then
-			content[#content + 1] = { type = "thinking", text = P.thinking }
+		local rd = P.reasoning_detail
+		local rsig = rd and rd.signature ~= "" and rd.signature or nil
+		if P.thinking ~= "" or rsig then
+			content[#content + 1] = {
+				type = "thinking",
+				text = P.thinking,
+				signature = rsig,
+				reasoning_field = P.reasoning_field,
+				reasoning_detail = rd and { type = rd.type, format = rd.format, id = rd.id } or nil,
+			}
 		end
 		if P.text ~= "" then
 			content[#content + 1] = { type = "text", text = P.text }
@@ -487,6 +571,8 @@ function M.new_parser(sink, on_error, opts)
 				arguments = args,
 				parse_error = perr,
 				raw_arguments = perr and c.args or nil,
+				signature = c.signature,
+				signature_field = c.signature_field,
 			}
 		end
 		local FILTERED_REASONS = {
