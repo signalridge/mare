@@ -116,6 +116,34 @@ end
 
 local M = {}
 
+--- The reasoning_details entries kept and sent back (OpenRouter reasoning-details format; opencode
+--- openai-chat.ts / openai-chat.test.ts:1547): per recognised type, the fields whose streamed pieces
+--- are joined, plus `id` / `format` / `index` kept as first received. One table for parsing, the
+--- thinking block and the replay, so no field is dropped on the way. Unknown types are dropped:
+--- echoing an undocumented payload is what breaks the follow-up request.
+local DETAIL_FIELDS = {
+	["reasoning.text"] = { "text", "signature" },
+	["reasoning.summary"] = { "summary" },
+	["reasoning.encrypted"] = { "data" },
+}
+local DETAIL_KEPT = { "id", "format", "index" }
+
+--- A reasoning_details entry with exactly the fields its type keeps; nil for an unknown type.
+local function copy_detail(d)
+	local fields = type(d) == "table" and DETAIL_FIELDS[d.type]
+	if not fields then
+		return nil
+	end
+	local out = { type = d.type }
+	for _, k in ipairs(fields) do
+		out[k] = d[k]
+	end
+	for _, k in ipairs(DETAIL_KEPT) do
+		out[k] = d[k]
+	end
+	return out
+end
+
 --- One entry of GET /models, keeping what the endpoint says about the model (SPEC §3.3.2): the
 --- context window, output limit, input modalities, reasoning and price (OpenRouter's
 --- `architecture.input_modalities`, `supported_parameters`, `top_provider`, per-token `pricing`);
@@ -260,16 +288,8 @@ function M.convert_messages(system, messages, endpoint, opts)
 				local details = thinking and thinking.reasoning_details
 				if type(details) == "table" and #details > 0 then
 					local out = {}
-					for i, d in ipairs(details) do
-						out[i] = {
-							type = d.type,
-							text = d.text,
-							signature = d.signature,
-							data = d.data,
-							format = d.format,
-							id = d.id,
-							index = d.index,
-						}
+					for _, d in ipairs(details) do
+						out[#out + 1] = copy_detail(d)
 					end
 					msg.reasoning_details = out
 				end
@@ -439,14 +459,15 @@ function M.new_parser(sink, on_error, opts)
 			sink({ type = "thinking_delta", delta = r })
 		end
 		-- OpenRouter-format `reasoning_details` (OpenRouter; Venice in front of Claude, Gemini, GPT):
-		-- the entries are kept as a list, one per (type, index) in order of arrival, their streamed
-		-- `text` / `signature` / `data` pieces joined and `id` / `format` kept, to go back unchanged on
-		-- the next turn (a signed text entry, a `reasoning.encrypted` one with its `data` …). Their
-		-- text repeats the reasoning field when one is sent, so it counts only on its own.
+		-- the entries are kept as a list, one per (type, index) in order of arrival, with the fields
+		-- DETAIL_FIELDS names for their type (streamed pieces joined) and `id` / `format` / `index`, to
+		-- go back unchanged on the next turn. Their text / summary repeats the reasoning field when one
+		-- is sent, so it is shown only when no reasoning field came (and then no scalar field goes back).
 		if type(delta.reasoning_details) == "table" then
 			P.details = P.details or {}
 			for _, d in ipairs(delta.reasoning_details) do
-				if type(d) == "table" then
+				local fields = type(d) == "table" and DETAIL_FIELDS[d.type]
+				if fields then
 					local key = tostring(d.type) .. "#" .. tostring(d.index)
 					local rd
 					for _, e in ipairs(P.details) do
@@ -459,20 +480,21 @@ function M.new_parser(sink, on_error, opts)
 						rd = { key = key, type = d.type, index = d.index }
 						P.details[#P.details + 1] = rd
 					end
-					for _, k in ipairs({ "text", "signature", "data" }) do
+					for _, k in ipairs(fields) do
 						if type(d[k]) == "string" and d[k] ~= "" then
 							rd[k] = (rd[k] or "") .. d[k]
 						end
 					end
-					for _, k in ipairs({ "format", "id" }) do
-						if type(d[k]) == "string" and d[k] ~= "" and rd[k] == nil then
+					for _, k in ipairs(DETAIL_KEPT) do
+						if d[k] ~= nil and rd[k] == nil then
 							rd[k] = d[k]
 						end
 					end
-					if not has_r and type(d.text) == "string" and d.text ~= "" then
+					local shown = d.text or d.summary
+					if not has_r and type(shown) == "string" and shown ~= "" then
 						P.reasoning_field = P.reasoning_field or "reasoning_details"
-						stream.stream_append(P, "thinking", d.text)
-						sink({ type = "thinking_delta", delta = d.text })
+						stream.stream_append(P, "thinking", shown)
+						sink({ type = "thinking_delta", delta = shown })
 					end
 				end
 			end
@@ -558,15 +580,7 @@ function M.new_parser(sink, on_error, opts)
 		local details, sigs = nil, {}
 		for _, d in ipairs(P.details or {}) do
 			details = details or {}
-			details[#details + 1] = {
-				type = d.type,
-				text = d.text,
-				signature = d.signature,
-				data = d.data,
-				format = d.format,
-				id = d.id,
-				index = d.index,
-			}
+			details[#details + 1] = copy_detail(d)
 			sigs[#sigs + 1] = d.signature
 		end
 		if P.thinking ~= "" or details then

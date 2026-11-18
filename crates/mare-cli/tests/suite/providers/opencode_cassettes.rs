@@ -641,3 +641,87 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
     })
     .await
 }
+
+/// The assistant message mare sends back on the turn after `first` (a compat stream), and the
+/// decoded first message — on the gateway endpoint (OpenRouter's, at the mock).
+async fn replay_after(first: Vec<Value>) -> (Value, Value) {
+    let mut env = TestEnv::new().await;
+    let server = MockServer::start().await;
+    server.route(
+        "/gateway",
+        vec![Resp::sse(compat_events(&first)), Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))],
+    );
+    env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+    let gateway = json!({ "base_url": format!("{}/gateway", server.base) });
+    let h = provider_host(
+        &mut env,
+        &server,
+        json!({ "plugins": { "llm": { "retries": 0 }, "provider-openai-compat": { "endpoints": { "openrouter": gateway } } } }),
+    )
+    .await;
+    let m1: mlua::Value = eval(
+        &h,
+        r#"
+local m = assert(LLM:resolve(nil, "openrouter/anthropic/claude-sonnet-5-5"))
+local user = { role = "user", content = { { type = "text", text = "go" } } }
+M1 = LLM:stream(nil, { model = m, messages = { user } }, function() end)
+LLM:stream(nil, { model = m, messages = { user, M1, { role = "user", content = { { type = "text", text = "again" } } } } }, function() end)
+return M1"#,
+    )
+    .await;
+    let m1 = mare_shared::lua::lua_to_json(h.lua(), m1).unwrap();
+    h.shutdown().await;
+    let sent: Value = serde_json::from_str(&server.requests()[1].body).unwrap();
+    let assistant = sent["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
+    (assistant, m1)
+}
+
+/// opencode openai-chat.test.ts:1547 ("uses reasoning details as display fallback without inventing
+/// a scalar replay field", terra review R14): a `reasoning.summary` entry and a
+/// `reasoning.encrypted` one, with no scalar reasoning field — the summary is the shown thinking, and
+/// the next request carries exactly these entries (summary text included) and no `reasoning` /
+/// `reasoning_content`. And :1569: an entry of an unknown type is not echoed back.
+#[tokio::test]
+async fn reasoning_details_of_every_kind_go_back_whole() {
+    local(async {
+        let details = json!([
+            { "type": "reasoning.summary", "summary": "thinking", "format": "openai-responses-v1", "index": 0 },
+            { "type": "reasoning.encrypted", "data": "opaque", "format": "openai-responses-v1", "index": 1 },
+        ]);
+        let (sent, m1) = replay_after(vec![
+            json!({ "choices": [{ "delta": { "reasoning_details": [details[0]] } }] }),
+            json!({ "choices": [{ "delta": { "reasoning_details": [details[1]] } }] }),
+            compat_text("Hello"),
+            compat_stop(),
+        ])
+        .await;
+        let shown: String = m1["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "thinking")
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        assert_eq!(shown, "thinking", "the summary is the shown reasoning: {m1}");
+        assert_eq!(sent["reasoning_details"], details, "{sent}");
+        assert!(
+            sent.get("reasoning").is_none() && sent.get("reasoning_content").is_none(),
+            "no invented scalar field: {sent}"
+        );
+
+        let (sent, _) = replay_after(vec![
+            json!({ "choices": [{ "delta": { "reasoning": "thinking", "reasoning_details": [
+                { "type": "reasoning.future", "format": "provider-v2", "state": { "opaque": true } }
+            ] } }] }),
+            compat_text("Hello"),
+            compat_stop(),
+        ])
+        .await;
+        assert_eq!(sent["reasoning"], "thinking", "{sent}");
+        assert!(
+            sent["reasoning_details"].as_array().is_none_or(|a| a.is_empty()),
+            "an unknown detail is not echoed: {sent}"
+        );
+    })
+    .await
+}
