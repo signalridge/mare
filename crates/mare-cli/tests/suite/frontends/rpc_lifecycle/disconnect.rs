@@ -179,7 +179,24 @@ fn run_pre_start_rpc_eof_barrier(
         let _ = tx.send(output);
     });
 
-    // Release the barrier only after stdin EOF has been delivered.
+    // Release the barrier only after the server has *observed* stdin EOF, not merely after the
+    // pipe was closed: on EOF it cancels the connection's in-flight requests, which drops the
+    // pending barrier request and closes this socket. Waiting for that close orders "EOF observed"
+    // before "barrier released" (otherwise the listener could return and the turn start before
+    // the server read the EOF — the flake).
+    {
+        use std::io::Read as _;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) => panic!("the server did not observe stdin EOF and drop the pre-start {method}: {e}"),
+            }
+        }
+    }
+    // (a late answer is harmless: nobody is reading it any more)
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
