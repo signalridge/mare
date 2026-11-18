@@ -431,12 +431,13 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let rows = opts.get::<Option<u16>>("rows")?.unwrap_or(24);
     let cap = opts.get::<Option<usize>>("buffer_bytes")?.unwrap_or(DEFAULT_CAP);
     let spill: Option<String> = opts.get("spill")?;
+    let spill_prefix: Option<String> = opts.get("spill_prefix")?;
     if tty {
-        return start_pty(lua, &o, cwd, input, cap, spill.as_deref(), cols, rows);
+        return start_pty(lua, &o, cwd, input, cap, spill.as_deref(), spill_prefix.as_deref(), cols, rows);
     }
     let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
-    let spill = open_spill(lua, spill.as_deref(), sandbox.as_ref())?;
+    let spill = open_spill(lua, spill.as_deref(), spill_prefix.as_deref(), sandbox.as_ref())?;
     let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
     let mut child = match super::platform::spawn(&mut cmd) {
         Ok(child) => child,
@@ -564,10 +565,11 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
 fn open_spill(
     lua: &Lua,
     path: Option<&str>,
+    prefix: Option<&str>,
     sandbox: Option<&super::ossandbox::Prepared>,
 ) -> mlua::Result<Option<std::fs::File>> {
     let Some(p) = path else { return Ok(None) };
-    let p = super::proc::checked_spill_path(lua, p, sandbox.map(|sb| &sb.policy))?;
+    let p = super::proc::checked_spill_path(lua, p, prefix, sandbox.map(|sb| &sb.policy))?;
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -582,12 +584,13 @@ fn start_pty(
     input: Option<mlua::LuaString>,
     cap: usize,
     spill: Option<&str>,
+    spill_prefix: Option<&str>,
     cols: u16,
     rows: u16,
 ) -> mlua::Result<Job> {
     let cwd_str = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
     let prepared = super::ossandbox::Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd_str))?;
-    let spill = open_spill(lua, spill, prepared.as_ref())?;
+    let spill = open_spill(lua, spill, spill_prefix, prepared.as_ref())?;
     let pty = Arc::new(super::pty::Pty::spawn_for_job(
         &o.cmd,
         &o.args,

@@ -187,14 +187,17 @@ mare.proc = {}
 ---@param pid integer
 ---@return boolean
 function mare.proc.alive(pid) end
---- Write or append to a mare-managed spill file (`<state>/spill/...`).
+--- Write or append to a spill file the caller keeps: `<state>/spill/<prefix>-*.log`, the caller
+--- naming its own prefix (`[a-z0-9-]+`, e.g. "bash"). Any other path or prefix is refused.
+---@param prefix string
 ---@param path string
 ---@param data string
 ---@param append? boolean
-function mare.proc.spill_write(path, data, append) end
---- Remove a mare-managed spill file (`<state>/spill/...`).
+function mare.proc.spill_write(prefix, path, data, append) end
+--- Remove a spill file the caller keeps (`<state>/spill/<prefix>-*.log`).
+---@param prefix string
 ---@param path string
-function mare.proc.spill_remove(path) end
+function mare.proc.spill_remove(prefix, path) end
 --- Scrubbed parent environment inherited by spawned children.
 ---@param opts? {env_include?: string[], env_exclude?: string[]}
 ---@return table<string, string>
@@ -203,7 +206,7 @@ function mare.proc.env(opts) end
 ---@return mare.Process
 function mare.proc.spawn(opts) end
 ---@async
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], input?: string, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], input?: string, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec, spill?: string, spill_prefix?: string} `spill`: a file that receives the complete output; with `spill_prefix` it must be the caller's spill file `<state>/spill/<prefix>-*.log` (exempt from writable roots, never from deny_read), without it any path the write policy allows
 --- `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
 ---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
@@ -313,7 +316,7 @@ mare.proc.sandbox.levels = {}
 function mare.proc.sandbox.capabilities(cwd) end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`)
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string, spill_prefix?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`)
 ---@return mare.Job
 function mare.proc.start(opts) end
 ---@param url string

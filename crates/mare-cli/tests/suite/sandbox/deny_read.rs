@@ -165,9 +165,9 @@ async fn deny_read_guards_state_workspace_locks_and_spills() {
                     mcp_connect = function() return mare.mcp.connect({ name = "x", command = "true" }) end,
                     proc_spill = function() return mare.proc.run({cmd = "true", spill = SECRET}) end,
                     job_spill = function() return mare.proc.start({cmd = "true", spill = SECRET}) end,
-                    spill_write = function() return mare.proc.spill_write(SPILL_ALIAS, "changed") end,
-                    spill_remove = function() return mare.proc.spill_remove(SPILL_ALIAS) end,
-                    spill_alias = function() return mare.proc.run({cmd = "true", spill = SPILL_ALIAS}) end,
+                    spill_write = function() return mare.proc.spill_write("bash", SPILL_ALIAS, "changed") end,
+                    spill_remove = function() return mare.proc.spill_remove("bash", SPILL_ALIAS) end,
+                    spill_alias = function() return mare.proc.run({cmd = "true", spill = SPILL_ALIAS, spill_prefix = "bash"}) end,
                     unix_listen = function()
                         local server = mare.net.unix.listen(SECRET, function() end)
                         if not server then error("refused") end

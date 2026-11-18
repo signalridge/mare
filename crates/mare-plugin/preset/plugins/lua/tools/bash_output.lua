@@ -8,9 +8,12 @@ return function(D)
 	-- spill files carry the owning pid; files of processes that no longer exist are leftovers
 	-- of a crash and are removed at startup (SPEC §8.1 part three; mare's own — no reference
 	-- project cleans these up)
+	-- the shell tool's spill files are `<state>/spill/bash-*.log` (mare.proc.spill_* take the prefix)
+	local SPILL = "bash"
 	local function new_spill()
-		return ("%s/spill/bash-%d-%s-%s.log"):format(
+		return ("%s/spill/%s-%d-%s-%s.log"):format(
 			mare.paths.state,
+			SPILL,
 			mare.pid or 0,
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
@@ -62,7 +65,7 @@ return function(D)
 				output = out,
 			})
 		if msys then
-			pcall(mare.proc.spill_remove, spill)
+			pcall(mare.proc.spill_remove, SPILL, spill)
 			local res = coded_failure(msys)
 			if partial then
 				res.content = tostring(res.content) .. "\n" .. partial
@@ -86,7 +89,7 @@ return function(D)
 		elseif not r.keep_spill then
 			-- mare's own file: never removed as a (sandbox-checked) tool write that would
 			-- read as a denial
-			pcall(mare.proc.spill_remove, spill)
+			pcall(mare.proc.spill_remove, SPILL, spill)
 		end
 		for _, n in ipairs(r.notes or {}) do
 			parts[#parts + 1] = "\n" .. n
@@ -150,7 +153,7 @@ return function(D)
 			end
 			self.total = self.total + #s
 			if self.spill then
-				pcall(mare.proc.spill_write, self.spill, s, true)
+				pcall(mare.proc.spill_write, SPILL, self.spill, s, true)
 			end
 			if #self.head < half then
 				local take = string.sub(s, 1, half - #self.head)
@@ -160,7 +163,7 @@ return function(D)
 			self.tail = self.tail .. s
 			if not self.spill and self.total > cap then
 				self.spill = new_spill()
-				pcall(mare.proc.spill_write, self.spill, self.head .. self.tail)
+				pcall(mare.proc.spill_write, SPILL, self.spill, self.head .. self.tail)
 			end
 			if #self.tail > cap then
 				self.tail = string.sub(self.tail, -half)
@@ -191,6 +194,7 @@ return function(D)
 
 	return {
 		new_spill = new_spill,
+		spill_prefix = SPILL,
 		clean_output = clean_output,
 		bash_result = bash_result,
 		partial_note = partial_note,

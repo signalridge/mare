@@ -7,6 +7,7 @@ return function(D)
 	local new_spill, clean_output, bash_result =
 		D.bash_output.new_spill, D.bash_output.clean_output, D.bash_output.bash_result
 	local input_prompt_hint, partial_note = D.bash_output.input_prompt_hint, D.bash_output.partial_note
+	local SPILL = D.bash_output.spill_prefix
 	local function sandbox_report(handle)
 		if not handle or not handle.sandbox then
 			return nil
@@ -74,6 +75,7 @@ return function(D)
 			input = input,
 			stderr = "merge",
 			spill = spill,
+			spill_prefix = SPILL,
 			timeout_ms = timeout_ms,
 			cancel = t.cancel,
 			cwd = a._cwd,
@@ -154,6 +156,7 @@ return function(D)
 			env_include = tools.env_policy(tools, ctx).env_include,
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			spill = spill,
+			spill_prefix = SPILL,
 			background = a.run_in_background == true,
 		})
 		if not job then
@@ -424,7 +427,7 @@ return function(D)
 		local spill = r.spill or new_spill()
 		local _, nlines = string.gsub(r.out or "", "\n", "")
 		if not r.spill and (#(r.out or "") > MAX_BYTES or nlines > MAX_LINES) then
-			pcall(mare.proc.spill_write, spill, r.out)
+			pcall(mare.proc.spill_write, SPILL, spill, r.out)
 		end
 		local notes = r.notes or {}
 		if r.code then

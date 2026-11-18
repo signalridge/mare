@@ -842,8 +842,8 @@ Defined in `types/mare/proc.lua`.
 | `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
 | `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
 | `mare.proc.alive(pid)` | Whether a process with `pid` currently exists. |
-| `mare.proc.spill_write(path, data, append)` | Write or append to a mare-managed spill file (`<state>/spill/...`). |
-| `mare.proc.spill_remove(path)` | Remove a mare-managed spill file (`<state>/spill/...`). |
+| `mare.proc.spill_write(prefix, path, data, append)` | Write or append to a spill file the caller keeps: `<state>/spill/<prefix>-*.log`, the caller naming its own prefix (`[a-z0-9-]+`, e.g. "bash"). Any other path or prefix is refused. |
+| `mare.proc.spill_remove(prefix, path)` | Remove a spill file the caller keeps (`<state>/spill/<prefix>-*.log`). |
 | `mare.proc.env(opts)` | Scrubbed parent environment inherited by spawned children. |
 | `mare.proc.spawn(opts)` |  |
 | `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |

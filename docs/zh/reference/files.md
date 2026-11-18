@@ -56,7 +56,7 @@ mare 记录的关于你使用情况的内容。删除其中任何一项都是安
 | `models-cache/<provider>.json` | 由 `mare models refresh` 获取的模型列表。 |
 | `snapshots/run-<pid>/` | 更改视图用的文件快照，每个运行中的进程一份。 |
 | `attachments/<session id>/` | 压缩期间从会话中卸载的图片。 |
-| `spill/bash-*.log` | 长时间运行的 shell 命令的完整输出。 |
+| `spill/<前缀>-*.log` | 长时间运行的命令的完整输出，前缀表示写入方：shell 命令为 `bash-*.log`，钩子命令为 `hooks-*.log`。 |
 | `spill-results/` | 可恢复的工具输出，仅属于拥有它的会话（见 [RPC](../integrate/rpc.md) 中的 `output.*` 方法）。 |
 | `mcp.log` | MCP 服务器的输出。 |
 | `mcp-output/` | 被截断的 MCP 结果的完整形式。 |

@@ -56,7 +56,7 @@ mare があなたの利用状況について書き込むものです。どれを
 | `models-cache/<provider>.json` | `mare models refresh` が取得したモデル一覧。 |
 | `snapshots/run-<pid>/` | 変更ビュー用のファイルスナップショット。実行中のプロセスごと。 |
 | `attachments/<session id>/` | コンパクション中にセッションから退避された画像。 |
-| `spill/bash-*.log` | 長時間のシェルコマンドの完全な出力。 |
+| `spill/<prefix>-*.log` | 長時間のコマンドの完全な出力。接頭辞は書き込み元を表す：シェルコマンドは `bash-*.log`、フックコマンドは `hooks-*.log`。 |
 | `spill-results/` | 復元可能なツール出力。所有するセッション専用です ([RPC](../integrate/rpc.md) の `output.*` メソッドを参照)。 |
 | `mcp.log` | MCP サーバーの出力。 |
 | `mcp-output/` | 切り詰められた MCP の結果の完全な形。 |

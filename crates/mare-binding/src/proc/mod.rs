@@ -179,34 +179,48 @@ impl UserData for Process {
     }
 }
 
-/// `path` if it names a spill file directly inside `<state>/spill` (`bash-*.log`), else an error.
-fn spill_path(path: &str) -> mlua::Result<std::path::PathBuf> {
+/// `path` if it names a spill file of `prefix` directly inside `<state>/spill`, else an error.
+/// The caller names its own files: `prefix` is `[a-z0-9-]+` and the file name is
+/// `<prefix>-*.log`. The path is taken as given (not resolved): anything but an absolute path
+/// whose parent is exactly the spill directory - `..` components, a relative path, a
+/// subdirectory - is refused.
+fn spill_path(prefix: &str, path: &str) -> mlua::Result<std::path::PathBuf> {
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err(rt_err(format!("invalid spill prefix {prefix:?}: expected [a-z0-9-]+")));
+    }
     let p = std::path::Path::new(path);
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let dir = mare_shared::paths::state_dir().join("spill");
-    if p.parent() == Some(dir.as_path()) && name.starts_with("bash-") && name.ends_with(".log") {
+    let named =
+        name.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| rest.ends_with(".log"));
+    if p.parent() == Some(dir.as_path()) && named {
         Ok(p.to_path_buf())
     } else {
-        Err(rt_err(format!("not a spill file: {path}")))
+        Err(rt_err(format!("not a spill file of `{prefix}` (<state>/spill/{prefix}-*.log): {path}")))
     }
 }
 
-/// Arbitrary spill paths obey the write policy. The dedicated housekeeping path keeps its
-/// existing exemption from writable roots, but never from an explicit deny-read subtree —
-/// neither the active tool context's nor the spawned command's own per-call `sandbox`
-/// (`call`, prepared before the spill is opened, so a refused sandbox truncates nothing).
+/// Arbitrary spill paths obey the write policy. A housekeeping spill file - one whose caller
+/// names its `prefix` (`spill_path`) - keeps the exemption from writable roots, but never from an
+/// explicit deny-read subtree: neither the active tool context's nor the spawned command's own
+/// per-call `sandbox` (`call`, prepared before the spill is opened, so a refused sandbox
+/// truncates nothing).
 pub(crate) fn checked_spill_path(
     lua: &Lua,
     path: &str,
+    prefix: Option<&str>,
     call: Option<&crate::ossandbox::Policy>,
 ) -> mlua::Result<std::path::PathBuf> {
+    if let Some(prefix) = prefix {
+        spill_path(prefix, path)?;
+    }
     let p = std::path::PathBuf::from(path);
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(rt_err)?.join(p) };
     if call.is_some_and(|c| !c.can_write_deny_read(&p)) {
         return Err(rt_err("sandbox: spill path intersects deny_read"));
     }
     let Some(a) = crate::exec_ctx::active(lua)? else { return Ok(p) };
-    if spill_path(&p.to_string_lossy()).is_ok() {
+    if prefix.is_some() {
         if !a.policy.can_write_deny_read(&p) {
             return Err(rt_err("sandbox: spill path intersects deny_read"));
         }
@@ -217,16 +231,16 @@ pub(crate) fn checked_spill_path(
 }
 
 fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
-    // spill_write(path, data, append?) / spill_remove(path): mare's own spill files
-    // (`<state>/spill/bash-*.log`, the complete output of a shell command). Not sandbox-checked
-    // like `mare.fs`: inside a tool call that check would refuse mare's own housekeeping, record
-    // it as a denial and turn it into a bogus "request write access to the spill dir" hint
-    // (SPEC §5.9). Any other path is refused.
+    // spill_write(prefix, path, data, append?) / spill_remove(prefix, path): spill files that
+    // mare or a plugin keeps (`<state>/spill/<prefix>-*.log`, the complete output of a command;
+    // the caller names its prefix, e.g. the bash tool "bash", the hooks plugin "hooks"). Not
+    // sandbox-checked like `mare.fs`: inside a tool call that check would refuse this
+    // housekeeping, record it as a denial and turn it into a bogus "request write access to the
+    // spill dir" hint (SPEC §5.9). Any other path is refused.
     t.set(
         "spill_write",
-        lua.create_function(|lua, (path, data, append): (String, mlua::LuaString, Option<bool>)| {
-            let p = spill_path(&path)?;
-            let p = checked_spill_path(lua, &p.to_string_lossy(), None)?;
+        lua.create_function(|lua, (prefix, path, data, append): (String, String, mlua::LuaString, Option<bool>)| {
+            let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d).map_err(rt_err)?;
             }
@@ -244,9 +258,8 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "spill_remove",
-        lua.create_function(|lua, path: String| {
-            let p = spill_path(&path)?;
-            let p = checked_spill_path(lua, &p.to_string_lossy(), None)?;
+        lua.create_function(|lua, (prefix, path): (String, String)| {
+            let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
             let _ = std::fs::remove_file(p);
             Ok(())
         })?,

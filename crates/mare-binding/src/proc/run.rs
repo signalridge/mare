@@ -26,6 +26,7 @@ struct RunOpts {
     on_output: Option<Function>,
     max_output: usize,
     spill: Option<String>,
+    spill_prefix: Option<String>,
     merge_stderr: bool,
     token: Option<CancellationToken>,
 }
@@ -73,18 +74,20 @@ fn parse_run_opts(opts: &Table) -> mlua::Result<RunOpts> {
     let max_output = opts.get::<Option<usize>>("max_output")?.unwrap_or(4 * 1024 * 1024);
     let token = opt_token(&Some(opts.clone()));
     let spill = opts.get::<Option<String>>("spill")?;
+    let spill_prefix = opts.get::<Option<String>>("spill_prefix")?;
     let merge_stderr = opts.get::<Option<String>>("stderr")?.as_deref() == Some("merge");
     let spawn = SpawnOpts { stdin: input.is_some(), ..o };
-    Ok(RunOpts { spawn, input, timeout, grace, on_output, max_output, spill, merge_stderr, token })
+    Ok(RunOpts { spawn, input, timeout, grace, on_output, max_output, spill, spill_prefix, merge_stderr, token })
 }
 
 async fn open_spill_file(
     lua: &Lua,
     spill: Option<&str>,
+    prefix: Option<&str>,
     call: Option<&Prepared>,
 ) -> mlua::Result<Option<tokio::fs::File>> {
     let Some(p) = spill else { return Ok(None) };
-    let p = checked_spill_path(lua, p, call.map(|sb| &sb.policy))?;
+    let p = checked_spill_path(lua, p, prefix, call.map(|sb| &sb.policy))?;
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -299,7 +302,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     let ro = parse_run_opts(&opts)?;
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
     let sandbox = ro.spawn.prepared.take();
-    let spill = open_spill_file(&lua, ro.spill.as_deref(), sandbox.as_ref()).await?;
+    let spill = open_spill_file(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref()).await?;
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,

@@ -427,8 +427,72 @@ async fn spill_housekeeping_is_not_a_sandbox_denial() {
         let out = tool_results(&h).await;
         assert!(out.contains("hi"), "{out}");
         assert!(!out.contains("sandbox_permissions") && !out.contains("[sandbox:"), "bogus hint: {out}");
-        let refused: bool = eval(&h, r#"return not pcall(mare.proc.spill_remove, mare.cwd .. "/x.log")"#).await;
+        let refused: bool =
+            eval(&h, r#"return not pcall(mare.proc.spill_remove, "bash", mare.cwd .. "/bash-x.log")"#).await;
         assert!(refused, "spill_remove must refuse paths outside <state>/spill");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Spill files are named by their caller: spill_write / spill_remove take a `[a-z0-9-]+` prefix and
+/// accept only `<state>/spill/<prefix>-*.log` (no name is built in: the shell tool passes "bash", a
+/// plugin its own). A plugin's prefix writes, appends and removes; an invalid prefix, a file of
+/// another prefix, a subdirectory, a relative path and `..` traversal are refused, nothing written.
+#[tokio::test]
+async fn spill_files_are_named_by_the_caller_prefix() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (text, removed, refusals, spill_dir): (String, bool, String, String) = eval(
+            &h,
+            r#"
+            local dir = mare.paths.state .. "/spill"
+            local own = dir .. "/hooks-1-probe.log"
+            mare.proc.spill_write("hooks", own, "one")
+            mare.proc.spill_write("hooks", own, "two", true)
+            local text = mare.fs.read(own)
+            mare.proc.spill_remove("hooks", own)
+            local function refusal(f, ...)
+                local ok, err = pcall(f, ...)
+                return ok and "ACCEPTED" or tostring(err)
+            end
+            local w = mare.proc.spill_write
+            return text, not mare.fs.exists(own), mare.json.encode({
+                upper = refusal(w, "Hooks", dir .. "/Hooks-1.log", "x"),
+                empty = refusal(w, "", dir .. "/-1.log", "x"),
+                slash = refusal(w, "a/b", dir .. "/a/b-1.log", "x"),
+                dot = refusal(w, "hooks.x", dir .. "/hooks.x-1.log", "x"),
+                other_prefix = refusal(w, "hooks", dir .. "/bash-1.log", "x"),
+                no_dash = refusal(w, "hooks", dir .. "/hooks1.log", "x"),
+                not_log = refusal(w, "hooks", dir .. "/hooks-1.txt", "x"),
+                subdir = refusal(w, "hooks", dir .. "/sub/hooks-1.log", "x"),
+                relative = refusal(w, "hooks", "hooks-1.log", "x"),
+                up = refusal(w, "hooks", dir .. "/../hooks-1.log", "x"),
+                up_and_back = refusal(w, "hooks", dir .. "/../spill/hooks-1.log", "x"),
+                remove_up = refusal(mare.proc.spill_remove, "hooks", dir .. "/../hooks-1.log"),
+                remove_bad_prefix = refusal(mare.proc.spill_remove, "../hooks", dir .. "/../hooks-1.log"),
+                run_up = refusal(mare.proc.run, { cmd = "true", spill = dir .. "/../hooks-1.log", spill_prefix = "hooks" }),
+                start_bad_prefix = refusal(mare.proc.start, { cmd = "true", spill = dir .. "/x-1.log", spill_prefix = "X" }),
+            }), dir
+            "#,
+        )
+        .await;
+        assert_eq!(text, "onetwo");
+        assert!(removed, "spill_remove(\"hooks\", own) removes the file");
+        let refusals: serde_json::Value = serde_json::from_str(&refusals).unwrap();
+        for (case, err) in refusals.as_object().unwrap() {
+            let err = err.as_str().unwrap();
+            let expected = match case.as_str() {
+                "upper" | "empty" | "slash" | "dot" | "remove_bad_prefix" | "start_bad_prefix" => "invalid spill prefix",
+                _ => "not a spill file of `hooks`",
+            };
+            assert!(err.contains(expected), "{case}: {err}");
+        }
+        let state = std::path::Path::new(&spill_dir).parent().unwrap();
+        for leftover in ["hooks-1.log", "spill/bash-1.log", "spill/hooks1.log", "spill/hooks-1.txt", "spill/sub"] {
+            assert!(!state.join(leftover).exists(), "{leftover} was written");
+        }
         h.shutdown().await;
     })
     .await

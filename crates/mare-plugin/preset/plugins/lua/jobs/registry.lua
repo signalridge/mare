@@ -194,6 +194,7 @@ return function(D)
 			env_exclude = spec.env_exclude,
 			sandbox = spec.sandbox,
 			spill = spec.spill,
+			spill_prefix = spec.spill_prefix,
 			buffer_bytes = cfg.buffer_bytes,
 		})
 		if not ok then
