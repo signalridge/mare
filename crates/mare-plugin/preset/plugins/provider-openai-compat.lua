@@ -691,7 +691,9 @@ local EFFORTS = { "low", "medium", "high" }
 
 return {
 	name = "provider-openai-compat",
-	inject = { "llm" },
+	-- a native Cordis plugin (CK-3, §14); its provider/* hooks go through ctx.bus (§14.12 ①)
+	cordis = true,
+	inject = { "llm", "bus" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
 	config_schema = {
@@ -806,9 +808,6 @@ return {
 	M = M,
 	apply = function(ctx, cfg)
 		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-openai-compat")
-		ctx:declare_local("provider/request")
-		ctx:declare_local("provider/event")
-		ctx:declare_local("provider/transport")
 		local llm = ctx.llm
 
 		-- mare.provider(name, { base_url = ..., api_key = ... }) with a name no builtin provider
@@ -990,9 +989,9 @@ return {
 					body = body,
 					model = model.id,
 				}
-				wire = ctx:waterfall_local("provider/request", wire) or wire
+				wire = ctx.bus:waterfall("provider/request", wire) or wire
 				guard_tools(wire)
-				local custom = ctx:bail_local(
+				local custom = ctx.bus:bail(
 					"provider/transport",
 					{ provider = name, transport = cfg.transport, request = wire, cancel = req.cancel }
 				)
@@ -1048,8 +1047,11 @@ return {
 				local P = M.new_parser(sink, function(e)
 					return llm:stream_error(name, e, err_opts)
 				end, { is_openrouter = require("mare_lib").is_openrouter(name, wire.url) })
-				-- raw stream events for observers, only dispatched when someone listens (per chunk)
-				local hook_events = ctx:has_local_listeners("provider/event")
+				-- raw stream events for observers; the bus returns at once when nobody listens or streams it
+				-- (plugins/bus.lua): this runs per stream chunk
+				-- the bus and its waterfall method, read once for the stream: a traced read costs per access
+				local bus = ctx.bus
+				local waterfall = bus.waterfall
 				-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 				return require("mare_lib").with_response(llm, resp, function()
 					while true do
@@ -1057,9 +1059,7 @@ return {
 						if not ev then
 							break
 						end
-						if hook_events then
-							ev = ctx:waterfall_local("provider/event", ev, { provider = name }) or ev
-						end
+						ev = waterfall(bus, "provider/event", ev, { provider = name }) or ev
 						if P.feed(ev) then
 							break
 						end
