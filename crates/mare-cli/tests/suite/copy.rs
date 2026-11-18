@@ -35,7 +35,7 @@ async fn copy_n_copies_the_markdown_source_of_the_nth_last_response() {
         let env = TestEnv::new().await;
         let h = host_with_responses(&env).await;
         // headless: no picker, the full response (Markdown source, not rendered text)
-        let (copied, method): (String, String) = eval(&h, r#"K:last(nil, 2); return COPIED[1], DONE[1].method"#).await;
+        let (copied, method): (String, String) = eval(&h, r#"K:last(2); return COPIED[1], DONE[1].method"#).await;
         assert_eq!(copied, "first answer");
         assert_eq!(method, "native");
         h.shutdown().await;
@@ -61,7 +61,7 @@ async fn the_picker_offers_each_code_block_and_writes_files_with_w() {
         .await;
         let (items, keys, first): (i64, String, String) = eval(
             &h,
-            r#"K:last(nil, 1)
+            r#"K:last(1)
                local t = PICKS[1]
                local ks = {}
                for _, k in ipairs(t.keys) do ks[#ks + 1] = k.key end
@@ -73,7 +73,7 @@ async fn the_picker_offers_each_code_block_and_writes_files_with_w() {
         assert_eq!(keys, "w,a");
         assert_eq!(first, "print(1)");
         // `w` on the second block: a file in the working directory, named by the language
-        let path: String = eval(&h, r#"K:last(nil, 1); return DONE[#DONE].target"#).await;
+        let path: String = eval(&h, r#"K:last(1); return DONE[#DONE].target"#).await;
         assert!(path.ends_with(".sh"), "{path}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo hi");
         h.shutdown().await;
@@ -94,11 +94,11 @@ async fn always_full_skips_the_picker_and_aligns_tables() {
         )
         .await;
         // `a` remembers "always the full response" and copies it now
-        let (picks, full): (i64, String) = eval(&h, r#"K:last(nil, 1); return PICKS, COPIED[1]"#).await;
+        let (picks, full): (i64, String) = eval(&h, r#"K:last(1); return PICKS, COPIED[1]"#).await;
         assert_eq!(picks, 1);
         assert!(full.contains("| a   |  bb |\n| --- | --: |\n| ccc |   d |"), "{full}");
         // next time no picker at all
-        let picks: i64 = eval(&h, r#"K:last(nil, 1); return PICKS"#).await;
+        let picks: i64 = eval(&h, r#"K:last(1); return PICKS"#).await;
         assert_eq!(picks, 1);
         h.shutdown().await;
     })

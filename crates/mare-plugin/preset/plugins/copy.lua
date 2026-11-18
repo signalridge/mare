@@ -15,8 +15,10 @@ return {
 	-- started after the first frame (SPEC 3.2.1 deferred startup): neither it nor the first request needs it
 	startup = "deferred",
 	provide = { "copy" },
-	inject = { "llm" },
-	optional = { "agent", "commands" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events; agent and
+	-- commands are optional (read / followed when used)
+	cordis = true,
+	inject = { "llm", "task", "bus" },
 	desc = "/copy: the last response (or a code block) to the clipboard (SPEC §6.5.2)",
 	config_schema = {
 		-- also settable as mare.o.copy = { always_full = true }; `a` in the picker saves it
@@ -166,7 +168,7 @@ return {
 
 		--- response(n) -> Markdown source of the Nth-last assistant response (1 = last), or nil
 		function M.response(_, _, n)
-			local agent = ctx.agent
+			local agent = ctx:get("agent")
 			if not agent then
 				return nil
 			end
@@ -219,7 +221,7 @@ return {
 					or ""
 				ui.notify(("Could not copy %s: %s%s"):format(target, tostring(r.error), hint), "error")
 			end
-			ctx:emit(
+			ctx.bus:emit(
 				"copy/done",
 				{ method = r.method, bytes = r.bytes, target = target, ok = r.ok, verified = r.verified }
 			)
@@ -265,7 +267,7 @@ return {
 			local ok, err = pcall(mare.fs.write, path, text)
 			if ok then
 				ui.notify("Wrote " .. path, "success")
-				ctx:emit("copy/done", { method = "file", bytes = #text, target = path, ok = true, verified = true })
+				ctx.bus:emit("copy/done", { method = "file", bytes = #text, target = path, ok = true, verified = true })
 				return path
 			end
 			ui.notify("Could not write " .. path .. ": " .. tostring(err), "error")
@@ -324,7 +326,8 @@ return {
 			return M.text(M, nil, text, b and ("code block " .. i) or "the response")
 		end
 
-		ctx:provide("copy", M)
+		-- a mare.Service (SPEC 3.2, CK-3)
+		require("mare_lib").service(ctx, "copy", M)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
@@ -344,7 +347,9 @@ return {
 				M.last(M, nil, 1)
 			end)
 		end, { desc = "copy the last response" })
-		ctx:on_dispose(action.remove)
+		ctx:effect(function()
+			return action.remove
+		end, "copy.last action")
 		-- other views ask for a copy: the Ctrl+T overlay (`y`) and /tree (`y`)
 		ctx:on("copy/request", function(ev)
 			if type(ev) == "table" and type(ev.text) == "string" and ev.text ~= "" then
