@@ -12,7 +12,11 @@ return function(ctx)
 	local m = ctx:get("llm") and ctx:get("llm"):current()
 	add(m ~= nil, "model", m and m.ref or "none — /login, then /model")
 	local problems = ctx.kernel:problems()
-	add(#problems == 0, "plugins", #problems == 0 and (#ctx.kernel:plugins() .. " loaded") or table.concat(problems, "; "))
+	add(
+		#problems == 0,
+		"plugins",
+		#problems == 0 and (#ctx.kernel:plugins() .. " loaded") or table.concat(problems, "; ")
+	)
 	local warns = mare.config_warnings and mare.config_warnings() or {}
 	add(#warns == 0, "config", #warns == 0 and "no warnings" or table.concat(warns, "; "), #warns > 0)
 	if ui.caps then

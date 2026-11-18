@@ -34,7 +34,12 @@ return function(ctx)
 	local lines = {
 		row("version", "mare " .. mare.version),
 		row("model", m and m.ref or "none (/login, /model)"),
-		row("effort", ctx:get("llm") and m and m.reasoning and ctx:get("llm"):effort() or (m and "— (no reasoning effort)") or nil),
+		row(
+			"effort",
+			ctx:get("llm") and m and m.reasoning and ctx:get("llm"):effort()
+				or (m and "— (no reasoning effort)")
+				or nil
+		),
 		row("auth", p and p.auth_mode and p.auth_mode() or (p and "configured") or nil),
 		row("session", (s.name and (s.name .. "  ") or "") .. (s.id or "")),
 		row("file", s.path or "(not saved yet)"),
