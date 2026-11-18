@@ -199,6 +199,8 @@ impl Kernel {
                 unconfirmed.extend(self.cordis_unsettled());
             }
         }
+        // no connection outlives the tree: what the thread keeps for this kernel's remotes goes
+        self.forget_remote();
         if tokio::time::timeout(left(), self.retry_releases()).await.is_err() {
             unconfirmed.push("release retries".into());
         }

@@ -56,21 +56,33 @@ fn key(kernel: &std::sync::Weak<KernelInner>) -> usize {
 }
 
 impl Kernel {
-    /// Set (or clear) the channel connection `conn` answers reverse requests on.
+    /// Set (or clear) the channel connection `conn` answers reverse requests on. Clearing the
+    /// last one drops the kernel's entry (a frontend sets the hook table again on its next connect).
     pub fn set_remote_channel(&self, conn: u64, channel: Option<Rc<dyn RemoteChannel>>) {
         let k = key(&self.weak());
         REMOTE.with(|remote| {
             let mut remote = remote.borrow_mut();
-            let entry = remote.entry(k).or_default();
             match channel {
                 Some(channel) => {
-                    entry.channels.insert(conn, channel);
+                    remote.entry(k).or_default().channels.insert(conn, channel);
                 }
                 None => {
-                    entry.channels.remove(&conn);
+                    if let Some(entry) = remote.get_mut(&k) {
+                        entry.channels.remove(&conn);
+                        if entry.channels.is_empty() {
+                            remote.remove(&k);
+                        }
+                    }
                 }
             }
         });
+    }
+
+    /// Drop this kernel's channels and hook table (its shutdown): the table is keyed by the
+    /// kernel's address, which a later kernel may reuse.
+    pub(crate) fn forget_remote(&self) {
+        let k = key(&self.weak());
+        REMOTE.with(|remote| remote.borrow_mut().remove(&k));
     }
 
     /// The events a remote participant may attach to, with their modes (mare-protocol
@@ -190,4 +202,43 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
         })?,
     )?;
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Null;
+    impl RemoteChannel for Null {
+        fn request(
+            &self,
+            _: &str,
+            _: Json,
+        ) -> Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>> {
+            Box::pin(async { Ok(Json::Null) })
+        }
+        fn notify(&self, _: &str, _: Json) {}
+    }
+
+    fn entry(k: &Kernel) -> bool {
+        REMOTE.with(|remote| remote.borrow().contains_key(&key(&k.weak())))
+    }
+
+    /// CK-2 audit B4 #9: a kernel's entry in the thread's channel table goes with its last
+    /// connection, and with the kernel's shutdown.
+    #[tokio::test]
+    async fn a_kernels_remote_entry_goes_with_its_last_connection_and_its_shutdown() {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        k.set_remote_hooks(&[("agent/queue", "emit")]);
+        k.set_remote_channel(1, Some(Rc::new(Null)));
+        k.set_remote_channel(2, Some(Rc::new(Null)));
+        k.set_remote_channel(1, None);
+        assert!(entry(&k), "a connection is still open");
+        k.set_remote_channel(2, None);
+        assert!(!entry(&k), "the last connection was revoked");
+        k.set_remote_hooks(&[("agent/queue", "emit")]);
+        k.set_remote_channel(3, Some(Rc::new(Null)));
+        k.shutdown().await;
+        assert!(!entry(&k), "the kernel shut down");
+    }
 }
