@@ -2,34 +2,14 @@
 
 use super::{host, mechanism};
 use crate::common::*;
-
-#[tokio::test]
-async fn without_a_backend_confined_commands_are_refused() {
-    local(async {
-        let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_BACKEND", "none");
-        let h = host(&env).await;
-        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
-        let (refused, ran): (String, bool) = eval(
-            &h,
-            r#"local ok, e = pcall(mare.proc.run, { cmd = "touch", args = { CWD .. "/unconfined" }, sandbox = "workspace-write" })
-               return tostring(e), mare.fs.exists(CWD .. "/unconfined")"#,
-        )
-        .await;
-        assert!(refused.contains("SANDBOX_UNAVAILABLE") && !ran, "{refused}");
-        h.shutdown().await;
-    })
-    .await
-}
+use crate::suite::sandbox_expect::require_backend;
 
 #[tokio::test]
 async fn writes_outside_the_workspace_are_structured_denials() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await == "none" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "writes_outside_the_workspace_are_structured_denials", mare_binding::ossandbox::expect::ANY).await { return h.shutdown().await; }
         let (code, denied, marker, enforcement, plain): (i64, String, String, String, bool) = eval(
             &h,
             r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", "echo hi > in-any.txt" }, sandbox = "workspace-write" })
@@ -58,9 +38,7 @@ async fn a_terminal_under_a_policy_is_confined() {
         let env = TestEnv::new().await;
         let h = host(&env).await;
         let mech = mechanism(&h).await;
-        if mech == "none" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "a_terminal_under_a_policy_is_confined", mare_binding::ossandbox::expect::ANY).await { return h.shutdown().await; }
         let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let outside_dir = dunce::canonicalize(outside.path()).unwrap().join("with space");
         std::fs::create_dir(&outside_dir).unwrap();
@@ -124,9 +102,7 @@ async fn seatbelt_reports_start_failures_and_denied_paths() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "seatbelt" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "seatbelt_reports_start_failures_and_denied_paths", &["seatbelt"]).await { return h.shutdown().await; }
         let (failed, no_denial): (String, bool) = eval(
             &h,
             r#"local r = mare.proc.run({ cmd = "true", sandbox = { profile = "(version 1)(this-is-not-sbpl)" } })
@@ -161,9 +137,7 @@ async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "seatbelt" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "seatbelt_network_goes_through_the_domain_filtering_proxy", &["seatbelt"]).await { return h.shutdown().await; }
         let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = srv.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -202,7 +176,7 @@ async fn linux_sandbox_blocks_a_live_loopback_listener() {
         let env = TestEnv::new().await;
         let h = host(&env).await;
         let mech = mechanism(&h).await;
-        if mech != "bwrap" && !mech.starts_with("landlock") {
+        if !require_backend(&h, "linux_sandbox_blocks_a_live_loopback_listener", &["bwrap", "landlock"]).await {
             return h.shutdown().await;
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -234,7 +208,13 @@ async fn missing_capabilities_refuse_unless_explicitly_accepted() {
         // a backend that declares only some dimensions (SPEC §8): no net_proxy, no fs_read
         env.set_var("MARE_SANDBOX_CAPS", "fs_write,net_block,unix_socket");
         let h = host(&env).await;
-        if mechanism(&h).await == "none" {
+        if !require_backend(
+            &h,
+            "missing_capabilities_refuse_unless_explicitly_accepted",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+        {
             return h.shutdown().await;
         }
         let (filtered, reads, exec_ok, exec_why): (String, String, bool, String) = eval(
@@ -276,7 +256,13 @@ async fn declared_capabilities_never_widen_the_probed_set() {
         env.set_var("MARE_SANDBOX_HELPER", "/nonexistent/mare");
         let h = host(&env).await;
         let m = mechanism(&h).await;
-        if m == "none" {
+        if !require_backend(
+            &h,
+            "declared_capabilities_never_widen_the_probed_set",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+        {
             return h.shutdown().await;
         }
         let (caps, missing, simulated, refused): (String, String, bool, String) = eval(

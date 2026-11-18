@@ -8,6 +8,7 @@ use crate::common::*;
 use mare_host::Host;
 
 mod backends;
+mod caps_matrix;
 #[cfg(target_os = "linux")]
 #[path = "sandbox_churn.rs"]
 mod churn;
@@ -25,10 +26,11 @@ async fn host(env: &TestEnv) -> Arc<Host> {
 
 /// Explicit platform acceptance: requires `cc` and `git` on PATH and the expected backend.
 #[tokio::test]
-#[ignore = "platform matrix: requires cc, git and MARE_MATRIX_EXPECT"]
+#[ignore = "platform matrix: requires cc, git and MARE_TEST_EXPECT_BACKEND"]
 async fn unix_toolchain_matrix() {
     local(async {
-        let expected = std::env::var("MARE_MATRIX_EXPECT").expect("set MARE_MATRIX_EXPECT to the expected backend");
+        let expected =
+            std::env::var("MARE_TEST_EXPECT_BACKEND").expect("set MARE_TEST_EXPECT_BACKEND to the expected backend");
         let env = TestEnv::new().await;
         let h = host(&env).await;
         let mech = mechanism(&h).await;

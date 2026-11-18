@@ -17,7 +17,14 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
 
 #[test]
 fn unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring() {
-    if crate::ossandbox::backend::backend() != Backend::Bwrap || !super::super::bwrap_lifecycle::supported() {
+    if !crate::ossandbox::expect::require(
+        "unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
+        return;
+    }
+    if !super::super::bwrap_lifecycle::supported() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -35,7 +42,11 @@ fn unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring
 
 #[test]
 fn process_exit_not_prepared_drop_releases_the_target() {
-    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+    if !crate::ossandbox::expect::require(
+        "process_exit_not_prepared_drop_releases_the_target",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -224,7 +235,11 @@ async fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empt
     use crate::platform::{self, ProcessBackend};
     use std::sync::mpsc;
     // same precondition as exited_wrapper_retains_target_while_group_member_is_live below
-    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+    if !crate::ossandbox::expect::require(
+        "unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -272,7 +287,11 @@ async fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
     use crate::platform::{self, ProcessBackend};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
-    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+    if !crate::ossandbox::expect::require(
+        "scan_conflict_keeps_target_via_real_watcher_until_resolved",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -446,7 +465,11 @@ fn failed_preparation_rolls_back_earlier_target() {
 
 #[test]
 fn failed_child_start_releases_target() {
-    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+    if !crate::ossandbox::expect::require(
+        "failed_child_start_releases_target",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -471,7 +494,11 @@ fn failed_child_start_releases_target() {
 async fn exited_wrapper_retains_target_while_group_member_is_live() {
     use crate::platform::{self, ProcessBackend};
     use tokio::io::{AsyncBufReadExt, BufReader};
-    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+    if !crate::ossandbox::expect::require(
+        "exited_wrapper_retains_target_while_group_member_is_live",
+        crate::ossandbox::backend::backend().name(),
+        &["bwrap"],
+    ) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 //! Shell commands: dangerous ones, network control tiers and denied writes.
 
 use super::*;
+use crate::suite::sandbox_expect::require_backend;
 
 #[tokio::test]
 async fn targeted_hint_only_with_sandbox_evidence() {
@@ -42,9 +43,14 @@ async fn a_denied_write_in_the_persistent_shell_names_the_path() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
-        if mech == "none" || cfg!(windows) {
-            // no sandbox here / Windows: cmd's "Access is denied." names no path (win_sandbox)
+        if !require_backend(
+            &h,
+            "a_denied_write_in_the_persistent_shell_names_the_path",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+            || cfg!(windows)
+        {
             return h.shutdown().await;
         }
         let outside = std::path::PathBuf::from(std::env::var("HOME").unwrap())
@@ -78,7 +84,13 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         // the Windows default tier's capability set: writes (and sockets) only, no network control
         env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
-        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+        if !require_backend(
+            &h,
+            "a_tier_without_network_control_runs_partial_unless_strict_is_configured",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+        {
             return h.shutdown().await;
         }
         exec(&h, VOTE).await;
@@ -156,7 +168,13 @@ async fn read_only_without_network_control_asks_before_every_shell_command() {
         // separate from the metadata-gap fixture needed for the auto preset below.
         env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
-        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+        if !require_backend(
+            &h,
+            "read_only_without_network_control_asks_before_every_shell_command",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+        {
             return h.shutdown().await;
         }
         let (ro, reason, implicit_network): (String, String, bool) = eval(
@@ -368,10 +386,7 @@ async fn bash_erofs_populates_details_sandbox_denials() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
-        if mech == "none" || cfg!(windows) {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "bash_erofs_populates_details_sandbox_denials", mare_binding::ossandbox::expect::ANY).await || cfg!(windows) { return h.shutdown().await; }
         let outside = std::path::PathBuf::from(std::env::var("HOME").unwrap())
             .join(format!(".mare-sbx-erofs-{}", std::process::id()));
         global(&h, "OUTSIDE", outside.to_string_lossy().to_string());

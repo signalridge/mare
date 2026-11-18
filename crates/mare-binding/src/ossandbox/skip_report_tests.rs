@@ -63,7 +63,7 @@ fn nextest(profile: &str, filter: &str, env: &str, config: Option<&Path>) -> Str
         }
     }
     let (k, v) = env.split_once('=').unwrap();
-    let out = cmd.env(k, v).env_remove("MARE_TEST_REQUIRE_BWRAP").output().expect("cargo nextest must be installed");
+    let out = cmd.env(k, v).env_remove("MARE_TEST_EXPECT_BACKEND").output().expect("cargo nextest must be installed");
     let report = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "inner nextest run failed:\n{report}");
     assert!(report.contains("1 passed"), "the inner run did not run exactly the target test:\n{report}");

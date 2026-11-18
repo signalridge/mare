@@ -48,6 +48,8 @@ mod caps;
 mod classify;
 mod deny_path;
 pub mod deny_read;
+#[doc(hidden)]
+pub mod expect;
 mod landlock;
 mod level;
 mod lua_api;

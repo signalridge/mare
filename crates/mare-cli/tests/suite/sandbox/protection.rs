@@ -1,7 +1,11 @@
 //! Protected metadata target (`.mare` / `.git`) lifecycle, concurrency, and cleanup.
 
-use super::{host, mechanism};
+use super::host;
+#[cfg(target_os = "linux")]
+use super::mechanism;
 use crate::common::*;
+#[cfg(target_os = "linux")]
+use crate::suite::sandbox_expect::require_backend;
 
 /// A missing .mare remains protected without blocking ordinary sandboxed commands.
 #[cfg(target_os = "linux")]
@@ -10,7 +14,7 @@ async fn missing_mare_is_protected_for_processes_and_file_tools() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "missing_mare_is_protected_for_processes_and_file_tools", &["bwrap"]).await { return h.shutdown().await; }
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let write_ok: bool = eval(&h, r#"
             return mare.exec.run({ cwd = CWD, sandbox = { level = "workspace-write", network = true } }, function()
@@ -71,7 +75,7 @@ async fn existing_metadata_runs_with_path_level_protection() {
             std::fs::create_dir_all(env.cwd.join(metadata)).unwrap();
             std::fs::write(env.cwd.join(metadata).join("state"), "original").unwrap();
             let h = host(&env).await;
-            if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+            if !require_backend(&h, "existing_metadata_runs_with_path_level_protection", &["bwrap"]).await { return h.shutdown().await; }
             global(&h, "META", metadata.to_string());
             let has_python = std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success());
             global(&h, "HAS_PYTHON", has_python);
@@ -102,9 +106,7 @@ async fn concurrent_missing_metadata_sandboxes_keep_protection_until_both_exit()
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "concurrent_missing_metadata_sandboxes_keep_protection_until_both_exit", &["bwrap"]).await { return h.shutdown().await; }
         if env.cwd.join(".mare").exists() {
             std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap();
         }
@@ -148,7 +150,7 @@ async fn cancelled_run_and_stopped_job_keep_other_sandbox_protected() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "cancelled_run_and_stopped_job_keep_other_sandbox_protected", &["bwrap"]).await { return h.shutdown().await; }
         if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
         let (cancelled, stopped, code): (bool, bool, i64) = eval(&h, r#"
             local policy = { level = "workspace-write", network = true }
@@ -317,7 +319,7 @@ async fn stopping_sandbox_also_ends_detached_session() {
         if std::process::Command::new("setsid").arg("--version").output().is_err() { return; }
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "stopping_sandbox_also_ends_detached_session", &["bwrap"]).await { return h.shutdown().await; }
         let ready: bool = eval(&h, r#"
             local script = "setsid sh -c 'touch detached-ready; sleep 1; touch detached-survived' & while [ ! -f detached-ready ]; do sleep .01; done; echo ready; wait"
             local p = mare.proc.spawn({cmd = "sh", args = {"-c", script}, sandbox = {level = "workspace-write", network = true}})
@@ -343,7 +345,7 @@ async fn completed_process_releases_target_before_handle_is_dropped() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "completed_process_releases_target_before_handle_is_dropped", &["bwrap"]).await { return h.shutdown().await; }
         if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
         let _: i64 = eval(&h, r#"P = mare.proc.spawn({cmd = "true", sandbox = {level = "workspace-write", network = true}}); return P:pid()"#).await;
         for _ in 0..200 {
@@ -364,7 +366,7 @@ async fn completed_terminal_releases_target_before_handle_is_dropped() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "completed_terminal_releases_target_before_handle_is_dropped", &["bwrap"]).await { return h.shutdown().await; }
         if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
         let _: i64 = eval(&h, r#"P = mare.pty.spawn({cmd = "sh", args = {"-c", "exit 7"}, sandbox = {level = "workspace-write", network = true}}); return P:pid()"#).await;
         for _ in 0..200 {
@@ -393,7 +395,7 @@ async fn protected_process_and_terminal_keep_wait_and_kill_semantics() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" {
+        if !require_backend(&h, "protected_process_and_terminal_keep_wait_and_kill_semantics", &["bwrap"]).await {
             return h.shutdown().await;
         }
         let (p1, p2, s1, s2, t1, t2, k1, k2): (i64, i64, i64, i64, i64, i64, i64, i64) = eval(
@@ -443,10 +445,7 @@ async fn finished_run_returns_while_protection_cleanup_waits_for_procfs() {
         local(async {
             let env = TestEnv::new().await;
             let h = host(&env).await;
-            if mechanism(&h).await != "bwrap" {
-                eprintln!("skipped: bubblewrap is unavailable in the test namespace");
-                return h.shutdown().await;
-            }
+            if !require_backend(&h, "finished_run_returns_while_protection_cleanup_waits_for_procfs", &["bwrap"]).await { return h.shutdown().await; }
             global(&h, "CWD", env.cwd.to_string_lossy().to_string());
             let can_protect: bool = eval(&h, r#"
                 local policy = mare.proc.sandbox.policy({level = "workspace-write", network = true})
@@ -525,7 +524,7 @@ async fn unrelated_non_utf8_process_does_not_block_sandboxed_run() {
         if Command::new("python3").arg("--version").output().is_err() { return; }
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "unrelated_non_utf8_process_does_not_block_sandboxed_run", &["bwrap"]).await { return h.shutdown().await; }
         let can_protect: bool = eval(&h, r#"
             local policy = mare.proc.sandbox.policy({level = "workspace-write", network = true})
             for _, cap in ipairs(policy.unavailable or {}) do if cap == "fs_protect" then return false end end

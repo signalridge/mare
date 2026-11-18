@@ -1,7 +1,8 @@
 //! Sandbox policy checks, escalation, tool-context admission, and path resolution.
 
-use super::{host, mechanism};
+use super::host;
 use crate::common::*;
+use crate::suite::sandbox_expect::require_backend;
 
 #[tokio::test]
 async fn path_checks_share_the_spawn_policy_rules() {
@@ -135,7 +136,13 @@ async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await == "none" {
+        if !require_backend(
+            &h,
+            "a_tools_own_policy_combines_per_dimension_with_the_context",
+            mare_binding::ossandbox::expect::ANY,
+        )
+        .await
+        {
             return h.shutdown().await;
         }
         let (level, network, disjoint): (String, String, String) = eval(

@@ -93,6 +93,7 @@ class AcceptanceTempTests(unittest.TestCase):
                             'case "$*" in *--doc*) echo "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured";; esac\n'
                             # the build reports where the binary went, as real cargo does (accept.sh made the target absolute)
                             'case "$1 $MAKE_LEAK" in "build nobinary") ;; build*) printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/mare";; esac\n'
+                            'case "$*" in *"--profile gate"*) printf "%s\\n" "${MARE_TEST_EXPECT_BACKEND-unset}" >> "$BACKEND_LOG";; esac\n'
                             'printf "%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" >> "$LOG"\n'
                             'case "$MAKE_LEAK" in legacy) mkdir -p "$RESIDUE";; hidden) mkdir -p "$TMPDIR/.tmp-leak";; askpass) mkdir -p "$TMPDIR/mare-askpass-leak";; symlink) ln -sf missing "$TMPDIR/dangling";; esac\n'
                         )
@@ -119,6 +120,8 @@ class AcceptanceTempTests(unittest.TestCase):
                         MARE_ACCEPT_MIN_FREE_GB="0",
                         LOG=shell_path(root / "log"),
                         COMMAND_LOG=shell_path(root / "commands"),
+                        BACKEND_LOG=shell_path(root / "backend-log"),
+                        MARE_TEST_EXPECT_BACKEND="inherited-value",
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
                     )
@@ -164,6 +167,10 @@ class AcceptanceTempTests(unittest.TestCase):
                         if leak == "none":
                             self.assertIn(": PARTIAL", result.stdout)
                             self.assertNotIn(": PASS", result.stdout)
+                            backend = "windows-acl" if WINDOWS else ("seatbelt" if sys.platform == "darwin" else "bwrap")
+                            with self.subTest(sandbox="expected"):
+                                self.assertIn(f"- sandbox: expected {backend}", result.stdout)
+                                self.assertEqual((root / "backend-log").read_text().splitlines(), [backend])
                         self.assertTrue(Path(old).exists())
                         self.assertTrue((sibling / ".tmp-old").exists())
                         self.assertEqual(
@@ -245,6 +252,20 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertFalse((root / "target").exists())
                         self.assertFalse((root / target_relative / "tmp").exists())
                         self.assertFalse(list(temp_root.glob("mare-accept.*")))
+                        if leak == "none":
+                            degraded = subprocess.run(
+                                ["sh", "scripts/accept.sh", "--allow-no-git", "--sandbox-degraded",
+                                 "--selftest-legacy-tmp-dir", shell_path(legacy_tmp)],
+                                cwd=root, check=False, env=env, capture_output=True, text=True, timeout=10,
+                            )
+                            with self.subTest(sandbox="degraded"):
+                                self.assertEqual(degraded.returncode, 0, degraded.stdout + degraded.stderr)
+                                self.assertIn(": PARTIAL", degraded.stdout)
+                                self.assertIn(
+                                    "- sandbox: degraded — no expected backend, skips allowed (not a complete acceptance)",
+                                    degraded.stdout,
+                                )
+                                self.assertEqual((root / "backend-log").read_text().splitlines(), [backend, "unset"])
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
 

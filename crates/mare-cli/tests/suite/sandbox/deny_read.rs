@@ -2,6 +2,7 @@
 
 use super::{host, mechanism};
 use crate::common::*;
+use crate::suite::sandbox_expect::require_backend;
 
 #[tokio::test]
 #[cfg(unix)]
@@ -202,9 +203,7 @@ async fn call_sandbox_deny_read_refuses_spill_without_exec_context() {
         let secret = env.cwd.join("secret");
         std::fs::write(&secret, "keep me").unwrap();
         let h = host(&env).await;
-        if mechanism(&h).await == "none" {
-            return h.shutdown().await;
-        }
+        if !require_backend(&h, "call_sandbox_deny_read_refuses_spill_without_exec_context", mare_binding::ossandbox::expect::ANY).await { return h.shutdown().await; }
         global(&h, "SECRET", secret.to_string_lossy().to_string());
         global(&h, "ALLOWED", env.cwd.join("allowed.log").to_string_lossy().to_string());
         let (errors, allowed): (String, String) = eval(

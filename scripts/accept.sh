@@ -21,6 +21,7 @@ accept_mode="standard"
 steps_filter=""
 no_git=0
 allow_no_git=0
+sandbox_degraded=0
 sleep_base_arg=${MARE_SLEEP_BASE:-}
 legacy_tmp_dir="/tmp"
 while [ "$#" -gt 0 ]; do
@@ -46,6 +47,10 @@ while [ "$#" -gt 0 ]; do
 			allow_no_git=1
 			shift
 			;;
+		--sandbox-degraded)
+			sandbox_degraded=1
+			shift
+			;;
 		--sleep-base)
 			[ "$#" -ge 2 ] || { echo "accept: --sleep-base requires an argument" >&2; exit 2; }
 			sleep_base_arg=$2
@@ -68,7 +73,7 @@ while [ "$#" -gt 0 ]; do
 			shift
 			;;
 		-h|--help)
-			echo "usage: $0 [--release] [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git]"
+			echo "usage: $0 [--release] [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git] [--sandbox-degraded]"
 			exit 0
 			;;
 		*)
@@ -421,6 +426,18 @@ else
 	: >"$gate_config"
 fi
 if should_run "nextest"; then rm -f "$gate_junit"; fi
+if [ "$sandbox_degraded" -eq 1 ]; then
+	unset MARE_TEST_EXPECT_BACKEND
+	sandbox_line="degraded — no expected backend, skips allowed (not a complete acceptance)"
+else
+	case "$spec_platform" in
+		linux) MARE_TEST_EXPECT_BACKEND=bwrap ;;
+		macos) MARE_TEST_EXPECT_BACKEND=seatbelt ;;
+		windows) MARE_TEST_EXPECT_BACKEND=windows-acl ;;
+	esac
+	export MARE_TEST_EXPECT_BACKEND
+	sandbox_line="expected $MARE_TEST_EXPECT_BACKEND"
+fi
 step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate --config-file "$gate_config"
 nextest_run_id=
 if should_run "nextest"; then
@@ -494,7 +511,7 @@ resolve_sleep_base() {
 	return 1
 }
 
-partial=0
+partial=$sandbox_degraded
 step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
 if should_run "new sleeps"; then
 	if [ "$no_git" -eq 0 ] && [ -e .git ]; then
@@ -644,6 +661,7 @@ fi
 	echo "- started: $started, total ${total}s"
 	[ -n "$tools_line" ] && echo "- tools: $tools_line"
 	echo "- tests: ${nextest_line:-n/a}"
+	echo "- sandbox: $sandbox_line"
 	echo "- doctests: ${doc_line:-n/a}"
 	echo
 	echo "| step | result | duration |"

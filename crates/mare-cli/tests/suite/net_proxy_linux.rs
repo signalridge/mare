@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use mare_host::Host;
 
 use crate::common::*;
+use crate::suite::sandbox_expect::require_backend;
 
 /// HTTP server on 127.0.0.1 answering 200 "ok"; records each request's Host header.
 fn http_server() -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -40,14 +41,20 @@ fn has(prog: &str) -> bool {
 }
 
 /// The bridge is used here:bubblewrap with `net_proxy` probed, and curl to drive it.
-async fn bridged(h: &Host) -> bool {
-    let (mech, caps): (String, String) =
-        eval(h, r#"local c = mare.proc.sandbox.capabilities() return c.mechanism, table.concat(c.caps, ",")"#).await;
-    let ok = mech == "bwrap" && caps.contains("net_proxy") && has("curl");
-    if !ok {
-        eprintln!("skipped: mechanism {mech}, caps {caps} (needs bubblewrap with net_proxy, and curl)");
+async fn bridged(h: &Host, test: &str) -> bool {
+    if !require_backend(h, test, &["bwrap"]).await {
+        return false;
     }
-    ok
+    let caps: Vec<String> = eval(h, "return mare.proc.sandbox.capabilities().caps").await;
+    if !caps.iter().any(|cap| cap == "net_proxy") {
+        eprintln!("SKIPPED[capability=net_proxy]: {test} (caps are {caps:?})");
+        return false;
+    }
+    if !has("curl") {
+        eprintln!("SKIPPED[capability=curl]: {test} (curl is unavailable)");
+        return false;
+    }
+    true
 }
 
 /// `run(args)`: curl (or `bash -c` when the first arg is "-c") under a filtered network allowing
@@ -74,7 +81,7 @@ async fn env_and_host() -> (TestEnv, Arc<Host>) {
 async fn allowed_hosts_pass_and_denied_hosts_are_refused_by_name() {
     local(async {
         let (_env, h) = env_and_host().await;
-        if !bridged(&h).await {
+        if !bridged(&h, "allowed_hosts_pass_and_denied_hosts_are_refused_by_name").await {
             return h.shutdown().await;
         }
         let (port, hosts) = http_server();
@@ -114,7 +121,7 @@ async fn allowed_hosts_pass_and_denied_hosts_are_refused_by_name() {
 async fn direct_connections_that_bypass_the_proxy_are_blocked() {
     local(async {
         let (_env, h) = env_and_host().await;
-        if !bridged(&h).await {
+        if !bridged(&h, "direct_connections_that_bypass_the_proxy_are_blocked").await {
             return h.shutdown().await;
         }
         let (port, hosts) = http_server();
@@ -154,7 +161,7 @@ async fn direct_connections_that_bypass_the_proxy_are_blocked() {
 async fn a_proxy_that_is_down_refuses_and_says_so() {
     local(async {
         let (env, h) = env_and_host().await;
-        if !bridged(&h).await {
+        if !bridged(&h, "a_proxy_that_is_down_refuses_and_says_so").await {
             return h.shutdown().await;
         }
         let (port, hosts) = http_server();
@@ -194,8 +201,7 @@ async fn no_bridge_means_a_refusal_naming_net_proxy() {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_HELPER", "/nonexistent/mare");
         let h = env.host().no_session().build().await;
-        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
-        if mech != "bwrap" {
+        if !require_backend(&h, "no_bridge_means_a_refusal_naming_net_proxy", &["bwrap"]).await {
             return h.shutdown().await;
         }
         let (caps, refused): (String, String) = eval(

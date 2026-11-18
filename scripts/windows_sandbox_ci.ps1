@@ -52,6 +52,7 @@ try {
     }
     # Required selectors make missing setup fail on either path. The test checks
     # the exact unavailable diagnostic and no payload execution outside WinSta0.
+    $env:MARE_TEST_EXPECT_BACKEND = 'windows-acl'
     cargo nextest run -p mare-cli --profile gate --no-capture -E 'test(/suite::win_sandbox::enhanced_/)'
     if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox tests failed ($LASTEXITCODE)" }
     if ($interactive) {

@@ -1,6 +1,7 @@
 //! Presets and their sandbox levels, badges and what the plugin being off means.
 
 use super::*;
+use crate::suite::sandbox_expect::require_backend;
 
 #[tokio::test]
 async fn presets_map_to_sandbox_levels_and_badges() {
@@ -192,7 +193,9 @@ async fn like_full_access_never_switches_the_sandbox_off() {
         );
         b.opts.project_trusted = true;
         let h = b.build().await;
-        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+        if !require_backend(&h, "like_full_access_never_switches_the_sandbox_off", mare_binding::ossandbox::expect::ANY)
+            .await
+        {
             return h.shutdown().await;
         }
         expose(&h);

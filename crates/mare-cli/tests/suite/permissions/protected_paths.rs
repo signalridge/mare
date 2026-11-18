@@ -1,6 +1,8 @@
 //! Paths that stay protected: git and mare metadata, credentials, missing roots.
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::suite::sandbox_expect::require_backend;
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -377,8 +379,7 @@ async fn bubblewrap_existing_metadata_does_not_add_an_approval() {
         let h = host(&env, true, json!({ "network": true, "rules": [
             { "argv": ["printf", "ordinary"], "decision": "allow" }
         ] }), json!({ "no_session": true })).await;
-        let mechanism: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
-        if mechanism != "bwrap" { return h.shutdown().await; }
+        if !require_backend(&h, "bubblewrap_existing_metadata_does_not_add_an_approval", &["bwrap"]).await { return h.shutdown().await; }
         exec(&h, VOTE).await;
         let empty: String = eval(&h, r#"return VOTE(BASH("printf ordinary")).decision"#).await;
         assert_eq!(empty, "allow");

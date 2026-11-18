@@ -50,6 +50,7 @@ mod replay_corpus;
 mod rpc_tool_updates;
 mod rpc_tree_hooks;
 mod sandbox;
+mod sandbox_expect;
 mod service_exports;
 mod session;
 mod shutdown_trees;

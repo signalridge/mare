@@ -16,7 +16,7 @@ Build first and use the same checkout and toolchain for each run. `cargo nextest
 
 ```sh
 cargo nextest run -p mare-cli --profile default --no-capture -E 'test(/suite::sandbox::/)'
-MARE_MATRIX_EXPECT=seatbelt cargo nextest run -p mare-cli --profile default --no-capture --run-ignored ignored-only -E 'test(/suite::sandbox::unix_toolchain_matrix/)'
+MARE_TEST_EXPECT_BACKEND=seatbelt cargo nextest run -p mare-cli --profile default --no-capture --run-ignored ignored-only -E 'test(/suite::sandbox::unix_toolchain_matrix/)'
 ```
 
 Replace `seatbelt` with `bwrap` or `landlock` as appropriate. Run the Linux proxy suite separately where `net_proxy` is available:

@@ -59,13 +59,7 @@ fn env_truthy(key: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn require_bwrap_or_skip(test_name: &str) -> bool {
-    if backend() == Backend::Bwrap {
-        return true;
-    }
-    let reason = format!("SKIPPED[capability=bwrap]: {test_name} (backend is {})", backend().name());
-    assert!(!env_truthy("MARE_TEST_REQUIRE_BWRAP"), "MARE_TEST_REQUIRE_BWRAP is set, refusing silent skip: {reason}");
-    eprintln!("{reason}");
-    false
+    expect::require(test_name, backend().name(), &["bwrap"])
 }
 
 #[cfg(target_os = "linux")]
@@ -80,8 +74,8 @@ fn require_unshare_or_skip(test_name: &str, args: &[&str]) -> bool {
     };
     let reason = format!("SKIPPED[capability=unshare]: {test_name} (unshare {} unavailable: {detail})", args.join(" "));
     assert!(
-        !env_truthy("MARE_TEST_REQUIRE_UNSHARE") && !env_truthy("MARE_TEST_REQUIRE_BWRAP"),
-        "MARE_TEST_REQUIRE_UNSHARE/MARE_TEST_REQUIRE_BWRAP is set, refusing silent skip: {reason}"
+        !env_truthy("MARE_TEST_REQUIRE_UNSHARE") && std::env::var("MARE_TEST_EXPECT_BACKEND").as_deref() != Ok("bwrap"),
+        "MARE_TEST_REQUIRE_UNSHARE/MARE_TEST_EXPECT_BACKEND is set, refusing silent skip: {reason}"
     );
     eprintln!("{reason}");
     false
@@ -298,7 +292,7 @@ fn run_with_mare_home_subprocess(env_key: &str, test_name: &str, marker: &str) {
         "{test_name} child failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         out.status,
     );
-    for line in stderr.lines().filter(|l| l.contains("SKIPPED")) {
+    for line in stderr.lines().filter(|l| l.contains("SKIPPED") || l.contains("N/A[")) {
         eprintln!("{line}");
     }
     assert!(
@@ -548,8 +542,11 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         let host_dir = token_file.parent().unwrap().to_path_buf();
         let p = make(&Lua::new(), &ws, &[]).unwrap().with_level(Level::ReadOnly).unwrap();
 
-        if backend() == Backend::None {
-            eprintln!("SKIPPED: fs_host_protect_gates_landlock_and_winacl_when_token_exists (landlock unavailable)");
+        if !expect::require(
+            "fs_host_protect_gates_landlock_and_winacl_when_token_exists",
+            backend().name(),
+            &["landlock"],
+        ) {
             std::process::exit(42);
         }
         assert!(matches!(backend(), Backend::Landlock { .. }));
@@ -658,7 +655,7 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.code() == Some(42) {
-        for line in stderr.lines().filter(|l| l.contains("SKIPPED:")) {
+        for line in stderr.lines().filter(|l| l.contains("SKIPPED[") || l.contains("N/A[")) {
             eprintln!("{line}");
         }
         let require_landlock =
@@ -698,17 +695,12 @@ fn raw_seatbelt_profile_never_satisfies_fs_host_protect() {
 
     #[cfg(target_os = "macos")]
     {
-        if backend() == Backend::Seatbelt {
+        if expect::require("raw_seatbelt_profile_never_satisfies_fs_host_protect", backend().name(), &["seatbelt"]) {
             let err = Prepared::from_policy(p.clone(), ws).err().unwrap().to_string();
             assert!(err.contains("fs_host_protect"), "{err}");
             p.accept_partial.push(Cap::FsHostProtect);
             let prep = Prepared::from_policy(p, ws).unwrap();
             assert_eq!(prep.report(&Lua::new()).unwrap().get::<String>("enforcement").unwrap(), "partial");
-        } else {
-            eprintln!(
-                "SKIPPED: raw_seatbelt_profile_never_satisfies_fs_host_protect (backend is {})",
-                backend().name()
-            );
         }
     }
     println!("RAW_SEATBELT_VERIFIED");
@@ -719,11 +711,11 @@ fn raw_seatbelt_profile_never_satisfies_fs_host_protect() {
 fn winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command() {
     const CHILD: &str = "MARE_TEST_WINACL_HOST_PROTECT";
     let Ok(ws_str) = std::env::var(CHILD) else {
-        if backend() != Backend::WinAcl {
-            eprintln!(
-                "SKIPPED: winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command (backend is {})",
-                backend().name()
-            );
+        if !expect::require(
+            "winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command",
+            backend().name(),
+            &["windows-acl"],
+        ) {
             return;
         }
         run_with_mare_home_subprocess(
@@ -1167,7 +1159,7 @@ fn bwrap_blocks_relative_mare_home_parent_rename_and_refuses_relative_symlink() 
             "--nocapture",
         ])
         .env(CHILD, &ws)
-        .env("MARE_TEST_REQUIRE_BWRAP", "1")
+        .env("MARE_TEST_EXPECT_BACKEND", "bwrap")
         .output()
         .unwrap();
     assert!(
@@ -1433,7 +1425,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
 
     let exe = std::env::current_exe().unwrap();
 
-    // 1. When MARE_TEST_REQUIRE_BWRAP=1 and bwrap backend is unavailable, test must fail (not silent pass).
+    // 1. When MARE_TEST_EXPECT_BACKEND=bwrap and bwrap backend is unavailable, test must fail (not silent pass).
     let out_req_bwrap = Command::new(&exe)
         .args([
             "--exact",
@@ -1441,20 +1433,20 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
             "--nocapture",
         ])
         .env("MARE_SANDBOX_BACKEND", "none")
-        .env("MARE_TEST_REQUIRE_BWRAP", "1")
+        .env("MARE_TEST_EXPECT_BACKEND", "bwrap")
         .output()
         .unwrap();
     assert!(
         !out_req_bwrap.status.success(),
-        "bwrap test silently passed despite MARE_TEST_REQUIRE_BWRAP=1 and MARE_SANDBOX_BACKEND=none"
+        "bwrap test silently passed despite MARE_TEST_EXPECT_BACKEND=bwrap and MARE_SANDBOX_BACKEND=none"
     );
     let stderr_req_bwrap = String::from_utf8_lossy(&out_req_bwrap.stderr);
     assert!(
-        stderr_req_bwrap.contains("MARE_TEST_REQUIRE_BWRAP"),
-        "expected MARE_TEST_REQUIRE_BWRAP failure message, got stderr:\n{stderr_req_bwrap}"
+        stderr_req_bwrap.contains("MARE_TEST_EXPECT_BACKEND"),
+        "expected MARE_TEST_EXPECT_BACKEND failure message, got stderr:\n{stderr_req_bwrap}"
     );
 
-    // 2. When MARE_TEST_REQUIRE_BWRAP is unset and bwrap is unavailable, skip must be explicitly marked.
+    // 2. When MARE_TEST_EXPECT_BACKEND is unset and bwrap is unavailable, skip must be explicitly marked.
     let out_skip_bwrap = Command::new(&exe)
         .args([
             "--exact",
@@ -1462,7 +1454,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
             "--nocapture",
         ])
         .env("MARE_SANDBOX_BACKEND", "none")
-        .env_remove("MARE_TEST_REQUIRE_BWRAP")
+        .env_remove("MARE_TEST_EXPECT_BACKEND")
         .output()
         .unwrap();
     assert!(out_skip_bwrap.status.success(), "bwrap skip path failed unexpectedly: {out_skip_bwrap:?}");
@@ -1492,7 +1484,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
             ])
             .env("PATH", fake_bin.path())
             .env("MARE_TEST_REQUIRE_UNSHARE", "1")
-            .env_remove("MARE_TEST_REQUIRE_BWRAP")
+            .env_remove("MARE_TEST_EXPECT_BACKEND")
             .output()
             .unwrap();
         assert!(
@@ -1513,7 +1505,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
             ])
             .env("PATH", fake_bin.path())
             .env_remove("MARE_TEST_REQUIRE_UNSHARE")
-            .env_remove("MARE_TEST_REQUIRE_BWRAP")
+            .env_remove("MARE_TEST_EXPECT_BACKEND")
             .output()
             .unwrap();
         assert!(out_skip_unshare.status.success(), "unshare skip path failed unexpectedly: {out_skip_unshare:?}");
@@ -1539,7 +1531,7 @@ fn bwrap_capability_skip_is_explicit_and_enforced_when_required() {
         .env("MARE_TEST_BWRAP_CREATED_AFTER_START", child_ws.path())
         .env("MARE_HOME", &child_home)
         .env("MARE_SANDBOX_BACKEND", "none")
-        .env_remove("MARE_TEST_REQUIRE_BWRAP")
+        .env_remove("MARE_TEST_EXPECT_BACKEND")
         .output()
         .unwrap();
     assert!(
