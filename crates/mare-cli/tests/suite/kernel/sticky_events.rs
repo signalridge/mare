@@ -253,20 +253,22 @@ async fn a_config_reloads_remembered_session_does_not_replace_the_one_resumed_af
         let h = env.host().user_config(false).faux(script).build().await;
         expose(&h);
         h.prompt("in A", serde_json::json!({})).await.unwrap();
-        let (a_id, a_path): (String, String) = eval(&h, "local i = C.session:info() return i.id, i.path").await;
-        exec(&h, "C.session:new()").await;
+        let (a_id, a_path): (String, String) =
+            eval(&h, "local i = C.cordis:get('session'):info() return i.id, i.path").await;
+        exec(&h, "C.cordis:get('session'):new()").await;
         h.prompt("in B", serde_json::json!({})).await.unwrap();
-        let (b_id, b_path): (String, String) = eval(&h, "local i = C.session:info() return i.id, i.path").await;
-        exec(&h, &format!("C.session:load({a_path:?})")).await;
-        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, a_id, "back in A");
+        let (b_id, b_path): (String, String) =
+            eval(&h, "local i = C.cordis:get('session'):info() return i.id, i.path").await;
+        exec(&h, &format!("C.cordis:get('session'):load({a_path:?})")).await;
+        assert_eq!(eval::<String>(&h, "return C.cordis:get('session'):info().id").await, a_id, "back in A");
 
         std::fs::write(env.config_dir().join("init.lua"), init(501)).unwrap();
         let r = h.reload_config().await.unwrap();
         assert!(r["reloaded"].as_array().unwrap().iter().any(|n| n == "session"), "{r}");
-        exec(&h, &format!("C.session:load({b_path:?})")).await;
-        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, b_id, "resumed B");
+        exec(&h, &format!("C.cordis:get('session'):load({b_path:?})")).await;
+        assert_eq!(eval::<String>(&h, "return C.cordis:get('session'):info().id").await, b_id, "resumed B");
         h.kernel.reload(Some("notify")).await.unwrap();
-        let after: String = eval(&h, "return C.session:info().id").await;
+        let after: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         h.shutdown().await;
         assert_eq!(after, b_id, "the reload of another plugin reopened the session remembered before B (A = {a_id})");
     })
@@ -287,13 +289,13 @@ async fn a_config_reloads_remembered_session_is_not_reopened_by_a_later_unrelate
         let h = env.host().user_config(false).faux(script).build().await;
         expose(&h);
         h.prompt("in A", serde_json::json!({})).await.unwrap();
-        let a_id: String = eval(&h, "return C.session:info().id").await;
+        let a_id: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         std::fs::write(env.config_dir().join("init.lua"), init(501)).unwrap();
         let r = h.reload_config().await.unwrap();
         assert!(r["reloaded"].as_array().unwrap().iter().any(|n| n == "session"), "{r}");
-        let before: String = eval(&h, "return C.session:info().id").await;
+        let before: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         h.kernel.reload(Some("notify")).await.unwrap();
-        let after: String = eval(&h, "return C.session:info().id").await;
+        let after: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         h.shutdown().await;
         assert_eq!(after, before, "an unrelated reload switched sessions (A = {a_id})");
     })
@@ -315,7 +317,7 @@ async fn a_record_left_by_a_reload_the_session_plugin_did_not_run_after_is_not_r
         let h = env.host().user_config(false).faux(script).build().await;
         expose(&h);
         h.prompt("in A", serde_json::json!({})).await.unwrap();
-        let a_id: String = eval(&h, "return C.session:info().id").await;
+        let a_id: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         // round 1: the session plugin is unloaded (it saves A) and no new instance starts
         std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("session", { enabled = false })"#).unwrap();
         let _ = h.reload_all().await;
@@ -324,7 +326,7 @@ async fn a_record_left_by_a_reload_the_session_plugin_did_not_run_after_is_not_r
         std::fs::write(env.config_dir().join("init.lua"), init("501")).unwrap();
         h.reload_all().await.unwrap();
         expose(&h);
-        let after: String = eval(&h, "return C.session:info().id").await;
+        let after: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         h.shutdown().await;
         assert_ne!(after, a_id, "a later reload reopened the session saved by the reload the plugin did not run after");
     })
