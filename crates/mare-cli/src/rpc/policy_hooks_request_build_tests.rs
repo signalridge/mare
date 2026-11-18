@@ -382,7 +382,6 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
 /// that silently lost its functions. The client follows the CK-3 remote waterfall protocol
 /// (mare_kernel/plugins/rpc.lua:13): a rewrite asks `hooks.next` for the inner value first.
 #[tokio::test]
-#[ignore = "BUG: the remote waterfall rewrite is unusable for request/build: hook.call sends `next_id` though the protocol schema (mare-protocol HookCallParams, camelCase) says `nextId` (mare-kernel dispatch/remote.rs:96), and hooks.next converts the inner value strictly (rpc/tree_hooks.rs:248), so a model holding functions answers internal error instead of a projected value; owner mare-api"]
 async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -805,8 +804,8 @@ async fn rpc_rewrite_point_refuses_hooks_next() {
             let lua = host.lua().clone();
             let rewrite = tokio::task::spawn_local(async move {
                 lua.load(
-                    r#"local v, e = rb_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } })
-                    return mare.json.encode({ v = v, e = e })"#,
+                    r#"local r = rb_ctx:get("policy"):rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } })
+                    return mare.json.encode({ v = r.arguments, e = r.reason })"#,
                 )
                 .eval_async::<String>()
                 .await

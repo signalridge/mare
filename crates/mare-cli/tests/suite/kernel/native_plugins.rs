@@ -208,9 +208,10 @@ async fn a_native_effect_disposer_is_held_and_released_once_for_a_json_caller() 
         let h = host(&env).await;
         let caller = mare_kernel::root_ctx(&h.kernel).unwrap();
         global(&h, "RC", caller.clone());
+        let caller_id = caller.borrow::<mare_kernel::Ctx>().unwrap().id;
         let id: String = eval(&h, "return RC:call_service('registrar', 'add', {}).registration_id").await;
-        assert!(h.kernel.release_registration(&caller, &id).await.unwrap(), "released");
-        assert!(!h.kernel.release_registration(&caller, &id).await.unwrap(), "not released twice");
+        assert!(h.kernel.release_registration(caller_id, &id).await.unwrap(), "released");
+        assert!(!h.kernel.release_registration(caller_id, &id).await.unwrap(), "not released twice");
         let cleanups: i64 = eval(&h, "return mare._cleanups").await;
         h.shutdown().await;
         assert_eq!(cleanups, 1, "the effect's cleanup runs once");
