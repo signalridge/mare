@@ -636,7 +636,7 @@ async fn request(
 fn start_request_build_waterfall(host: &Arc<Host>) -> tokio::task::JoinHandle<mlua::Result<mlua::Value>> {
     let lua = host.lua().clone();
     tokio::task::spawn_local(async move {
-        lua.load(r#"return rb_ctx:waterfall_checked("request/build", { model = "m" })"#).eval_async().await
+        lua.load(r#"return rb_ctx:get("bus"):waterfall_checked("request/build", { model = "m" })"#).eval_async().await
     })
 }
 
@@ -736,7 +736,9 @@ async fn next_hook_unstructured_error(rust_error: bool) {
             })
             .unwrap();
         lua.globals().set("next_rust_failure", failure).unwrap();
-        lua.load(r#"rb_ctx:on("request/build", function() next_rust_failure() end, { priority = -10 })"#)
+        // registered before the remote hook, which subscribes with prepend: the remote step runs
+        // first and this one is the inner step its hooks.next reaches
+        lua.load(r#"rb_ctx:on("request/build", function(_, next) next_rust_failure() return next() end)"#)
             .exec()
             .unwrap();
     } else {
@@ -882,9 +884,10 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
         .load(format!(
             r#"
             INNER_RAN = 0
-            rb_ctx:on("request/build", function(req)
+            rb_ctx:on("request/build", function(req, next)
                 INNER_RAN = INNER_RAN + 1
                 req.messages[#req.messages + 1] = {{ role = "user", content = {{ {{ type = "text", text = "{MARKER}" }} }} }}
+                return next(req)
             end)
             rb_llm:register_provider({{
                 name = "primary",

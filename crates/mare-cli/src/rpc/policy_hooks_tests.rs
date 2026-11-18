@@ -163,7 +163,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             }
             // An object without a vote is an abstention, not a malformed envelope.
             let abstain = lua
-                .load("return function() return category_test_ctx:policy('request/ready', {}) end")
+                .load("return function() return category_test_ctx:get('policy'):decide('request/ready', { {} }) end")
                 .eval::<Function>()
                 .unwrap();
             for reply in [json!({"value": null}), json!({})] {

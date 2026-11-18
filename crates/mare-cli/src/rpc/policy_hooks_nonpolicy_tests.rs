@@ -178,7 +178,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 let emit = tokio::task::spawn_local({
                     let lua = lua.clone();
                     async move {
-                        lua.load(format!(r#"return np_test_ctx:emit_checked("{event}", {{ model = "m" }})"#))
+                        lua.load(format!(r#"return np_test_ctx:get("bus"):emit_checked("{event}", {{ model = "m" }})"#))
                             .exec_async()
                             .await
                     }
