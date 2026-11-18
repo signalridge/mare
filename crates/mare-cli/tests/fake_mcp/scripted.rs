@@ -158,6 +158,7 @@ pub fn run(cfg_text: &str) {
                 if let Some(gate) = cfg.get("list_gate").and_then(Value::as_str) {
                     let t0 = std::time::Instant::now();
                     while !std::path::Path::new(gate).exists() && t0.elapsed() < Duration::from_secs(300) {
+                        // sleep-ok: poll interval while waiting for the test to create the gate file (bounded at 300 s)
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
