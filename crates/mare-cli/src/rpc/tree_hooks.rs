@@ -44,7 +44,32 @@ impl mare_kernel::RemoteChannel for ConnRemote {
                     "the client withdrew capabilities.hooks: its hooks are not asked",
                 ));
             }
-            conn.call_result(&method, params, Some(conn.timeout.get())).await
+            let hook = if method == "hook.call" {
+                let field = |name| {
+                    params.get(name).and_then(J::as_str).map(str::to_owned).ok_or_else(|| {
+                        mare_kernel::ServiceCallError::coded("denied", "remote hook has no registration or event")
+                    })
+                };
+                Some((field("hook")?, field("event")?))
+            } else {
+                None
+            };
+            let reply = conn.call_result(&method, params, Some(conn.timeout.get())).await?;
+            if let Some((hook, event)) = hook {
+                if !conn.tree_hooks.borrow().contains_key(&hook) {
+                    return Err(mare_kernel::ServiceCallError::coded("denied", "the hook was unsubscribed"));
+                }
+                if !conn.caps.borrow().hooks {
+                    return Err(mare_kernel::ServiceCallError::coded(
+                        "denied",
+                        "the client withdrew capabilities.hooks",
+                    ));
+                }
+                if let Some(reason) = Self(Rc::downgrade(&conn)).revoked(&event) {
+                    return Err(mare_kernel::ServiceCallError::coded("denied", reason));
+                }
+            }
+            Ok(reply)
         })
     }
     fn revoked(&self, event: &str) -> Option<String> {

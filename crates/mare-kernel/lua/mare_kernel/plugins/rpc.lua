@@ -165,23 +165,27 @@ function RpcService:hook(id, hook, event, mode, prepend)
 			this.serial = this.serial + 1
 			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
 			local slots = this.nexts[id]
-			slots[next_id] = rewrite
-					and {
-						refuse = ("`%s` is a rewrite point: it does not support hooks.next (answer { next = true } or { value = call })"):format(
-							event
-						),
-					}
-				or { next = next, event = event, hook = hook }
+			local slot = { event = event, hook = hook }
+			if rewrite then
+				slot.refuse = ("`%s` is a rewrite point: it does not support hooks.next (answer { next = true } or { value = call })"):format(
+					event
+				)
+			else
+				slot.next = next
+			end
+			slots[next_id] = slot
 			local ok, reply = pcall(
 				rpc.call_hook,
 				id,
 				{ hook = hook, event = event, mode = mode, nextId = next_id },
 				table.unpack(packed, 1, n - 1)
 			)
-			local slot = slots[next_id]
 			slots[next_id] = nil
 			if not ok then
 				error(reply, 0)
+			end
+			if slot.revoked then
+				fail("denied", slot.revoked)
 			end
 			if type(reply) == "table" and reply.next == true then
 				-- pass on (or, after hooks.next, the inner value unchanged)
@@ -315,13 +319,32 @@ function RpcService:voter(id, hook, point, prepend)
 		fail("unavailable", "the policy host plugin is not running")
 	end
 	local rpc = self.prims.rpc
+	local this = self
 	return as_owner(self.prims, id, function()
 		return policy:voter(point, function(...)
 			local why = rpc.revoked(id, point)
 			if why then
 				return { decision = "deny", reason = "RPC host hook: " .. why }
 			end
-			local reply = rpc.call_hook(id, { hook = hook, event = point, mode = "policy" }, ...)
+			this.serial = this.serial + 1
+			local slot_id = ("%s:%d"):format(tostring(hook), this.serial)
+			local slots = this.nexts[id]
+			local slot = { event = point, hook = hook, refuse = "a voter does not support hooks.next" }
+			slots[slot_id] = slot
+			local _cleanup <close> = setmetatable({}, {
+				__close = function()
+					slots[slot_id] = nil
+				end,
+			})
+			local ok, reply = pcall(rpc.call_hook, id, { hook = hook, event = point, mode = "policy" }, ...)
+			slots[slot_id] = nil
+			if not ok then
+				error(reply, 0)
+			end
+			why = slot.revoked or rpc.revoked(id, point)
+			if why then
+				return { decision = "deny", reason = "RPC host hook: " .. why }
+			end
 			-- the answer is `{ value = vote }`; anything else is malformed (the fold denies)
 			if type(reply) ~= "table" then
 				fail("invalid_result", ("remote voter on `%s` answered no { value } envelope"):format(point))

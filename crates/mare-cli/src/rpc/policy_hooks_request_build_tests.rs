@@ -874,7 +874,7 @@ async fn rpc_request_build_hooks_next_reads_next_id_and_returns_the_projected_in
 /// holds a `request/build` callback. Its `hooks.next` is then refused, the inner listener (which
 /// adds a message, as the goal plugin does) does not run for it and nothing of it reaches the
 /// client.
-async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
+async fn hooks_next_after_the_client_revokes(revoke: &'static str, reply_value: bool, restore: bool) {
     const MARKER: &str = "inner-listener-marker-ck2q1";
     let _host_guard = HOST_LOCK.lock().await;
     let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
@@ -884,6 +884,7 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
         .load(format!(
             r#"
             INNER_RAN = 0
+            SENT_SYSTEMS = {{}}
             rb_ctx:on("request/build", function(req, next)
                 INNER_RAN = INNER_RAN + 1
                 req.messages[#req.messages + 1] = {{ role = "user", content = {{ {{ type = "text", text = "{MARKER}" }} }} }}
@@ -893,7 +894,8 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
                 name = "primary",
                 is_configured = function() return true end,
                 models = {{ {{ id = "m", context_window = 100000, max_output = 4096 }} }},
-                stream = function()
+                stream = function(req)
+                    SENT_SYSTEMS[#SENT_SYSTEMS + 1] = tostring(req.system)
                     return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "ok" }} }} }}
                 end,
             }})
@@ -914,7 +916,6 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
     .await;
     let mine = sub["result"]["ids"][0].clone();
     assert!(mine.is_string(), "{sub}");
-    let lua = host.lua().clone();
     let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
     let client = tokio::task::spawn_local(async move {
         let mut seen_tx = Some(seen_tx);
@@ -942,18 +943,33 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
             let next =
                 request(&mut cr, &mut cw, "next", methods::HOOKS_NEXT, json!({"nextId": call["params"]["nextId"]}))
                     .await;
-            let inner_ran: i64 = lua.load("return INNER_RAN").eval().unwrap();
-            let _ = seen.send((next, inner_ran));
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":call["id"],"result":{"next":true}})).await;
+            if restore {
+                let restored =
+                    request(&mut cr, &mut cw, "restore", methods::INITIALIZE, json!({"capabilities": {"hooks": true}}))
+                        .await;
+                assert!(restored["error"].is_null(), "{restored}");
+            }
+            let result = if reply_value {
+                let mut value = call["params"]["args"][0].clone();
+                value["system"] = json!("revoked-peer-rewrite");
+                json!({"value": value})
+            } else {
+                json!({"next":true})
+            };
+            let _ = seen.send(next);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":call["id"],"result":result})).await;
         }
     });
     // without capabilities.hooks the rig's own hook fails the checked waterfall: the turn's
     // outcome is not what this checks
     let _ = host.prompt("hello", json!({})).await.unwrap();
-    let (next, inner_ran) =
-        tokio::time::timeout(std::time::Duration::from_secs(30), seen_rx).await.unwrap().expect("no hook.call");
+    let next = tokio::time::timeout(std::time::Duration::from_secs(30), seen_rx).await.unwrap().expect("no hook.call");
+    // The original callback has now settled; sampling earlier misses a late `next` reply.
+    let inner_ran: i64 = host.lua().load("return INNER_RAN").eval().unwrap();
+    let sent: Vec<String> = host.lua().load("return SENT_SYSTEMS").eval().unwrap();
     assert!(!next.to_string().contains(MARKER), "{revoke}: the inner listener's message reached the client: {next}");
     assert_eq!(inner_ran, 0, "{revoke}: the inner chain ran for a revoked continuation");
+    assert!(!sent.iter().any(|system| system == "revoked-peer-rewrite"), "{revoke}: {sent:?}");
     let why = if revoke == "unsubscribe" { "the hook was unsubscribed" } else { "withdrew capabilities.hooks" };
     let message = next["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains(why), "{revoke}: hooks.next was not refused as revoked: {next}");
@@ -964,12 +980,136 @@ async fn hooks_next_after_the_client_revokes(revoke: &'static str) {
 
 #[tokio::test]
 async fn rpc_hooks_next_after_the_hook_is_unsubscribed_is_refused_without_the_inner_value() {
-    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("unsubscribe")).await;
+    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("unsubscribe", false, false)).await;
 }
 
 #[tokio::test]
 async fn rpc_hooks_next_after_capabilities_hooks_is_withdrawn_is_refused_without_the_inner_value() {
-    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("initialize")).await;
+    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("initialize", false, false)).await;
+}
+
+#[tokio::test]
+async fn rpc_revoked_waterfall_reply_cannot_rewrite_after_capability_is_restored() {
+    tokio::task::LocalSet::new().run_until(hooks_next_after_the_client_revokes("initialize", true, true)).await;
+}
+
+#[tokio::test]
+async fn rpc_revoked_voter_reply_stays_denied_after_capability_is_restored() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let sub = request(
+                &mut cr,
+                &mut cw,
+                "sub-voter",
+                methods::HOOKS_SUBSCRIBE,
+                json!({"hooks":[{"event":"tool/before", "mode":"policy"}]}),
+            )
+            .await;
+            assert!(sub["error"].is_null(), "{sub}");
+            let lua = host.lua().clone();
+            let vote = tokio::task::spawn_local(async move {
+                lua.load("return rb_ctx:get('policy'):decide('tool/before', { {} })").eval_async::<Table>().await
+            });
+            let call = next_hook_call(&mut cr).await;
+            assert_eq!(call["params"]["mode"], "policy", "{call}");
+            for (id, hooks) in [("revoke-voter", false), ("restore-voter", true)] {
+                let response =
+                    request(&mut cr, &mut cw, id, methods::INITIALIZE, json!({"capabilities":{"hooks":hooks}})).await;
+                assert!(response["error"].is_null(), "{response}");
+            }
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0", "id":call["id"],
+                "result":{"value":{"decision":"allow"}}}),
+            )
+            .await;
+            let decision = vote.await.unwrap().unwrap();
+            assert_eq!(decision.get::<String>("decision").unwrap(), "deny", "revoked voter reply was accepted");
+            finish(host, server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_cancelled_voter_does_not_leave_a_pending_slot() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            let sub = request(
+                &mut cr,
+                &mut cw,
+                "sub-voter",
+                methods::HOOKS_SUBSCRIBE,
+                json!({"hooks":[{"event":"tool/before", "mode":"policy"}]}),
+            )
+            .await;
+            assert!(sub["error"].is_null(), "{sub}");
+            let lua = host.lua().clone();
+            let vote = tokio::task::spawn_local(async move {
+                lua.load("return rb_ctx:get('policy'):decide('tool/before', { {} })").eval_async::<Table>().await
+            });
+            let call = next_hook_call(&mut cr).await;
+            assert_eq!(call["params"]["mode"], "policy", "{call}");
+            vote.abort();
+            let _ = vote.await;
+            let remaining: i64 = host
+                .lua()
+                .load("local n = 0; for _, slots in pairs(rb_ctx:get('rpc').nexts) do for _ in pairs(slots) do n = n + 1 end end; return n")
+                .eval()
+                .unwrap();
+            assert_eq!(remaining, 0, "cancelled voter left a pending slot");
+            finish(host, server).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_peer_waterfall_reply_stays_revoked_after_the_grant_is_restored() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
+            let (peer, peer_server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(peer_server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (pr, mut pw) = tokio::io::split(peer);
+            let mut pr = BufReader::new(pr);
+            let init =
+                request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"hooks":true}})).await;
+            assert!(init["error"].is_null(), "{init}");
+            let sub = request(
+                &mut pr,
+                &mut pw,
+                "sub",
+                methods::HOOKS_SUBSCRIBE,
+                json!({"hooks":[{"event":"request/build", "mode":"waterfall", "prepend":true}]}),
+            )
+            .await;
+            assert!(sub["error"].is_null(), "{sub}");
+            let waterfall = start_request_build_waterfall(&host);
+            let call = next_hook_call(&mut pr).await;
+            for (id, allow) in [("revoke", json!([])), ("restore", json!(["prompt", "hooks.subscribe"]))] {
+                let response =
+                    request(&mut cr, &mut cw, id, methods::OPTIONS_SET, json!({"values":{"peer":{"allow":allow}}}))
+                        .await;
+                assert!(response["error"].is_null(), "{response}");
+            }
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0", "id":call["id"],
+                "result":{"value":{"model":"revoked-peer-rewrite"}}}),
+            )
+            .await;
+            let result = tokio::time::timeout(Duration::from_secs(10), waterfall).await.unwrap().unwrap();
+            assert!(result.is_err(), "the revoked peer's waterfall reply was accepted: {result:?}");
+            drop((pr, pw));
+            tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+            finish(host, server).await;
+        })
+        .await;
 }
 
 /// CK-2 audit B4 #5: a rewrite point (`tool/rewrite`) has no inner value to hand out: `hooks.next`

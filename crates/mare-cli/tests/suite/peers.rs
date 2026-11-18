@@ -1289,7 +1289,7 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
 /// event's publicity either before the peer asks `hooks.next` (`during_inner = false`: the pending
 /// continuation is invalidated and refused outright, the inner chain does not run for it) or while
 /// the inner chain runs for it (`during_inner = true`: refused when it ends). Either way the inner
-/// listener's message never reaches the peer, and the turn still completes.
+/// listener's message never reaches the peer, and the revoked callback fails the turn closed.
 fn hooks_next_after_publicity_is_withdrawn(during_inner: bool) {
     const MARKER: &str = "inner-listener-marker-ck2q1";
     let gate = tempfile::tempdir().unwrap();
@@ -1368,12 +1368,19 @@ end }}"#
     }
     let (next, inner_ran, _peer) = answering.join().unwrap();
     let done = s.primary.wait(prompt, |_| json!(null));
-    assert!(done["error"].is_null() && done["result"]["result"]["error"].is_null(), "{done}");
+    assert!(done["error"].is_null(), "{done}");
+    assert!(
+        done["result"]["result"]["error"].as_str().is_some_and(|error| error.contains("no longer public")),
+        "the revoked callback must fail the request: {done}"
+    );
     assert!(!next.to_string().contains(MARKER), "the inner listener's message reached the peer: {next}");
     let message = next["error"]["message"].as_str().unwrap_or_else(|| panic!("hooks.next was not refused: {next}"));
     assert!(message.contains("no longer public"), "{next}");
     if !during_inner {
-        assert!(!inner_ran, "the inner chain ran for a continuation invalidated before it was asked");
+        assert!(
+            !inner_ran && !entered.exists(),
+            "the inner chain ran for a continuation invalidated before it was asked"
+        );
     }
     s.shutdown();
 }
