@@ -13,7 +13,9 @@
 
 return {
 	name = "notify",
-	optional = { "status", "session" },
+	-- a native Cordis plugin (CK-3, §14); `task` gives ctx:spawn, status and session are read when used
+	cordis = true,
+	inject = { "task" },
 	config_schema = {
 		on_done = { type = "boolean", default = true, desc = "Notify when a turn is done." },
 		on_input = { type = "boolean", default = true, desc = "Notify when input is needed." },
@@ -50,8 +52,9 @@ return {
 			argv = cfg.cmd
 		end
 		local function session_id()
-			if ctx.session and ctx.session.info then
-				local ok, info = pcall(ctx.session.info, ctx.session)
+			local session = ctx:get("session")
+			if session and session.info then
+				local ok, info = pcall(session.info, session)
 				return ok and type(info) == "table" and info.id or nil
 			end
 		end
@@ -129,7 +132,7 @@ return {
 			run_cmd({ type = "input-required", message = text })
 		end
 
-		if cfg.on_input and ctx.status then
+		if cfg.on_input and ctx:get("status") then
 			-- the unified state (SPEC §5.10) knows every wait: pickers, prompts, approvals, sudo
 			local blocked = false
 			ctx:on("status/changed", function(s)
@@ -157,13 +160,15 @@ return {
 				wrapped[name] = { orig = orig, w = w }
 				mare.ui[name] = w
 			end
-			ctx:on_dispose(function()
-				for name, x in pairs(wrapped) do
-					if mare.ui[name] == x.w then
-						mare.ui[name] = x.orig
+			ctx:effect(function()
+				return function()
+					for name, x in pairs(wrapped) do
+						if mare.ui[name] == x.w then
+							mare.ui[name] = x.orig
+						end
 					end
 				end
-			end)
+			end, "notify ui wrappers")
 		end
 	end,
 }
