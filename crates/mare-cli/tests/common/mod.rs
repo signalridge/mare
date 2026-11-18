@@ -996,8 +996,8 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
 
 /// Real plugin ctxs for tests (CK-2 D5: the root ctx `C` is not a plugin ctx — no `spawn`,
 /// `with_service`, `service`, `plugins`). One user plugin per name hands its ctx to the test as
-/// `mare._pctx[name]`. Build the host with `.user_plugins()`; unload one by removing its file
-/// (the returned path) and `reload_all` (a full reload restarts only changed rows).
+/// `mare._pctx[name]`. Build the host with `.user_plugins()`; unload one with `unload_plugin` (a
+/// rows-driven reload that restarts only changed rows; a full `reload_all` restarts every plugin).
 pub fn ctx_probes(env: &TestEnv, names: &[&str]) -> Vec<PathBuf> {
     let dir = env.home.path().join("config/plugins");
     std::fs::create_dir_all(&dir).unwrap();

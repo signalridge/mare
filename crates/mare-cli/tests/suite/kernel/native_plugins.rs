@@ -60,7 +60,7 @@ const COUNTER: &str = r#"return { name = "counter", cordis = true, provide = { "
 const USER: &str = r#"return { name = "user", cordis = true, inject = { "counter" },
   apply = function(ctx)
     ctx.counter:add("from-user")
-    ctx:effect(function() return function() mare._user_cleaned = true end end, "user cleanup")
+    ctx:effect(function() return function() mare._user_cleaned = (mare._user_cleaned or 0) + 1 end end, "user cleanup")
   end }"#;
 
 #[tokio::test]
@@ -68,7 +68,7 @@ async fn a_native_definition_gets_the_cordis_ctx_and_its_registrations_are_its_o
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "counter", COUNTER);
-        let user = write_plugin(&env, "user", USER);
+        write_plugin(&env, "user", USER);
         let h = host(&env).await;
         let problems = h.kernel.problems().join("\n");
         let (native, greeting): (Option<bool>, Option<String>) =
@@ -83,13 +83,15 @@ async fn a_native_definition_gets_the_cordis_ctx_and_its_registrations_are_its_o
         let items: Vec<String> = eval(&h, "return COUNTER:list()").await;
         assert_eq!(items, vec!["from-user".to_string()], "the native consumer registered through inject");
 
-        // the consumer goes away: what it registered goes with its fiber, and its own cleanup runs
-        std::fs::remove_file(&user).unwrap();
-        h.reload_all().await.unwrap();
-        let (items, cleaned): (Vec<String>, bool) = eval(&h, "return COUNTER:list(), mare._user_cleaned == true").await;
+        // only the consumer goes away (a rows-driven unload: the provider keeps running): what it
+        // registered goes with its fiber, and its own cleanup runs exactly once
+        unload_plugin(&h.kernel, "user").await;
+        let (items, cleaned): (Vec<String>, Option<i64>) = eval(&h, "return COUNTER:list(), mare._user_cleaned").await;
+        let provider_up = plugin_active(&h.kernel, "counter") && !plugin_active(&h.kernel, "user");
         h.shutdown().await;
+        assert!(provider_up, "the provider must stay up while only the consumer is unloaded");
         assert!(items.is_empty(), "the consumer's registration outlived its fiber: {items:?}");
-        assert!(cleaned, "the consumer's effect cleanup ran");
+        assert_eq!(cleaned, Some(1), "the consumer's effect cleanup ran exactly once");
     })
     .await
 }

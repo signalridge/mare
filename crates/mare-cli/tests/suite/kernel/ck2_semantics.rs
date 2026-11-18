@@ -184,7 +184,11 @@ const REG_PROVIDER: &str = r#"return { name = "reg-svc", provide = { "reg" }, ap
     -- deliberately no caller-side cleanup: ownership is the kernel's
     add = function(_, _caller, item)
       mare._items[item] = (mare._items[item] or 0) + 1
-      return function() mare._items[item] = mare._items[item] - 1 end
+      return function()
+        mare._items[item] = mare._items[item] - 1
+        mare._released = mare._released or {}
+        mare._released[item] = (mare._released[item] or 0) + 1
+      end
     end,
   }, { contract = { methods = { add = { doc = "add one item", expose = "both", registration = true,
     params = { type = "object", properties = { item = { type = "string" } }, required = { "item" },
@@ -207,7 +211,7 @@ async fn a_callers_registrations_are_its_own_and_end_with_it() {
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "reg-svc", REG_PROVIDER);
-        let user = write_plugin(&env, "reg-user", REG_USER);
+        write_plugin(&env, "reg-user", REG_USER);
         let h = host(&env).await;
         let count = |item: &'static str| {
             let h = h.clone();
@@ -216,8 +220,16 @@ async fn a_callers_registrations_are_its_own_and_end_with_it() {
         assert_eq!((count("held").await, count("kept").await), (1, 1), "{}", problems(&h));
         exec(&h, "mare._release() mare._release()").await;
         assert_eq!(count("held").await, 0, "A1: the release is idempotent");
-        std::fs::remove_file(&user).unwrap();
-        h.reload_all().await.unwrap();
+        // only the caller goes (a rows-driven unload): the provider keeps running, so a registration
+        // wrongly attributed to the provider would survive
+        unload_plugin(&h.kernel, "reg-user").await;
+        assert!(plugin_active(&h.kernel, "reg-svc"), "the provider must keep running");
+        let released = |item: &'static str| {
+            let h = h.clone();
+            async move { eval::<Option<i64>>(&h, &format!("return mare._released and mare._released['{item}']")).await }
+        };
+        assert_eq!(released("kept").await, Some(1), "A2: the disposer of the kept registration ran exactly once");
+        assert_eq!(released("held").await, Some(1), "A3: the released registration's disposer ran only once");
         assert_eq!(count("kept").await, 0, "A2: the registration outlived its owner");
         assert_eq!(count("held").await, 0, "A3: a released registration was released again");
         let refused: String = eval(
