@@ -31,19 +31,19 @@ impl Pressure {
         std::fs::write(config.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false }, status = { enabled = false }, jobs = { enabled = false } } }").unwrap();
         let prepare = configure(home.path());
         std::fs::write(config.join("plugins/pressure.lua"), r#"
-            return { name = "pressure", apply = function(ctx)
+            return { name = "pressure", cordis = true, inject = { "bus" }, apply = function(ctx)
                 ctx:on("frontend/abort", function() return {ok=true,cancelled=mare.json.array()} end)
                 ctx:on("frontend/busy", function() return false end)
                 local held
                 ctx:on("frontend/prompt", function(req)
                     __PREPARE__
-                    ctx:emit("agent/start", {turn_id=req.opts.turn_id or "pressure-turn",text=req.text})
-                    ctx:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
-                    for i=1,6000 do ctx:emit("agent/notice", {level="info",text="pressure:" .. i}) end
+                    ctx.bus:emit("agent/start", {turn_id=req.opts.turn_id or "pressure-turn",text=req.text})
+                    ctx.bus:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
+                    for i=1,6000 do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
                     mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
                     local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
-                    ctx:emit("agent/message", {message=message})
-                    ctx:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
+                    ctx.bus:emit("agent/message", {message=message})
+                    ctx.bus:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
                     return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
                 end)
             end }

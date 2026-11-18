@@ -271,7 +271,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
             r#"{LATCH}
 return {{
     name = "latch",
-    apply = function(ctx)
+    cordis = true, apply = function(ctx)
         if mare.env("MARE_LATCH_ATTACH") ~= "1" then
             return
         end
@@ -355,7 +355,7 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
             r#"{LATCH}
 return {{
     name = "latch",
-    apply = function(ctx)
+    cordis = true, apply = function(ctx)
         ctx:on("agent/queue", function()
             local armed = io.open(mare.env("MARE_LATCH_ARM"), "r")
             if armed then
@@ -438,7 +438,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             r#"{LATCH}
 return {{
     name = "latch",
-    apply = function(ctx)
+    cordis = true, inject = {{ "session" }}, apply = function(ctx)
         if mare.env("MARE_LATCH_ROLLBACK") ~= "1" then
             return
         end

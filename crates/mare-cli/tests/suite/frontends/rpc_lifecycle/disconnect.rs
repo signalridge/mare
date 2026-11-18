@@ -238,11 +238,11 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
             format!(
                 r#"return {{
     name = "barrier",
-    apply = function(ctx)
+    cordis = true, apply = function(ctx)
         ctx:on("frontend/prompt", function()
             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
             return nil
-        end, {{ priority = 100 }})
+        end, {{ }})
     end,
 }}"#
             )
@@ -360,9 +360,9 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("start_turn.lua"),
-        r#"return { name = "start-turn", optional = { "commands", "agent" }, apply = function(ctx)
+        r#"return { name = "start-turn", inject = { "commands", "agent", "task" }, cordis = true, apply = function(ctx)
       ctx.commands:register("start-turn", { run = function()
-        ctx:spawn(function() ctx.agent:prompt("from command") end)
+        ctx.task:spawn(function() ctx.agent:prompt("from command") end)
       end })
     end }"#,
     )

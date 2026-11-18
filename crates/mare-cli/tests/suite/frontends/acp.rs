@@ -1003,7 +1003,7 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("register-secret.lua"),
-        r#"return { name = "register-secret", apply = function(ctx)
+        r#"return { name = "register-secret", cordis = true, apply = function(ctx)
             KEEP_SECRET = mare.projection.register("ACP_PROTECTED_SECRET_42")
         end }"#,
     )
@@ -1099,7 +1099,7 @@ fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing(
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
         plugins_dir.join("register-secret.lua"),
-        r#"return { name = "register-secret", apply = function(ctx)
+        r#"return { name = "register-secret", cordis = true, apply = function(ctx)
             KEEP_SECRET = mare.projection.register("ACP_FORGED_SECRET_7")
         end }"#,
     )
@@ -1570,7 +1570,7 @@ fn write_new_session_barrier(home: &std::path::Path, url: &str) {
             r#"
             return {{
                 name = "block-new-session-test",
-                apply = function(ctx)
+                cordis = true, apply = function(ctx)
                     ctx:on("app/ready", function()
                         if (mare.workspace.dirs()[1] or ""):find("acpblock", 1, true) then
                             mare.http.request({{ url = "{url}", timeout_ms = 30000 }})

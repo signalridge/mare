@@ -34,8 +34,8 @@ const THEME_PROBE_LUA: &str = r##"
 return {
   name = "theme-probe",
   inject = { "theme", "ui" },
-  apply = function(ctx)
-    local theme = ctx:inject("theme")
+  cordis = true, apply = function(ctx)
+    local theme = ctx:get("theme")
     theme:register({ name="aaa-preview", base="dark", palette={accent="#123456", green="#123456"} })
     ctx.ui:widget("code-sample", {order=-1000, render=function()
       return ui.Markdown("```rust\nfn theme_sample() {}\n```\n```diff\n+syntax addition\n```")

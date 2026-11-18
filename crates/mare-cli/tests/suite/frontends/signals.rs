@@ -330,7 +330,7 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
     std::fs::write(
         plugins.join("fill-output.lua"),
         r#"return {
-        name = "fill-output", apply = function(ctx)
+        name = "fill-output", cordis = true, apply = function(ctx)
             ctx:on("agent/start", function()
                 -- Native fallback remains independent of the public-event async writer.
                 io.write(string.rep("blocked-output", 32768))
@@ -442,7 +442,7 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
         plugins.join("block-shutdown.lua"),
         format!(
             r#"return {{
-        name = "block-shutdown", apply = function(ctx)
+        name = "block-shutdown", cordis = true, apply = function(ctx)
             ctx:on("app/shutdown", function()
                 local file = assert(io.open({started:?}, "w"))
                 file:write("started"); file:close()
@@ -506,7 +506,7 @@ fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
     let entered = cmd.home_path().join("provider-entered");
     let entered_lit = serde_json::to_string(&entered.to_string_lossy().as_ref()).unwrap();
     let plugin = format!(
-        "return {{ name='mark-first-stream', apply=function(ctx) local marked=false; \
+        "return {{ name='mark-first-stream', cordis = true, apply=function(ctx) local marked=false; \
          ctx:on('agent/stream', function() if not marked then marked=true; \
          local f=assert(io.open({entered_lit},'w')); f:write('entered'); f:close() \
          end end) end }}"
