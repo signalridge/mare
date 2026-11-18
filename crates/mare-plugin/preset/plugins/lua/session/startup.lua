@@ -24,7 +24,38 @@ return function(D)
 	-- startup: --continue / --resume (-r <id|name|-N>, -r alone opens the picker), with
 	-- --fork-session (continue in a copy), --session-id and --name. Without a terminal a
 	-- session that can't be found is an error (headless exits 1), never a silent new one.
+	-- A full /reload restarts this plugin with an empty session: the session the user was in is
+	-- remembered across it (mare.g, SPEC §14.9) and reopened once the reload is done, never the
+	-- command line's --resume / --continue again (those name the session the process started in).
+	local CARRY = "session"
+	ctx.cordis:effect(function()
+		return function()
+			if S.path and not disabled then
+				mare.g[CARRY] = { path = S.path }
+			end
+		end
+	end, "session: carry the live session across a reload")
+	ctx:on("kernel/reloaded", function()
+		local carried = mare.g[CARRY]
+		mare.g[CARRY] = nil
+		if type(carried) ~= "table" or type(carried.path) ~= "string" or carried.path == S.path then
+			return
+		end
+		if not mare.fs.exists(carried.path) then
+			return
+		end
+		-- restoring where the user was, not a switch the user asked for: no before-switch vote
+		local ok, err = pcall(load_file, carried.path, nil, { skip_policy = true })
+		if not ok then
+			ctx:log("warn", "the session could not be reopened after the reload: " .. tostring(err))
+		end
+	end)
+
 	ctx:on("app/ready", function()
+		if mare.g[CARRY] ~= nil then
+			-- a replay to the restarted plugin during a reload: kernel/reloaded reopens the session
+			return
+		end
 		local args = mare.args or {}
 		-- the index follows the session files (SPEC §6.7): catch up whatever changed while
 		-- no mare was indexing it (a crash, an older mare), in the background — listings

@@ -215,13 +215,14 @@ async fn a_full_reload_does_not_replay_startup_to_the_restarted_plugins() {
     .await
 }
 
-/// After `-r <id>` and a new session, a full reload must keep the new session.
+/// After `-r <id>` and a new session, a full reload must keep the new session: neither the
+/// command line's `-r` session again (the old path replayed startup) nor an empty one (the tree:
+/// the restarted session plugin kept nothing).
 #[tokio::test]
-#[ignore = "BUG: a full /reload switches the conversation back to the -r session (also on main 2dcf6049, old path, so not the sticky replay; Fable batch 11) — session domain"]
 async fn a_full_reload_keeps_the_session_the_user_moved_to() {
     local(async {
         let (new_id, after, _) = resume_new_then_reload().await;
-        assert_eq!(after, new_id, "the reload switched the conversation back to the -r session");
+        assert_eq!(after, new_id, "the reload left the session the user was in");
     })
     .await
 }
