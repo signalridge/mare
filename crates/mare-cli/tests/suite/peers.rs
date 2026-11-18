@@ -1859,3 +1859,52 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
     assert_eq!(status["reason"], "internal error (details are in the log)", "{status}");
     s.shutdown();
 }
+
+#[test]
+fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
+    let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
+    let _wd = watchdog(s.child.id(), 45);
+    let mut c = s.peer();
+    let r = c.call("peer.message", message("trusted-admin"), |_| json!(null));
+    assert_eq!(r["result"]["status"], "held", "{r}");
+    let t0 = Instant::now();
+    let ask = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+        let m = s.primary.read();
+        if m["method"] == "ui.select" {
+            break m;
+        }
+    };
+
+    // Switch session while ui.select is pending; then approve the stale ui.select prompt.
+    let switched = s.primary.call("session.new", json!({}), |_| json!(null));
+    assert!(switched.get("error").is_none(), "session.new failed: {switched}");
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
+
+    let t0 = Instant::now();
+    let status = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "sender got no status");
+        let m = c.read();
+        if m["method"] == "peer.message_status" {
+            break m;
+        }
+    };
+    assert_eq!(
+        status["params"]["status"], "rejected",
+        "stale inbound message approved after session switch must be rejected: {status}"
+    );
+    assert!(
+        status["params"]["reason"].as_str().is_some_and(|r| !r.is_empty()),
+        "expected non-empty rejection reason on session switch: {status}"
+    );
+
+    let entries = s.primary.call("session.entries", json!({}), |_| json!(null));
+    let messages = entries["result"]["entries"]
+        .as_array()
+        .expect("session.entries array")
+        .iter()
+        .filter(|e| e["type"] == "message")
+        .count();
+    assert_eq!(messages, 0, "discarded peer message must not be delivered to the new session: {entries}");
+    s.shutdown();
+}

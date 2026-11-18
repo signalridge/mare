@@ -9,6 +9,15 @@ fn display_str(s: Option<&str>, max: usize) -> Option<String> {
     (!s.trim().is_empty()).then_some(s)
 }
 
+/// Current session identity `(id, generation?)` from `session.info`, used to verify an inbound
+/// peer message is still admitted to the session it was held for.
+async fn session_identity(host: &Host) -> Option<(String, Option<String>)> {
+    let info = call_service(host, "session", "info", vec![]).await.ok()?;
+    let id = info.get("id").and_then(J::as_str)?.to_string();
+    let generation = info.get("generation").and_then(J::as_str).map(str::to_string);
+    Some((id, generation))
+}
+
 /// `peer.message` (SPEC §5.11). The socket admits only the same OS user (0600 / uid check /
 /// pipe DACL), which doesn't prove the sender is a trusted mare session: the source is the
 /// sender's self-reported name, shown together with whether the registry knows it — a hint, never
@@ -21,13 +30,14 @@ pub(super) async fn inbound_message(
     mp: proto::PeerMessageParams,
 ) -> Result<proto::PeerMessageResult, (&'static str, String)> {
     let host = conn.host.clone();
+    let session_cancel = host.session_cancel_token();
     // invalid fields are refused, never treated as a normal message
     if mp.text.trim().is_empty() {
         return Err(("invalid_arguments", "`text` must not be empty".into()));
     }
-    let (name, pid) = if conn.primary {
+    let (name, pid, initial_session) = if conn.primary {
         // the session's own stdio frontend
-        ("rpc".to_string(), None)
+        ("rpc".to_string(), None, None)
     } else {
         let claimed = display_str(mp.from.name.as_deref(), 64);
         // a `from` that disagrees with the socket's credentials is refused (mare-protocol
@@ -53,10 +63,8 @@ pub(super) async fn inbound_message(
         // `mare peer send` from a tool/hook child (SPEC §5.11, Yazi `ya pub`): it reports the
         // MARE_SESSION_ID it was started with — self-reported like every field, so the message is
         // held all the same; the label just says where it claims to come from
-        let own_session = call_service(&host, "session", "info", vec![])
-            .await
-            .ok()
-            .and_then(|v| v.get("id").and_then(J::as_str).map(str::to_string));
+        let initial_session = session_identity(&host).await;
+        let own_session = initial_session.as_ref().map(|(id, _)| id.clone());
         let from_child = mp.from.session_id.is_some() && mp.from.session_id == own_session && !registered;
         let name = match claimed {
             _ if from_child => "a child process of this session".to_string(),
@@ -64,7 +72,11 @@ pub(super) async fn inbound_message(
             Some(n) => format!("{n} (not in the session registry)"),
             None => "unknown".to_string(),
         };
-        (name, conn.peer_pid.or(mp.from.pid))
+        (name, conn.peer_pid.or(mp.from.pid), Some(initial_session))
+    };
+    let initial_session = match initial_session {
+        Some(s) => s,
+        None => session_identity(&host).await,
     };
     // held messages wait for the user: a bounded number at a time, so a peer can't pile up
     // prompts (or tasks) without limit
@@ -110,11 +122,21 @@ pub(super) async fn inbound_message(
             t.set("title", title)?;
             t.set("items", lua.create_sequence_from(["Deliver to the agent", "Reject"])?)?;
             t.set("wait_kind", "peer")?;
+            t.set("cancel", lua.create_userdata(mare_binding::task::Token(session_cancel.clone()))?)?;
             f.call_async::<Option<i64>>(t).await
         };
-        let delivered = matches!(ask.await, Ok(Some(1)));
-        let (status, reason) = if delivered {
-            match deliver_inbound(&host, &text, &payload, queue_only).await {
+        let selected = tokio::select! {
+            biased;
+            _ = session_cancel.cancelled() => None,
+            res = ask => res.ok().flatten(),
+        };
+        let approved = matches!(selected, Some(1));
+        let stale = session_cancel.is_cancelled() || (approved && session_identity(&host).await != initial_session);
+        let (status, reason) = if stale {
+            host.emit_json("peer/rejected", payload.clone()).await;
+            ("rejected", Some("session changed before delivery".to_string()))
+        } else if approved {
+            match deliver_inbound(&host, &text, &payload, queue_only, initial_session.as_ref(), &session_cancel).await {
                 Ok(()) => {
                     host.emit_json("peer/released", payload.clone()).await;
                     ("delivered", None)
@@ -172,16 +194,33 @@ fn escape_peer_data(text: &str) -> String {
 
 /// Hand an accepted inbound message to the agent: a new turn when idle (unless `queue_only`),
 /// queued while busy or queue-only, or rejected if admission fails (e.g. during compaction).
-async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) -> Result<(), String> {
+async fn deliver_inbound(
+    host: &Arc<Host>,
+    text: &str,
+    payload: &J,
+    queue_only: bool,
+    initial_session: Option<&(String, Option<String>)>,
+    session_cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), String> {
+    if session_cancel.is_cancelled() {
+        return Err("session changed before delivery".to_string());
+    }
     if queue_only {
-        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(masked)?;
+        host.follow_up_with_cancel(text, json!({ "source": "peer", "peer_message": true }), session_cancel.clone())
+            .await
+            .map_err(|err| {
+                if session_cancel.is_cancelled() { "session changed before delivery".to_string() } else { masked(err) }
+            })?;
         host.emit_json("peer/message", payload.clone()).await;
         return Ok(());
     }
     // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
     // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
     // `wait: false`: atomic admission in Lua — starts, queues as follow-up if busy, or rejects.
-    let opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true, "wait": false });
+    let mut opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true, "wait": false });
+    if let Some((session_id, Some(generation))) = initial_session {
+        opts["expected_session"] = json!({ "session_id": session_id, "generation": generation });
+    }
     let r = host.prompt(text, opts).await.map_err(masked)?;
     if r.get("rejected").and_then(J::as_bool) == Some(true) {
         let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
