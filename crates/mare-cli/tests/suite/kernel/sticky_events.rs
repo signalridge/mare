@@ -212,3 +212,65 @@ async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
     })
     .await
 }
+
+/// CK-2 quick review #2: `/reload config` restarts the session plugin while the user is in A (its
+/// unload remembers A) but emits no `kernel/reloaded`; the user then resumes B. A later reload of
+/// an unrelated plugin emits `kernel/reloaded`: the session the user moved to stays, A is not
+/// reopened.
+#[tokio::test]
+async fn a_config_reloads_remembered_session_does_not_replace_the_one_resumed_after_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = serde_json::json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }]);
+        let init = |poll: u32| format!(r#"mare.plugin("session", {{ transcript_poll_ms = {poll} }})"#);
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), init(500)).unwrap();
+        let h = env.host().user_config(false).faux(script).build().await;
+        expose(&h);
+        h.prompt("in A", serde_json::json!({})).await.unwrap();
+        let (a_id, a_path): (String, String) = eval(&h, "local i = C.session:info() return i.id, i.path").await;
+        exec(&h, "C.session:new()").await;
+        h.prompt("in B", serde_json::json!({})).await.unwrap();
+        let (b_id, b_path): (String, String) = eval(&h, "local i = C.session:info() return i.id, i.path").await;
+        exec(&h, &format!("C.session:load({a_path:?})")).await;
+        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, a_id, "back in A");
+
+        std::fs::write(env.config_dir().join("init.lua"), init(501)).unwrap();
+        let r = h.reload_config().await.unwrap();
+        assert!(r["reloaded"].as_array().unwrap().iter().any(|n| n == "session"), "{r}");
+        exec(&h, &format!("C.session:load({b_path:?})")).await;
+        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, b_id, "resumed B");
+        h.kernel.reload(Some("notify")).await.unwrap();
+        let after: String = eval(&h, "return C.session:info().id").await;
+        h.shutdown().await;
+        assert_eq!(after, b_id, "the reload of another plugin reopened the session remembered before B (A = {a_id})");
+    })
+    .await
+}
+
+/// CK-2 quick review #2: the remembered session belongs to the reload that restarted the session
+/// plugin. `/reload config` restarts it (while the user is in A) without a `kernel/reloaded`; the
+/// next, unrelated reload does not take the record for its own and leaves the session as it is.
+#[tokio::test]
+async fn a_config_reloads_remembered_session_is_not_reopened_by_a_later_unrelated_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = serde_json::json!([{ "text": "one" }]);
+        let init = |poll: u32| format!(r#"mare.plugin("session", {{ transcript_poll_ms = {poll} }})"#);
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), init(500)).unwrap();
+        let h = env.host().user_config(false).faux(script).build().await;
+        expose(&h);
+        h.prompt("in A", serde_json::json!({})).await.unwrap();
+        let a_id: String = eval(&h, "return C.session:info().id").await;
+        std::fs::write(env.config_dir().join("init.lua"), init(501)).unwrap();
+        let r = h.reload_config().await.unwrap();
+        assert!(r["reloaded"].as_array().unwrap().iter().any(|n| n == "session"), "{r}");
+        let before: String = eval(&h, "return C.session:info().id").await;
+        h.kernel.reload(Some("notify")).await.unwrap();
+        let after: String = eval(&h, "return C.session:info().id").await;
+        h.shutdown().await;
+        assert_eq!(after, before, "an unrelated reload switched sessions (A = {a_id})");
+    })
+    .await
+}

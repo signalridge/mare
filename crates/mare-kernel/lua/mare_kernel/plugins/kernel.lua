@@ -8,6 +8,7 @@
 --   kernel:provides(name) -> boolean       whether the caller's fiber provides `name`
 --   kernel:reload(name?) -> applied        the full reload path (definitions prepared in Rust)
 --   kernel:reload_barrier()                wait until no reload is running
+--   kernel:reload_generation() -> integer  the running (or latest) reload's generation
 --
 -- `require(...)(prims, Service)`: reads `prims.kernel`, `prims.reload` and `prims.owner`; Service
 -- is boot's mare.Service.
@@ -50,6 +51,9 @@ local CONTRACT = {
 		),
 		reload = method("reload plugin `name`, or all plugins", { name = { type = "string" } }, { "name" }),
 		reload_barrier = method("wait until no reload is running"),
+		reload_generation = method(
+			"the running (or latest) reload's generation: one more per plugin reload and per config row update"
+		),
 	},
 }
 
@@ -102,6 +106,10 @@ return function(prims, Service)
 
 	function Kernel:reload_barrier()
 		return prims.reload.barrier()
+	end
+
+	function Kernel:reload_generation()
+		return prims.reload.generation()
 	end
 
 	return Kernel

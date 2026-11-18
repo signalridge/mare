@@ -27,7 +27,18 @@ return function(D)
 	-- A full /reload restarts this plugin with an empty session: the session the user was in is
 	-- remembered across it (mare.g, SPEC §14.9) and reopened once the reload is done, never the
 	-- command line's --resume / --continue again (those name the session the process started in).
+	-- The record belongs to the reload that restarted this instance: only that reload's
+	-- kernel/reloaded reopens it (a `/reload config` restarts this plugin without one, and a later
+	-- unrelated reload must not go back to the old session), and a session the user starts or
+	-- switches to meanwhile (session/changed new / resume / fork) voids it.
 	local CARRY = "session"
+	local carried = mare.g[CARRY]
+	mare.g[CARRY] = nil
+	if type(carried) == "table" and type(carried.path) == "string" then
+		carried = { path = carried.path, generation = ctx.kernel:reload_generation() }
+	else
+		carried = nil
+	end
 	ctx.cordis:effect(function()
 		return function()
 			if S.path and not disabled then
@@ -35,24 +46,30 @@ return function(D)
 			end
 		end
 	end, "session: carry the live session across a reload")
+	ctx:on("session/changed", function(ev)
+		local reason = type(ev) == "table" and ev.reason
+		if reason == "new" or reason == "resume" or reason == "fork" then
+			carried = nil
+		end
+	end)
 	ctx:on("kernel/reloaded", function()
-		local carried = mare.g[CARRY]
-		mare.g[CARRY] = nil
-		if type(carried) ~= "table" or type(carried.path) ~= "string" or carried.path == S.path then
+		local record = carried
+		carried = nil
+		if not record or record.generation ~= ctx.kernel:reload_generation() or record.path == S.path then
 			return
 		end
-		if not mare.fs.exists(carried.path) then
+		if not mare.fs.exists(record.path) then
 			return
 		end
 		-- restoring where the user was, not a switch the user asked for: no before-switch vote
-		local ok, err = pcall(load_file, carried.path, nil, { skip_policy = true })
+		local ok, err = pcall(load_file, record.path, nil, { skip_policy = true })
 		if not ok then
 			ctx:log("warn", "the session could not be reopened after the reload: " .. tostring(err))
 		end
 	end)
 
 	ctx:on("app/ready", function()
-		if mare.g[CARRY] ~= nil then
+		if carried ~= nil then
 			-- a replay to the restarted plugin during a reload: kernel/reloaded reopens the session
 			return
 		end

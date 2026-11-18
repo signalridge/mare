@@ -85,3 +85,9 @@ function KernelService:reload(name) end
 
 --- Wait until no reload is running.
 function KernelService:reload_barrier() end
+
+--- The running (or latest) reload's generation: one more per plugin reload (`/reload`,
+--- `/reload <name>`) and per config row update (`/reload config`). Read inside a reload, it names
+--- that reload until its `kernel/reloaded`.
+---@return integer
+function KernelService:reload_generation() end
