@@ -161,16 +161,14 @@ impl Kernel {
     pub(crate) fn withdraw_now(&self, owner: u64, seq: u64) -> bool {
         let mut st = self.st();
         let mut found = false;
-        for entries in st.services.values_mut() {
-            entries.retain(|entry| {
-                let hit = entry.ctx == owner && entry.seq == seq;
-                if hit {
-                    entry.lifetime.cancel();
-                    found = true;
-                }
-                !hit
-            });
-        }
+        st.services.retain(|_, entry| {
+            let hit = entry.ctx == owner && entry.seq == seq;
+            if hit {
+                entry.lifetime.cancel();
+                found = true;
+            }
+            !hit
+        });
         found
     }
 }

@@ -346,8 +346,10 @@ impl Kernel {
         // The catalog is the contract itself; the adapters were derived from it.
         let state = self.st();
         let mut services = BTreeMap::new();
-        for (name, entries) in &state.services {
-            let Some(entry) = entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()) else { continue };
+        for (name, entry) in &state.services {
+            if entry.lifetime.is_cancelled() {
+                continue;
+            }
             if !state.ctxs.get(&entry.ctx).is_some_and(|context| !context.disposed) {
                 continue;
             }
@@ -456,7 +458,7 @@ impl Kernel {
             let entry = state
                 .services
                 .get(name)
-                .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+                .filter(|entry| !entry.lifetime.is_cancelled())
                 .ok_or(ServiceCallError::Unavailable)?;
             let definition = entry
                 .exports
@@ -546,7 +548,7 @@ impl Kernel {
     /// The contract entry of a method the selected provider exports to JSON callers.
     pub fn service_method(&self, name: &str, method: &str) -> Option<super::contracts::MethodSpec> {
         let state = self.st();
-        let entry = state.services.get(name)?.iter().rev().find(|entry| !entry.lifetime.is_cancelled())?;
+        let entry = state.services.get(name).filter(|entry| !entry.lifetime.is_cancelled())?;
         entry
             .exports
             .as_ref()?
@@ -561,7 +563,7 @@ impl Kernel {
     pub fn permitted(&self, name: &str, method: &str) -> bool {
         let contract = {
             let state = self.st();
-            match state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled())) {
+            match state.services.get(name).filter(|entry| !entry.lifetime.is_cancelled()) {
                 Some(entry) if entry.contract.full => entry.contract.clone(),
                 _ => return true,
             }
@@ -577,7 +579,7 @@ impl Kernel {
             let entry = state
                 .services
                 .get(name)
-                .and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled()))
+                .filter(|entry| !entry.lifetime.is_cancelled())
                 .ok_or_else(|| format!("unavailable: service `{name}` has no provider"))?;
             let definition = entry
                 .exports

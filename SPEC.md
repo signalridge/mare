@@ -396,6 +396,8 @@ return {
 
 **四、mare 的扩展（不改库，全部是普通内置插件或公开原语）**
 
+Rust 每个 fiber 只保留用于归因、计时和 RPC 登记表的 owner 记录，其生命周期由 fiber 的 effect 驱动（`crates/mare-kernel/lua/mare_kernel/component.lua:31-40`），服务表每个名字只有一项。
+
 | 扩展 | 由谁提供 | 内容 |
 |---|---|---|
 | 安全投票 `ctx.policy` | 宿主插件 `policy` | 登记型服务：`voter`、`rewriter`、`decide`、`rewrite`，只读方法 `epoch()`、`has_voters(point)`；汇总规则见第 3.2 节；ctx 上因此没有上游以外的分发方法 |

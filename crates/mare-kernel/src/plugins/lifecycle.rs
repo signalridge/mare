@@ -111,7 +111,7 @@ impl Kernel {
     }
 
     async fn dispose_ctx_inner(&self, id: u64) {
-        let (disposers, registrations, tasks, plugin) = {
+        let (registrations, plugin) = {
             let mut st = self.st();
             let Some(c) = st.ctxs.get_mut(&id) else { return };
             if c.disposed {
@@ -119,30 +119,18 @@ impl Kernel {
             }
             c.disposed = true;
             c.cancel.cancel();
-            let d = std::mem::take(&mut c.disposers);
             let r: Vec<_> = std::mem::take(&mut c.registrations).into_values().collect();
-            let t = std::mem::take(&mut c.tasks);
-            (d, r, t, c.plugin.clone())
+            (r, c.plugin.clone())
         };
-        for entry in self.st().services.values().flatten().filter(|entry| entry.ctx == id) {
+        for entry in self.st().services.values().filter(|entry| entry.ctx == id) {
             entry.lifetime.cancel();
         }
-        // registrations held for JSON callers go with their owner, before its own hooks; ones that
-        // failed earlier get another attempt
+        // Registrations held for JSON callers go with their owner; ones that failed earlier get
+        // another attempt.
         self.release_all(&plugin, registrations).await;
         self.retry_releases().await;
-        for f in disposers.into_iter().rev() {
-            if let Err(e) = f.call_async::<()>(()).await {
-                self.notify_error(&plugin, "dispose hook", &e.to_string());
-            }
-        }
-        for t in tasks {
-            t.abort();
-        }
         let mut st = self.st();
-        for v in st.services.values_mut() {
-            v.retain(|s| s.ctx != id);
-        }
+        st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);

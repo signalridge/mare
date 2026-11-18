@@ -8,7 +8,6 @@ use crate::{Kernel, Origin, ServiceContract, ServiceEntry};
 
 /// A value admitted under its contract, not registered yet ([`Kernel::admit_service`]).
 pub(crate) struct Admitted {
-    rank: (u8, usize),
     contract: ServiceContract,
     exports: Option<super::service_rpc::ServiceExports>,
     unconfined: bool,
@@ -65,9 +64,7 @@ impl Admitted {
 pub(crate) use super::contracts::parse_contracts;
 
 impl Kernel {
-    /// Register a service. The stack is ordered by origin priority (builtin < package < user <
-    /// project, then load order) — not by apply order — so a user override always wins, even
-    /// when the builtin it shadows is applied later or reloaded.
+    /// Record or clear a problem with a plugin's service contract.
     fn contract_problem(&self, plugin: &str, name: &str, error: Option<&str>) {
         let prefix = format!("plugin {plugin} service contract `{name}`: ");
         let mut st = self.st();
@@ -95,7 +92,7 @@ impl Kernel {
             self.st()
                 .services
                 .get(name)
-                .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+                .filter(|entry| !entry.lifetime.is_cancelled())
                 .map(|entry| entry.contract.clone())
         })
     }
@@ -137,10 +134,10 @@ impl Kernel {
         replacing: bool,
     ) -> mlua::Result<Admitted> {
         let options = super::service_rpc::parse_options(self.lua(), name, options)?;
-        let (rank, plugin, contract) = {
+        let (plugin, contract) = {
             let mut st = self.st();
-            let (rank, plugin) = match st.ctxs.get(&ctx) {
-                Some(c) if !c.disposed => (c.rank, c.plugin.clone()),
+            let plugin = match st.ctxs.get(&ctx) {
+                Some(c) if !c.disposed => c.plugin.clone(),
                 _ => return Err(mlua::Error::runtime("ctx is disposed")),
             };
             if plugin != "<root>" {
@@ -168,7 +165,7 @@ impl Kernel {
                 .services
                 .get(name)
                 .filter(|_| !replacing)
-                .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+                .filter(|entry| !entry.lifetime.is_cancelled())
                 .map(|entry| entry.contract.clone());
             let same = |one: &ServiceContract, two: &ServiceContract| {
                 one.required.iter().collect::<BTreeSet<_>>() == two.required.iter().collect::<BTreeSet<_>>()
@@ -190,7 +187,7 @@ impl Kernel {
                 ([], None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
                 _ => Err(format!("service `{name}` has multiple declared contracts")),
             };
-            (rank, plugin, contract)
+            (plugin, contract)
         };
         let contract = match contract {
             Ok(contract) => contract,
@@ -328,7 +325,7 @@ impl Kernel {
             }
         };
         self.contract_problem(&plugin, name, None);
-        Ok(Admitted { rank, contract, exports, unconfined: options.unconfined, implemented })
+        Ok(Admitted { contract, exports, unconfined: options.unconfined, implemented })
     }
 
     /// The registry half: `name` is provided by `ctx` with what [`Kernel::admit_service`] admitted.
@@ -339,21 +336,21 @@ impl Kernel {
         value: Value,
         admitted: Admitted,
     ) -> mlua::Result<u64> {
-        let Admitted { rank, contract, exports, unconfined, implemented } = admitted;
+        let Admitted { contract, exports, unconfined, implemented } = admitted;
         let mut st = self.st();
         if !st.ctxs.get(&ctx).is_some_and(|c| !c.disposed) {
             return Err(mlua::Error::runtime("ctx is disposed"));
         }
+        if st.services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled()) {
+            return Err(mlua::Error::runtime(format!("service `{name}` is already provided")));
+        }
         let seq = st.next_id;
         st.next_id += 1;
-        let v = st.services.entry(name.to_string()).or_default();
-        let pos = v.iter().position(|e| e.rank > rank).unwrap_or(v.len());
-        v.insert(
-            pos,
+        st.services.insert(
+            name.to_string(),
             ServiceEntry {
                 ctx,
                 seq,
-                rank,
                 value,
                 contract,
                 lifetime: tokio_util::sync::CancellationToken::new(),
@@ -373,12 +370,8 @@ impl Kernel {
     }
 
     pub fn service(&self, name: &str) -> Option<Value> {
-        let found = self
-            .st()
-            .services
-            .get(name)
-            .and_then(|v| v.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
-            .map(|e| e.value.clone());
+        let found =
+            self.st().services.get(name).filter(|entry| !entry.lifetime.is_cancelled()).map(|e| e.value.clone());
         found.or_else(|| self.cordis_service(name))
     }
 
@@ -396,9 +389,168 @@ impl Kernel {
     /// the service; it does not assert that the provider enforces a particular policy.
     pub fn service_provider(&self, name: &str) -> Option<(String, Origin)> {
         let st = self.st();
-        let service = st.services.get(name)?.iter().rev().find(|entry| !entry.lifetime.is_cancelled())?;
+        let service = st.services.get(name).filter(|entry| !entry.lifetime.is_cancelled())?;
         let ctx = st.ctxs.get(&service.ctx)?;
         let def = st.defs.iter().find(|def| def.name == ctx.plugin)?;
         Some((ctx.plugin.clone(), def.source.origin))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use mlua::{Lua, Table, Value};
+    use tokio::sync::oneshot;
+
+    use super::Kernel;
+
+    const NAME: &str = "slot-test";
+    const OPTIONS: &str = r#"return { contract = { methods = {
+        echo = { doc = "echo", expose = "both", params = { type = "object",
+            properties = { text = { type = "string" } }, required = { "text" }, additionalProperties = false },
+            order = { "text" }, result = { type = "string" } } } } }"#;
+
+    fn kernel() -> Kernel {
+        Kernel::new(Lua::new(), serde_json::json!({})).unwrap()
+    }
+
+    fn provide(kernel: &Kernel, owner: u64, marker: &str) -> mlua::Result<u64> {
+        let value: Table = kernel.lua().load("return { echo = function(_, text) return text end }").eval()?;
+        value.set("marker", marker)?;
+        let value = Value::Table(value);
+        let options: Table = kernel.lua().load(OPTIONS).eval()?;
+        let admitted = kernel.admit_service(owner, NAME, &value, Some(options), false)?;
+        kernel.register_admitted(owner, NAME, value, admitted)
+    }
+
+    fn marker(kernel: &Kernel) -> Option<String> {
+        match kernel.service(NAME) {
+            Some(Value::Table(value)) => Some(value.get("marker").unwrap()),
+            _ => None,
+        }
+    }
+
+    // Hold a real registration release inside dispose_ctx, after its services are cancelled but
+    // before the owner and its services are removed.
+    fn hold_disposal(kernel: &Kernel, owner: u64) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let entered = Rc::new(RefCell::new(Some(entered_tx)));
+        let release = Rc::new(RefCell::new(Some(release_rx)));
+        let disposer = kernel
+            .lua()
+            .create_async_function(move |_, ()| {
+                let entered = entered.borrow_mut().take().unwrap();
+                let release = release.borrow_mut().take().unwrap();
+                async move {
+                    entered.send(()).unwrap();
+                    release.await.unwrap();
+                    Ok(())
+                }
+            })
+            .unwrap();
+        kernel
+            .st()
+            .ctxs
+            .get_mut(&owner)
+            .unwrap()
+            .registrations
+            .insert("held".into(), Rc::new(tokio::sync::Mutex::new(Some(disposer))));
+        (entered_rx, release_tx)
+    }
+
+    #[test]
+    fn a_second_live_provider_is_refused_and_the_first_stays() {
+        let kernel = kernel();
+        let first = kernel.open_owner("first", "user").unwrap();
+        let second = kernel.open_owner("second", "user").unwrap();
+        provide(&kernel, first, "first").unwrap();
+
+        let error = provide(&kernel, second, "second").unwrap_err();
+        assert!(error.to_string().contains("service `slot-test` is already provided"), "{error}");
+        assert_eq!(marker(&kernel).as_deref(), Some("first"));
+    }
+
+    #[tokio::test]
+    async fn replacement_during_disposal_survives_the_old_owners_removal() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = kernel();
+                let first = kernel.open_owner("first", "user").unwrap();
+                let second = kernel.open_owner("second", "user").unwrap();
+                let old_seq = provide(&kernel, first, "first").unwrap();
+                let (entered, release) = hold_disposal(&kernel, first);
+                let disposing = kernel.dispose_ctx(first);
+                tokio::pin!(disposing);
+                tokio::select! {
+                    _ = &mut disposing => panic!("disposal returned before its registration was released"),
+                    result = tokio::time::timeout(std::time::Duration::from_secs(5), entered) => {
+                        result.expect("registration release did not start").unwrap()
+                    },
+                }
+
+                let new_seq = provide(&kernel, second, "second").unwrap();
+                assert_eq!(marker(&kernel).as_deref(), Some("second"));
+                assert!(!kernel.withdraw_now(first, new_seq));
+                assert!(!kernel.withdraw_now(second, old_seq));
+                release.send(()).unwrap();
+                disposing.await;
+                assert_eq!(marker(&kernel).as_deref(), Some("second"));
+                assert!(!kernel.withdraw_now(first, old_seq));
+                assert!(kernel.withdraw_now(second, new_seq));
+                assert!(marker(&kernel).is_none());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn readers_ignore_a_cancelled_provider_during_disposal() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = kernel();
+                let owner = kernel.open_owner("first", "user").unwrap();
+                let caller = kernel.open_owner("caller", "user").unwrap();
+                provide(&kernel, owner, "first").unwrap();
+                assert!(kernel.declared_contract(NAME).is_some());
+                assert!(!kernel.service_exports().is_empty());
+                assert!(kernel.service_method(NAME, "echo").is_some());
+                assert!(
+                    !mare_shared::authority::scope(Rc::new(|_, _, _| false), async {
+                        kernel.permitted(NAME, "missing")
+                    })
+                    .await
+                );
+                let (entered, release) = hold_disposal(&kernel, owner);
+                let disposing = kernel.dispose_ctx(owner);
+                tokio::pin!(disposing);
+                tokio::select! {
+                    _ = &mut disposing => panic!("disposal returned before its registration was released"),
+                    result = tokio::time::timeout(std::time::Duration::from_secs(5), entered) => {
+                        result.expect("registration release did not start").unwrap()
+                    },
+                }
+
+                assert!(kernel.service(NAME).is_none());
+                assert!(kernel.declared_contract(NAME).is_none());
+                assert!(kernel.service_exports().is_empty());
+                assert!(kernel.service_method(NAME, "echo").is_none());
+                assert!(
+                    mare_shared::authority::scope(Rc::new(|_, _, _| false), async {
+                        kernel.permitted(NAME, "missing")
+                    })
+                    .await
+                );
+                assert!(kernel.validate_result(NAME, "echo", Value::Nil).unwrap_err().contains("unavailable"));
+                let error = kernel
+                    .call_service_export(caller, None, NAME, "echo", serde_json::json!({}), Default::default())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, crate::ServiceCallError::Unavailable));
+                release.send(()).unwrap();
+                disposing.await;
+            })
+            .await;
     }
 }

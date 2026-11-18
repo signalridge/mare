@@ -1,7 +1,7 @@
 //! Plugin kernel (Cordis-style).
 //!
 //! * every plugin gets its own `ctx`; everything registered through it is reclaimed on dispose
-//! * services: `ctx:provide(name, impl)` / `inject = {...}`; later providers shadow earlier ones;
+//! * services: `ctx:provide(name, impl)` / `inject = {...}`; each service has one provider;
 //! * events: `emit` (notify all), `bail` (first non-nil wins), `waterfall` (sequential rewrite)
 //! * static dependency resolution at startup (topological sort, cycles are an error)
 //! * `/reload [plugin]` disposes and re-applies (plus dependents)
@@ -11,7 +11,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
 
 use mlua::{Function, Lua, LuaSerdeExt, Value};
-use tokio::task::AbortHandle;
 
 use crate::dispatch::tap::{HeadlessTap, ReliableTap, Tap};
 use crate::lua_env::modules::Modules;
@@ -82,10 +81,8 @@ fn builtin_event_metadata() -> HashMap<String, PolicyMetadata> {
 
 struct ServiceEntry {
     ctx: u64,
-    /// unique per `provide` call: a watcher ([`Watcher`]) reruns when the top entry changes
+    /// Unique per `provide` call, so withdrawal removes only that registration.
     seq: u64,
-    /// (origin priority, load index): builtin < package < user < project, then load order
-    rank: (u8, usize),
     value: Value,
     contract: ServiceContract,
     lifetime: tokio_util::sync::CancellationToken,
@@ -102,9 +99,6 @@ type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
 
 struct CtxState {
     plugin: String,
-    rank: (u8, usize),
-    disposers: Vec<Function>,
-    tasks: Vec<AbortHandle>,
     disposed: bool,
     cancel: tokio_util::sync::CancellationToken,
     /// disposers kept for JSON callers of registering service methods, by registration id; the
@@ -130,7 +124,7 @@ struct State {
     cfgs: HashMap<String, mlua::Table>,
     /// activation order (names)
     order: Vec<String>,
-    services: HashMap<String, Vec<ServiceEntry>>,
+    services: HashMap<String, ServiceEntry>,
     /// Built-in service contracts loaded independently of provider implementations.
     contracts: std::collections::BTreeMap<String, ServiceContract>,
     /// plugin name -> the services it called `ctx:provide` for since its latest apply, declared

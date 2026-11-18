@@ -46,15 +46,11 @@ impl Kernel {
     }
 }
 
-fn origin_rank(origin: &str) -> mlua::Result<u8> {
-    Ok(match origin {
-        "builtin" => crate::Origin::Builtin as u8,
-        "package" => crate::Origin::Package as u8,
-        "user" => crate::Origin::User as u8,
-        "project" => crate::Origin::Project as u8,
-        "root" => u8::MAX,
-        other => return Err(mlua::Error::runtime(format!("unknown plugin origin `{other}`"))),
-    })
+fn check_origin(origin: &str) -> mlua::Result<()> {
+    match origin {
+        "builtin" | "package" | "user" | "project" | "root" => Ok(()),
+        other => Err(mlua::Error::runtime(format!("unknown plugin origin `{other}`"))),
+    }
 }
 
 impl Kernel {
@@ -63,18 +59,14 @@ impl Kernel {
     /// opened it closes it), or a Rust-side identity that is not one (an RPC connection's,
     /// `<root>` / `root`, released by Kernel::dispose_ctx; the successor of the old root Ctx).
     pub fn open_owner(&self, name: &str, origin: &str) -> mlua::Result<u64> {
-        let rank = origin_rank(origin)?;
+        check_origin(origin)?;
         let mut st = self.st();
         let id = st.next_id;
         st.next_id += 1;
-        let index = st.defs.iter().position(|x| x.name == name).unwrap_or(usize::MAX);
         st.ctxs.insert(
             id,
             CtxState {
                 plugin: name.to_owned(),
-                rank: (rank, index),
-                disposers: vec![],
-                tasks: vec![],
                 disposed: false,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 registrations: Default::default(),
