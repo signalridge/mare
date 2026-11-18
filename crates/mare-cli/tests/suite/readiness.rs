@@ -190,7 +190,6 @@ fn required_methods(service: &str) -> String {
 /// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
 /// provide of a service that isn't core still only warns.
 #[tokio::test]
-#[ignore = "CK-3: the runtime provide via mare.Service + ctx:plugin does not take effect (owner cordis-core)"]
 async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     local(async {
         let env = TestEnv::new().await;
