@@ -15,13 +15,8 @@ const REGISTRATIONS: &str = "mare.bus.registrations";
 /// How a Rust-side registrant listens (`Kernel::listen`).
 #[derive(Default, Clone)]
 pub struct ListenOptions {
-    /// the registrant's order (transitional, until CK-3 moves these sites to ordered
-    /// registrations of their owners' services, cke-interface.md "Ordered chains"): higher runs
-    /// first, equal keeps registration order, a native listener counts as 0 — the old engine's
-    /// order, kept inside the bus only
-    pub priority: i64,
-    /// ahead of every listener, whatever its priority (the host's persistence writer)
-    pub first: bool,
+    /// before the ones registered earlier (cordis `prepend`, §14: no numeric priority)
+    pub prepend: bool,
     /// removed before its first call
     pub once: bool,
     /// a decision point's slot: only the earliest registered voter of a slot decides
@@ -35,13 +30,26 @@ impl Kernel {
     /// decision point a voter / rewriter of the policy service, otherwise a listener of the
     /// event's channel. Returns the id [`Kernel::off`] withdraws; closing `ctx` withdraws it too.
     pub fn listen(&self, ctx: u64, event: &str, func: Function, opts: ListenOptions) -> mlua::Result<u64> {
+        self.listen_ordered(ctx, event, func, opts, 0)
+    }
+
+    /// [`Kernel::listen`] with the old engine's numeric `priority` (higher first, equal in
+    /// registration order): legacy registrations only (prims.events.on), and it goes with legacy.
+    pub(crate) fn listen_ordered(
+        &self,
+        ctx: u64,
+        event: &str,
+        func: Function,
+        opts: ListenOptions,
+        priority: i64,
+    ) -> mlua::Result<u64> {
         self.ctx_live(ctx)?;
         let plugin = self.st().ctxs.get(&ctx).map(|c| c.plugin.clone()).unwrap_or_default();
         let lua = self.lua();
         let on: Function = self.cordis_boot()?.get::<Table>("bus")?.get("on")?;
         let t = lua.create_table()?;
-        t.set("priority", opts.priority)?;
-        t.set("first", opts.first)?;
+        t.set("priority", priority)?;
+        t.set("prepend", opts.prepend)?;
         t.set("once", opts.once)?;
         t.set("slot", opts.slot)?;
         t.set("timeout_ms", opts.timeout.map(|d| d.as_millis() as f64).unwrap_or(0.0))?;

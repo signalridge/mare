@@ -56,7 +56,8 @@ fn watch_startup_recovery(
             }
             Ok(())
         })?;
-        ids.push(host.kernel.on(root_id, event, f, -1000)?);
+        // it only posts to the app's loop, which handles it after this dispatch: no order needed
+        ids.push(host.kernel.on(root_id, event, f)?);
     }
     Ok(ids)
 }

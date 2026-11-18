@@ -115,6 +115,38 @@ async fn host_child_writer_precedes_even_a_max_priority_plugin() {
     .await
 }
 
+/// agent/persist is a bail: the host's child-transcript writer is registered with `prepend` and is
+/// the first answer even where the child VM's own session recorder is active and would answer too
+/// (a child with its own session): the host transcript holds the turn.
+#[tokio::test]
+async fn host_child_writer_answers_before_the_childs_own_session_recorder() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (entries, text): (usize, String) = eval(
+            &h,
+            r#"
+            local a = mare.agent.spawn({prompt="with its own recorder", cwd=CWD})
+            local r = a:wait()
+            local files = S:children()
+            local entries = mare.store.read(files[#files].path)
+            local text = {}
+            for _, e in ipairs(entries) do
+              if e.type == "message" then text[#text + 1] = mare.json.encode(e.message) end
+            end
+            return #entries, table.concat(text, "\n")
+        "#,
+        )
+        .await;
+        assert!(entries >= 4, "the host transcript holds the turn: {entries}");
+        assert!(text.contains("with its own recorder"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn same_named_children_finish_in_reverse_order_without_swapping_transcripts() {
     local(async {

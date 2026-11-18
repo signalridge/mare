@@ -198,7 +198,7 @@ pub(super) fn install(
                 }
             }
         })?;
-        host.kernel.on(ctx_id, event, f, 0)?;
+        host.kernel.on(ctx_id, event, f)?;
     }
     Ok(())
 }

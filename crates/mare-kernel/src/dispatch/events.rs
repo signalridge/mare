@@ -47,9 +47,9 @@ impl RecordOwner {
 }
 
 impl Kernel {
-    /// A listener of `event` for `ctx` (higher `priority` first, see [`ListenOptions::priority`]).
-    pub fn on(&self, ctx: u64, event: &str, func: Function, priority: i64) -> mlua::Result<u64> {
-        self.listen(ctx, event, func, ListenOptions { priority, ..Default::default() })
+    /// A listener of `event` for `ctx`, after the ones registered before it.
+    pub fn on(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
+        self.listen(ctx, event, func, ListenOptions::default())
     }
 
     /// `on` with a voter's answer time (SPEC §3.6: a voter that doesn't answer in time denies;
@@ -59,18 +59,9 @@ impl Kernel {
         ctx: u64,
         event: &str,
         func: Function,
-        priority: i64,
         timeout: Option<std::time::Duration>,
     ) -> mlua::Result<u64> {
-        self.listen(ctx, event, func, ListenOptions { priority, timeout, ..Default::default() })
-    }
-
-    /// A root-owned persistence listener ahead of every other.
-    pub fn on_host_first(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
-        if !self.st().ctxs.get(&ctx).is_some_and(|c| c.plugin == "<root>") {
-            return Err(mlua::Error::runtime("host-first listener requires the root context"));
-        }
-        self.listen(ctx, event, func, ListenOptions { priority: i64::MAX, first: true, ..Default::default() })
+        self.listen(ctx, event, func, ListenOptions { timeout, ..Default::default() })
     }
 
     pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {

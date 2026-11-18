@@ -1088,7 +1088,7 @@ pub(super) mod tests {
                     let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
 
                     let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn_fn, 0).unwrap();
+                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn_fn).unwrap();
 
                     let started = prompt_started.clone();
                     let prompt_fn = lua
@@ -1097,7 +1097,15 @@ pub(super) mod tests {
                             mare_shared::lua::json_to_lua(lua, &json!({ "text": "unexpected" }))
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 1000).unwrap();
+                    // a bail: answers before the agent's own frontend/prompt handler
+                    host.kernel
+                        .listen(
+                            ctx_id,
+                            "frontend/prompt",
+                            prompt_fn,
+                            mare_kernel::ListenOptions { prepend: true, ..Default::default() },
+                        )
+                        .unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1455,7 +1463,7 @@ pub(super) mod tests {
                             }
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/new", on_new, 0).unwrap();
+                    host.kernel.on(ctx_id, "session/new", on_new).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1514,7 +1522,7 @@ pub(super) mod tests {
                     let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
                     let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
                     let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn, 0).unwrap();
+                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1622,7 +1630,7 @@ pub(super) mod tests {
                             }
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/new", on_new, 0).unwrap();
+                    host.kernel.on(ctx_id, "session/new", on_new).unwrap();
 
                     let done = switch_complete.clone();
                     let done_notify = switch_complete_notify.clone();
@@ -1633,7 +1641,7 @@ pub(super) mod tests {
                             Ok(())
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/switch-complete", on_complete, 0).unwrap();
+                    host.kernel.on(ctx_id, "session/switch-complete", on_complete).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1764,7 +1772,7 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "agent/start", turn_gate, 1000).unwrap();
+            host.kernel.on(ctx_id, "agent/start", turn_gate).unwrap();
 
             let entered_c = pre_commit_entered.clone();
             let release_c = pre_commit_release.clone();
@@ -1781,7 +1789,7 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "session/commit-ready", commit_gate, 1000).unwrap();
+            host.kernel.on(ctx_id, "session/commit-ready", commit_gate).unwrap();
 
             let pe = pub_entered.clone();
             let pr = pub_release.clone();
@@ -1811,7 +1819,7 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "agent/queue", on_queue, 0).unwrap();
+            host.kernel.on(ctx_id, "agent/queue", on_queue).unwrap();
         }
 
         GatedHost {

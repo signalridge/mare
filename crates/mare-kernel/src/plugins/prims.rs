@@ -99,17 +99,18 @@ pub(crate) fn subscribe(
             )));
         }
     };
-    let id = k.listen(
+    // a legacy registration: its numeric priority (the old engine's order) goes with legacy
+    let id = k.listen_ordered(
         ctx,
         event,
         func,
         crate::ListenOptions {
-            priority: if flag("prepend") { i64::MAX } else { prio },
-            first: false,
+            prepend: flag("prepend"),
             once: once || flag("once"),
             slot: opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()),
             timeout,
         },
+        prio,
     )?;
     let w = k.weak();
     lua.create_function(move |_, ()| {

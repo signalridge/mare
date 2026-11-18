@@ -591,6 +591,34 @@ end }"#;
     s.shutdown();
 }
 
+/// The peer registration goes after every app/shutdown listener: a plugin's app/shutdown listener
+/// still finds the session's registry entry (so a final peer notification can go out), and once the
+/// session has exited the entry is gone.
+#[test]
+fn the_peer_registration_outlives_the_app_shutdown_listeners() {
+    let marker = tempfile::NamedTempFile::new().unwrap();
+    let marker_path = marker.path().to_string_lossy().to_string();
+    let probe = r#"return { name = "shutdown-probe", apply = function(ctx)
+  ctx:on("app/shutdown", function()
+    local registered = 0
+    for _, entry in ipairs(mare.fs.list(mare.paths.state .. "/peers") or {}) do
+      if entry.name:match("%.json$") then registered = registered + 1 end
+    end
+    local f = assert(io.open(mare.env("SHUTDOWN_MARKER"), "w"))
+    f:write(tostring(registered))
+    f:close()
+  end)
+end }"#;
+    let s = session_env(json!([]), "", false, &[("SHUTDOWN_MARKER", marker_path.as_str())], &[("shutdown-probe.lua", probe)]);
+    let _wd = watchdog(s.child.id(), 60);
+    let json_path = s.json_path.clone();
+    assert!(json_path.exists(), "registered while running");
+    s.shutdown();
+    let seen = std::fs::read_to_string(&marker_path).unwrap();
+    assert_eq!(seen, "1", "the app/shutdown listener ran after the peer registration was withdrawn");
+    assert!(!json_path.exists(), "the registration outlived the session");
+}
+
 #[test]
 fn notify_when_idle_fires_once_then_on_exit() {
     let mut s = session(json!([{ "text": "one" }, { "text": "two" }]), "");

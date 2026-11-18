@@ -340,7 +340,7 @@ impl Host {
             Ok(())
         })?;
         let root_id = self.root.borrow::<mare_kernel::Ctx>()?.id;
-        self.kernel.on(root_id, "session/changed", cb, 0)?;
+        self.kernel.on(root_id, "session/changed", cb)?;
         Ok(())
     }
 

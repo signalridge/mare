@@ -184,7 +184,9 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         }
     });
 
-    // unregister on app/shutdown (all exit paths), stop serving
+    // unregister and stop serving when the plugin tree closes: an effect of the tree's root, run
+    // by Host::shutdown after the app/shutdown dispatch returned, so every app/shutdown listener
+    // (a final peer notification, notify_when_idle's "on exit") still has the peer endpoint
     let tasks = RefCell::new(Some((accept, status)));
     let lua = host.lua();
     let off = lua.create_function(move |_, _: mlua::MultiValue| {
@@ -195,9 +197,10 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         peers::unregister_self();
         Ok(())
     })?;
-    let root = mare_kernel::root_ctx(&host.kernel)?;
-    let root_id = root.borrow::<mare_kernel::Ctx>()?.id;
-    host.kernel.on(root_id, "app/shutdown", off, -1000)?;
+    let root: mlua::Table = host.kernel.cordis_boot()?.get("root")?;
+    lua.load("local root, off = ... root:effect(function() return off end, 'peer registration')")
+        .set_name("=peer registration")
+        .call::<()>((root, off))?;
     Ok(true)
 }
 

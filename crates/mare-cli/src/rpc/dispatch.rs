@@ -1283,7 +1283,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     conn.ctx_id,
                     "agent/commit",
                     c_fn,
-                    mare_kernel::ListenOptions { priority: 1_000_000, ..Default::default() },
+                    mare_kernel::ListenOptions::default(),
                 )
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll

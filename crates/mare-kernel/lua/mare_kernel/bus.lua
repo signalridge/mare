@@ -132,8 +132,9 @@ return function(root, prims)
 	end
 
 	-- One registration for every Rust-side registrant (Kernel::listen; legacy `c:on` through
-	-- prims.events.on): `opts` = { priority, first, once, slot, timeout_ms, owner }
-	-- (`first`: ahead of every listener, the host's persistence writer). `priority`
+	-- prims.events.on): `opts` = { prepend, priority, once, slot, timeout_ms, owner }
+	-- (`prepend`: before the ones registered earlier, §14; `priority`: legacy registrations only,
+	-- the old engine's numeric order, it goes with legacy). `priority`
 	-- keeps the old engine's order for these registrants only (higher first, equal in registration
 	-- order, a native listener counting as 0) until CK-3 moves the ordered sites to their owners'
 	-- ordered registrations (cke-interface.md "Ordered chains"); it goes with legacy. On a decision
@@ -150,7 +151,7 @@ return function(root, prims)
 				kind,
 				event,
 				fn,
-				{ slot = opts.slot, timeout_ms = opts.timeout_ms, priority = opts.priority },
+				{ slot = opts.slot, timeout_ms = opts.timeout_ms, priority = opts.priority, prepend = opts.prepend },
 				opts.owner
 			)
 		end
@@ -186,8 +187,9 @@ return function(root, prims)
 		local hook = table.remove(list)
 		hook.owner = opts.owner
 		hook.emitter_context = true
-		hook.priority = opts.priority or 0
-		table.insert(list, opts.first and 1 or bus.position(list, hook.priority), hook)
+		-- a prepended registration stays ahead of the legacy numeric order too
+		hook.priority = opts.prepend and math.huge or opts.priority or 0
+		table.insert(list, opts.prepend and 1 or bus.position(list, hook.priority), hook)
 		hook.timeout_ms = opts.timeout_ms
 		local gone = false
 		dispose = function()

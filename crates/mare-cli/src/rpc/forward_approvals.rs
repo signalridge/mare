@@ -179,7 +179,7 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 }
             }
         })?;
-        conn.host.kernel.on(conn.ctx_id, event, f, 0)?;
+        conn.host.kernel.on(conn.ctx_id, event, f)?;
     }
     Ok(())
 }

@@ -92,7 +92,7 @@ async fn once_timers_inner() {
             Ok(())
         })
         .unwrap();
-    k.on(id, "kernel/error", f, 0).unwrap();
+    k.on(id, "kernel/error", f).unwrap();
     crate::common::unload_plugin(&k, "t").await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(seen.get());

@@ -130,7 +130,7 @@ return function(prims, Service, bus)
 				return scope.run(fn, ...)
 			end or fn,
 			-- the bus's transitional order for legacy / Rust-side registrants (bus.position)
-			priority = by and (opts.priority or 0) or nil,
+			priority = by and (opts.prepend and math.huge or opts.priority or 0) or nil,
 			owner = by and by.owner or caller.fiber and caller.fiber.name or "?",
 			owner_id = owner,
 			timeout_ms = opts.timeout_ms == false and 0 or opts.timeout_ms,
@@ -142,10 +142,10 @@ return function(prims, Service, bus)
 				list = {}
 				lists[point] = list
 			end
-			if entry.priority then
-				table.insert(list, bus.position(list, entry.priority), entry)
-			elseif opts.prepend then
+			if opts.prepend then
 				table.insert(list, 1, entry)
+			elseif entry.priority then
+				table.insert(list, bus.position(list, entry.priority), entry)
 			else
 				list[#list + 1] = entry
 			end

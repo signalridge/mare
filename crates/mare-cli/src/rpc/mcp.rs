@@ -162,7 +162,7 @@ pub(super) fn subscribe_elicitation(conn: &Rc<Conn>) -> mlua::Result<()> {
             json_to_lua(&lua, &answer)
         }
     })?;
-    conn.host.kernel.on(conn.ctx_id, "mcp/elicit", f, 0)?;
+    conn.host.kernel.on(conn.ctx_id, "mcp/elicit", f)?;
     Ok(())
 }
 
