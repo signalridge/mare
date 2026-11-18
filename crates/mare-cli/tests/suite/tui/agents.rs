@@ -98,3 +98,33 @@ async fn the_peers_tab_shows_a_registered_session() {
     })
     .await
 }
+
+/// Typing a search in a plugin transcript view (agents sub-view) and pressing Esc clears the
+/// search without leaving the view (SPEC §6.8.1; Codex `transcript_view/input.rs:265-267`,
+/// `pager_overlay/transcript_tests.rs:384`), and a subsequent Esc returns to the agents list.
+#[tokio::test]
+async fn esc_while_typing_search_in_agent_view_clears_search_without_closing_view() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        child(&t).await;
+        t.submit("/agents").await;
+        t.until("the list", |s| s.contains("Agents") && s.contains("explorer")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("its conversation", |s| s.contains("mapping the crate")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("map");
+        t.until("search prompt visible", |s| s.contains("/map")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("search prompt gone", |s| !s.contains("/map")).await;
+        assert!(
+            t.screen().contains("mapping the crate") && t.screen().contains("Esc list"),
+            "Esc while typing search must clear search without leaving the view:\n{}",
+            t.screen()
+        );
+        let title = eval::<Option<String>>(&t.vt.host, "return mare.ui.transcript_title()").await;
+        assert!(title.as_deref().is_some_and(|s| s.starts_with("explorer")), "unexpected title: {title:?}");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("back on agents list", |s| s.contains("sessions (/resume)")).await;
+    })
+    .await
+}

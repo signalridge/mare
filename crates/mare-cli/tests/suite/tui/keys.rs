@@ -937,19 +937,60 @@ async fn transcript_sequences_and_typed_search() {
         exec(
             &t.vt.host,
             r#"mare.keymap.set("transcript", "g", false)
-               mare.keymap.set("transcript", "g g", "view.top")"#,
+               mare.keymap.set("transcript", "g g", "view.top")
+               mare.keymap.set("transcript.search", "<F6>", false)
+               mare.keymap.set("global", "<F6>", function() _G.F6 = true end)"#,
         )
         .await;
         t.ctrl('t');
         t.until("transcript at end", |s| s.contains("row 40") && !s.contains("Transcript (expanded)")).await;
+        // First `g` enters sequence prefix and shows the which-key popup with `view.top`.
         t.key(KeyCode::Char('g'), Modifiers::NONE);
-        t.step().await;
-        assert!(t.screen().contains("row 40"), "single g starts the sequence without jumping yet");
+        t.until("which-key popup shows pending continuation", |s| s.contains("row 40") && s.contains("view.top")).await;
         t.key(KeyCode::Char('g'), Modifiers::NONE);
-        t.until("g g jumps to top", |s| s.contains("Transcript (expanded)")).await;
+        t.until("g g jumps to top", |s| s.contains("Transcript (expanded)") && !s.contains("view.top")).await;
         t.key(KeyCode::Char('/'), Modifiers::NONE);
+        // Unbind (`false`) in `transcript.search` stops the whole chain before `global`.
+        t.key(KeyCode::Function(6), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<Option<bool>>(&t.vt.host, "return _G.F6").await, None);
         t.vt.type_str("q");
         t.until("typing q goes into search query", |s| s.contains("/q") && s.contains("Transcript (expanded)")).await;
+    })
+    .await
+}
+
+/// `global` bindings cannot steal editor kernel keys (`Up`, `Backspace`, etc.) or show
+/// printable `global` keys in `?` / `mare.ui.keymap()`, while non-printable `global` bindings
+/// show in `/hotkeys` and run in the editor.
+#[tokio::test]
+async fn global_keys_do_not_steal_editor_kernel_or_list_printable_in_help() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 60).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("global", "<Up>", function() _G.G_UP = true end, { desc = "g up" })
+               mare.keymap.set("global", "q", function() _G.G_Q = true end, { desc = "g q" })
+               mare.keymap.set("global", "<F5>", function() _G.G_F5 = true end, { desc = "g f5" })"#,
+        )
+        .await;
+        t.vt.type_str("q");
+        assert_eq!(t.vt.editor_text(), "q");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<(Option<bool>, Option<bool>)>(&t.vt.host, "return _G.G_Q, _G.G_UP").await, (None, None));
+        t.key(KeyCode::Function(5), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<Option<bool>>(&t.vt.host, "return _G.G_F5").await, Some(true));
+        let has_q: bool = eval(&t.vt.host, "return mare.ui.keymap()['q'] ~= nil").await;
+        assert!(!has_q, "printable global key must be excluded from mare.ui.keymap()");
+
+        t.ctrl('c');
+        t.step().await;
+        t.submit("/hotkeys").await;
+        t.until("hotkeys open", |s| s.contains("Input editor") && s.contains("g f5")).await;
+        assert!(!t.screen().contains("g q"), "printable global key must not show in /hotkeys:\n{}", t.screen());
     })
     .await
 }

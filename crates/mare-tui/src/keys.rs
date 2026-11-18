@@ -7,17 +7,12 @@ pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
     ev.code == KeyCode::Char('c') && ev.modifiers.contains(Modifiers::CONTROL) && !ev.modifiers.contains(Modifiers::ALT)
 }
 
-/// Printable character without Control or Alt modifiers (Shift is allowed).
+/// Printable character without Control or Alt modifiers (Shift and Super follow `is_printable_key_name`).
 pub fn printable_char(ev: &KeyEvent) -> Option<char> {
     match ev.code {
-        KeyCode::Char(c) if !ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c),
+        KeyCode::Char(c) if mare_shared::bindings::is_printable_key_name(&key_to_string(ev)) => Some(c),
         _ => None,
     }
-}
-
-/// Whether `ev` is an unmodified (no Ctrl/Alt) printable character key.
-pub fn is_printable_unmodified(ev: &KeyEvent) -> bool {
-    printable_char(ev).is_some()
 }
 
 /// Event used when the reserved key is invoked from the key menu.

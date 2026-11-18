@@ -132,6 +132,33 @@ impl App {
         chain
     }
 
+    /// Start a key sequence when `ks` is a bound prefix along `chain`.
+    pub(in crate::app) fn try_prefix(&mut self, chain: &[&str], ks: &str, focus: KeyFocus) -> bool {
+        if self.keymap.is_prefix(chain, ks) {
+            self.pending_prefix = Some((ks.to_string(), focus));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consume a pending sequence prefix: Esc cancels it, any other key runs `"<prefix> <ks>"` along `chain`.
+    pub(in crate::app) fn complete_prefix(
+        &mut self,
+        expected: KeyFocus,
+        key: &KeyEvent,
+        ks: &str,
+        chain: &[&str],
+    ) -> bool {
+        let Some((p, focus)) = self.pending_prefix.take() else {
+            return false;
+        };
+        if focus == expected && key.code != KeyCode::Escape {
+            self.run_bindings(chain, &format!("{p} {ks}"), false);
+        }
+        true
+    }
+
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -168,14 +195,10 @@ impl App {
         let chain = self.editor_chain(select_active);
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
-        if let Some((p, focus)) = self.pending_prefix.take() {
-            if focus == KeyFocus::Editor && key.code != KeyCode::Escape {
-                self.run_bindings(&chain, &format!("{p} {ks}"), false);
-            }
+        if self.complete_prefix(KeyFocus::Editor, &key, &ks, &chain) {
             return;
         }
-        if self.keymap.is_prefix(&chain, &ks) {
-            self.pending_prefix = Some((ks, KeyFocus::Editor));
+        if self.try_prefix(&chain, &ks, KeyFocus::Editor) {
             return;
         }
         if self.handle_completion_popup_key(&key) {
@@ -190,10 +213,21 @@ impl App {
         if self.route_queue_key(&key) {
             return;
         }
-        if self.run_bindings(&chain, &ks, mare_tui::keys::is_printable_unmodified(&key)) {
+        // Editor/text bindings and the line editor's kernel keys take priority over `global` so
+        // `global` bindings (e.g. `<Up>`) cannot steal editor navigation or typing.
+        let (before_global, has_global) = match chain.last() {
+            Some(&"global") => (&chain[..chain.len() - 1], true),
+            _ => (&chain[..], false),
+        };
+        if self.dispatch_bindings_stops(before_global, &ks, false) {
             return;
         }
-        self.handle_editor_key(key);
+        if self.handle_editor_key(key) {
+            return;
+        }
+        if has_global && !mare_shared::bindings::is_printable_key_name(&ks) {
+            self.run_bindings(&["global"], &ks, false);
+        }
     }
 
     /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
@@ -331,7 +365,7 @@ impl App {
         }
     }
 
-    fn handle_editor_key(&mut self, key: KeyEvent) {
+    fn handle_editor_key(&mut self, key: KeyEvent) -> bool {
         match self.editor.handle_key(key) {
             EditorAction::Submit(text) => self.submit(text),
             EditorAction::Changed => {
@@ -348,7 +382,9 @@ impl App {
                 HistNav::Draft(d) => self.editor.set_text(&d),
                 HistNav::Stay => {}
             },
-            EditorAction::None | EditorAction::Unhandled => {}
+            EditorAction::None => {}
+            EditorAction::Unhandled => return false,
         }
+        true
     }
 }

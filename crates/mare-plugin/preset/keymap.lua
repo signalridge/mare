@@ -312,9 +312,38 @@ function mare.keymap.context(name, opts)
 	if type(name) ~= "string" or type(opts) ~= "table" or type(opts.parent) ~= "string" then
 		error("mare.keymap.context: expected (name, { parent = string })", 2)
 	end
-	local ok, err = pcall(ui._keymap_context, name, opts.parent)
-	if not ok then
-		error(("mare.keymap.context: %s"):format(tostring(err)), 2)
+	local stage = in_config() and rawget(mare, "_config_stage")
+	local prev_list = stage and rawget(mare, "_config_previous_contexts") or nil
+	local reused = false
+	if stage then
+		for _, c in ipairs(rawget(mare, "_config_contexts") or {}) do
+			if c.name == name then
+				error(('mare.keymap.context: context "%s" already exists'):format(name), 2)
+			end
+		end
+		if prev_list then
+			for _, c in ipairs(prev_list) do
+				if c.name == name then
+					reused = true
+					break
+				end
+			end
+		end
+	end
+	if reused then
+		local ok, _, _, err = pcall(ui._keymap_check, opts.parent, "<F2>", nil, nil)
+		if not ok or err then
+			error(("mare.keymap.context: %s"):format(tostring(err or "invalid parent")), 2)
+		end
+		local seg = name:sub(#opts.parent + 2)
+		if name:sub(1, #opts.parent + 1) ~= opts.parent .. "." or not seg:match("^[a-z][a-z0-9_-]*$") then
+			error(('mare.keymap.context: invalid context "%s" under "%s"'):format(name, opts.parent), 2)
+		end
+	else
+		local ok, err = pcall(ui._keymap_context, name, opts.parent)
+		if not ok then
+			error(("mare.keymap.context: %s"):format(tostring(err)), 2)
+		end
 	end
 	local handle = { name = name, _removed = false }
 	function handle.remove()
@@ -344,7 +373,47 @@ function mare.keymap.context(name, opts)
 			rebind(key)
 		end
 	end
+	if in_config() and rawget(mare, "_config_contexts") then
+		table.insert(mare._config_contexts, {
+			name = name,
+			parent = opts.parent,
+			_added = not reused,
+			handle = handle,
+		})
+	end
 	return handle
+end
+
+function mare.keymap._config_rollback_contexts(current)
+	for i = #(current or {}), 1, -1 do
+		local c = current[i]
+		if c._added and c.handle then
+			c.handle.remove()
+		end
+	end
+end
+
+function mare.keymap._config_commit_contexts(previous, current)
+	local cur_by_name = {}
+	for _, c in ipairs(current or {}) do
+		cur_by_name[c.name] = c
+	end
+	local deleted = {}
+	for i = #(previous or {}), 1, -1 do
+		local p = previous[i]
+		local c = cur_by_name[p.name]
+		if not c or c.parent ~= p.parent then
+			if p.handle then
+				p.handle.remove()
+			end
+			deleted[p.name] = true
+		end
+	end
+	for _, c in ipairs(current or {}) do
+		if deleted[c.name] then
+			ui._keymap_context(c.name, c.parent)
+		end
+	end
 end
 
 -- Capture only entries owned by the previous config evaluation. They can be restored

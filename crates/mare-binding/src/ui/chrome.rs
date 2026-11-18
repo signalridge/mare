@@ -323,6 +323,11 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             Ok(keymap.hint(&action, &chain).into_iter().map(str::to_owned).collect::<Vec<_>>())
         })?,
     )?;
+    // _is_printable_key(key) — shares `mare_shared::bindings::is_printable_key_name` with TUI dispatch.
+    ui.set(
+        "_is_printable_key",
+        lua.create_function(move |_, key: String| Ok(mare_shared::bindings::is_printable_key_name(&key)))?,
+    )?;
     // keymap() -> { key = action } of the input (the effective binding of each key in editor)
     let s = sh!();
     ui.set(

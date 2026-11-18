@@ -596,3 +596,36 @@ async fn a_config_reload_reports_a_dependent_that_lost_its_provider() {
     })
     .await
 }
+
+/// `mare.keymap.context` declared in `init.lua` is released/replaced cleanly across `/reload`
+/// without failing with "already exists".
+#[tokio::test]
+async fn reload_twice_succeeds_when_init_declares_keymap_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = r#"
+mare.keymap.context("editor.vi", { parent = "editor" })
+mare.keymap.set("editor.vi", "x", "redraw")
+"#;
+        std::fs::write(env.config_dir().join("init.lua"), init).unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let r1 = h.reload_config().await.unwrap();
+        assert_eq!(r1["failures"], json!([]), "first reload: {r1}");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!("{init}\nmare.keymap.set(\"editor.vi\", \"y\", \"redraw\")\n"),
+        )
+        .unwrap();
+        let r2 = h.reload_config().await.unwrap();
+        assert_eq!(r2["failures"], json!([]), "second reload: {r2}");
+        std::fs::write(env.config_dir().join("init.lua"), "").unwrap();
+        let r3 = h.reload_config().await.unwrap();
+        assert_eq!(r3["failures"], json!([]), "reload after removing context: {r3}");
+        let gone: bool =
+            eval(&h, r#"local ok = pcall(mare.keymap.set, "editor.vi", "x", "redraw"); return not ok"#).await;
+        assert!(gone, "removed context from init.lua must no longer exist after reload");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -81,9 +81,14 @@ end
 --- groups: { {title, entries = { {key, desc} }} }
 function M.groups()
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
-	for _, k in ipairs(mare.keymap.list()) do
-		if k.context == "editor" then
-			bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
+	local active = ui.keymap()
+	local list = mare.keymap.list()
+	for _, ctx_name in ipairs({ "editor", "text", "global" }) do
+		for _, k in ipairs(list) do
+			if k.context == ctx_name and active[k.key] == k.action then
+				bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
+				active[k.key] = nil
+			end
 		end
 	end
 	local taken = {}

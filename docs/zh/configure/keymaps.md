@@ -63,7 +63,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 可打印字符规则：当查找链包含 `text` 且按键是不带 `Ctrl`/`Alt` 的可打印字符时，查找在 `text` 之后停止，这样 `global` 里的绑定不会抢走打字输入。
 
-`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。模态对话框上下文（`select`、`select.search`、`confirm`、`input`、`help`、`info`）暂未开放绑定。
+`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。模态对话框上下文（`select`、`select.search`、`confirm`、`input`、`help`、`info`、`startup`）暂未开放绑定。
 
 ## 保留键
 

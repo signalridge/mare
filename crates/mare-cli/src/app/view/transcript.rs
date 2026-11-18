@@ -212,12 +212,11 @@ impl App {
         }
         let mut parts = vec![];
         for k in &self.transcript.keys {
+            let chain = self.transcript_chain();
             let keys: Vec<String> = k
                 .actions
                 .iter()
-                .filter_map(|a| {
-                    self.keymap.hint(a, &["transcript", "global"]).first().map(|k| mare_shared::bindings::key_label(k))
-                })
+                .filter_map(|a| self.keymap.hint(a, &chain).first().map(|k| mare_shared::bindings::key_label(k)))
                 .collect();
             if !keys.is_empty() {
                 parts.push(format!("{} {}", keys.join("/"), k.label));
@@ -230,7 +229,8 @@ impl App {
     /// The label of the key bound to `action` in the transcript layer: the `preferred` key when
     /// it is still bound to it (the header's usual wording), else the first key bound now.
     fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
-        let keys = self.keymap.hint(action, &["transcript", "global"]);
+        let chain = self.transcript_chain();
+        let keys = self.keymap.hint(action, &chain);
         let key = if keys.contains(&preferred) { preferred } else { keys.first().copied()? };
         Some(match key {
             "up" => "↑".into(),
@@ -355,21 +355,17 @@ impl App {
         let page = self.height.saturating_sub(1).max(1);
         let ks = key_to_string(&k);
         let typing = self.transcript.search.as_ref().is_some_and(|se| se.typing);
-        if let Some((p, focus)) = self.pending_prefix.take() {
-            if focus == KeyFocus::Transcript && k.code != KeyCode::Escape {
-                let chain = self.transcript_chain();
-                self.run_bindings(&chain, &format!("{p} {ks}"), false);
-            }
+        let active_chain = self.transcript_chain();
+        if self.complete_prefix(KeyFocus::Transcript, &k, &ks, &active_chain) {
             return;
         }
-        // typing a search query: `transcript.search` -> printable -> query -> Backspace/Enter ->
-        // `transcript` -> `global` (Esc reaches `view.back`, which clears the search)
+        // typing a search query: `transcript.search` -> printable -> query -> Esc/Backspace/Enter ->
+        // `transcript` -> `global` (a mask in `transcript.search` stops the whole chain)
         if typing {
-            if self.keymap.is_prefix(&["transcript.search"], &ks) {
-                self.pending_prefix = Some((ks, KeyFocus::Transcript));
+            if self.try_prefix(&["transcript.search"], &ks, KeyFocus::Transcript) {
                 return;
             }
-            if self.run_bindings(&["transcript.search"], &ks, false) {
+            if self.dispatch_bindings_stops(&["transcript.search"], &ks, false) {
                 return;
             }
             if let Some(c) = mare_tui::keys::printable_char(&k) {
@@ -379,6 +375,10 @@ impl App {
                 return;
             }
             match k.code {
+                KeyCode::Escape => {
+                    self.transcript.search = None;
+                    return;
+                }
                 KeyCode::Backspace => {
                     if let Some(se) = self.transcript.search.as_mut() {
                         se.query.pop();
@@ -399,17 +399,20 @@ impl App {
                 }
                 _ => {}
             }
-            let tail = ["transcript", "global"];
-            if self.keymap.is_prefix(&tail, &ks) {
-                self.pending_prefix = Some((ks, KeyFocus::Transcript));
+            let tail: Vec<String> = self
+                .keymap
+                .chain_for("transcript")
+                .map(|c| c.into_iter().map(str::to_owned).collect())
+                .unwrap_or_default();
+            let tail_refs: Vec<&str> = tail.iter().map(String::as_str).collect();
+            if self.try_prefix(&tail_refs, &ks, KeyFocus::Transcript) {
                 return;
             }
-            self.run_bindings(&tail, &ks, false);
+            self.run_bindings(&tail_refs, &ks, false);
             return;
         }
-        let chain = ["transcript", "global"];
-        if self.keymap.is_prefix(&chain, &ks) {
-            self.pending_prefix = Some((ks, KeyFocus::Transcript));
+        let chain = self.transcript_chain();
+        if self.try_prefix(&chain, &ks, KeyFocus::Transcript) {
             return;
         }
         self.run_bindings(&chain, &ks, false);

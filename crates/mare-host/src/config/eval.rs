@@ -105,17 +105,28 @@ pub(crate) async fn evaluate_config(
     if project_trusted {
         files.push((cwd.join(".mare/init.lua"), "project"));
     }
-    // keymaps bound by the previous evaluation are dropped so /reload config doesn't stack them
-    if mare.get::<Value>("_config_stage")?.is_nil()
-        && let Ok(Value::Table(prev)) = mare.get::<Value>("_config_keymaps")
-        && let Ok(Value::Table(km)) = mare.get::<Value>("keymap")
-        && let Ok(remove) = km.get::<Function>("remove")
-    {
-        for h in prev.sequence_values::<Value>().flatten() {
-            let _ = remove.call::<()>(h);
+    // keymaps and subcontexts bound by the previous evaluation are dropped so /reload config doesn't stack them
+    if mare.get::<Value>("_config_stage")?.is_nil() {
+        if let Ok(Value::Table(prev)) = mare.get::<Value>("_config_keymaps")
+            && let Ok(Value::Table(km)) = mare.get::<Value>("keymap")
+            && let Ok(remove) = km.get::<Function>("remove")
+        {
+            for h in prev.sequence_values::<Value>().flatten() {
+                let _ = remove.call::<()>(h);
+            }
+        }
+        if let Ok(Value::Table(prev_ctx)) = mare.get::<Value>("_config_contexts") {
+            for entry in prev_ctx.sequence_values::<Table>().flatten() {
+                if let Ok(h) = entry.get::<Table>("handle")
+                    && let Ok(remove) = h.get::<Function>("remove")
+                {
+                    let _ = remove.call::<()>(());
+                }
+            }
         }
     }
     mare.set("_config_keymaps", lua.create_table()?)?;
+    mare.set("_config_contexts", lua.create_table()?)?;
     mare.set("_config_components", lua.create_table()?)?;
     mare.set("_in_config", true)?;
     let t_init_files = std::time::Instant::now();

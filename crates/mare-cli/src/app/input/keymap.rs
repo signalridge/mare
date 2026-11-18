@@ -22,17 +22,36 @@ thread_local! {
     static SLOW_LOGGED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DispatchOutcome {
+    Handled,
+    Masked,
+    Unhandled,
+}
+
 impl App {
+    /// Run `key`'s bindings along `chain`, distinguishing handled, masked (`false`), and unhandled.
+    fn dispatch_bindings(&mut self, chain: &[&str], key: &str, printable: bool) -> DispatchOutcome {
+        let state = if self.keymap.chain_needs_state(chain, key) { self.key_state() } else { 0 };
+        let (raw, masked) = self.keymap.chain_resolve(chain, key, state, printable);
+        let candidates: Vec<(String, String)> = raw.into_iter().map(|(c, a)| (c.to_string(), a.to_string())).collect();
+        if candidates.iter().any(|(ctx, a)| self.run_action_on(a, Some((key, ctx)))) {
+            DispatchOutcome::Handled
+        } else if masked {
+            DispatchOutcome::Masked
+        } else {
+            DispatchOutcome::Unhandled
+        }
+    }
+
+    /// Run `key`'s bindings along `chain`; true when handled or stopped by an `unbound` mask.
+    pub(in crate::app) fn dispatch_bindings_stops(&mut self, chain: &[&str], key: &str, printable: bool) -> bool {
+        self.dispatch_bindings(chain, key, printable) != DispatchOutcome::Unhandled
+    }
+
     /// Run `key`'s bindings along `chain`; false when none took it.
     pub(in crate::app) fn run_bindings(&mut self, chain: &[&str], key: &str, printable: bool) -> bool {
-        let state = if self.keymap.chain_needs_state(chain, key) { self.key_state() } else { 0 };
-        let candidates: Vec<(String, String)> = self
-            .keymap
-            .chain_candidates(chain, key, state, printable)
-            .into_iter()
-            .map(|(c, a)| (c.to_string(), a.to_string()))
-            .collect();
-        candidates.iter().any(|(ctx, a)| self.run_action_on(a, Some((key, ctx))))
+        self.dispatch_bindings(chain, key, printable) == DispatchOutcome::Handled
     }
 
     /// The `when` predicates that hold now, as bits (`mare_shared::bindings`).

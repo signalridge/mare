@@ -102,17 +102,21 @@ impl LayerMap {
 }
 
 /// Whether a canonical key string represents an unmodified printable character (without Ctrl/Alt).
-fn is_printable_key_name(key: &str) -> bool {
-    if key == "space" {
-        return true;
-    }
+pub fn is_printable_key_name(key: &str) -> bool {
     if key.contains(' ') {
         return false;
     }
-    if let Some(rest) = key.strip_prefix("shift+") {
-        return rest.chars().count() == 1;
+    let mut rest = key;
+    while let Some(r) = rest.strip_prefix("shift+").or_else(|| rest.strip_prefix("super+")) {
+        rest = r;
     }
-    !key.contains('+') && key.chars().count() == 1
+    rest == "space" || rest.chars().count() == 1
+}
+
+fn unknown_context_err(context: &str) -> String {
+    format!(
+        "unknown context \"{context}\" — use \"editor\", \"transcript\", \"text\", \"global\", or a declared subcontext"
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -149,18 +153,14 @@ impl Keymap {
         match self.contexts.get(context) {
             Some(def) if def.bindable => Ok(()),
             Some(_) => Err(format!("context \"{context}\" can't be bound yet (its keys belong to the dialog)")),
-            None => Err(format!(
-                "unknown context \"{context}\" — use \"editor\", \"transcript\", \"text\", \"global\", or a declared subcontext"
-            )),
+            None => Err(unknown_context_err(context)),
         }
     }
 
     /// Context lookup chain starting at `context`: `context`, then its parents recursively.
     pub fn chain_for<'a>(&'a self, context: &'a str) -> Result<Vec<&'a str>, String> {
         let Some(key) = self.contexts.get_key_value(context).map(|(k, _)| k.as_str()) else {
-            return Err(format!(
-                "unknown context \"{context}\" — use \"editor\", \"transcript\", \"text\", \"global\", or a declared subcontext"
-            ));
+            return Err(unknown_context_err(context));
         };
         let mut out = Vec::new();
         self.push_chain(key, &mut out);
@@ -314,20 +314,20 @@ impl Keymap {
         chain.iter().any(|&ctx| self.stack(ctx, key).iter().any(|e| !e.when.always()))
     }
 
-    /// Candidates `(context, action)` along `chain` for `key` in `state`.
-    /// Stops on an `unbound` mask, and stops after `"text"` when `printable` is true.
-    pub fn chain_candidates<'a>(
+    /// Candidates `(context, action)` along `chain` for `key` in `state`, plus whether an
+    /// `unbound` mask stopped the chain. Stops after `"text"` when `printable` is true.
+    pub fn chain_resolve<'a>(
         &'a self,
         chain: &[&'a str],
         key: &str,
         state: u8,
         printable: bool,
-    ) -> Vec<(&'a str, &'a str)> {
+    ) -> (Vec<(&'a str, &'a str)>, bool) {
         let mut out = Vec::new();
         for &ctx in chain {
             for e in self.stack(ctx, key).iter().rev() {
                 if e.unbound {
-                    return out;
+                    return (out, true);
                 }
                 if e.when.holds(state) {
                     out.push((ctx, e.action.as_str()));
@@ -337,7 +337,18 @@ impl Keymap {
                 break;
             }
         }
-        out
+        (out, false)
+    }
+
+    /// Candidates `(context, action)` along `chain` for `key` in `state`.
+    pub fn chain_candidates<'a>(
+        &'a self,
+        chain: &[&'a str],
+        key: &str,
+        state: u8,
+        printable: bool,
+    ) -> Vec<(&'a str, &'a str)> {
+        self.chain_resolve(chain, key, state, printable).0
     }
 
     /// Every bound key of `context` with its topmost action, sorted by key.
@@ -354,18 +365,24 @@ impl Keymap {
         out
     }
 
-    /// Effective `(key, action)` bindings across `chain` (first context wins; masks hide lower ones).
+    /// Effective `(key, action)` bindings across `chain` (first context wins; masks hide lower ones,
+    /// and printable keys stop after `"text"`).
     pub fn bindings_in_chain(&self, chain: &[&str]) -> Vec<(String, String)> {
         let mut seen: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut past_text = false;
         for &ctx in chain {
-            let Some(l) = self.maps.get(ctx) else { continue };
-            for (k, st) in &l.binds {
-                if seen.contains_key(k.as_str()) {
-                    continue;
+            if let Some(l) = self.maps.get(ctx) {
+                for (k, st) in &l.binds {
+                    if seen.contains_key(k.as_str()) || (past_text && is_printable_key_name(k.as_str())) {
+                        continue;
+                    }
+                    if let Some(top) = st.last() {
+                        seen.insert(k.as_str(), if top.unbound { None } else { Some(top.action.as_str()) });
+                    }
                 }
-                if let Some(top) = st.last() {
-                    seen.insert(k.as_str(), if top.unbound { None } else { Some(top.action.as_str()) });
-                }
+            }
+            if ctx == "text" {
+                past_text = true;
             }
         }
         let mut out: Vec<(String, String)> =
@@ -578,6 +595,30 @@ mod tests {
         let tr = km.chain_for("transcript").unwrap();
         assert_eq!(km.hint("background", &ed), ["f8", "ctrl+b", "left", "ctrl+j"]);
         assert_eq!(km.hint("background", &tr), ["f8"]);
+    }
+
+    #[test]
+    fn printable_rule_and_bindings_in_chain_skip_printable_global_keys() {
+        assert!(is_printable_key_name("q"));
+        assert!(is_printable_key_name("shift+a"));
+        assert!(is_printable_key_name("super+x"));
+        assert!(is_printable_key_name("space"));
+        assert!(!is_printable_key_name("ctrl+x"));
+        assert!(!is_printable_key_name("alt+x"));
+        assert!(!is_printable_key_name("g g"));
+
+        let mut km = Keymap::default();
+        km.set("global", "q".into(), vec![e("g_q", 1)]);
+        km.set("global", "super+x".into(), vec![e("g_sx", 2)]);
+        km.set("global", "f5".into(), vec![e("redraw", 3)]);
+        let ed = km.chain_for("editor").unwrap();
+        assert_eq!(km.bindings_in_chain(&ed), [("f5".to_string(), "redraw".to_string())]);
+        assert!(km.hint("g_sx", &ed).is_empty());
+
+        let mask = Entry { unbound: true, ..e("", 4) };
+        km.set("transcript.search", "j".into(), vec![mask]);
+        let (cands, masked) = km.chain_resolve(&["transcript.search"], "j", 0, false);
+        assert!(cands.is_empty() && masked);
     }
 
     #[test]

@@ -19,6 +19,8 @@ struct ConfigEvalRollback {
     restore_keymaps: Function,
     keymap_snapshot: Value,
     old_keymaps_removed: bool,
+    previous_contexts: Value,
+    rollback_contexts: Function,
     previous_components: Value,
     undo: Table,
     functions_snapshot: Table,
@@ -43,6 +45,16 @@ impl Drop for ConfigEvalRollback {
                 if current != self.previous_keymaps {
                     let saved = if self.old_keymaps_removed { self.keymap_snapshot.clone() } else { Value::Nil };
                     self.restore_keymaps.call::<()>((saved, current))?;
+                }
+                Ok(())
+            })(),
+        );
+        report(
+            "contexts",
+            (|| {
+                let current: Value = self.mare.get("_config_contexts")?;
+                if current != self.previous_contexts {
+                    self.rollback_contexts.call::<()>(current)?;
                 }
                 Ok(())
             })(),
@@ -143,6 +155,7 @@ impl Host {
             "_pending_on",
             "_on_unsub",
             "_config_keymaps",
+            "_config_contexts",
             "_config_components",
             "_in_config",
             "_config_coroutine",
@@ -166,12 +179,14 @@ impl Host {
             "_config_api_undo",
             "_config_stage",
             "_config_previous_keymaps",
+            "_config_previous_contexts",
             "_config_old_sources",
             "_config_current_view",
         ];
         let saved: Vec<(&str, Value)> =
             fields.iter().map(|key| Ok((*key, mare.raw_get::<Value>(*key)?))).collect::<mlua::Result<_>>()?;
         let previous_keymaps: Value = mare.get("_config_keymaps")?;
+        let previous_contexts: Value = mare.get("_config_contexts")?;
         let keymap: Table = mare.get("keymap")?;
         let snapshot: Function = keymap.get("_config_snapshot")?;
         let keymap_snapshot: Value = snapshot.call(previous_keymaps.clone())?;
@@ -189,6 +204,8 @@ impl Host {
             restore_keymaps: keymap.get("_config_restore")?,
             keymap_snapshot,
             old_keymaps_removed: false,
+            previous_contexts: previous_contexts.clone(),
+            rollback_contexts: keymap.get("_config_rollback_contexts")?,
             previous_components: old_components.clone(),
             undo: undo.clone(),
             functions_snapshot,
@@ -209,6 +226,7 @@ impl Host {
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;
         mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
+        mare.set("_config_previous_contexts", rollback.previous_contexts.clone())?;
         let mut new =
             evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli, None).await?;
         if !unchanged.call::<bool>(())? {
@@ -271,6 +289,10 @@ impl Host {
                 remove.call::<()>(handle?)?;
             }
         }
+        let current_contexts: Value = mare.get("_config_contexts")?;
+        let commit_contexts: Function = keymap.get("_config_commit_contexts")?;
+        commit_contexts.call::<()>((rollback.previous_contexts.clone(), current_contexts))?;
+        mare.set("_config_previous_contexts", Value::Nil)?;
         mare.set("_config_stage", Value::Nil)?;
         for entry in stage.sequence_values::<Table>() {
             entry?.get::<Function>("commit")?.call::<()>(())?;

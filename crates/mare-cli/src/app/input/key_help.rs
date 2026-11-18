@@ -83,7 +83,8 @@ impl App {
     }
 
     pub(super) fn open_keymap_help(&mut self) {
-        let binds = self.keymap.bindings_in_chain(&["editor", "text", "global"]);
+        let chain = self.editor_chain(false);
+        let binds = self.keymap.bindings_in_chain(&chain);
         let conflicts = self.key_conflicts();
         let reserved = mare_tui::keys::ctrl_c_event();
         let mut items = vec![SelectItem {

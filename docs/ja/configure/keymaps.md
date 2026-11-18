@@ -63,7 +63,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 
 印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
 
-`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。ダイアログの名前 (`select`、`select.search`、`confirm`、`input`、`help`、`info`) は予約されており、まだ割り当てられません。
+`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。ダイアログの名前 (`select`、`select.search`、`confirm`、`input`、`help`、`info`、`startup`) は予約されており、まだ割り当てられません。
 
 ## 予約キー
 

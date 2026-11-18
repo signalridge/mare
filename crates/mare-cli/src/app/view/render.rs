@@ -21,7 +21,8 @@ impl App {
         if !background {
             return None;
         }
-        let key = *self.keymap.hint("background", &["editor", "text", "global"]).first()?;
+        let chain = self.editor_chain(self.select.active());
+        let key = *self.keymap.hint("background", &chain).first()?;
         Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
         } else {
