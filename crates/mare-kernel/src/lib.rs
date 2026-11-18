@@ -1,7 +1,8 @@
 //! Plugin kernel (Cordis-style).
 //!
 //! * every plugin gets its own `ctx`; everything registered through it is reclaimed on dispose
-//! * services: `ctx:provide(name, impl)` / `inject = {...}`; each service has one provider;
+//! * services: `mare.Service` (a name a definition declares is provided through it only; an
+//!   undeclared one may be a raw `ctx:provide`) / `inject = {...}`; one provider per name;
 //! * events: `emit` (notify all), `bail` (first non-nil wins), `waterfall` (sequential rewrite)
 //! * static dependency resolution at startup (topological sort, cycles are an error)
 //! * `/reload [plugin]` disposes and re-applies (plus dependents)

@@ -4,7 +4,8 @@ local cordis = require("cordis")
 
 local M = {}
 
--- Service instances that have passed contract admission; do not extend their lifetime.
+-- Service instances that have passed contract admission, with the name they were admitted under;
+-- weak keys (do not extend their lifetime).
 M.admitted = setmetatable({}, { __mode = "k" })
 
 local UNLOADING, DISPOSED = cordis.FiberState.UNLOADING, cordis.FiberState.DISPOSED

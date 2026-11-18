@@ -144,14 +144,16 @@ return function(prims)
 		while proto.isProxy(raw) do
 			raw = proto.proxyTarget(raw)
 		end
-		if calls.admitted[raw] then
+		-- admitted for this name: an admitted instance raw-provided under another declared name is not
+		if calls.admitted[raw] == name then
 			return
 		end
-		-- A named child service can sit below the row, so identify the owning row first.
+		-- Judged by the providing ctx: the first fiber up its chain that belongs to a definition's
+		-- row (calls.owners is set only on those; a named child service sits below its row). A
+		-- provide on the root ctx (`ctx[Context.root]:provide`) has no row and is not judged here.
 		for fiber in calls.fibers_up(ctx.fiber, root.fiber) do
 			if calls.owners[fiber] then
-				local plugin = calls.plugin_of(fiber, root.fiber)
-				if plugin and prims.definition(plugin) and prims.contracts.declared(name) then
+				if prims.contracts.declared(name) then
 					error(
 						calls.coded(
 							"invalid_arguments",

@@ -103,7 +103,7 @@ return function(prims)
 		assert(type(name) == "string", "mare.Service needs the service name")
 		calls.refuse_taken(ctx, name, 2)
 		local handle = prims.contracts.admit(name, self, options)
-		calls.admitted[self] = true
+		calls.admitted[self] = name
 		local owner = prims.owner.current()
 		-- a name-only contract's methods get the session barrier only: no typed guard and no owner
 		-- switch (they run in their caller's context, as they did before they were wrapped)

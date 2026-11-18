@@ -4,7 +4,8 @@
 //!
 //!   prims.contracts.admit(name, value, options?) -> handle   contract selection + admission, for
 //!                                                         the running owner; raises when refused
-//!   prims.contracts.declared(name) -> bool                 any definition declares the name
+//!   prims.contracts.declared(name) -> bool                 a built-in contract or any definition
+//!                                                         declares the name
 //!   prims.contracts.export(handle, value) -> seq            register what was admitted (JSON
 //!                                                         export, catalog, permitted/validate)
 //!   prims.contracts.registrations(handle) -> {method...}   the contract's `registration = true` methods
@@ -47,7 +48,8 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
         lua.create_function(move |_, name: String| {
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             let st = kernel.st();
-            Ok(st.defs.iter().any(|def| def.provide.contains(&name) || def.contracts.contains_key(&name))
+            Ok(st.contracts.contains_key(&name)
+                || st.defs.iter().any(|def| def.provide.contains(&name) || def.contracts.contains_key(&name))
                 || st.declared.iter().any(|def| def.provide.contains(&name) || def.contracts.contains(&name)))
         })?,
     )?;

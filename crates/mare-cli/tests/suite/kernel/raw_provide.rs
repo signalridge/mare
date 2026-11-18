@@ -81,6 +81,26 @@ async fn raw_service_in_a_named_child_of_a_plugin_row_is_refused() {
     end}"#, "child_raw_probe")).await;
 }
 
+/// Review a-raw-provide (should-fix 1): the admitted mark is bound to the name the instance was
+/// admitted under; the same instance raw-provided under another declared name is refused.
+#[tokio::test]
+async fn an_admitted_instance_raw_provided_under_another_declared_name_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(refuses(
+            r#"return {name="raw-provider", provide={"first_probe", "second_probe"},
+      contracts={first_probe={required={"run"}}, second_probe={required={"run"}}}, apply=function(ctx)
+      local A = require("cordis").class("FirstProbe", mare.Service)
+      function A:constructor(c) A.super.constructor(self, c, "first_probe") end
+      function A:run() return "first" end
+      local inst = A.new(ctx)
+      local ok, err = pcall(function() ctx:provide("second_probe", inst) end)
+      if not ok then mare._raw_code, mare._raw_message = err.code, err.message; error(err, 0) end
+    end}"#,
+            "second_probe",
+        ))
+        .await;
+}
+
 #[tokio::test]
 async fn a_contract_on_another_disabled_definition_still_guards_its_name() {
     tokio::task::LocalSet::new()
