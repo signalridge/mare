@@ -275,6 +275,22 @@ return function(prims)
 		end
 		return out
 	end
+	-- what waits now: every enabled row left PENDING, with the services it waits for (a reload's
+	-- report and a config reload's, Kernel::waiting, whichever path changed the tree)
+	function booted.pending()
+		local out = {}
+		for _, item in ipairs(loader():dump()) do
+			if item.state == "PENDING" and not item.disabled then
+				local waits = item.missing
+				out[#out + 1] = "plugin "
+					.. item.id
+					.. " is waiting for "
+					.. ((waits and #waits > 0) and table.concat(waits, ", ") or "a service")
+			end
+		end
+		return out
+	end
+
 	local closing, closeSnapshot
 	function booted.close()
 		if not closing then
@@ -355,16 +371,16 @@ return function(prims)
 	local function reload(name, targets)
 		local list = rows()
 		local failures = {}
-		local restored, kept, pending = {}, {}, {}
+		local restored, kept, pending = {}, {}, nil
 		local before = {}
 		for id, n in pairs(legacy.applies) do
 			before[id] = n
 		end
 		-- rows already in the tree before this reload; one of them that never applied (a deferred
 		-- plugin not started yet, CK-2 §13) and starts now is not reported as reloaded
-		local existed = {}
+		local old = {}
 		for _, row in ipairs(loader().root.data) do
-			existed[row.id] = true
+			old[row.id] = row
 		end
 		local targeted = {}
 		for _, t in ipairs(targets or {}) do
@@ -399,20 +415,9 @@ return function(prims)
 			-- fingerprint changed (`row.fingerprint`: the definition source and its lua/ modules,
 			-- rows.rs), as Cordis' HMR does; config changes are applied by the loader itself.
 			local restart = {}
-			-- the fingerprint each row ran under before this reload: a plugin put back on its
-			-- previous definition (`restored`) gets it back on its row, so the next rows-driven
-			-- reload sees the new definition as changed and retries it
-			local priorPrint = {}
-			for _, row in ipairs(loader().root.data) do
-				priorPrint[row.id] = row.fingerprint
-			end
 			if targets ~= nil then
 				restart = targeted
 			else
-				local old = {}
-				for _, row in ipairs(loader().root.data) do
-					old[row.id] = row
-				end
 				for _, row in ipairs(list) do
 					local prior = old[row.id]
 					if prior and prior.fingerprint ~= row.fingerprint then
@@ -456,10 +461,6 @@ return function(prims)
 			-- reported in `pending` with what it waits for (an inject cycle never gets here: the
 			-- host refuses it before the switch). Rows are taken in order: putting one back can let
 			-- a later one start on its own.
-			local missingOf = {}
-			for _, item in ipairs(loader():dump()) do
-				missingOf[item.id] = item.missing
-			end
 			for _, row in ipairs(list) do
 				local id = row.id
 				local state = restart[id] and stateOf(id)
@@ -472,17 +473,14 @@ return function(prims)
 					if stateOf(id) == "ACTIVE" then
 						components[id] = prev[id]
 						restored[#restored + 1] = id
-						row.fingerprint = priorPrint[id]
+						-- the fingerprint it ran under before this reload: the next rows-driven
+						-- reload sees the new definition as changed and retries it
+						row.fingerprint = old[id] and old[id].fingerprint
 					end
-				elseif state == "PENDING" and not row.disabled then
-					local waits = missingOf[id]
-					pending[#pending + 1] = "plugin "
-						.. id
-						.. " is waiting for "
-						.. ((waits and #waits > 0) and table.concat(waits, ", ") or "a service")
 				end
 			end
 		end
+		pending = booted.pending()
 		for _, f in ipairs(failed()) do
 			failures[#failures + 1] = f
 		end
@@ -496,7 +494,7 @@ return function(prims)
 		local applied = {}
 		for _, row in ipairs(list) do
 			local id = row.id
-			local firstStart = existed[id] and before[id] == nil
+			local firstStart = old[id] ~= nil and before[id] == nil
 			if
 				not keptSet[id]
 				and not firstStart

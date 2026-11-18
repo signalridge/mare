@@ -484,3 +484,44 @@ async fn a_config_reload_reports_a_plugin_left_pending() {
     })
     .await
 }
+
+/// Quick audit (CK-2 final round): a config reload that turns a provider off leaves its dependent
+/// waiting, though the dependent is not restarted. `pending` names it with what it waits for
+/// (collected from the tree after the update, not only from the restarted rows).
+#[tokio::test]
+async fn a_config_reload_reports_a_dependent_that_lost_its_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lostprov.lua"),
+            r#"return { name = "lostprov", cordis = true, provide = { "lostsvc" },
+  contracts = { lostsvc = { methods = {
+    who = { doc = "who", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {} },
+  } } },
+  apply = function(ctx)
+    local Svc = require("cordis").class("LostSvc", mare.Service)
+    function Svc:constructor(c) Svc.super.constructor(self, c, "lostsvc") end
+    function Svc:who() return "p" end
+    Svc.new(ctx)
+  end }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("lostdep.lua"),
+            r#"return { name = "lostdep", inject = { "lostsvc" }, apply = function() end }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "").unwrap();
+        let h = env.host().user_config(false).build().await;
+        assert!(plugin_active(&h.kernel, "lostdep"), "the dependent runs at first");
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("lostprov", { enabled = false })"#)
+            .unwrap();
+        let r = h.reload_config().await.unwrap();
+        h.shutdown().await;
+        let pending = r["pending"].to_string();
+        assert!(pending.contains("lostdep") && pending.contains("lostsvc"), "{r}");
+    })
+    .await
+}

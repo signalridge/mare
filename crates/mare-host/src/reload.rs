@@ -86,8 +86,6 @@ impl Host {
         // updates its fiber with the new config, a row turned off is disposed, the rest are left
         // alone. Reloading each name would replace its definition and keep the old config.
         let pending: Vec<String> = self.reload_pending.borrow().iter().cloned().collect();
-        // plugins left waiting for a service nobody provides (Cordis PENDING): reported as they are
-        let mut waiting: Vec<String> = vec![];
         if !pending.is_empty() {
             // the changed plugins' definitions are read again first (a broken one keeps its
             // plugin running as it is and is retried by the next config reload)
@@ -103,7 +101,6 @@ impl Host {
                     }
                     reloaded.extend(pending);
                     failures.extend(report.failures);
-                    waiting.extend(report.pending);
                 }
                 Err(e) => {
                     self.reload_pending.borrow_mut().clear();
@@ -116,6 +113,10 @@ impl Host {
         reloaded.sort();
         reloaded.dedup();
         let warnings = self.finish_reevaluate(&new, &changed)?;
+        // plugins left waiting for a service nobody provides (Cordis PENDING), read from the tree
+        // once the update is done, whichever path changed it (rows, slots): a dependent whose
+        // provider was turned off waits too, though it was not restarted
+        let waiting = self.kernel.waiting().await;
         Ok(serde_json::json!({
             "changed": changed, "reloaded": reloaded, "warnings": warnings, "failures": failures, "pending": waiting,
         }))

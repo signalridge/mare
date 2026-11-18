@@ -75,6 +75,14 @@ impl Kernel {
             .unwrap_or_default()
     }
 
+    /// What waits now: every enabled row left PENDING, "plugin <id> is waiting for <services>"
+    /// (boot.lua `booted.pending()`, the same lines a reload reports).
+    pub async fn waiting(&self) -> Vec<String> {
+        let Ok(booted) = self.cordis_boot() else { return vec![] };
+        let Ok(pending) = booted.get::<mlua::Function>("pending") else { return vec![] };
+        mare_shared::lua::call_async::<Vec<String>>(self.lua(), &pending, ()).await.unwrap_or_default()
+    }
+
     /// Whether plugin `name`'s fiber is ACTIVE in the tree.
     pub fn plugin_active(&self, name: &str) -> bool {
         self.plugin_tree().is_ok_and(|rows| rows.iter().any(|r| r.id == name && r.refused.is_none() && r.active()))
