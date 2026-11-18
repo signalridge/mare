@@ -771,45 +771,65 @@ mod tests {
                 })
                 .await
                 .unwrap();
+                let source = mare_kernel::PluginSource {
+                    name_hint: "child-null-permissions".into(),
+                    origin: mare_kernel::Origin::Builtin,
+                    path: None,
+                    code: Some(
+                        br#"
+                    return { name = "child-null-permissions", cordis = true, provide = { "permissions" },
+                        apply = function(ctx)
+                            local Permissions = require("cordis").class("ChildNullPermissions", mare.Service)
+                            function Permissions:constructor(c)
+                                Permissions.super.constructor(self, c, "permissions")
+                            end
+                            function Permissions:preset() return "ask" end
+                            function Permissions:presets() return {} end
+                            function Permissions:set() end
+                            function Permissions:rules() return {} end
+                            function Permissions:check() return {} end
+                            function Permissions:describe() return {} end
+                            function Permissions:add_rules() end
+                            function Permissions:request() return {} end
+                            function Permissions:grants() return {} end
+                            function Permissions:describe_request() return {} end
+                            function Permissions:resolve_request() return {} end
+                            function Permissions:commit_request() end
+                            function Permissions:policy_revision() return 0 end
+                            function Permissions:is_partial() return false end
+                            function Permissions:rule_verdict(call)
+                                if call and call.arguments and call.arguments.mode == mare.json.null then
+                                    return { decision = "allow" }
+                                end
+                                return { decision = "deny", reason = "mode=null was dropped in rule_verdict" }
+                            end
+                            ctx:plugin(Permissions)
+                        end }
+                    "#,
+                    ),
+                };
+                let def = host.kernel.load_def(&source).unwrap();
+                let (replaced, refused) = host.kernel.merge_defs(vec![def]);
+                assert!(replaced.is_empty() && refused.is_empty());
+                host.kernel.start().await.unwrap();
+                assert!(host.service_table("permissions").is_some());
                 let lua = host.lua();
-                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                let ctx = host.kernel.host_ctx().unwrap();
                 lua.globals().set("child_null_ctx", ctx).unwrap();
                 lua.load(
                     r#"
-                    child_null_ctx:on("tool/approval", function(call)
+                    child_null_ctx:get("policy"):voter("tool/approval", function(call)
                         if call and call.arguments and call.arguments.mode == mare.json.null then
                             return { decision = "allow" }
                         end
                         return { decision = "deny", reason = "mode=null was dropped in tool/approval" }
                     end)
-                    child_null_ctx:on("tool/approval-host", function(call)
+                    child_null_ctx:get("policy"):voter("tool/approval-host", function(call)
                         if call and call.arguments and call.arguments.mode == mare.json.null then
                             return { decision = "allow" }
                         end
                         return { decision = "deny", reason = "mode=null was dropped in tool/approval-host" }
                     end)
-                    child_null_ctx:provide("permissions", {
-                        preset = function() return "ask" end,
-                        presets = function() return {} end,
-                        set = function() end,
-                        rules = function() return {} end,
-                        check = function() return {} end,
-                        describe = function() return {} end,
-                        add_rules = function() end,
-                        request = function() return {} end,
-                        grants = function() return {} end,
-                        describe_request = function() return {} end,
-                        resolve_request = function() return {} end,
-                        commit_request = function() end,
-                        policy_revision = function() return 0 end,
-                        is_partial = function() return false end,
-                        rule_verdict = function(_, _, call)
-                            if call and call.arguments and call.arguments.mode == mare.json.null then
-                                return { decision = "allow" }
-                            end
-                            return { decision = "deny", reason = "mode=null was dropped in rule_verdict" }
-                        end,
-                    })
                     "#,
                 )
                 .exec()
@@ -860,7 +880,7 @@ mod tests {
                 .await
                 .unwrap();
                 let lua = host.lua();
-                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                let ctx = host.kernel.host_ctx().unwrap();
                 lua.globals().set("child_hist_ctx", ctx).unwrap();
                 lua.load(
                     r#"
@@ -869,9 +889,9 @@ mod tests {
                     for i = 1, 2500 do
                         msgs[i] = { role = "user", content = { { type = "text", text = "msg " .. i } } }
                     end
-                    local agent = assert(child_hist_ctx:inject("agent"))
+                    local agent = assert(child_hist_ctx:get("agent"))
                     agent:set_messages(msgs, { notify = false })
-                    local approvals = assert(child_hist_ctx:inject("approvals"))
+                    local approvals = assert(child_hist_ctx:get("approvals"))
                     approvals:register_reviewer("fixture", function(action)
                         assert(#action.history == 2500, "expected 2500 history entries, got " .. tostring(#action.history))
                         return { decision = "allow" }
@@ -922,19 +942,19 @@ mod tests {
                 .await
                 .unwrap();
                 let lua = host.lua();
-                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                let ctx = host.kernel.host_ctx().unwrap();
                 lua.globals().set("child_budget_ctx", ctx).unwrap();
                 lua.globals().set("MAX_NODES", mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES).unwrap();
                 lua.load(
                     r#"
                     REVIEWED = 0
-                    local approvals = assert(child_budget_ctx:inject("approvals"))
+                    local approvals = assert(child_budget_ctx:get("approvals"))
                     approvals:register_reviewer("fixture", function()
                         REVIEWED = REVIEWED + 1
                         return { decision = "allow" }
                     end)
                     function SET_HISTORY(kind)
-                        local agent = assert(child_budget_ctx:inject("agent"))
+                        local agent = assert(child_budget_ctx:get("agent"))
                         if kind == "big" then
                             -- each text part is 3 nodes: just over the budget in one message
                             local parts = {}
@@ -998,7 +1018,7 @@ mod tests {
                 .await
                 .unwrap();
                 let lua = host.lua();
-                lua.globals().set("child_num_ctx", mare_kernel::root_ctx(&host.kernel).unwrap()).unwrap();
+                lua.globals().set("child_num_ctx", host.kernel.host_ctx().unwrap()).unwrap();
                 lua.load(
                     r#"
                     REVIEWED = 0
@@ -1006,7 +1026,7 @@ mod tests {
                         if type(n) ~= "number" then return type(n) end
                         return math.type(n) .. ":" .. (math.type(n) == "integer" and tostring(n) or ("%.17g"):format(n))
                     end
-                    local approvals = assert(child_num_ctx:inject("approvals"))
+                    local approvals = assert(child_num_ctx:get("approvals"))
                     approvals:register_reviewer("fixture", function(action)
                         REVIEWED = REVIEWED + 1
                         local meta = action.history[1].meta
@@ -1016,7 +1036,7 @@ mod tests {
                         }
                         return { decision = "allow" }
                     end)
-                    local agent = assert(child_num_ctx:inject("agent"))
+                    local agent = assert(child_num_ctx:get("agent"))
                     agent:set_messages({ { role = "user", content = { { type = "text", text = "hi" } },
                         meta = { i = 9007199254740993, neg = -42, f = 0.1 } } }, { notify = false })
                     "#,

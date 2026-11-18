@@ -75,13 +75,13 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 }
             }
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("category_test_ctx", ctx).unwrap();
             lua.globals().set("category_test_path", dir.path().join("side-effect").to_str().unwrap()).unwrap();
             let run = lua
                 .load(
                     r#"return function(event)
-            local vote = category_test_ctx:policy(event, {})
+            local vote = category_test_ctx:get("policy"):decide(event, { {} })
             if vote.decision == "allow" then
                 local f = assert(io.open(category_test_path, "w")); f:write("executed"); f:close()
             end
@@ -441,14 +441,14 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             }
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("proj_test_ctx", ctx).unwrap();
             let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
             lua.globals().set("proj_test_token", token).unwrap();
 
             // 1. Policy hook with a nested function must fail-closed (`deny`) without calling hook.call.
             let vote_fn: Table = lua
-                .load(r#"return proj_test_ctx:policy("tool/before", { name = "bash", cb = function() end }, {})"#)
+                .load(r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", cb = function() end }, {} })"#)
                 .eval_async()
                 .await
                 .unwrap();
@@ -460,7 +460,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
 
             // 2. Policy hook with a nested userdata must fail-closed (`deny`) without calling hook.call.
             let vote_ud: Table = lua
-                .load(r#"return proj_test_ctx:policy("tool/before", { name = "bash", tok = proj_test_token }, {})"#)
+                .load(r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", tok = proj_test_token }, {} })"#)
                 .eval_async()
                 .await
                 .unwrap();
@@ -475,7 +475,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 let lua = lua.clone();
                 async move {
                     lua.load(
-                        r#"return proj_test_ctx:policy("tool/approval", { id = "c1", name = "bash" }, {}, { decision = "ask" }, proj_test_token)"#,
+                        r#"return proj_test_ctx:get("policy"):decide("tool/approval", { { id = "c1", name = "bash" }, {}, { decision = "ask" }, proj_test_token })"#,
                     )
                     .eval_async::<Table>()
                     .await
@@ -500,7 +500,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             // 4. `tool/approval` still fails closed if one of the 3 JSON args has a function/userdata.
             let bad_approval: Table = lua
                 .load(
-                    r#"return proj_test_ctx:policy("tool/approval", { id = "c1", bad = function() end }, {}, { decision = "ask" }, proj_test_token)"#,
+                    r#"return proj_test_ctx:get("policy"):decide("tool/approval", { { id = "c1", bad = function() end }, {}, { decision = "ask" }, proj_test_token })"#,
                 )
                 .eval_async()
                 .await
@@ -529,7 +529,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             let net_abstain = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return proj_test_ctx:policy_with("net/approval", { require_explicit_approval = true }, { host = "example.com", port = 443 })"#)
+                    lua.load(r#"return proj_test_ctx:get("policy"):decide("net/approval", { { host = "example.com", port = 443 } }, { require_explicit_approval = true })"#)
                         .eval_async::<Table>()
                         .await
                         .unwrap()
@@ -547,14 +547,14 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             assert_eq!(net_vote.get::<String>("decision").unwrap(), "deny");
             assert_eq!(net_vote.get::<Option<bool>>("unavailable").unwrap(), Some(true));
 
-            lua.load(r#"proj_test_ctx:on("net/approval", function() return "allow" end, { priority = 0 })"#)
+            lua.load(r#"proj_test_ctx:get("policy"):voter("net/approval", function() return "allow" end)"#)
                 .exec_async()
                 .await
                 .unwrap();
             let net_allow = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return proj_test_ctx:policy_with("net/approval", { require_explicit_approval = true }, { host = "example.com", port = 443 })"#)
+                    lua.load(r#"return proj_test_ctx:get("policy"):decide("net/approval", { { host = "example.com", port = 443 } }, { require_explicit_approval = true })"#)
                         .eval_async::<Table>()
                         .await
                         .unwrap()
@@ -633,14 +633,14 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             }
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("fix_test_ctx", ctx).unwrap();
             let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
             lua.globals().set("fix_test_token", token).unwrap();
 
             // 1a. Non-policy conversion failure aborts emit_checked (`request/prepare`) without calling hook.call.
             let err = lua
-                .load(r#"return fix_test_ctx:emit_checked("request/prepare", { bad = function() end })"#)
+                .load(r#"return fix_test_ctx:get("bus"):emit_checked("request/prepare", { bad = function() end })"#)
                 .exec_async()
                 .await
                 .unwrap_err();
@@ -649,7 +649,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             // 1b. Non-policy conversion failure aborts rewrite (`tool/rewrite`) instead of returning original args.
             let (rw_val, rw_err): (Value, Option<String>) = lua
                 .load(
-                    r#"return fix_test_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { bad = function() end } })"#,
+                    r#"local r = fix_test_ctx:get("policy"):rewrite("tool/rewrite", { name = "bash", arguments = { bad = function() end } }); return r.arguments, r.reason"#,
                 )
                 .eval_async()
                 .await
@@ -660,7 +660,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             // 4. `tool/approval` rejects extra arguments beyond 4th cancel token.
             let extra_approval: Table = lua
                 .load(
-                    r#"return fix_test_ctx:policy_with("tool/approval", { require_explicit_approval = true }, { id = "c1" }, {}, { decision = "ask" }, fix_test_token, { extra = "hidden" })"#,
+                    r#"return fix_test_ctx:get("policy"):decide("tool/approval", { { id = "c1" }, {}, { decision = "ask" }, fix_test_token, { extra = "hidden" } }, { require_explicit_approval = true })"#,
                 )
                 .eval_async()
                 .await
@@ -675,7 +675,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             let prep_arr_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return fix_test_ctx:emit_checked("request/prepare", mare.json.array())"#)
+                    lua.load(r#"return fix_test_ctx:get("bus"):emit_checked("request/prepare", mare.json.array())"#)
                         .exec_async()
                         .await
                 }
@@ -693,7 +693,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
 
             // 5b. `request/prepare` with unsupported root metatable is rejected.
             let prep_mt_err = lua
-                .load(r#"return fix_test_ctx:emit_checked("request/prepare", setmetatable({}, { __index = {} }))"#)
+                .load(r#"return fix_test_ctx:get("bus"):emit_checked("request/prepare", setmetatable({}, { __index = {} }))"#)
                 .exec_async()
                 .await
                 .unwrap_err();
@@ -704,7 +704,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
                 let lua = lua.clone();
                 async move {
                     lua.load(
-                        r#"return fix_test_ctx:emit_checked("request/prepare", { model = "x", cancel = fix_test_token })"#,
+                        r#"return fix_test_ctx:get("bus"):emit_checked("request/prepare", { model = "x", cancel = fix_test_token })"#,
                     )
                     .exec_async()
                     .await
@@ -725,7 +725,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             let null_field_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return fix_test_ctx:policy("tool/before", { name = "bash" }, {})"#)
+                    lua.load(r#"return fix_test_ctx:get("policy"):decide("tool/before", { { name = "bash" }, {} })"#)
                         .eval_async::<Table>()
                         .await
                         .unwrap()

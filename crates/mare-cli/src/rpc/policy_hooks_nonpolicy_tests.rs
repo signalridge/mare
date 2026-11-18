@@ -59,7 +59,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             }
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("np_test_ctx", ctx).unwrap();
 
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
@@ -85,7 +85,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             let prep_timeout_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return np_test_ctx:emit_checked("request/prepare", { model = "m" })"#)
+                    lua.load(r#"return np_test_ctx:get("bus"):emit_checked("request/prepare", { model = "m" })"#)
                         .exec_async()
                         .await
                 }
@@ -104,7 +104,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             let rw_rpc_err_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return np_test_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } })"#)
+                    lua.load(r#"local r = np_test_ctx:get("policy"):rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } }); return r.arguments, r.reason"#)
                         .eval_async::<(mlua::Value, Option<String>)>()
                         .await
                         .unwrap()
@@ -127,7 +127,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             let prep_malformed_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return np_test_ctx:emit_checked("request/prepare", { model = "m" })"#)
+                    lua.load(r#"return np_test_ctx:get("bus"):emit_checked("request/prepare", { model = "m" })"#)
                         .exec_async()
                         .await
                 }
@@ -147,7 +147,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             let prep_disc_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return np_test_ctx:emit_checked("request/prepare", { model = "m" })"#)
+                    lua.load(r#"return np_test_ctx:get("bus"):emit_checked("request/prepare", { model = "m" })"#)
                         .exec_async()
                         .await
                 }
@@ -242,12 +242,12 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
             }
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("rev_ctx", ctx).unwrap();
 
             // 1. Checked dispatch (`request/prepare` via `emit_checked`) must fail closed.
             let prep_err = lua
-                .load(r#"return rev_ctx:emit_checked("request/prepare", { model = "m" })"#)
+                .load(r#"return rev_ctx:get("bus"):emit_checked("request/prepare", { model = "m" })"#)
                 .exec_async()
                 .await
                 .unwrap_err();
@@ -255,7 +255,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
 
             // 2. Rewrite dispatch (`tool/rewrite`) must fail closed rather than keeping original args.
             let (rw_val, rw_err): (Value, Option<String>) = lua
-                .load(r#"return rev_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } })"#)
+                .load(r#"local r = rev_ctx:get("policy"):rewrite("tool/rewrite", { name = "bash", arguments = { a = 1 } }); return r.arguments, r.reason"#)
                 .eval_async()
                 .await
                 .unwrap();
@@ -267,7 +267,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
 
             // 3. Policy dispatch (`tool/before`) must deny.
             let vote: mlua::Table = lua
-                .load(r#"return rev_ctx:policy("tool/before", { name = "bash", arguments = {} })"#)
+                .load(r#"return rev_ctx:get("policy"):decide("tool/before", { { name = "bash", arguments = {} } })"#)
                 .eval_async()
                 .await
                 .unwrap();
@@ -357,7 +357,7 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
             while rpc_read(&mut cr).await["id"] != 3 {}
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             let tools = host.service_table("tools").unwrap();
             lua.globals().set("rev_ctx", ctx).unwrap();
             lua.globals().set("rev_tools", tools).unwrap();
@@ -446,7 +446,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
             while rpc_read(&mut cr).await["id"] != 2 {}
 
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx = host.kernel.host_ctx().unwrap();
             let llm = host.service_table("llm").unwrap();
             lua.globals().set("rb_ctx", ctx).unwrap();
             lua.globals().set("rb_llm", llm).unwrap();

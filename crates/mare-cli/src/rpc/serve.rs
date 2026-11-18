@@ -1087,11 +1087,13 @@ pub(super) mod tests {
                 let prompt_started = Arc::new(AtomicBool::new(false));
                 {
                     let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let ctx = host.kernel.host_ctx().unwrap();
+                    let owner = host.kernel.host_owner().unwrap();
 
                     let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn_fn).unwrap();
+                    host.kernel
+                        .host_on(&ctx, owner, "frontend/abort-turn", abort_turn_fn, mare_kernel::HostOn::default())
+                        .unwrap();
 
                     let started = prompt_started.clone();
                     let prompt_fn = lua
@@ -1102,12 +1104,7 @@ pub(super) mod tests {
                         .unwrap();
                     // a bail: answers before the agent's own frontend/prompt handler
                     host.kernel
-                        .listen(
-                            ctx_id,
-                            "frontend/prompt",
-                            prompt_fn,
-                            mare_kernel::ListenOptions { prepend: true, ..Default::default() },
-                        )
+                        .host_on(&ctx, owner, "frontend/prompt", prompt_fn, mare_kernel::HostOn { prepend: true })
                         .unwrap();
                 }
 
@@ -1129,7 +1126,6 @@ pub(super) mod tests {
                 // boundary in `methods::PROMPT` before `frontend/prompt` or any turn ID exists.
                 {
                     let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
                     let entered = entered_pre_start.clone();
                     let release = release_pre_start.clone();
                     let info_fn = lua
@@ -1146,18 +1142,42 @@ pub(super) mod tests {
                     if let Some(session_tbl) = host.service_table("session") {
                         session_tbl.set("info", info_fn).unwrap();
                     } else {
-                        let provide: mlua::Function = lua
-                            .load(
-                                r#"return function(c, info_fn)
-                                    local stub = setmetatable({ info = info_fn }, {
-                                        __index = function() return function() end end
-                                    })
-                                    c:provide('session', stub)
-                                end"#,
-                            )
-                            .eval()
-                            .unwrap();
-                        provide.call::<()>((ctx, info_fn)).unwrap();
+                        lua.globals().set("rpc_test_session_info", info_fn).unwrap();
+                        let source = mare_kernel::PluginSource {
+                            name_hint: "rpc-test-session".into(),
+                            origin: mare_kernel::Origin::Builtin,
+                            path: None,
+                            code: Some(
+                                br#"
+                                return { name = "rpc-test-session", cordis = true, provide = { "session" },
+                                    apply = function(ctx)
+                                        local Session = require("cordis").class("RpcTestSession", mare.Service)
+                                        function Session:constructor(c)
+                                            -- `new` is also a required session method.
+                                            self.new = function() end
+                                            Session.super.constructor(self, c, "session")
+                                        end
+                                        function Session:info(...) return rpc_test_session_info(...) end
+                                        for _, name in ipairs({
+                                            "record", "records", "set_sandbox_mode", "available", "switching",
+                                            "child", "children", "short_id", "open_transcript", "entries",
+                                            "path_to", "leaf", "load", "set_leaf", "set_name", "rename",
+                                            "label", "archive", "unarchive", "delete", "rewind",
+                                            "rewind_conversation", "fork", "list", "commit", "append_compaction",
+                                            "append_prune", "transition",
+                                        }) do
+                                            Session[name] = function() end
+                                        end
+                                        ctx:plugin(Session)
+                                    end }
+                            "#,
+                            ),
+                        };
+                        let def = host.kernel.load_def(&source).unwrap();
+                        let (replaced, refused) = host.kernel.merge_defs(vec![def]);
+                        assert!(replaced.is_empty() && refused.is_empty());
+                        host.kernel.start().await.unwrap();
+                        assert!(host.service_table("session").is_some());
                     }
                 }
                 rpc_send(
@@ -1448,8 +1468,8 @@ pub(super) mod tests {
                 let cleanup_done = Arc::new(AtomicBool::new(false));
                 {
                     let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let ctx = host.kernel.host_ctx().unwrap();
+                    let owner = host.kernel.host_owner().unwrap();
                     let entered_c = entered.clone();
                     let release_c = release_cleanup.clone();
                     let done_c = cleanup_done.clone();
@@ -1466,7 +1486,7 @@ pub(super) mod tests {
                             }
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/new", on_new).unwrap();
+                    host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1522,10 +1542,12 @@ pub(super) mod tests {
                 let entered = Arc::new(tokio::sync::Notify::new());
                 {
                     let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let ctx = host.kernel.host_ctx().unwrap();
+                    let owner = host.kernel.host_owner().unwrap();
                     let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn).unwrap();
+                    host.kernel
+                        .host_on(&ctx, owner, "frontend/abort-turn", abort_turn, mare_kernel::HostOn::default())
+                        .unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1615,8 +1637,8 @@ pub(super) mod tests {
                 let release_completion = Arc::new(tokio::sync::Notify::new());
                 {
                     let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let ctx = host.kernel.host_ctx().unwrap();
+                    let owner = host.kernel.host_owner().unwrap();
 
                     // Hook `session/new` (emitted inside `finish_switch` on `st.ctx` AFTER commit)
                     // so we can cancel the RPC caller while post-commit completion is in progress.
@@ -1633,7 +1655,7 @@ pub(super) mod tests {
                             }
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/new", on_new).unwrap();
+                    host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
 
                     let done = switch_complete.clone();
                     let done_notify = switch_complete_notify.clone();
@@ -1644,7 +1666,9 @@ pub(super) mod tests {
                             Ok(())
                         })
                         .unwrap();
-                    host.kernel.on(ctx_id, "session/switch-complete", on_complete).unwrap();
+                    host.kernel
+                        .host_on(&ctx, owner, "session/switch-complete", on_complete, mare_kernel::HostOn::default())
+                        .unwrap();
                 }
 
                 let (client, server) = tokio::io::duplex(65536);
@@ -1754,8 +1778,8 @@ pub(super) mod tests {
 
         {
             let lua = host.lua();
-            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-            let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+            let ctx = host.kernel.host_ctx().unwrap();
+            let owner = host.kernel.host_owner().unwrap();
 
             // Hold a real running turn (`A.busy == true`) at `agent/start` once.
             let te = turn_entered.clone();
@@ -1775,7 +1799,7 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "agent/start", turn_gate).unwrap();
+            host.kernel.host_on(&ctx, owner, "agent/start", turn_gate, mare_kernel::HostOn::default()).unwrap();
 
             let entered_c = pre_commit_entered.clone();
             let release_c = pre_commit_release.clone();
@@ -1792,7 +1816,15 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "session/commit-ready", commit_gate).unwrap();
+            host.kernel
+                .host_voter(
+                    &ctx,
+                    owner,
+                    "session/commit-ready",
+                    commit_gate,
+                    mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() },
+                )
+                .unwrap();
 
             let pe = pub_entered.clone();
             let pr = pub_release.clone();
@@ -1822,7 +1854,7 @@ pub(super) mod tests {
                     }
                 })
                 .unwrap();
-            host.kernel.on(ctx_id, "agent/queue", on_queue).unwrap();
+            host.kernel.host_on(&ctx, owner, "agent/queue", on_queue, mare_kernel::HostOn::default()).unwrap();
         }
 
         GatedHost {

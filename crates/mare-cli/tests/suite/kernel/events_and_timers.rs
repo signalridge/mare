@@ -81,8 +81,7 @@ async fn once_timers_inner() {
     // a dispose hook's error is shown too (the listener is gone by then: count the event)
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let s2 = seen.clone();
-    let root = mare_kernel::root_ctx(&k).unwrap();
-    let id = root.borrow::<mare_kernel::Ctx>().unwrap().id;
+    let (ctx, owner) = (k.host_ctx().unwrap(), k.host_owner().unwrap());
     let f = k
         .lua()
         .create_function(move |_, ev: mlua::Table| {
@@ -92,7 +91,7 @@ async fn once_timers_inner() {
             Ok(())
         })
         .unwrap();
-    k.on(id, "kernel/error", f).unwrap();
+    k.host_on(&ctx, owner, "kernel/error", f, mare_kernel::HostOn::default()).unwrap();
     crate::common::unload_plugin(&k, "t").await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(seen.get());

@@ -50,7 +50,7 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
             }
 
             let lua = host.lua();
-            lua.globals().set("num_hook_ctx", mare_kernel::root_ctx(&host.kernel).unwrap()).unwrap();
+            lua.globals().set("num_hook_ctx", host.kernel.host_ctx().unwrap()).unwrap();
 
             // (raw JSON number text, expected Lua result: Ok(rendered `math.type:value`) or Err(fragment))
             let cases: [(&str, Result<&str, &str>); 5] = [
@@ -66,10 +66,10 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
                     async move {
                         lua.load(
                             r#"
-                            local v, err = num_hook_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { n = 0 } })
-                            if v == nil then return nil, tostring(err) end
+                            local result = num_hook_ctx:get("policy"):rewrite("tool/rewrite", { name = "bash", arguments = { n = 0 } })
+                            if not result.ok then return nil, tostring(result.reason) end
                             -- the remote rewriter answered the call; its arguments replace the call's
-                            local n = v.n
+                            local n = result.arguments.n
                             if type(n) ~= "number" then return nil, "not a number: " .. type(n) end
                             return ("%s:%s"):format(math.type(n), math.type(n) == "integer" and tostring(n) or ("%.17g"):format(n)), nil
                             "#,
