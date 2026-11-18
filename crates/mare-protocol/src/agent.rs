@@ -13,6 +13,7 @@ pub enum AgentStatus {
     Cancelled,
 }
 
+/// Spawn an isolated child agent in the host's `AgentRegistry`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSpawnParams {
@@ -82,12 +83,14 @@ pub struct AgentListResult {
     pub agents: Vec<AgentInfo>,
 }
 
+/// Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentGetParams {
     pub id: String,
 }
 
+/// Wait for a child agent to finish (cancellable via `$/cancelRequest` without cancelling the child).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWaitParams {

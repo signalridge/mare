@@ -24,6 +24,7 @@ pub struct SessionRecordParams {
     pub persist: bool,
 }
 
+/// Read custom records of `kind` for the expected session owner.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRecordsParams {

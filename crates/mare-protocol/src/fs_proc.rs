@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsReadParams {
@@ -20,6 +21,7 @@ pub struct FsReadResult {
     pub data_base64: String,
 }
 
+/// Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsWriteParams {
@@ -35,6 +37,7 @@ pub struct FsWriteParams {
 #[serde(rename_all = "camelCase")]
 pub struct FsWriteResult {}
 
+/// Policy-constrained directory listing (filtered by `can_read`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsListParams {
@@ -55,6 +58,7 @@ pub struct FsListResult {
     pub entries: Vec<FsListEntry>,
 }
 
+/// Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsStatParams {
@@ -75,6 +79,8 @@ pub struct FsStatResult {
     pub nlink: Option<u64>,
 }
 
+/// Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
+/// Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsWatchParams {
@@ -116,6 +122,7 @@ pub struct ProcessTerminalSize {
     pub cols: u16,
 }
 
+/// Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessSpawnParams {

@@ -132,49 +132,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 
 ## Host → mare
 
-| method | params | notes |
-|---|---|---|
-| `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management; new/resume/fork return `{id?, path?, name?, generation?}` |
-| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video"\|"audio", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?, outputSchema?}` | returns `{started, queued, turnId?, result?}`; `outputSchema` (a JSON Schema, checked up front: `-32602` if malformed or the agent is busy) is passed to the provider and the final answer is parsed and validated: `result.structured` on success, `error_kind: "invalid_output"` on failure; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `unsupported` (`data.data.capability` = `"video"` \| `"audio"`). `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `request_id_conflict`; an empty id or one over 1024 UTF-8 bytes is rejected with `-32602` before anything runs |
-| `prompt.try` | `{text, sessionId, generation, attachments?: [{path? \| data?, mime?}], options?: {system?, tools?, source?}}` | atomic idle admission; starts a turn immediately when idle and `{sessionId, generation}` match (`{status: "started", turn_id}`), or rejects without enqueueing (`status: "busy" \| "stale" \| "rejected"`, `error?`) |
-| `session.messages` | `{}` | `{messages}`: the model-visible conversation |
-| `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
-| `session.record` | `{kind, data, sessionId, generation, sync?, persist?}` | `{written, durable, sessionId, generation}`: owner-bound custom record (`sync` waits for fsync and rejects disabled/read-only/unstable sessions) |
-| `session.records` | `{kind, sessionId, generation}` | `[…]`: custom records of `kind` for the expected session owner |
-| `models.list` | `{}` | `{models: [{ref, …}], current?}` |
-| `mcp.servers` | `{}` | `{servers: [{name, state, source?, tier?, transport?, target?, tools, error?, missing?}], errors}` |
-| `mcp.list` | `{server?, connect?}` | `{tools: [{server, name, registeredName?, description?, inputSchema?, tier?, schemaError?}]}` |
-| `mcp.connect` / `mcp.reconnect` | `{server}` | `{ok, server, error?}` |
-| `mcp.resources` | `{server?, connect?}` | `{resources, resourceTemplates}` |
-| `mcp.read` | `{server, uri}` | `{contents}` |
-| `mcp.prompts` | `{server?, connect?}` | `{prompts}` |
-| `mcp.get` | `{server, name, arguments?}` | `{description?, messages}` |
-| `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
-| `abort` | `{requestId?}` | interrupt; returns `{ok, cancelled}`; a pending `tool.call` is cancelled. With `requestId`, commits a durable `session/operation` receipt atomically with the inbox clear so retrying the same `requestId` after output loss or restart replays the complete cancelled inputs without cancelling a newer turn or clearing newer queue entries; clients must still preserve raw input in case a call fails before commit or omits `requestId` |
-| `options.get` / `options.set` | `{keys?, describe?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>`; `options.get` always redacts sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) matching `/config`; `describe: true` returns `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` per key |
-| `config.describe` | `{keys?}` | `{options: {<key>: OptionDescriptor}, warnings?}`: redacted config metadata, provenance, and redacted warnings |
-| `command.run` | `{text: "/compact"}` | slash commands |
-| `state.get` | `{}` | session, model, usage, busy, jobs |
-| `state.snapshot` | `{namespace}` | Read isolated durable application state, distinct from agent `state.get`. Returns `{status:"ok",snapshot:{namespace,revision,exists,value}}` or `{status:"rejected",error:{code,message}}`; absent/deleted data has `exists:false` and null value, with tombstone revision retained. |
-| `state.compare_exchange` | `{namespace,expected_revision,value,delete?}` | Same typed result as Lua: `ok` after durable replacement, `conflict` with the current snapshot and no write, or `rejected`. Strict JSON preserves null/empty containers. Deletion requires null and preserves a monotonic revision. Cancellation before publication prevents it; after publication admission, loss/cancellation cannot promise rollback. `unknown_state` requires reread/reconciliation, never a fabricated success. |
-| `compact` | `{instructions?}` | |
-| `events.list` | `{}` | `{data: [{name, mode, delivery, ignorable, retain, on_error, doc, data_schema, result_schema?, example}]}`: protocol event registry (contract-declared events are not supported yet) |
-| `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
-| `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | atomic batch registration of host tools (equal to built-ins); returns `{ok, ids}` |
-| `tools.unregister` | `{ids: [string]}` | revoke host tools registered on this connection; returns `{ok, removed}` |
-| `hooks.subscribe` | `{hooks: [{event, mode, prepend?}]}` | atomic batch subscription; all subscriptions require `capabilities.hooks=true`; `prepend` runs before earlier listeners; see the event modes below; returns `{ok, ids}` |
-| `hooks.unsubscribe` | `{ids: [string]}` | revoke hook subscriptions registered on this connection; returns `{ok, removed}` |
-| `fs.read` / `fs.write` | `{path, maxBytes?}` / `{path, dataBase64, atomic?, createNew?}` | policy-constrained file read/write (enforces active sandbox + `deny_read`, `RESOLVE_BENEATH`, and active snapshot capture) |
-| `fs.list` / `fs.stat` | `{path}` | policy-constrained directory listing (filtered by `can_read`) and file metadata (`isFile`, `isDirectory`, `size`, `createdAtMs`, `modifiedAtMs`, `mode?`, `nlink?`) |
-| `fs.watch` / `fs.unwatch` | `{path}` / `{watchId}` | connection-scoped policy-filtered file/tree watching (`{watchId, path, truncated?}`; `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`; `fs/changed` notifications; cleaned up on disconnect) |
-| `process.spawn` / `process.write` / `process.kill` / `process.resize` | `{processHandle, command, cwd?, env?, tty?, size?}` / `{processHandle, dataBase64?, closeStdin?}` / `{processHandle}` / `{processHandle, size}` | policy-constrained sandboxed child processes / PTYs (`process/outputDelta` and `process/exited` notifications; killed on disconnect) |
-| `agent.spawn` | `{prompt, name?, label?, runId?, seq?, task?, model?, effort?, system?, persona?, cwd?, tools?, messages?, config?, params?}` | spawn an isolated child agent in the host's `AgentRegistry`; returns `AgentInfo` (`{id, numericId, name?, label?, runId?, seq?, childSessionId?, parentSession?, parentGeneration?, status, startedAtMs}`) |
-| `agent.list` | `{}` | `{agents: AgentInfo[]}` |
-| `agent.get` | `{id}` | `AgentInfo` (by `id`, numeric id, `name`, or `childSessionId`) |
-| `agent.wait` | `{id, timeoutMs?}` | `{id, status, timedOut, text?, messages?, usage?, error?}` (cancellable via `$/cancelRequest` without cancelling the child) |
-| `agent.steer` | `{id, text}` | `{delivered: boolean}` |
-| `agent.cancel` | `{id}` | `{cancelled: boolean}` |
-| `shutdown` | `{}` | clean exit |
+Every host-to-mare RPC method, parameter schema, result type, and contract service method is generated from `mare rpc schema` in [English](en/reference/rpc.md), [日本語](ja/reference/rpc.md), and [中文](zh/reference/rpc.md); see [JSON-RPC](en/integrate/rpc.md) for usage notes and examples.
 
 Remote event modes: `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. `emit` uses the one-way `hook.notify`; `serial`, `waterfall`, and `policy` use `hook.call`. On the cordis tree, `priority` does not order listeners; use `prepend`.
 
@@ -226,7 +184,7 @@ answer, a timeout, or a disconnect denies access; listener presence alone never 
 command wants a host outside the network allow list, mare sends `approval.request`. Decisions
 (Codex `ReviewDecision`): `allow` runs it once; `allow_session` and `allow_amend` (with an
 `amendment`, a rule for the permissions plugin to persist) run it and are reported as
-`approval/resolved` (with `approval_id` matching `approval/requested`) and `pipeline/approval-decided` events for the permissions plugin to cache —
+`tool/approval-result` / `net/approval-result` events for the permissions plugin to cache —
 core keeps only the per-session network host cache; `deny` refuses; `abort` refuses and ends the
 current turn. No answer, an invalid answer or a disconnect counts as `deny`. A denied call is
 never re-run automatically.

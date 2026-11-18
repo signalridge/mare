@@ -3,6 +3,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Read isolated durable application state (distinct from agent `state.get`).
+/// Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StateSnapshotRequest {
@@ -23,6 +25,8 @@ fn revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     Err(serde::de::Error::custom("expected_revision must be a nonnegative safe integer"))
 }
 
+/// Atomically replace durable namespace state at `expected_revision` (`ok`, `conflict` with the current snapshot, or `rejected`).
+/// Strict JSON preserves null and empty containers; deletion requires `null` and retains a monotonic revision. Cancellation before publication prevents writes; after publication admission rollback is not guaranteed, and `unknown_state` requires reread/reconciliation.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StateCompareExchangeRequest {

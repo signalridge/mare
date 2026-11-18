@@ -839,7 +839,7 @@ pub struct PromptParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = PROMPT_REQUEST_ID_MAX_BYTES))]
     pub request_id: Option<String>,
-    /// Optional JSON Schema that the final assistant output must conform to
+    /// Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = "invalid_output"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
 }
@@ -904,6 +904,7 @@ pub struct CompactParams {
     pub instructions: Option<String>,
 }
 
+/// Interrupt the active turn and cancel any pending `tool.call`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AbortParams {
@@ -1121,6 +1122,7 @@ pub enum HookMode {
     Serial,
 }
 
+/// Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HooksSubscribeParams {

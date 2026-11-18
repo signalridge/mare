@@ -10,6 +10,8 @@ Protocol version: **2.3**
 
 ### `abort`
 
+Interrupt the active turn and cancel any pending `tool.call`.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
@@ -27,6 +29,8 @@ Result: `AbortResult`
 Result: `AgentCancelResult`
 
 #### `agent.get`
+
+Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -84,6 +88,8 @@ Result:
 
 #### `agent.spawn`
 
+Spawn an isolated child agent in the host's `AgentRegistry`.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `prompt` | `string` | yes |  |
@@ -114,6 +120,8 @@ Result: `AgentInfo`
 Result: `AgentSteerResult`
 
 #### `agent.wait`
+
+Wait for a child agent to finish (cancellable via `$/cancelRequest` without cancelling the child).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -170,6 +178,8 @@ Result: `OkResult`
 ### config
 
 #### `config.describe`
+
+Return redacted config metadata, provenance, and redacted warnings.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -238,6 +248,8 @@ Result: `OkResult`
 
 #### `fs.list`
 
+Policy-constrained directory listing (filtered by `can_read`).
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
@@ -245,6 +257,8 @@ Result: `OkResult`
 Result: `FsListResult`
 
 #### `fs.read`
+
+Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -254,6 +268,8 @@ Result: `FsListResult`
 Result: `FsReadResult`
 
 #### `fs.stat`
+
+Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -271,6 +287,9 @@ Result: `FsUnwatchResult`
 
 #### `fs.watch`
 
+Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
+Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
@@ -278,6 +297,8 @@ Result: `FsUnwatchResult`
 Result: `FsWatchResult`
 
 #### `fs.write`
+
+Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -303,6 +324,8 @@ rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 Result: `HooksNextResult`
 
 #### `hooks.subscribe`
+
+Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -633,6 +656,8 @@ Result: `ModelsListResult`
 
 #### `options.get`
 
+Read effective option values (matching `mare.o.<name>`). Sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) are always redacted like `/config`.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
@@ -903,6 +928,8 @@ Result: `ProcessResizeResult`
 
 #### `process.spawn`
 
+Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `processHandle` | `string` | yes |  |
@@ -935,7 +962,7 @@ Result: `ProcessWriteResult`
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 | `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
 | `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`). Non-empty and at most `PROMPT_REQUEST_ID_MAX_BYTES` (1024) UTF-8 bytes; an empty or longer id is rejected with `INVALID_PARAMS` before anything runs |
-| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to |
+| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = "invalid_output"`). |
 
 Result: `PromptResult`
 
@@ -1209,6 +1236,8 @@ Result: `SessionRecordResult`
 
 #### `session.records`
 
+Read custom records of `kind` for the expected session owner.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `string` | yes |  |
@@ -1322,6 +1351,9 @@ Result: `OkResult`
 
 #### `state.compare_exchange`
 
+Atomically replace durable namespace state at `expected_revision` (`ok`, `conflict` with the current snapshot, or `rejected`).
+Strict JSON preserves null and empty containers; deletion requires `null` and retains a monotonic revision. Cancellation before publication prevents writes; after publication admission rollback is not guaranteed, and `unknown_state` requires reread/reconciliation.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `namespace` | `string` | yes |  |
@@ -1338,6 +1370,9 @@ No parameters.
 Result: `object`
 
 #### `state.snapshot`
+
+Read isolated durable application state (distinct from agent `state.get`).
+Absent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1513,6 +1548,8 @@ Result: `mare.ThemeSnapshot`
 ### tools
 
 #### `tools.register`
+
+Atomically register a batch of host tools alongside built-ins (removed on disconnect).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
