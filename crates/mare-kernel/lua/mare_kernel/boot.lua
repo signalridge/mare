@@ -385,12 +385,13 @@ return function(prims)
 		for id, n in pairs(components_of.applies) do
 			before[id] = n
 		end
-		-- rows already in the tree before this reload; one of them that never applied (PENDING on
-		-- a service nobody provided) and starts now is not reported as reloaded
+		-- the rows in the tree before this reload (gone rows, fingerprint changes, restores)
 		local old = {}
 		for _, row in ipairs(loader().root.data) do
 			old[row.id] = row
 		end
+		-- each row's state before this reload (what `applied` is judged against)
+		local pre = states()
 		local targeted = {}
 		for _, t in ipairs(targets or {}) do
 			targeted[t] = true
@@ -444,6 +445,12 @@ return function(prims)
 			for _, row in ipairs(list) do
 				present[row.id] = true
 			end
+			local gone = {}
+			for _, row in ipairs(current) do
+				if not present[row.id] then
+					gone[#gone + 1] = row.id
+				end
+			end
 			-- the picked rows leave one at a time, last row first (the loader disposes each and
 			-- waits before the next; cordis unloads dependents before their providers)
 			local function leave(pick)
@@ -465,6 +472,14 @@ return function(prims)
 			leave(function(id)
 				return not present[id]
 			end)
+			-- a row's lua/ dir is registered when the row is built (component()), but dropped by its
+			-- owner's cleanup, which a row that never applied (PENDING) does not have: a row gone for
+			-- good drops it here (idempotent after an applied row's cleanup)
+			if prims.unload_modules then
+				for _, id in ipairs(gone) do
+					prims.unload_modules(id)
+				end
+			end
 			leave(function(id)
 				return restart[id]
 			end)
@@ -498,6 +513,9 @@ return function(prims)
 				end
 			end
 		end
+		-- the restarts this reload set off (a dependent of a replaced provider restarts after the
+		-- replace returns) have settled before anything is reported
+		loader():await():await()
 		pending = booted.pending()
 		for _, f in ipairs(failed()) do
 			failures[#failures + 1] = f
@@ -513,7 +531,10 @@ return function(prims)
 		local final = states()
 		for _, row in ipairs(list) do
 			local id = row.id
-			local firstStart = old[id] ~= nil and before[id] == nil
+			-- a row in the tree that never applied and was not waiting (it failed its first apply,
+			-- or never imported) and starts now is not "reloaded"; one that waited for a service
+			-- (PENDING before this reload) and runs now did apply during it (CK-3 audit A3)
+			local firstStart = old[id] ~= nil and before[id] == nil and pre[id] ~= "PENDING"
 			if
 				not keptSet[id]
 				and not firstStart

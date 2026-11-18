@@ -493,3 +493,82 @@ async fn an_inject_cycle_is_refused_statically_and_the_rest_starts() {
     })
     .await
 }
+
+/// CK-3 audit A3 (should-fix 1): a reload by name reports only after the restarts it set off have
+/// settled. Replacing a provider restarts its dependent after `loader:replace` returns; a dependent
+/// whose new start fails is in the reload's failures, not left FAILED behind an empty report.
+#[tokio::test]
+async fn a_reload_by_name_reports_a_dependent_that_fails_after_the_provider_is_replaced() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "echo-a", ECHO_A);
+        write_plugin(
+            &env,
+            "slow-dep",
+            r#"return { name = "slow-dep", inject = { "echo" }, apply = function(ctx)
+  mare._slow_applies = (mare._slow_applies or 0) + 1
+  if mare._slow_applies > 1 then
+    mare.task.sleep(30)
+    error("slow-dep restart failed")
+  end
+end }"#,
+        );
+        let h = host(&env).await;
+        assert!(plugin_active(&h.kernel, "slow-dep"), "{}", problems(&h));
+        let report = h.kernel.reload_report(Some("echo-a")).await.unwrap();
+        let failures = report.failures.join("\n");
+        let applies: i64 = eval(&h, "return mare._slow_applies").await;
+        h.shutdown().await;
+        assert_eq!(applies, 2, "the dependent restarted with its provider");
+        assert!(failures.contains("slow-dep"), "the dependent's failed restart is reported: {failures:?}");
+    })
+    .await
+}
+
+/// CK-3 audit A3 (should-fix 2): a plugin left PENDING (its inject had no provider) whose new
+/// definition drops the inject starts on a reload by name, and counts as applied (cordis
+/// replace.spec.ts:79: a new definition removing a missing dependency).
+#[tokio::test]
+async fn a_pending_plugin_started_by_a_reload_by_name_counts_as_applied() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(&env, "late-start", r#"return { name = "late-start", inject = { "nobody-provides" }, apply = function(ctx) mare._late_started = true end }"#);
+        let h = host(&env).await;
+        assert!(!plugin_active(&h.kernel, "late-start"), "it waits for its inject");
+        write_plugin(&env, "late-start", r#"return { name = "late-start", apply = function(ctx) mare._late_started = true end }"#);
+        let report = h.kernel.reload_report(Some("late-start")).await.unwrap();
+        let started: bool = eval(&h, "return mare._late_started == true").await;
+        let active = plugin_active(&h.kernel, "late-start");
+        h.shutdown().await;
+        assert!(started && active);
+        assert_eq!(report.applied, vec!["late-start".to_string()], "pending: {:?}, failures: {:?}", report.pending, report.failures);
+    })
+    .await
+}
+
+/// CK-3 audit A3 (should-fix 3): a directory plugin's lua/ dir is registered when its row is built.
+/// A row that never applied (PENDING) has no owner cleanup to drop it, so a reload that removes
+/// that row drops it.
+#[tokio::test]
+async fn a_removed_pending_row_drops_its_module_dir() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("config/plugins/pend-dir");
+        std::fs::create_dir_all(dir.join("lua")).unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"return { name = "pend-dir", inject = { "nobody-provides" }, apply = function(ctx) end }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("lua/pend_dir_mod.lua"), "return {}").unwrap();
+        let h = host(&env).await;
+        let before = h.kernel.module_dir_registered("pend-dir");
+        std::fs::remove_dir_all(&dir).unwrap();
+        h.reload_all().await.unwrap();
+        let after = h.kernel.module_dir_registered("pend-dir");
+        h.shutdown().await;
+        assert!(before, "the PENDING row's lua/ dir is registered");
+        assert!(!after, "the removed row's lua/ dir is still registered with the module searcher");
+    })
+    .await
+}

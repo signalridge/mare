@@ -371,6 +371,12 @@ fn module_dir_of(d: &PluginDef) -> Option<ModuleDir> {
 }
 
 impl Kernel {
+    /// Whether plugin `name`'s lua/ dir is registered with the module searcher (tests).
+    #[doc(hidden)]
+    pub fn module_dir_registered(&self, name: &str) -> bool {
+        self.0.modules.lock().unwrap().dirs.iter().any(|(n, _, _)| n == name)
+    }
+
     /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
     pub(crate) fn unload_modules(&self, plugin: &str) {
         let names: Vec<String> = {
