@@ -24,8 +24,6 @@ pub struct ListenOptions {
     pub first: bool,
     /// removed before its first call
     pub once: bool,
-    /// the event's process-local channel (`emit_local` & co.)
-    pub local: bool,
     /// a decision point's slot: only the earliest registered voter of a slot decides
     pub slot: Option<String>,
     /// a voter's answer time; `None` = none (one that waits for a person)
@@ -45,7 +43,6 @@ impl Kernel {
         t.set("priority", opts.priority)?;
         t.set("first", opts.first)?;
         t.set("once", opts.once)?;
-        t.set("local", opts.local)?;
         t.set("slot", opts.slot)?;
         t.set("timeout_ms", opts.timeout.map(|d| d.as_millis() as f64).unwrap_or(0.0))?;
         t.set("owner", plugin)?;
@@ -119,8 +116,8 @@ impl Kernel {
     }
 
     /// `bus.listener_count(event)`: 0 before the tree is booted.
-    pub(crate) fn bus_listener_count(&self, event: &str, local_only: bool) -> usize {
-        self.bus("listener_count").and_then(|f| f.call::<usize>(&*Self::channel(event, local_only)).ok()).unwrap_or(0)
+    pub(crate) fn bus_listener_count(&self, event: &str) -> usize {
+        self.bus("listener_count").and_then(|f| f.call::<usize>(event).ok()).unwrap_or(0)
     }
 
     /// The policy service's live voters of `event` (0 if it is not one of its decision points;
@@ -137,15 +134,9 @@ impl Kernel {
         mare_shared::lua::call_async::<MultiValue>(self.lua(), &f, args).await.map(Some)
     }
 
-    /// The bus's name of `event`'s channel: the process-local one is `local:<event>`
-    /// (`bus.local_event`), so a `*_local` dispatch reaches only the listeners that asked for it.
-    fn channel(event: &str, local_only: bool) -> std::borrow::Cow<'_, str> {
-        if local_only { format!("local:{event}").into() } else { event.into() }
-    }
-
-    fn with_event(&self, event: &str, local_only: bool, args: MultiValue) -> mlua::Result<MultiValue> {
+    fn with_event(&self, event: &str, args: MultiValue) -> mlua::Result<MultiValue> {
         let mut all = MultiValue::new();
-        all.push_back(Value::String(self.lua().create_string(&*Self::channel(event, local_only))?));
+        all.push_back(Value::String(self.lua().create_string(event)?));
         all.extend(args);
         Ok(all)
     }
@@ -161,8 +152,8 @@ impl Kernel {
     }
 
     /// `emit`: every tree listener, a failing one reported and the rest still run.
-    pub(crate) async fn tree_emit(&self, event: &str, local_only: bool, args: MultiValue) {
-        let result = match self.with_event(event, local_only, args) {
+    pub(crate) async fn tree_emit(&self, event: &str, args: MultiValue) {
+        let result = match self.with_event(event, args) {
             Ok(args) => self.bus_call("emit", args).await,
             Err(e) => Err(e),
         };
@@ -174,8 +165,8 @@ impl Kernel {
     }
 
     /// `emit_checked`: the first failing tree listener fails the dispatch.
-    pub(crate) async fn tree_emit_checked(&self, event: &str, local_only: bool, args: MultiValue) -> mlua::Result<()> {
-        let Some(mut out) = self.bus_call("emit_checked", self.with_event(event, local_only, args)?).await? else {
+    pub(crate) async fn tree_emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        let Some(mut out) = self.bus_call("emit_checked", self.with_event(event, args)?).await? else {
             return Ok(());
         };
         let Value::String(plugin) = out.pop_front().unwrap_or(Value::Nil) else { return Ok(()) };
@@ -190,14 +181,8 @@ impl Kernel {
     }
 
     /// `bail`: the first non-nil result of the tree's (synchronous) listeners.
-    pub(crate) async fn tree_bail(
-        &self,
-        event: &str,
-        local_only: bool,
-        before: Option<Function>,
-        args: MultiValue,
-    ) -> Value {
-        let result = match self.with_event(event, local_only, args) {
+    pub(crate) async fn tree_bail(&self, event: &str, before: Option<Function>, args: MultiValue) -> Value {
+        let result = match self.with_event(event, args) {
             Ok(mut args) => {
                 args.push_front(before.map(Value::Function).unwrap_or(Value::Nil));
                 self.bus_call("bail_each", args).await
@@ -223,7 +208,6 @@ impl Kernel {
     pub(crate) async fn tree_waterfall(
         &self,
         event: &str,
-        local_only: bool,
         value: Value,
         extra: MultiValue,
         checked: bool,
@@ -232,7 +216,7 @@ impl Kernel {
         args.push_back(value.clone());
         args.extend(extra);
         let method = if checked { "waterfall_checked" } else { "waterfall" };
-        let out = match self.bus_call(method, self.with_event(event, local_only, args)?).await {
+        let out = match self.bus_call(method, self.with_event(event, args)?).await {
             Ok(Some(out)) => out,
             Ok(None) => return Ok(value),
             Err(e) if checked => return Err(e),

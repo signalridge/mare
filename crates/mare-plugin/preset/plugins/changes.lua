@@ -93,7 +93,7 @@ return {
 			end
 			mare.snapshot.begin_turn(id)
 		end)
-		ctx:on_local("agent/tool-start", function(ev)
+		ctx:on_local("pipeline/tool-dispatching", function(ev)
 			local name = ev and ev.call and ev.call.name
 			if current and (name == "bash" or name == "powershell" or name == "shell") then
 				turns_meta[current].shell = true

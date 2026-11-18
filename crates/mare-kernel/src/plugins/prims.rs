@@ -81,7 +81,6 @@ pub(crate) fn subscribe(
     func: Function,
     opts: Option<&Table>,
     once: bool,
-    local_only: bool,
 ) -> mlua::Result<Function> {
     let (k, ctx) = owner;
     let flag = |name: &str| opts.and_then(|o| o.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
@@ -108,7 +107,6 @@ pub(crate) fn subscribe(
             priority: if flag("prepend") { i64::MAX } else { prio },
             first: false,
             once: once || flag("once"),
-            local: local_only,
             slot: opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()),
             timeout,
         },
@@ -163,16 +161,12 @@ impl Kernel {
     }
 
     /// `prims.owner.close(id)`: drop the record and whatever is still attributed to it in the
-    /// kernel's tables (listeners, local-event declarations). Idempotent.
+    /// kernel's tables (listeners). Idempotent.
     pub(crate) fn owner_close(&self, id: u64) {
         {
             let mut st = self.st();
             let Some(c) = st.ctxs.remove(&id) else { return };
             c.cancel.cancel();
-            st.event_metadata.retain(|_, metadata| {
-                metadata.local_owners.remove(&id);
-                !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
-            });
         }
         self.off_owner(id);
     }
@@ -214,32 +208,22 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
 fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let w = weak.clone();
-    // on(owner, event, fn, opts) -> unsubscribe; opts as ctx:on today plus `local = true`
+    // on(owner, event, fn, opts) -> unsubscribe; opts as ctx:on
     t.set(
         "on",
         lua.create_function(move |lua, (owner, event, func, opts): (u64, String, Function, Option<Table>)| {
             let k = kernel(&w)?;
             k.owner_live(owner)?;
-            let local = opts.as_ref().and_then(|o| o.get::<Option<bool>>("local").ok().flatten()).unwrap_or(false);
-            subscribe(lua, (&k, owner), &event, func, opts.as_ref(), false, local)
-        })?,
-    )?;
-    let w = weak.clone();
-    t.set(
-        "declare_local",
-        lua.create_function(move |_, (owner, event): (u64, String)| {
-            let k = kernel(&w)?;
-            k.owner_live(owner)?;
-            k.declare_local_event(owner, &event);
-            Ok(())
+            subscribe(lua, (&k, owner), &event, func, opts.as_ref(), false)
         })?,
     )?;
     let w = weak.clone();
     t.set(
         "has_listeners",
-        lua.create_function(move |_, (event, local): (String, Option<bool>)| {
+        lua.create_function(move |_, (event, _local): (String, Option<bool>)| {
             let k = kernel(&w)?;
-            Ok(if local.unwrap_or(false) { k.local_listener_count(&event) } else { k.listener_count(&event) } > 0)
+            // one channel since the local one went (the second argument is the legacy `local` flag)
+            Ok(k.listener_count(&event) > 0)
         })?,
     )?;
     let w = weak.clone();
@@ -286,10 +270,9 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
         })?,
     )?;
     let w = weak.clone();
-    // dispatch(mode, event, ...): the kernel's dispatch modes until CK-E; `mode` is the old ctx
-    // method name (emit, emit_local, emit_checked[_local], bail[_local], policy, policy_with
-    // (opts first), rewrite, waterfall[_local], waterfall_checked[_local]; the waterfall forms
-    // take the value first). The emitter is the running scope's owner (`emitter()`), never an
+    // dispatch(mode, event, ...): the kernel's dispatch modes (emit, emit_checked, bail, policy,
+    // policy_with (opts first), rewrite, waterfall, waterfall_checked; the waterfall forms take the
+    // value first). The emitter is the running scope's owner (`emitter()`), never an
     // argument; a closed owner cannot emit.
     t.set(
         "dispatch",
@@ -325,14 +308,8 @@ async fn dispatch(lua: &Lua, k: &Kernel, mode: &str, event: &str, rest: MultiVal
             k.emit(event, rest).await;
             none()
         }
-        "emit_local" => {
-            k.emit_local(event, rest).await;
-            none()
-        }
         "emit_checked" => k.emit_checked(event, rest).await.and_then(|()| none()),
-        "emit_checked_local" => k.emit_checked_local(event, rest).await.and_then(|()| none()),
         "bail" => one(k.bail(event, rest).await),
-        "bail_local" => one(k.bail_local(event, rest).await),
         "policy" => one(Value::Table(k.policy(event, rest).await?)),
         "policy_with" => {
             let opts = match first() {
@@ -359,17 +336,9 @@ async fn dispatch(lua: &Lua, k: &Kernel, mode: &str, event: &str, rest: MultiVal
             let value = first();
             one(k.waterfall(event, value, rest).await)
         }
-        "waterfall_local" => {
-            let value = first();
-            one(k.waterfall_local(event, value, rest).await)
-        }
         "waterfall_checked" => {
             let value = first();
             one(k.waterfall_checked(event, value, rest).await?)
-        }
-        "waterfall_checked_local" => {
-            let value = first();
-            one(k.waterfall_checked_local(event, value, rest).await?)
         }
         other => Err(mlua::Error::runtime(format!("unknown dispatch mode `{other}`"))),
     }

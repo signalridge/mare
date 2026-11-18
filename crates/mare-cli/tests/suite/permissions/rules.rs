@@ -21,7 +21,7 @@ async fn allow_session_skips_the_next_identical_request() {
             r#"
             local c1 = BASH("git fetch origin", "network", "fetch the branch")
             local first = VOTE(c1).decision
-            C:emit_local("tool/approval-result", { call = c1, decision = "allow_session" })
+            C:emit("pipeline/approval-decided", { call = c1, decision = "allow_session" })
             local second = VOTE(BASH("git fetch upstream", "network", "again")).decision
             local other = VOTE(BASH("curl example.com", "network", "different command")).decision
             return first, second, other
@@ -49,7 +49,7 @@ async fn a_prompt_rule_respects_an_existing_session_approval() {
             r#"
             local call = BASH("git push", "all", "test")
             local first = VOTE(call).decision
-            C:emit_local("tool/approval-result", { call = call, decision = "allow_session" })
+            C:emit("pipeline/approval-decided", { call = call, decision = "allow_session" })
             return first, VOTE(BASH("git push", "all", "test")).decision"#,
         )
         .await;
@@ -71,7 +71,7 @@ async fn always_allow_persists_an_argv_prefix_rule() {
             local c = BASH("git push origin main", "all", "publish the branch")
             local v = VOTE(c)
             assert(v.amendment and v.amendment.argv[1] == "git" and v.amendment.argv[2] == "push", "rule offered")
-            C:emit_local("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })
+            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
             return v.decision
             "#,
         )
@@ -115,7 +115,7 @@ async fn two_writers_never_lose_a_saved_rule() {
         .unwrap();
         const SAVE: &str = r#"local c = BASH(CMD, "all", "x")
             local v = VOTE(c)
-            C:emit_local("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
+            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
         global(&a, "CMD", "git push origin main");
         global(&b, "CMD", "cargo publish --dry-run");
         // interleaved: a and b save at the same time
@@ -154,7 +154,7 @@ async fn approval_and_saved_rule_use_the_command_working_directory() {
             local c = BASH("git push origin main", "all", "test")
             c.cwd = SUB
             local v = VOTE(c)
-            C:emit_local("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })
+            C:emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })
             local inside, outside = BASH("git push", "all", "test"), BASH("git push", "all", "test")
             inside.cwd, outside.cwd = SUB, mare.cwd
             return v.reason, mare.ui.display_path(SUB), v.amendment.cwd, VOTE(inside).decision, VOTE(outside).decision"#,
@@ -249,7 +249,7 @@ async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
             local info = { side_effect = "write" }
             local c = call("git status")
             local first = VOTE(c, info).decision
-            C:emit_local("tool/approval-result", { call = c, decision = "allow_session", info = info })
+            C:emit("pipeline/approval-decided", { call = c, decision = "allow_session", info = info })
             local same = VOTE(call("git status"), info).decision
             local wrapped = VOTE(call("sudo git status"), info).decision
             local nested = VOTE(call("bash -lc 'git status'"), info)

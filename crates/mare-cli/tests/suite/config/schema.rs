@@ -459,7 +459,7 @@ return { name = "guard",
     end)
     -- the owner applies the change and can refuse it (a failed save): the write must fail too.
     -- `note = "slow"` waits for mare.g.release first, so another write can land meanwhile (b12 #5)
-    ctx:on_local("option/apply", function(ev)
+    ctx:on("option/apply", function(ev)
       if ev.name == "plugins.guard.policy" and ev.value == "never" then error("policy could not be saved") end
       if ev.name == "plugins.guard.note" and ev.value == "slow" then
         while not mare.g.release do mare.task.sleep(1) end

@@ -11,7 +11,6 @@ async fn waterfall_checked_stops_on_listener_error() {
                     r#"return { name = "fail_wf", apply = function(ctx)
                         ctx:on("ok_wf", function(v) return v .. "+ok" end)
                         ctx:on("fail_wf", function() error("boom") end)
-                        ctx:on_local("fail_wf_local", function() error("local_boom") end)
                     end }"#,
                 ))
                 .unwrap();
@@ -34,15 +33,6 @@ async fn waterfall_checked_stops_on_listener_error() {
             assert!(
                 k.waterfall_checked(
                     "fail_wf",
-                    mlua::Value::String(lua.create_string("orig").unwrap()),
-                    mlua::MultiValue::new()
-                )
-                .await
-                .is_err()
-            );
-            assert!(
-                k.waterfall_checked_local(
-                    "fail_wf_local",
                     mlua::Value::String(lua.create_string("orig").unwrap()),
                     mlua::MultiValue::new()
                 )
@@ -213,8 +203,11 @@ async fn watchdog_inner() {
     assert_eq!(ok, 500500);
 }
 
+/// The former local channel is one channel now (ck2-interface §14.12 ②): a process-only event
+/// (extension/shared) reaches every listener once, whichever legacy name registered it, and no tap —
+/// not even one that wants every event — whatever is emitted (a function-valued table included).
 #[tokio::test]
-async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
+async fn process_only_events_reach_every_listener_once_and_no_tap() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let k = kernel();
@@ -227,7 +220,10 @@ async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
                 assert(type(value.callback) == "function")
                 mare._local_count = mare._local_count + 1
             end)
-            ctx:on("extension/shared", function() mare._public_count = mare._public_count + 1 end)
+            ctx:on("extension/shared", function(value)
+                assert(type(value.callback) == "function")
+                mare._public_count = mare._public_count + 1
+            end)
             ctx:emit_local("extension/shared", { callback = function() end })
         end }"#,
                 ))
@@ -238,13 +234,11 @@ async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
             let failure = k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(|_| Some(true)));
             let value = k.lua().create_table().unwrap();
             value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
-            k.emit_local("extension/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
+            k.emit("extension/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
             assert!(rx.try_recv().is_err());
             assert!(failure.borrow().is_none());
-            k.emit_json("extension/shared", serde_json::json!({"public":true})).await;
-            assert_eq!(rx.recv().await.unwrap().event.payload, serde_json::json!({"public":true}));
             let counts: (i64, i64) = k.lua().load("return mare._local_count, mare._public_count").eval().unwrap();
-            assert_eq!(counts, (2, 1));
+            assert_eq!(counts, (2, 2), "each listener once per emit (the apply's emit and this one)");
         })
         .await;
 }

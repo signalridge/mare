@@ -19,7 +19,7 @@ const OBSERVE: &str = r#"
     ENTERED_TX, ENTERED_RX = mare.task.channel()
     RELEASE_TX, RELEASE_RX = mare.task.channel()
     PUBLIC_TX, PUBLIC_RX = mare.task.channel()
-    C:on_local("tool/approval-result", function(ev)
+    C:on("pipeline/approval-decided", function(ev)
         if ev.origin then
             seen("pauser", ev)
             if PAUSE_RESULT and ev.source ~= "cancelled" then
@@ -29,7 +29,7 @@ const OBSERVE: &str = r#"
             end
         end
     end, { priority = 200 })
-    C:on_local("tool/approval-result", function(ev)
+    C:on("pipeline/approval-decided", function(ev)
         if ev.origin then seen("recorder", ev) end
     end, { priority = -100 })
     PUBLIC = {}

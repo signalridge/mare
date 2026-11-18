@@ -73,7 +73,7 @@ return {name="err-llm",provide={"err-llm"},contracts={["err-llm"]={methods={mode
     order={"mode"},result={type="string"}}}}},
   apply=function(ctx)
     local lib=require("mare_lib")
-    ctx:on_local("llm/model-changing",function(ev)
+    ctx:on("llm/model-changing",function(ev)
       if ev.model.ref~="faux/echo2" then return end
       if MODE=="refuse" then ev.refuse("echo2 is not admitted here") end
       if MODE=="crash" then error("listener crashed s3cret") end

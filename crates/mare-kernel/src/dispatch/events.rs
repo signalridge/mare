@@ -73,17 +73,8 @@ impl Kernel {
         self.listen(ctx, event, func, ListenOptions { priority: i64::MAX, first: true, ..Default::default() })
     }
 
-    /// Declare an in-process channel before lazy producers first emit it.
-    pub fn declare_local_event(&self, ctx: u64, event: &str) {
-        self.st().event_metadata.entry(event.to_owned()).or_default().local_owners.insert(ctx);
-    }
-
-    pub fn is_local_event(&self, event: &str) -> bool {
-        self.st().event_metadata.get(event).is_some_and(|metadata| !metadata.local_owners.is_empty())
-    }
-
     pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {
-        self.st().event_metadata.get(event).map(|metadata| metadata.policy).unwrap_or_default()
+        self.st().event_metadata.get(event).copied().unwrap_or_default()
     }
 
     pub fn policy_epoch(&self) -> u64 {
@@ -123,11 +114,7 @@ impl Kernel {
     /// Live listeners of `event`: on the bus, plus the policy service's voters of a decision
     /// point.
     pub fn listener_count(&self, event: &str) -> usize {
-        self.bus_listener_count(event, false) + self.service_voter_count(event)
-    }
-
-    pub fn local_listener_count(&self, event: &str) -> usize {
-        self.bus_listener_count(event, true)
+        self.bus_listener_count(event) + self.service_voter_count(event)
     }
 
     pub(crate) fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
@@ -145,59 +132,40 @@ impl Kernel {
     /// Notify every listener in order; return values are ignored, a failure is reported and the
     /// rest still run.
     pub async fn emit(&self, event: &str, args: MultiValue) {
-        self.emit_dispatch(event, args, false).await
+        self.emit_dispatch(event, args).await
     }
 
-    /// Dispatch only to in-process listeners; values never enter frontend event streams.
-    pub async fn emit_local(&self, event: &str, args: MultiValue) {
-        self.emit_dispatch(event, args, true).await
-    }
-
-    async fn emit_dispatch(&self, event: &str, args: MultiValue, local_only: bool) {
+    async fn emit_dispatch(&self, event: &str, args: MultiValue) {
         if self.blocked_turn(event).is_some() {
             return;
         }
         record_event(event);
-        if !local_only {
-            self.tap_event(event, &args).await;
-        }
-        self.tree_emit(event, local_only, args).await;
+        self.tap_event(event, &args).await;
+        self.tree_emit(event, args).await;
     }
 
     /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort).
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.emit_checked_dispatch(event, args, false).await
+        self.emit_checked_dispatch(event, args).await
     }
 
-    /// Dispatch only to in-process listeners; values never enter frontend event streams.
-    pub async fn emit_checked_local(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.emit_checked_dispatch(event, args, true).await
-    }
-
-    async fn emit_checked_dispatch(&self, event: &str, args: MultiValue, local_only: bool) -> mlua::Result<()> {
+    async fn emit_checked_dispatch(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
         if let Some(reason) = self.blocked_turn(event) {
             return Err(mlua::Error::runtime(reason));
         }
         record_event(event);
-        if !local_only {
-            self.tap_event(event, &args).await;
-        }
-        self.tree_emit_checked(event, local_only, args).await
+        self.tap_event(event, &args).await;
+        self.tree_emit_checked(event, args).await
     }
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
-        self.bail_dispatch(event, args, false).await
+        self.bail_dispatch(event, args).await
     }
 
-    /// Dispatch only to in-process listeners; values never enter frontend event streams.
-    pub async fn bail_local(&self, event: &str, args: MultiValue) -> Value {
-        self.bail_dispatch(event, args, true).await
-    }
-
-    async fn bail_dispatch(&self, event: &str, args: MultiValue, local_only: bool) -> Value {
+    async fn bail_dispatch(&self, event: &str, args: MultiValue) -> Value {
         if let Some(reason) = self.blocked_turn(event) {
             if let Ok(result) = self.lua().create_table() {
                 let _ = result.set("error", reason);
@@ -210,9 +178,7 @@ impl Kernel {
             Err(e) => return self.persistence_dispatch_error(&e),
         };
         record_event(event);
-        if !local_only {
-            self.tap_event(event, &args).await;
-        }
+        self.tap_event(event, &args).await;
         // before every listener: the record stays bound to its session
         let before = match owner {
             Some(owner) => match self.lua().create_function(move |lua, ()| owner.restore(lua)) {
@@ -221,7 +187,7 @@ impl Kernel {
             },
             None => None,
         };
-        self.tree_bail(event, local_only, before, args).await
+        self.tree_bail(event, before, args).await
     }
 
     fn persistence_dispatch_error(&self, error: &mlua::Error) -> Value {
@@ -236,23 +202,13 @@ impl Kernel {
 
     /// Each listener receives the current value (plus extra args) and may pass on a replacement.
     pub async fn waterfall(&self, event: &str, value: Value, extra: MultiValue) -> Value {
-        self.waterfall_dispatch(event, value, extra, false, false).await.unwrap_or(Value::Nil)
-    }
-
-    /// Dispatch only to in-process listeners; values never enter frontend event streams.
-    pub async fn waterfall_local(&self, event: &str, value: Value, extra: MultiValue) -> Value {
-        self.waterfall_dispatch(event, value, extra, true, false).await.unwrap_or(Value::Nil)
+        self.waterfall_dispatch(event, value, extra, false).await.unwrap_or(Value::Nil)
     }
 
     /// Like `waterfall`, but stop and return an error when a listener fails so callers can fail
     /// closed instead of keeping a pre-hook value.
     pub async fn waterfall_checked(&self, event: &str, value: Value, extra: MultiValue) -> mlua::Result<Value> {
-        self.waterfall_dispatch(event, value, extra, false, true).await
-    }
-
-    /// Dispatch only to in-process listeners, failing closed when any listener errors.
-    pub async fn waterfall_checked_local(&self, event: &str, value: Value, extra: MultiValue) -> mlua::Result<Value> {
-        self.waterfall_dispatch(event, value, extra, true, true).await
+        self.waterfall_dispatch(event, value, extra, true).await
     }
 
     async fn waterfall_dispatch(
@@ -260,16 +216,13 @@ impl Kernel {
         event: &str,
         value: Value,
         extra: MultiValue,
-        local_only: bool,
         checked: bool,
     ) -> mlua::Result<Value> {
         record_event(event);
-        if !local_only {
-            let mut tapped = MultiValue::new();
-            tapped.push_back(value.clone());
-            self.tap_event(event, &tapped).await;
-        }
-        self.tree_waterfall(event, local_only, value, extra, checked).await
+        let mut tapped = MultiValue::new();
+        tapped.push_back(value.clone());
+        self.tap_event(event, &tapped).await;
+        self.tree_waterfall(event, value, extra, checked).await
     }
 
     /// Convenience for Rust frontends: emit with a JSON payload.
@@ -283,14 +236,6 @@ impl Kernel {
     pub async fn bail_json(&self, event: &str, payload: serde_json::Value) -> Option<serde_json::Value> {
         let v = json_to_lua(self.lua(), &payload).ok()?;
         match self.bail(event, MultiValue::from_vec(vec![v])).await {
-            Value::Nil => None,
-            v => lua_to_json(self.lua(), v).ok(),
-        }
-    }
-
-    pub async fn bail_local_json(&self, event: &str, payload: serde_json::Value) -> Option<serde_json::Value> {
-        let v = json_to_lua(self.lua(), &payload).ok()?;
-        match self.bail_local(event, MultiValue::from_vec(vec![v])).await {
             Value::Nil => None,
             v => lua_to_json(self.lua(), v).ok(),
         }

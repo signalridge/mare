@@ -63,12 +63,8 @@ pub struct PolicyMetadata {
     pub fold: PolicyFold,
     pub permissions: bool,
 }
-#[derive(Default)]
-struct EventMetadata {
-    local_owners: std::collections::HashSet<u64>,
-    policy: PolicyMetadata,
-}
-fn builtin_event_metadata() -> HashMap<String, EventMetadata> {
+/// The policy fold of the built-in approval points (an event not listed folds restrictively).
+fn builtin_event_metadata() -> HashMap<String, PolicyMetadata> {
     [
         ("tool/approval", PolicyFold::Approval, true),
         ("tool/approval-host", PolicyFold::Approval, true),
@@ -76,9 +72,7 @@ fn builtin_event_metadata() -> HashMap<String, EventMetadata> {
         ("net/approval-host", PolicyFold::Affirmative, false),
     ]
     .into_iter()
-    .map(|(name, fold, permissions)| {
-        (name.to_owned(), EventMetadata { policy: PolicyMetadata { fold, permissions }, ..Default::default() })
-    })
+    .map(|(name, fold, permissions)| (name.to_owned(), PolicyMetadata { fold, permissions }))
     .collect()
 }
 
@@ -146,7 +140,7 @@ struct State {
     taps: Vec<Tap>,
     reliable_taps: Vec<ReliableTap>,
     headless_taps: Vec<HeadlessTap>,
-    event_metadata: HashMap<String, EventMetadata>,
+    event_metadata: HashMap<String, PolicyMetadata>,
     /// events whose listeners take part in a security decision: the policy service's points and
     /// every event dispatched as policy or rewrite. Only a listener change on one of these moves
     /// the policy epoch (an approval's fingerprint), see [`Kernel::bump_policy_epoch_for`]

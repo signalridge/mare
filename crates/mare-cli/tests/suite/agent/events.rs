@@ -247,7 +247,7 @@ async fn background_job_uses_private_handle_and_public_json_events() {
         global(&h, "JOBS", h.service_table("jobs").unwrap());
 		exec(
 			&h,
-			"SAW_HANDLE = false; C:on_local('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
+			"SAW_HANDLE = false; C:on('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
 		)
 		.await;
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
@@ -306,7 +306,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
         exec(
             &h,
             r#"SAW_MAPPING = false
-			C:on_local("llm/model-changed", function(e)
+			C:on("llm/model-changed", function(e)
               if e.model.provider == "map-probe" then
                 SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
               end

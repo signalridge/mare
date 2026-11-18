@@ -96,24 +96,14 @@ fn add_subscription_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
     // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
     m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
         let k = this.k()?;
-        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false, false)
-    });
-    m.add_method("declare_local", |_, this, event: String| {
-        this.k()?.declare_local_event(this.id, &event);
-        Ok(())
-    });
-    m.add_method("on_local", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
-        let k = this.k()?;
-        let unsubscribe = subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false, true)?;
-        Ok(unsubscribe)
+        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false)
     });
     // ctx:once(event, fn [, opts]) -> unsubscribe(): the listener is removed before its first call
     m.add_method("once", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
         let k = this.k()?;
-        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), true, false)
+        subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), true)
     });
     m.add_method("has_listeners", |_, this, event: String| Ok(this.k()?.listener_count(&event) > 0));
-    m.add_method("has_local_listeners", |_, this, event: String| Ok(this.k()?.local_listener_count(&event) > 0));
     m.add_method("policy_epoch", |_, this, ()| Ok(this.k()?.policy_epoch()));
 }
 
@@ -123,24 +113,12 @@ fn add_dispatch_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         k.emit(&event, args_from(&lua, rest)).await;
         Ok(())
     });
-    m.add_async_method("emit_local", |lua, this, (event, rest): (String, MultiValue)| async move {
-        let k = this.k()?;
-        k.emit_local(&event, args_from(&lua, rest)).await;
-        Ok(())
-    });
     m.add_async_method("emit_checked", |lua, this, (event, rest): (String, MultiValue)| async move {
         this.k()?.emit_checked(&event, args_from(&lua, rest)).await
-    });
-    m.add_async_method("emit_checked_local", |lua, this, (event, rest): (String, MultiValue)| async move {
-        this.k()?.emit_checked_local(&event, args_from(&lua, rest)).await
     });
     m.add_async_method("bail", |lua, this, (event, rest): (String, MultiValue)| async move {
         let k = this.k()?;
         Ok(k.bail(&event, args_from(&lua, rest)).await)
-    });
-    m.add_async_method("bail_local", |lua, this, (event, rest): (String, MultiValue)| async move {
-        let k = this.k()?;
-        Ok(k.bail_local(&event, args_from(&lua, rest)).await)
     });
     // ctx:policy(event, ...) -> {decision, reason, reasons} (fail-closed security dispatch)
     m.add_async_method("policy", |lua, this, (event, rest): (String, MultiValue)| async move {
@@ -168,19 +146,9 @@ fn add_dispatch_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         let k = this.k()?;
         Ok(k.waterfall(&event, value, rest).await)
     });
-    m.add_async_method("waterfall_local", |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
-        let k = this.k()?;
-        Ok(k.waterfall_local(&event, value, rest).await)
-    });
     m.add_async_method("waterfall_checked", |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
         this.k()?.waterfall_checked(&event, value, rest).await
     });
-    m.add_async_method(
-        "waterfall_checked_local",
-        |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
-            this.k()?.waterfall_checked_local(&event, value, rest).await
-        },
-    );
 }
 
 fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {

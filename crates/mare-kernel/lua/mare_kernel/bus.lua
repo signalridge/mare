@@ -63,7 +63,7 @@ return function(root, prims)
 	local policy = prims and prims.events and prims.events.is_policy_event and prims.events
 	local timed = prims and prims.events and prims.events.timed
 
-	-- one listener call on `event` (a channel name), awaited and timed like the engine's
+	-- one listener call on `event`, awaited and timed like the engine's
 	-- (mare.profile callback timings under the event's own name); `limit` = its answer time in a
 	-- checked dispatch (the hook's timeout_ms)
 	local function bounded_call(event, hook, limit, args, ...)
@@ -74,8 +74,7 @@ return function(root, prims)
 		if not timed then
 			return run()
 		end
-		local name = event:sub(1, 6) == "local:" and event:sub(7) or event
-		return timed(name, owner(hook), run, limit)
+		return timed(event, owner(hook), run, limit)
 	end
 
 	local function call(event, hook, args, ...)
@@ -133,16 +132,16 @@ return function(root, prims)
 	end
 
 	-- One registration for every Rust-side registrant (Kernel::listen; legacy `c:on` through
-	-- prims.events.on): `opts` = { priority, first, once, local, slot, timeout_ms, owner }
+	-- prims.events.on): `opts` = { priority, first, once, slot, timeout_ms, owner }
 	-- (`first`: ahead of every listener, the host's persistence writer). `priority`
 	-- keeps the old engine's order for these registrants only (higher first, equal in registration
 	-- order, a native listener counting as 0) until CK-3 moves the ordered sites to their owners'
 	-- ordered registrations (cke-interface.md "Ordered chains"); it goes with legacy. On a decision
 	-- point it is a voter / rewriter of the policy service; otherwise a listener of the event's
-	-- channel (the local one with `local`). Returns the function that withdraws it.
+	-- channel. Returns the function that withdraws it.
 	function bus.on(event, fn, opts)
 		opts = opts or {}
-		local kind = not opts["local"] and (points[event] and "voters" or rewrite_points[event] and "rewriters")
+		local kind = points[event] and "voters" or rewrite_points[event] and "rewriters"
 		if kind then
 			if not policyRegister then
 				error(("the policy service is not running: no voter for `%s`"):format(event), 2)
@@ -155,7 +154,7 @@ return function(root, prims)
 				opts.owner
 			)
 		end
-		local name = opts["local"] and bus.local_event(event) or event
+		local name = event
 		local dispose
 		-- a bus.on registrant passes values (the old engine's waterfall: `fn(value, ...) -> value`,
 		-- nil keeps it); in the bus's waterfall (around form) it is adapted here, once for all of
@@ -216,13 +215,6 @@ return function(root, prims)
 			end
 		end
 		return #list + 1
-	end
-
-	-- the process-local channel of `event` (the old `on_local` / `emit_local` pair): values that
-	-- never leave the process (functions, handles) go to listeners that asked for them, and the
-	-- public channel's listeners never see them
-	function bus.local_event(event)
-		return "local:" .. event
 	end
 
 	-- the plugins listening to `event`, in dispatch order (diagnostics, order tests)

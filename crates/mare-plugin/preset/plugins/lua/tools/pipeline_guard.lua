@@ -286,10 +286,6 @@ return function(D, projection)
 					if a.decision == "retry" then
 						if a.voided then
 							-- an approval was given under the old policy: it is void, start over
-							ctx:emit_local(
-								"tool/snapshot-void",
-								{ call = frozen, reason = "the permission policy changed before it ran" }
-							)
 							ctx:emit("tool/snapshot-void", {
 								call = { id = frozen.id, name = frozen.name },
 								reason = "the permission policy changed before it ran",
@@ -402,7 +398,7 @@ return function(D, projection)
 						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
 						scope = permission_scope,
 					}
-					ctx:emit_local("tool/approval-result", approval_event)
+					ctx:emit_local("pipeline/approval-decided", approval_event)
 					ctx:emit("tool/approval-result", mare.approvals.public_result(approval_event))
 					if a.decision == "unavailable" then
 						local session = D.svc.session
@@ -522,7 +518,6 @@ return function(D, projection)
 						frozen
 				end
 				-- something changed while voting / waiting for approval: start over from the rewrite
-				ctx:emit_local("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
 				ctx:emit(
 					"tool/snapshot-void",
 					{ call = { id = frozen.id, name = frozen.name }, reason = "the call changed before it ran" }

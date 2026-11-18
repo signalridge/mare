@@ -443,6 +443,9 @@ impl Kernel {
     /// [`TAP_BLOCK_LIMIT`], then the event is dropped and counted).
     pub(crate) async fn tap_wait(&self, event: &str, args: &MultiValue) {
         use std::sync::atomic::Ordering;
+        if mare_protocol::headless::is_process_only(event) {
+            return;
+        }
         self.headless_tap(event, args).await;
         self.reliable_tap(event, args);
         let Some((taps, payload)) = self.tap_payload(event, args) else { return };
@@ -465,6 +468,10 @@ impl Kernel {
     }
 
     pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) {
+        // a process-only event (the former local channel's) reaches no tap, in process or not
+        if mare_protocol::headless::is_process_only(event) {
+            return;
+        }
         if must_deliver(event) {
             self.tap_wait(event, args).await
         } else {

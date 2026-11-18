@@ -981,7 +981,7 @@ pub fn approval_privacy_fixture(home: &std::path::Path) {
             end)
             ctx:on("tool/before",function(call) if call.name=="audit_effect" then return {decision="ask"} end end)
             ctx:on("tool/approval",function() if mare.mode=="rpc" then return {decision="allow"} end end)
-            ctx:on_local("tool/approval-result",function(event)
+            ctx:on("pipeline/approval-decided",function(event)
                 if event.call.name=="audit_effect" then
                     assert(event.call.arguments.opaque==secret)
                     observed=true

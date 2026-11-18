@@ -58,14 +58,15 @@ local Ctx = {}
 ---@return fun() unsubscribe
 function Ctx:on(event, fn, opts) end
 
---- Subscribe only to process-local dispatch; ordinary and RPC hooks cannot receive it.
+--- Same as `on` (legacy name: the process-local channel is gone, ck2-interface §14.12 ②; an event
+--- stays in the process by not being on the public event list).
 ---@param event string
 ---@param fn function
 ---@param opts? table
 ---@return function unsubscribe
 function Ctx:on_local(event, fn, opts) end
 
---- Declare a local producer channel before its first emission. Reclaimed on plugin disposal.
+--- No-op (legacy name; see `on_local`).
 ---@param event string
 function Ctx:declare_local(event) end
 --- `ctx:on` with `once = true` (Cordis `once`).
@@ -96,8 +97,7 @@ function Ctx:emit(event, ...) end
 ---@param ... any
 function Ctx:emit_checked(event, ...) end
 
---- Local dispatch never forwards process objects or private data to frontend event taps.
---- Listener registration and ordering are shared with the corresponding ordinary dispatch.
+--- The `*_local` names are the same dispatch as `emit` & co. (legacy; see `on_local`).
 ---@param event string
 function Ctx:emit_local(event, ...) end
 ---@param event string

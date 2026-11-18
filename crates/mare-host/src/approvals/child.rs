@@ -235,13 +235,7 @@ impl Host {
                 return;
             }
         };
-        self.kernel.emit_local("agent/child-approval", MultiValue::from_vec(vec![asked])).await;
-        self.kernel
-            .emit_json(
-                "agent/child-approval",
-                serde_json::json!({"request_id":ticket,"tool":call.get("name"),"call_id":call.get("id")}),
-            )
-            .await;
+        self.kernel.emit("agent/child-approval", MultiValue::from_vec(vec![asked])).await;
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
         // call; otherwise the parent's approval path answers (see shared_rule.rs)
         let decision = async {
@@ -403,7 +397,8 @@ impl Host {
         // cancellation check above (no await since) decided between this result and
         // `cancelled`. Publication then completes even if the child is cancelled meanwhile —
         // observers never get a second, contradictory result for the same approval.
-        self.kernel.emit_local("tool/approval-result", MultiValue::from_vec(vec![local_result])).await;
+        // the full in-process value under its own process-only name; the public projection below
+        self.kernel.emit("pipeline/approval-decided", MultiValue::from_vec(vec![local_result])).await;
         // A rule no listener took is withdrawn; a taken one was persisted as approved.
         if let Some(token) = rule_token {
             proposed_rule::revoke(self.lua(), token);
@@ -679,7 +674,7 @@ impl Host {
             let before = self.waits.started.get();
             // the presentation plugin (agent-approvals) answers; nobody, an error or anything
             // outside the closed set of choices is `unavailable`, never an approval
-            let Some(answer) = self.kernel.bail_local_json("agent/approval-dialog", ev.clone()).await else {
+            let Some(answer) = self.kernel.bail_json("agent/approval-dialog", ev.clone()).await else {
                 return Ok((child_unavailable(NO_DIALOG), "none"));
             };
             let Ok(choice) = dialog_choice(&answer, proposed.is_some()) else {

@@ -137,7 +137,7 @@ return function(D)
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)
 					if sok and state == "started" then
-						ctx:emit_local("agent/tool-start", { call = c, info = info })
+						ctx:emit_local("pipeline/tool-dispatching", { call = c, info = info })
 						ctx:emit(
 							"agent/tool-start",
 							{ call = require("mare_lib").copy_deep(call), info = require("mare_lib").copy_deep(info) }

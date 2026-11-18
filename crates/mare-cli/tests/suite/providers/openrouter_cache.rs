@@ -145,7 +145,7 @@ async fn openrouter_claude_respects_cache_disable_and_matches_openrouter_url() {
             &h,
             r#"
             local captured
-            C:on_local("provider/transport", function(t)
+            C:on("provider/transport", function(t)
                 captured = { headers = t.request.headers, body = t.request.body }
                 local evs = {}
                 for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
@@ -277,7 +277,7 @@ async fn openrouter_sends_x_session_id_and_openai_compat_clamps_prompt_cache_key
             &format!(
                 r#"
                 local captured
-                C:on_local("provider/transport", function(t)
+                C:on("provider/transport", function(t)
                     captured = {{ headers = t.request.headers, body = t.request.body }}
                     local evs = {{}}
                     for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do

@@ -818,7 +818,7 @@ async fn reviewer_never_bypasses_policy_denial_or_constraints() {
             assert(RUN().refused and ran == 0 and reviewed == 0 and answered == 0)
             off()
             local result
-            C:on_local("tool/approval-result", function(ev) result=ev end)
+            C:on("pipeline/approval-decided", function(ev) result=ev end)
             C:on("tool/approval", function()
                 return {decision="allow",sandbox="read-only",permissions={read={mare.cwd}},scope="turn"}
             end)
@@ -1194,7 +1194,7 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
                 end
                 return orig_verdict(self, caller, call, info)
             end
-            C:on_local("tool/approval-result", function(ev)
+            C:on("pipeline/approval-decided", function(ev)
                 if ev.origin then
                     RESULTS[#RESULTS + 1] = { id = ev.child_approval_id, decision = ev.decision, source = ev.source }
                 end
@@ -1262,7 +1262,7 @@ async fn child_recheck_catches_new_deny_listener_registered_during_policy_yield(
             local recheck_release_tx, recheck_release_rx = mare.task.channel()
             local policy_calls = 0
             local results = {}
-            C:on_local("tool/approval-result", function(ev)
+            C:on("pipeline/approval-decided", function(ev)
                 if ev and ev.origin then
                     results[#results + 1] = ev
                 end
@@ -1662,7 +1662,7 @@ async fn custom_opts_approve_allow_still_runs_tool_approval_voters_and_denies() 
             local custom_ran = false
             local post_votes = 0
             local result_decision = ""
-            C:on_local("tool/approval-result", function(ev)
+            C:on("pipeline/approval-decided", function(ev)
                 if ev.call and ev.call.id == "custom-deny-1" then
                     result_decision = ev.decision
                 end
@@ -1940,7 +1940,7 @@ async fn child_review_all_with_shared_allow_requires_dialog_when_no_rpc_host() {
             r#"
             DIALOG_CALLED = 0
             mare.ui.connected = function() return true end
-            C:on_local("agent/approval-dialog", function()
+            C:on("agent/approval-dialog", function()
                 DIALOG_CALLED = DIALOG_CALLED + 1
                 return { choice = "deny", reason = "dialog denied" }
             end, { priority = 100 })
@@ -1999,7 +1999,7 @@ async fn parent_review_all_with_shared_allow_requires_dialog_when_no_rpc_host() 
             r#"
             DIALOG_CALLED = 0
             mare.ui.connected = function() return true end
-            C:on_local("agent/approval-dialog", function()
+            C:on("agent/approval-dialog", function()
                 DIALOG_CALLED = DIALOG_CALLED + 1
                 return { choice = "deny", reason = "dialog denied" }
             end, { priority = 100 })
@@ -2427,7 +2427,7 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
                 local id = ev.call and ev.call.id or ""
                 approval_results[id] = ev.decision
             end)
-            C:on_local("agent/approval-dialog", function(ev)
+            C:on("agent/approval-dialog", function(ev)
                 local call = ev and ev.call or nil
                 local info = ev and ev.info or nil
                 local id = call and call.id or ""
@@ -2540,7 +2540,7 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
                 if call.origin and call.name == "write" then gate_calls = gate_calls + 1 end
                 return { decision = "allow", source = "policy" }
             end)
-            C:on_local("tool/approval-result", function(ev)
+            C:on("pipeline/approval-decided", function(ev)
                 if ev.origin then results[#results + 1] = { decision = ev.decision, source = ev.source } end
             end)
             local child_script = {
@@ -2615,7 +2615,7 @@ async fn parent_review_all_cannot_be_disabled_by_child() {
             r#"
             DIALOG_CALLED = 0
             mare.ui.connected = function() return true end
-            C:on_local("agent/approval-dialog", function()
+            C:on("agent/approval-dialog", function()
                 DIALOG_CALLED = DIALOG_CALLED + 1
                 return { choice = "deny", reason = "parent review_all enforced" }
             end, { priority = 100 })

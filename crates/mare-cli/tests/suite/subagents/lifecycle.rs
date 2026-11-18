@@ -212,7 +212,7 @@ async fn cancelling_child_clears_its_pending_parent_approval() {
                 mare.task.sleep(60000)
                 return { decision = "allow", grant = "allow_session" }
             end, { timeout_ms = false })
-            C:on_local("tool/approval-result", function(ev) result = ev end)
+            C:on("pipeline/approval-decided", function(ev) result = ev end)
             local child = mare.agent.spawn({ prompt = "touch", cwd = CWD, no_session = true })
             while not asked do mare.task.sleep(5) end
             child:cancel()

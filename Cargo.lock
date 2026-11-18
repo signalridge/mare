@@ -2251,6 +2251,7 @@ name = "mare-kernel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mare-protocol",
  "mare-shared",
  "mlua",
  "serde_json",

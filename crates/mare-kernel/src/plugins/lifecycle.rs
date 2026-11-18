@@ -144,10 +144,6 @@ impl Kernel {
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);
         }
-        st.event_metadata.retain(|_, metadata| {
-            metadata.local_owners.remove(&id);
-            !metadata.local_owners.is_empty() || metadata.policy != crate::PolicyMetadata::default()
-        });
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);

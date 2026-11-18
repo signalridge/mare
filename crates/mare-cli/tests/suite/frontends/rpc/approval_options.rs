@@ -48,7 +48,7 @@ const ZETA: &str = r#"
 return { name = "zeta",
   config_schema = { mode = { type = "string", apply = "live", desc = "refused when no" } },
   apply = function(ctx)
-    ctx:on_local("option/apply", function(ev)
+    ctx:on("option/apply", function(ev)
       if ev.name == "plugins.zeta.mode" and ev.value == "no" then error("zeta refuses no") end
       if ev.name == "plugins.zeta.mode" and ev.value == "leak" then
         error("zeta refuses: upstream said api_key=sk-proj-0123456789abcdefABCDEF0123456789")

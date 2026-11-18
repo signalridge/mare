@@ -390,7 +390,7 @@ return {
 			if cancel and cancel:is_cancelled() then
 				return { decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
-			ctx:emit_local("approval/review-result", {
+			ctx:emit_local("pipeline/approval-reviewed", {
 				category = category,
 				snapshot = action.call and action.call.snapshot,
 				result = mare.text.redact(copy(result)),

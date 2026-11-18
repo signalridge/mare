@@ -23,7 +23,6 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
               children = function() return S:children() end,
             } }
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local one = S:child({run_id="r1", seq=1, label="same"})
             local two = S:child({run_id="r1", seq=2, label="same"})
@@ -68,17 +67,16 @@ async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id
             r#"
             local ctx = {}
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             C:emit("agent/child-start", {id=1, label="same"})
-            C:emit_local("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
+            C:emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
             local snap = store.snapshot()
             assert(#snap.members == 2 and snap.waiting == 1)
             assert(snap.members[1].waiting == nil)
             assert(snap.members[2].waiting == 0 and snap.members[2].unassociated)
-            C:emit_local("tool/approval-result", {child_approval_id=11, call={id="same-call", origin={label="same"}}})
+            C:emit("pipeline/approval-decided", {child_approval_id=11, call={id="same-call", origin={label="same"}}})
             assert(store.snapshot().waiting == 1)
-            C:emit_local("tool/approval-result", {child_approval_id=10, call={id="same-call", origin={label="same"}}})
+            C:emit("pipeline/approval-decided", {child_approval_id=10, call={id="same-call", origin={label="same"}}})
             assert(store.snapshot().waiting == 0)
         "#,
         )
@@ -102,7 +100,6 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
               children = function() return S:children() end,
             }}
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local one = S:child({run_id="r1", seq=1, label="one"})
             local two = S:child({run_id="r1", seq=1, label="two"})
@@ -142,14 +139,13 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
             local ctx = {session = {info = function() return {id=sid, generation=gen} end,
                                     children = function() return {} end}}
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             C:emit("agent/child-start", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
             sid, gen = "new", "new-gen"
             C:emit("agent/child-start", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
             C:emit("agent/child-start", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
             C:emit("agent/child-end", {id=100, ok=false})
-            C:emit_local("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
+            C:emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
             C:emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
             local snap = store.snapshot()
             assert(#snap.members == 1 and snap.members[1].live_id == 101)
@@ -187,7 +183,6 @@ async fn host_records_and_binds_same_named_concurrent_children() {
             local ctx = {session = {info=function() return S:info() end,
                                     children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local seen = {}
             assert(S:info().path == nil)
@@ -247,7 +242,6 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
             local ctx = {session = {info=function() return S:info() end,
                                     children=function() return S:children() end}}
             function ctx:on(n, f) C:on(n, f) end
-            function ctx:on_local(n, f) C:on_local(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local awaiting, release = false, false
             C:on("tool/approval", function()

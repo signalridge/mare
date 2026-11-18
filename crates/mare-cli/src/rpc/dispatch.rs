@@ -1283,7 +1283,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     conn.ctx_id,
                     "agent/commit",
                     c_fn,
-                    mare_kernel::ListenOptions { priority: 1_000_000, local: true, ..Default::default() },
+                    mare_kernel::ListenOptions { priority: 1_000_000, ..Default::default() },
                 )
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll
@@ -2677,7 +2677,7 @@ mod tests {
             })
             .await
             .unwrap();
-            let before = host.kernel.local_listener_count("agent/commit");
+            let before = host.kernel.listener_count("agent/commit");
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
@@ -2708,7 +2708,7 @@ mod tests {
             let resp = call(2, br#"{"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"never runs"}}"#).await;
             assert_eq!(resp["error"]["message"], "connection closed", "{resp}");
             assert_eq!(
-                host.kernel.local_listener_count("agent/commit"),
+                host.kernel.listener_count("agent/commit"),
                 before,
                 "the aborted prompt left its agent/commit listener behind"
             );

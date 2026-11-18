@@ -439,7 +439,7 @@ return function(D)
 		end
 	end)
 
-	ctx:on("agent/tool-start", function(ev)
+	ctx:on("pipeline/tool-dispatching", function(ev)
 		local call = ev.call
 		local kind, label = classify(call)
 		if kind ~= "Unknown" then

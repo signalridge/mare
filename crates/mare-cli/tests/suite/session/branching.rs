@@ -634,7 +634,7 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         let finished: bool = eval(
             &h,
             r#"
-            C:on_local('llm/model-changed', function()
+            C:on('llm/model-changed', function()
                 if not PAUSED then PAUSED = true; mare.task.sleep(200) end
             end)
             return mare.task.timeout(30, function() S:set_leaf(TARGET) end)

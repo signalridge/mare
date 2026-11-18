@@ -45,7 +45,7 @@ return { name = "own",
     local TX = mare.__tx_test
     TX.CFG_OWN, TX.LIVE, TX.APPLIED = cfg, TX.LIVE or {}, TX.APPLIED or {}
     TX.SCRIPT = TX.SCRIPT or {}
-    ctx:on_local("option/apply", function(ev)
+    ctx:on("option/apply", function(ev)
       if ev.name:sub(1, 12) ~= "plugins.own." then return end
       local act = TX.SCRIPT[ev.name] or "ok"
       TX.APPLIED[#TX.APPLIED + 1] = { name = ev.name, value = ev.value, restore = ev.restore == true }
@@ -62,13 +62,13 @@ return { name = "own",
       TX.LIVE[ev.name] = ev.value
     end)
     -- B7: a listener with a short timeout that blocks on the barrier when scripted "slow"
-    ctx:on_local("option/apply", function(ev)
+    ctx:on("option/apply", function(ev)
       if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
         TX.arrive:send(ev.name)
         TX.release:recv()
       end
     end, { timeout_ms = 200 })
-    ctx:on_local("option/current", function(ev)
+    ctx:on("option/current", function(ev)
       if TX.STATEFUL and ev.name:sub(1, 12) == "plugins.own." then return TX.LIVE[ev.name] end
     end)
     ctx:on("test/reset", function()
@@ -90,7 +90,7 @@ return { name = "second",
     mare.__tx_test = mare.__tx_test or {}
     local TX = mare.__tx_test
     TX.SCRIPT2 = TX.SCRIPT2 or {}
-    ctx:on_local("option/apply", function(ev)
+    ctx:on("option/apply", function(ev)
       if TX.SCRIPT2[ev.name] == "fail" and not ev.restore then error("second refuses " .. ev.name) end
     end)
   end,

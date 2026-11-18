@@ -90,7 +90,7 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
         ) = eval(
             &h,
             r#"local result
-               C:on_local("tool/approval-result", function(ev) result = ev end)
+               C:on("pipeline/approval-decided", function(ev) result = ev end)
                LISTEN()
                SPAWN({ prompt = "write the a file\nmore detail", label = "explorer", permission = "read-only" })
                local o = ASKED[1].origin
@@ -280,7 +280,7 @@ async fn headless_with_nobody_to_answer_denies_a_child_approval() {
         let (decision, origin): (String, String) = eval(
             &h,
             r#"local result
-               C:on_local("tool/approval-result", function(ev) result = ev end)
+               C:on("pipeline/approval-decided", function(ev) result = ev end)
                SPAWN({ prompt = "write h", label = "explorer" })
                return result.decision, result.origin.label"#,
         )

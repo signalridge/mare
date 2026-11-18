@@ -230,7 +230,7 @@ assert(msg and not msg.error, tostring(msg and msg.error))
         exec(
             &h,
             r#"
-            C:on_local("provider/request", function(wire)
+            C:on("provider/request", function(wire)
                 wire.body.thinking = { type = "disabled" }
                 return wire
             end)

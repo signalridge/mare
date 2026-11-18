@@ -70,9 +70,9 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
                     "provider-hooks",
                     r#"return {
             name = "provider-hooks", apply = function(ctx)
-                ctx:on_local("provider/request", function(w) w.rewritten = true; return w end)
-                ctx:on_local("provider/transport", function() return "handled" end)
-                ctx:on_local("provider/event", function() mare._provider_event = true end)
+                ctx:on("provider/request", function(w) w.rewritten = true; return w end)
+                ctx:on("provider/transport", function() return "handled" end)
+                ctx:on("provider/event", function() mare._provider_event = true end)
             end,
         }"#,
                 ))
@@ -86,11 +86,11 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
             let lua = k.lua();
             let wire: mlua::Value =
                 lua.load(r#"return {headers = {authorization = "synthetic-secret"}}"#).eval().unwrap();
-            let rewritten = k.waterfall_local("provider/request", wire.clone(), mlua::MultiValue::new()).await;
+            let rewritten = k.waterfall("provider/request", wire.clone(), mlua::MultiValue::new()).await;
             assert!(rewritten.as_table().unwrap().get::<bool>("rewritten").unwrap());
-            let result = k.bail_local("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
+            let result = k.bail("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
             assert_eq!(result.as_string().unwrap().to_str().unwrap(), "handled");
-            k.emit_local("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
+            k.emit("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
             assert!(lua.globals().get::<mlua::Table>("mare").unwrap().get::<bool>("_provider_event").unwrap());
             k.emit("status/changed", mlua::MultiValue::new()).await;
             for rx in [&mut all, &mut filtered] {
@@ -120,7 +120,7 @@ async fn reliable_tap_failure_is_independent_and_never_silent() {
             assert!(slow_rx.recv().await.is_none());
             assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 1);
             assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 2);
-            k.emit_local(
+            k.emit(
                 "provider/request",
                 mlua::MultiValue::from_vec(vec![
                     mare_shared::lua::json_to_lua(k.lua(), &serde_json::json!({"secret": "x"})).unwrap(),

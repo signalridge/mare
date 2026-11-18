@@ -37,9 +37,6 @@ local Events = {}
 ---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string, once?: boolean, local?: boolean}
 ---@return fun() unsubscribe
 function Events.on(owner, event, fn, opts) end
----@param owner integer
----@param event string
-function Events.declare_local(owner, event) end
 --- Dispatch in one of the old modes (emit, emit_local, emit_checked[_local], bail[_local], policy,
 --- policy_with (options first), rewrite, waterfall[_local], waterfall_checked[_local]; the
 --- waterfall forms take the value first). The emitter is `emitter()`, never an argument.

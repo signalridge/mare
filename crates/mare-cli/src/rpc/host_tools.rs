@@ -294,7 +294,7 @@ pub(super) async fn subscribe_hooks_batch(
         if h.event.trim().is_empty() {
             return Err((codes::INVALID_PARAMS, "hook event cannot be empty".into()));
         }
-        if conn.host.kernel.is_local_event(&h.event) {
+        if proto::headless::is_process_only(&h.event) {
             return Err((codes::INVALID_PARAMS, format!("private process-local hook: {}", h.event)));
         }
         // A peer hooks only public events, the same set its event stream may carry.

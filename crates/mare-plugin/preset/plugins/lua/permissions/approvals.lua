@@ -159,7 +159,7 @@ return function(D)
 		invalidate_context()
 	end)
 
-	ctx:on_local("tool/approval-result", function(ev)
+	ctx:on_local("pipeline/approval-decided", function(ev)
 		local call, d = ev.call, ev.decision
 		local key = call and pending_key(call)
 		local v = key and pending[key]

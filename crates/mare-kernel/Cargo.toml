@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 mare-shared.workspace = true
+# the process-only event list (headless.rs): those events are never tapped
+mare-protocol.workspace = true
 mlua.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

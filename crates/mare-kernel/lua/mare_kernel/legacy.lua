@@ -122,18 +122,15 @@ return function(prims, hooks)
 			o.once = true
 			return listen(event, fn, o)
 		end
+		-- the process-local channel is gone (ck2-interface §14.12 ②): on_local is on, and an event
+		-- stays in the process because it is not on the public list (mare-protocol headless; the
+		-- former local events are its PROCESS_ONLY list). Both go with legacy.
 		function c:on_local(event, fn, opts)
 			hit("on_local")
-			local o = {}
-			for k, v in pairs(opts or {}) do
-				o[k] = v
-			end
-			o["local"] = true
-			return listen(event, fn, o)
+			return listen(event, fn, opts)
 		end
-		function c:declare_local(event)
+		function c:declare_local()
 			hit("declare_local")
-			return prims.events.declare_local(owner, event)
 		end
 		-- decisions: the one Rust fold (Kernel::policy_with / rewrite: engine listeners, then the
 		-- policy service's voters; an unlisted point's listeners on the bus vote), the same path the
@@ -144,9 +141,9 @@ return function(prims, hooks)
 				return prims.events.dispatch(mode, ...)
 			end
 		end
-		-- emit / bail / waterfall and their _local / _checked forms: the shared bus (mare-api,
-		-- mare_kernel/bus.lua) once it lands; until then the Rust engine
-		for _, mode in ipairs({
+		-- emit / bail / waterfall and their _checked forms through the Rust entry (the bus); the
+		-- old `_local` names are the same dispatch (§14.12 ②)
+		for _, name in ipairs({
 			"emit",
 			"emit_local",
 			"emit_checked",
@@ -158,8 +155,9 @@ return function(prims, hooks)
 			"waterfall_checked",
 			"waterfall_checked_local",
 		}) do
-			c[mode] = function(_, ...)
-				hit(mode)
+			local mode = name:gsub("_local$", "")
+			c[name] = function(_, ...)
+				hit(name)
 				-- the emitter is the running scope's owner (fidelity A2), set by owner.enter
 				return prims.events.dispatch(mode, ...)
 			end

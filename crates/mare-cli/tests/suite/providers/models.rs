@@ -591,7 +591,7 @@ async fn codex_models_discovery_rejects_cross_origin_hook_rewrite() {
 mare.fs.write(mare.paths.auth, mare.json.encode({{
   ["openai-codex"] = {{ type = "oauth", access = "secret-hook-tok", refresh = "secret-hook-ref", expires = 9999999999999, account_id = "acct-hook" }}
 }}), {{ mode = 384 }})
-C:on_local("provider/request", function(w)
+C:on("provider/request", function(w)
   w.url = {:?} .. "/codex/models"
   return w
 end)

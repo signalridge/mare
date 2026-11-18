@@ -79,6 +79,35 @@ pub fn remote_hook_mode(event: &str) -> Option<&'static str> {
     REMOTE_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, mode)| *mode)
 }
 
+/// Events that never leave the process, whatever `public_events` says: the events of the former
+/// process-local channel (`emit_local` / `on_local`, removed with ck2-interface §14.12 ②; their
+/// values may carry secrets, handles or functions), and the `pipeline/` namespace (the in-process
+/// full values of events that also have a public projection). It keeps that channel's guarantee
+/// and nothing else: a new in-process event stays in the process by not being on [`PUBLIC_EVENTS`].
+pub const PROCESS_ONLY: &[&str] = &[
+    "agent/approval-dialog",
+    "agent/child-approval",
+    "agent/commit",
+    "compact/idle",
+    "extension/shared",
+    "jobs/internal-changed",
+    "llm/model-changed",
+    "llm/model-changing",
+    "option/apply",
+    "option/current",
+    "provider/event",
+    "provider/request",
+    "provider/transport",
+    "tool/authorized",
+];
+/// The process-only namespace (see [`PROCESS_ONLY`]).
+pub const PROCESS_ONLY_PREFIX: &str = "pipeline/";
+
+/// Whether `name` never leaves the process (see [`PROCESS_ONLY`]).
+pub fn is_process_only(name: &str) -> bool {
+    name.starts_with(PROCESS_ONLY_PREFIX) || PROCESS_ONLY.contains(&name)
+}
+
 /// Whether a kernel event belongs to the public headless stream.
 pub fn is_public(name: &str) -> bool {
     PUBLIC_EVENTS.contains(&name)
@@ -87,6 +116,10 @@ pub fn is_public(name: &str) -> bool {
 /// [`is_public`] plus extra names configured by plugins / init.lua (`public_events`, exact names
 /// or `prefix*`): the whitelist is extendable (SPEC §1).
 pub fn is_public_with(name: &str, extra: &[String]) -> bool {
+    // an owner's `public_events` widens the stream, never past the process-only events
+    if is_process_only(name) {
+        return false;
+    }
     is_public(name)
         || extra.iter().any(|p| match p.strip_suffix('*') {
             Some(prefix) => name.starts_with(prefix),

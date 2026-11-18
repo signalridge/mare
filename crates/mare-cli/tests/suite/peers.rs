@@ -1401,6 +1401,78 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     assert_eq!(late, 0, "a notification after hooks.subscribe was withdrawn, before the session ended");
 }
 
+/// The former local channel's events never leave the process (ck2-interface §14.12 ②, headless
+/// PROCESS_ONLY), whatever the owner's `public_events` says: with `pipeline/*` and `provider/*`
+/// configured public, a plugin's pipeline/approval-decided (a full in-process value) and
+/// provider/request (a secret) reach neither the primary's RPC event stream nor a peer's, and a
+/// remote hook on them is refused for both; a public marker emitted after them arrives.
+#[test]
+fn process_only_events_never_reach_rpc_streams_or_remote_hooks() {
+    let leaker = r#"return { name = "leaker", apply = function(ctx)
+  ctx:on("agent/start", function()
+    ctx:emit("pipeline/approval-decided", { secret = "synthetic-secret-1" })
+    ctx:emit("provider/request", { headers = { authorization = "synthetic-secret-2" } })
+    ctx:emit("agent/notice", { level = "info", text = "after the process-only events" })
+  end)
+end }"#;
+    let mut s = session_env(
+        json!([{ "text": "done" }]),
+        r#"allow = { "events.subscribe", "hooks.subscribe" } }, public_events = { "pipeline/*", "provider/*""#,
+        false,
+        &[],
+        &[("leaker.lua", leaker)],
+    );
+    let _wd = watchdog(s.child.id(), 60);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub = peer.call(
+        "events.subscribe",
+        json!({ "include": ["pipeline/approval-decided", "provider/request", "agent/notice"] }),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    let subscriptions = || {
+        ["pipeline/approval-decided", "provider/request"]
+            .into_iter()
+            .flat_map(|event| ["emit", "serial"].map(move |mode| (event, mode)))
+    };
+    for (event, mode) in subscriptions() {
+        let hooks = json!({ "hooks": [{ "event": event, "mode": mode }] });
+        let r = s.primary.call("hooks.subscribe", hooks.clone(), |_| json!(null));
+        assert_eq!(err_code(&r), -32602, "primary {event} {mode}: {r}");
+        let r = peer.call("hooks.subscribe", hooks, |_| json!(null));
+        assert_eq!(err_code(&r), -32602, "peer {event} {mode}: {r}");
+    }
+    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let mut primary_frames = Vec::new();
+    loop {
+        let m = s.primary.read();
+        if m.get("id") == Some(&json!(id)) {
+            break;
+        }
+        primary_frames.push(m);
+    }
+    let mut peer_frames = Vec::new();
+    loop {
+        let m = peer.read();
+        let marker =
+            m["params"]["type"] == "agent/notice" && m["params"]["data"]["text"] == "after the process-only events";
+        peer_frames.push(m);
+        if marker {
+            break;
+        }
+    }
+    for (who, frames) in [("primary", &primary_frames), ("peer", &peer_frames)] {
+        let text = serde_json::to_string(frames).unwrap();
+        assert!(!text.contains("synthetic-secret"), "{who} got a process-only value: {text}");
+        assert!(!text.contains("pipeline/") && !text.contains("provider/request"), "{who}: {text}");
+    }
+    assert!(
+        serde_json::to_string(&primary_frames).unwrap().contains("after the process-only events"),
+        "the public marker reached the primary"
+    );
+    s.shutdown();
+}
+
 /// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
 fn seed_ambiguous_sessions(s: &Session) {
     let dir = s._home.path().join("state/sessions/seeded");
