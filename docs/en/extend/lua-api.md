@@ -39,6 +39,9 @@ Defined in `types/mare/services/agent.lua`.
 | `ctx.agent:check_session_revision(revision)` | Return false for a stale or foreign token, synchronously and without mutation or events. |
 | `ctx.agent:adopt_session(snapshot)` | Atomically install the prepared session state. Must not yield or emit events; validate all inputs and the revision token before mutating state; reject stale or foreign tokens and never leave partial changes if reporting an error. |
 | `ctx.agent:set_tool_states(states)` | Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`. |
+| `ctx.agent:set_session_id(id)` | Bind the active session id for durable queue persistence. |
+| `ctx.agent:set_queued(q)` | Restore queued inputs on session resume so they run as follow-ups. |
+| `ctx.agent:interrupted()` | True when the context ends mid-turn and the loop can resume via continue(). |
 | `ctx.agent:set_pending_request(rec, opts)` | Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts the attempt (persisted first) and retries with the same request id — TUI automatically after a backoff, other frontends on `continue`; past `request_retries` it stays interrupted. `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted. |
 | `ctx.agent:pending_request()` | The interrupted request a resume will retry, if any. |
 | `ctx.agent:append(msg)` |  |

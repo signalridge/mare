@@ -258,9 +258,23 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     for listed in &protocol {
         assert!(methods.contains(*listed), "`{listed}` is listed but no longer an RPC method: drop it from the list");
     }
-    // a migrated domain has no hand-written RPC left beside its contract
+    // a migrated domain has no hand-written RPC left beside its contract.
+    // Pre-API6 subagent host RPCs (`rpc/agent_jobs.rs`) still share the `agent.` prefix
+    // until API6 renames them to `subagent.*` (SPEC §5.8.1: `agent.steer` even collides with
+    // session `agent:steer`), so they are not methods of the session `agent` service.
+    const PRE_API6_SUBAGENT_METHODS: &[&str] =
+        &["agent.cancel", "agent.get", "agent.list", "agent.spawn", "agent.steer", "agent.wait"];
+    for method in PRE_API6_SUBAGENT_METHODS {
+        assert!(
+            AWAITING_CONTRACT.contains(method),
+            "subagent exemption `{method}` left AWAITING_CONTRACT: drop it here too"
+        );
+    }
     for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
         for method in &protocol {
+            if PRE_API6_SUBAGENT_METHODS.contains(method) {
+                continue;
+            }
             assert!(
                 method.split('.').next() != Some(service.as_str()),
                 "`{method}` is hand-written RPC of `{service}`, which has a contract"

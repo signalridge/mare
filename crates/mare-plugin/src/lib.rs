@@ -67,8 +67,10 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/schema.lua", mare_macro::preset_text!("types/mare/schema.lua")),
         ("mare/services/approvals.lua", mare_macro::preset_text!("types/mare/services/approvals.lua")),
         ("mare/services/agent.lua", mare_macro::preset_text!("types/mare/services/agent.lua")),
+        ("mare/services/agent.gen.lua", mare_macro::preset_text!("types/mare/services/agent.gen.lua")),
         ("mare/services/ctx.lua", mare_macro::preset_text!("types/mare/services/ctx.lua")),
         ("mare/services/contracts/schema.lua", mare_macro::preset_text!("types/mare/services/contracts/schema.lua")),
+        ("mare/services/contracts/agent.lua", mare_macro::preset_text!("types/mare/services/contracts/agent.lua")),
         ("mare/services/contracts/llm.lua", mare_macro::preset_text!("types/mare/services/contracts/llm.lua")),
         ("mare/services/contracts/names.lua", mare_macro::preset_text!("types/mare/services/contracts/names.lua")),
         ("mare/services/contracts/theme.lua", mare_macro::preset_text!("types/mare/services/contracts/theme.lua")),
@@ -111,6 +113,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
     let parts = [
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/theme.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/usage.lua"),

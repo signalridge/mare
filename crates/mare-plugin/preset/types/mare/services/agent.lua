@@ -225,6 +225,15 @@ function AgentService:adopt_session(snapshot) end
 --- Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`.
 ---@param states table
 function AgentService:set_tool_states(states) end
+--- Bind the active session id for durable queue persistence.
+---@param id string|nil
+function AgentService:set_session_id(id) end
+--- Restore queued inputs on session resume so they run as follow-ups.
+---@param q {steer?: mare.QueuedInput[], follow?: mare.QueuedInput[]}
+function AgentService:set_queued(q) end
+--- True when the context ends mid-turn and the loop can resume via continue().
+---@return boolean
+function AgentService:interrupted() end
 --- Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts
 --- the attempt (persisted first) and retries with the same request id — TUI automatically after a
 --- backoff, other frontends on `continue`; past `request_retries` it stays interrupted.
