@@ -146,6 +146,30 @@ fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
 #[test]
 fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and_preserves_newer_queue() {
     let home = tempfile::tempdir().unwrap();
+    // the cut point: an in-process agent/queue listener (emitted right after `session:commit`
+    // returns, before the abort's reply) that holds the server once `<home>/arm` exists
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("latch.lua"),
+        format!(
+            r#"{LATCH}
+return {{
+    name = "latch",
+    apply = function(ctx)
+        ctx:on("agent/queue", function()
+            local armed = io.open(mare.env("MARE_LATCH_ARM"), "r")
+            if armed then
+                armed:close()
+                latch({{}})
+            end
+        end)
+    end,
+}}
+"#
+        ),
+    )
+    .unwrap();
     let spawn = |resume: Option<&str>| {
         let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
@@ -153,6 +177,8 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
             command.args(["--resume", path]);
         }
         command
+            .env("MARE_LATCH_ARM", home.path().join("arm"))
+            .env("MARE_LATCH_MARK", home.path().join("latched"))
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::piped())
@@ -169,8 +195,7 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
         "hooks.subscribe",
         json!({"hooks":[
             {"event":"request/ready","mode":"policy"},
-            {"event":"session/commit-ready","mode":"policy"},
-            {"event":"agent/queue","mode":"emit"}
+            {"event":"session/commit-ready","mode":"policy"}
         ]}),
         |_| json!(null),
     );
@@ -184,6 +209,8 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    // armed after the prompt's own agent/queue: the next one is the abort's commit
+    std::fs::write(home.path().join("arm"), "").unwrap();
     let abort_req = rpc.request("abort", json!({"requestId":"abort-req-1"}));
     loop {
         let frame = rpc.read();
@@ -200,21 +227,14 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
             }
         }
     }
-    // Wait for the `agent/queue` notification (a protocol emit, emitted right after
-    // `session:commit` returns) so the receipt is guaranteed durable on disk, then SIGKILL before
-    // the `abort` response leaves.
-    loop {
-        let frame = rpc.read();
-        if frame["method"] == "hook.notify" && frame["params"]["event"] == "agent/queue" {
-            break;
-        }
-        if frame["method"] == "hook.call" {
-            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
-        }
-    }
+    // The server is held inside agent/queue (the receipt is durable on disk) and the abort's
+    // reply has not left: SIGKILL there.
+    wait_for_latch(&home.path().join("latched"), || None);
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
+    // disarmed: the restarted process must not latch on its own queue events
+    std::fs::remove_file(home.path().join("arm")).unwrap();
 
     let mut child = spawn(Some(&path));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
