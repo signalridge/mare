@@ -318,51 +318,6 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             Ok(None)
         })?,
     )?;
-    // mare.deprecate(old, new?, version?) (SPEC §3.3 part two, "Lua API 的兼容"; Neovim
-    // `vim.deprecate`): called by a deprecated API; warns once per call site, naming the caller
-    // (so the package using it is visible) — returns the message, or nil when already shown
-    mare.set(
-        "deprecate",
-        lua.create_function(|lua, (old, new, version): (String, Option<String>, Option<String>)| {
-            // level 0 = deprecate, 1 = the deprecated function, 2 = whoever called it
-            let at = lua
-                .inspect_stack(2, |d| {
-                    let src = d.source();
-                    let file = src.source.as_deref().map(|s| s.trim_start_matches('@').to_string()).unwrap_or_default();
-                    format!("{file}:{}", d.current_line().unwrap_or(0))
-                })
-                .unwrap_or_else(|| "?".into());
-            #[derive(Default)]
-            struct Seen(std::collections::HashSet<String>);
-            if lua.app_data_ref::<std::cell::RefCell<Seen>>().is_none() {
-                lua.set_app_data(std::cell::RefCell::new(Seen::default()));
-            }
-            let fresh = lua
-                .app_data_ref::<std::cell::RefCell<Seen>>()
-                .map(|s| s.borrow_mut().0.insert(format!("{old}\0{at}")))
-                .unwrap_or(true);
-            if !fresh {
-                return Ok(None);
-            }
-            use std::fmt::Write;
-            let mut msg = format!("{old} is deprecated");
-            if let Some(n) = new.filter(|n| !n.is_empty()) {
-                let _ = write!(msg, ", use {n} instead");
-            }
-            if let Some(v) = version.filter(|v| !v.is_empty()) {
-                let _ = write!(msg, " (removed in mare {v})");
-            }
-            let _ = write!(msg, " — used at {at}");
-            tracing::warn!(target: "lua", "{msg}");
-            if let Ok(mare) = lua.globals().get::<Table>("mare")
-                && let Ok(ui) = mare.get::<Table>("ui")
-                && let Ok(notify) = ui.get::<mlua::Function>("notify")
-            {
-                let _ = notify.call::<()>((msg.clone(), "warning"));
-            }
-            Ok(Some(msg))
-        })?,
-    )?;
     lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config.clone()))?;
     lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), config))?;
     lua.load(mare_config::CONFIG_INTROSPECT).set_name("@core/config_introspect").call::<()>(mare.clone())?;

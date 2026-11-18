@@ -25,22 +25,6 @@ function mare.request_lease() end
 --- cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone.
 ---@return string
 function mare.reload_version() end
---- Deprecated alias of `mare.request_lease` (removed in mare 0.2).
----@deprecated
----@return mare.RequestLease? lease
----@return string? reason
-function mare._request_lease() end
---- Deprecated alias of `mare.reload_version` (removed in mare 0.2).
----@deprecated
----@return string
-function mare._reload_version() end
---- Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once
---- per call site, naming the caller. Returns the message, or nil when already shown.
----@param old string
----@param new? string
----@param version? string the mare version that removes it
----@return string?
-function mare.deprecate(old, new, version) end
 --- Bytecode cache (Neovim `vim.loader`, ~/.cache/mare/luac).
 ---@class mare.loader
 mare.loader = {}

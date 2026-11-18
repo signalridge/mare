@@ -63,30 +63,6 @@ async fn keymap_uses_rust_shadowing_and_keeps_shared_callbacks() {
 }
 
 #[tokio::test]
-async fn deprecate_warns_once_per_call_site_naming_the_caller() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        let msgs: Vec<String> = eval(
-            &h,
-            r#"local function old_api() return mare.deprecate("mare.old_api", "mare.new_api", "0.9") end
-               local out = {}
-               for _ = 1, 2 do out[#out + 1] = old_api() or "silent" end
-               return out"#,
-        )
-        .await;
-        assert!(
-            msgs[0].contains("mare.old_api is deprecated, use mare.new_api instead (removed in mare 0.9)"),
-            "{msgs:?}"
-        );
-        assert!(msgs[0].contains("used at =test:3"), "the caller is named: {msgs:?}");
-        assert_eq!(msgs[1], "silent", "once per call site");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
 async fn loader_reset_and_prune_clear_the_bytecode_cache() {
     local(async {
         let env = TestEnv::new().await;

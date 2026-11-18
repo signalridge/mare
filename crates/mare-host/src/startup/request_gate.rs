@@ -12,9 +12,6 @@ use mlua::{MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::Host;
 
-/// The release in which the deprecated `mare._request_lease` / `mare._reload_version` go away.
-const ALIASES_REMOVED_IN: &str = "0.2";
-
 /// A held request lease: released by `:release()`, by closing its `<close>` variable, or when
 /// it is collected.
 struct RequestLease(Option<tokio::sync::OwnedMutexGuard<()>>);
@@ -102,19 +99,5 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             }
         })?,
     )?;
-    // deprecated aliases (SPEC §3.3 part two, "Lua API 的兼容"): warn once per call site
-    lua.load(
-        r#"
-        local mare, removed = ...
-        for old, new in pairs({ _request_lease = "request_lease", _reload_version = "reload_version" }) do
-            mare[old] = function(...)
-                mare.deprecate("mare." .. old, "mare." .. new, removed)
-                return mare[new](...)
-            end
-        end
-        "#,
-    )
-    .set_name("@core/request_gate")
-    .call::<()>((mare.clone(), ALIASES_REMOVED_IN))?;
     Ok(())
 }

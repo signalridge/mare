@@ -267,10 +267,9 @@ async fn cancelled_lua_request_scope_releases_its_lease() {
 }
 
 /// The request gate's public API (SPEC §3.6 part five): one lease at a time, released by
-/// `:release()`; `mare.reload_version()` moves with every reload; the old underscore names are
-/// deprecated aliases for one release (they warn, naming the new name).
+/// `:release()`; `mare.reload_version()` moves with every reload.
 #[tokio::test]
-async fn request_lease_and_reload_version_are_public_with_deprecated_aliases() {
+async fn request_lease_and_reload_version_are_public() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
@@ -290,18 +289,6 @@ async fn request_lease_and_reload_version_are_public_with_deprecated_aliases() {
         let v1: String = eval(&h, "return mare.reload_version()").await;
         h.kernel.reload(Some("copy")).await.unwrap();
         assert_ne!(eval::<String>(&h, "return mare.reload_version()").await, v1, "a reload changes the version");
-        let (same, warned): (bool, String) = eval(
-            &h,
-            r#"local seen = {}
-               mare.ui.notify = function(m) seen[#seen + 1] = m end
-               local d = mare._request_lease(); if d then d:release() end
-               local same = d ~= nil and mare._reload_version() == mare.reload_version()
-               return same, table.concat(seen, "\n")"#,
-        )
-        .await;
-        assert!(same, "the aliases still work");
-        assert!(warned.contains("mare._request_lease is deprecated, use mare.request_lease instead"), "{warned}");
-        assert!(warned.contains("mare._reload_version is deprecated, use mare.reload_version instead"), "{warned}");
         h.shutdown().await;
     })
     .await

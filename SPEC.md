@@ -486,7 +486,7 @@ mare.packages {
   - **清单里的 `dependencies`** 参与加载排序；
   - **extras**：extra 可以依赖别的 extra（面板里显示“被谁需要”）；在 `init.lua` 里手写启用的 extra 显示为“非面板管理”；可以配置额外的 extras 来源；`extras.json` 检查版本号并迁移；加载时检查冲突，冲突的一方跳过并提示；保存时排序（LazyVim `util/extras.lua`、`plugins/xtras.lua`）；`/news` 可以重新打开更新说明（LazyVim `util/news.lua:30-40`）；
   - **`/reload`** 也处理新增和删除的包：新同步下来的包装上并加载，删掉的卸载；包的 `config()` 在重载后重新执行；全部重载时，新定义失败的插件要尽力恢复旧定义（第 3.6 节第五部分第 4 条）；
-  - **`mare.deprecate(旧, 新, 版本)`** 用来标记弃用的 API（第二部分“Lua API 的兼容”）；**`mare.loader.reset()`** 清理字节码缓存，并定期清掉失效的条目（Neovim `vim.loader`）；
+  - **`mare.loader.reset()`** 清理字节码缓存，并定期清掉失效的条目（Neovim `vim.loader`）；
   - **内核**：事件监听支持 `once`；`ctx:after(ms, fn)`、`ctx:every(ms, fn)` 这类随插件一起回收的定时器（Cordis `events.ts`、`timer/index.ts`）；后台任务和 dispose 出错时在界面上提示，不只记日志；
   - **`mare.keymap.set`** 的选项写全：可以一次绑定多个模式，`desc`、`unique`，返回一个可以撤销绑定的句柄（Neovim `vim.keymap.set`）；
   - **`mare doctor`** 检查 git 是否可用及其版本、lock 能否解析、插件有没有重名；
@@ -497,7 +497,7 @@ mare.packages {
 
 - 包就是一个 git 仓库（或 monorepo 的子目录），目录约定：`plugins/<名字>/init.lua`（插件）、`skills/`、`prompts/`、`themes/`、`types/`（LuaLS 类型定义）；
 - 包根目录可以有 `mare-pkg.toml`：`name`、`description`、`requires = ">=0.4"`（需要的 mare 版本）、`dependencies`；mare 版本不满足时不加载，并提示升级；
-- Lua API 的兼容：公开 API 按 semver 演进，要删除的 API 先标记弃用至少一个次版本，加载时对用到它的包给出提示。
+- Lua API 的兼容：首个公开发布之前，公开 API 直接修改或删除，不设弃用期；首个公开发布起，要删除的 API 先标记弃用至少一个次版本。
 
 **三、自动安装和管理**
 
@@ -817,7 +817,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **可替换服务**：每一段只由该服务的提供者判断（单槽下提供者唯一，替换走 `override = true` 或关掉内置插件，第 3.2 节）；`llm` 或 `context` 被替换后由替换的实现负责自己的就绪检查（内置的不会拿自己的模型、provider 和凭据去拒绝替换实现的请求）。替换插件失败按第 1 步阻止；`/reload` 中途换了提供者由第 1 步的重载状态和下一个提示的重新检查覆盖（提供者换代时声明 `inject` 的消费方重载）。
 - **provider 的 `prepare`**：`mare.Provider` 的可选字段 `prepare(model, {cancel})`，抛错就拒绝（错误的 `kind = "auth"` 时附上登录提示）；临时失败抛带 `retryable = true`（可带 `retry_after_ms`）的错误，由 `plugins/lua/llm/prepare.lua` 按上面的规则重试，用完后照常发送。
 
-宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、重载被中断待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；重载跑完后没能运行的插件和启动时一样按第 3.3 节区分是否阻止（见第五部分“重载和启动用同一条阻止规则”）。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。租约和重载版本都是公开接口（第 3.5.1 节规则 1：内置插件只用公开接口），类型写在 `types/mare/loader.lua`：`mare.request_lease() -> lease | nil, reason`（拒绝时返回原因；`lease:release()` 或放进 `<close>` 变量释放），`mare.reload_version() -> string`（不透明字符串，每次重载、重载进行中或未完成时都会变）；旧的 `mare._request_lease` / `mare._reload_version` 作为弃用别名保留一个版本（mare 0.2 删除），调用时经 `mare.deprecate` 提示。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
+宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、重载被中断待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；重载跑完后没能运行的插件和启动时一样按第 3.3 节区分是否阻止（见第五部分“重载和启动用同一条阻止规则”）。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。租约和重载版本都是公开接口（第 3.5.1 节规则 1：内置插件只用公开接口），类型写在 `types/mare/loader.lua`：`mare.request_lease() -> lease | nil, reason`（拒绝时返回原因；`lease:release()` 或放进 `<close>` 变量释放），`mare.reload_version() -> string`（不透明字符串，每次重载、重载进行中或未完成时都会变）。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
 
 请求一旦开始，这一轮里的后续更新都等到下一轮才生效。
 

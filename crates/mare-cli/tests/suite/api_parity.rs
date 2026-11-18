@@ -773,8 +773,6 @@ fn declared_primitives() -> BTreeSet<String> {
 /// Declared primitives that do not exist in a plugin's runtime, and why.
 const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     // underscore names in the public types break SPEC 5.8.1; they go with the API6 renames
-    ("mare._reload_version", "underscore name in public types (API6)"),
-    ("mare._request_lease", "underscore name in public types (API6)"),
     ("mare._where", "underscore name in public types (API6)"),
     // installed by the host's approval path when an agent runs tools
     ("mare.agent.permission_commit", "installed by the host approval path"),
