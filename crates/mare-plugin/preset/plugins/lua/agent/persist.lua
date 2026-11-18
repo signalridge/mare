@@ -87,7 +87,7 @@ return function(D)
 		local skip_q = already_quarantined or nil
 		local skip_init_q = already_quarantined_initial_model or nil
 		if rec.kind == "message" then
-			r = ctx:bail("agent/persist", {
+			r = ctx.bus:bail("agent/persist", {
 				message = rec.msg,
 				durable = durable or nil,
 				_session_owner = record_owner,
@@ -104,13 +104,13 @@ return function(D)
 			p.durable = durable or nil
 			p._session_owner = record_owner
 			p._skip_quarantine = skip_q
-			r = ctx:bail("agent/" .. rec.kind, p)
+			r = ctx.bus:bail("agent/" .. rec.kind, p)
 		else
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
 			p._session_owner = record_owner
 			p._skip_quarantine = skip_q
-			r = ctx:bail("agent/tool-state", p)
+			r = ctx.bus:bail("agent/tool-state", p)
 		end
 		if type(r) == "table" and r.error then
 			local err = tostring(r.error)
@@ -188,7 +188,7 @@ return function(D)
 			A.quarantine_paths = nil
 			A.quarantine_error = nil
 			A.quarantine = nil
-			ctx:emit("agent/notice", { level = "info", text = "session writes recovered" })
+			ctx.bus:emit("agent/notice", { level = "info", text = "session writes recovered" })
 		end
 		return true
 	end
@@ -228,7 +228,7 @@ return function(D)
 					A.quarantine_paths or A.quarantine_path,
 					A.quarantine_error
 				)
-				ctx:emit("agent/notice", { level = "warning", text = notice })
+				ctx.bus:emit("agent/notice", { level = "warning", text = notice })
 				if mare.ui.connected() then
 					mare.ui.notify(notice, "warning")
 				end
@@ -275,10 +275,10 @@ return function(D)
 			table.insert(A.run_msgs, msg)
 		end
 		if not (opts and opts.message_started) then
-			ctx:emit("agent/message-start", { message = msg })
+			ctx.bus:emit("agent/message-start", { message = msg })
 		end
-		ctx:emit("agent/message", { message = msg })
-		ctx:emit("agent/message-end", { message = msg })
+		ctx.bus:emit("agent/message", { message = msg })
+		ctx.bus:emit("agent/message-end", { message = msg })
 		return true, nil, saved == true
 	end
 

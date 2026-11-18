@@ -28,7 +28,7 @@ return function(D)
 		end
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil
 		end
 		return lease
@@ -52,7 +52,7 @@ return function(D)
 		if A.halt then
 			S.run_error = A.halt
 			S.termination_reason = "error"
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 			return false
 		end
 		if S.token:is_cancelled() then
@@ -65,7 +65,7 @@ return function(D)
 			-- by returning a message (string or {message=}) that is appended after step-ready admits.
 			-- `turn_id` and `cancel` (the run's token) let a listener tie its state to this run and stop
 			-- when it is aborted (a Stop hook refuses to decide without them)
-			local cont = ctx:bail(
+			local cont = ctx.bus:bail(
 				"agent/turn-stopping",
 				{ message = msg, turn = S.turns, turn_id = A.turn_id, cancel = S.token }
 			)
@@ -156,7 +156,7 @@ return function(D)
 			-- Establish the turn boundary before context and request hooks can yield. Subscribers
 			-- such as MCP must not replace tools while this request is being assembled.
 			S.requested = true
-			ctx:emit("agent/turn-start", { turn = S.turns, step_id = reservation.id, turn_id = A.turn_id })
+			ctx.bus:emit("agent/turn-start", { turn = S.turns, step_id = reservation.id, turn_id = A.turn_id })
 			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation)
 			if not req then
 				break
@@ -173,7 +173,7 @@ return function(D)
 				goto continue
 			end
 			local calls, results, terminate = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder)
-			ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
+			ctx.bus:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
 			local cont, pending = handle_turn_end(S, msg, calls, terminate)
 			if not cont then
 				break

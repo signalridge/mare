@@ -137,8 +137,8 @@ return function(D)
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)
 					if sok and state == "started" then
-						ctx:emit_local("pipeline/tool-dispatching", { call = c, info = info })
-						ctx:emit(
+						ctx.bus:emit("pipeline/tool-dispatching", { call = c, info = info })
+						ctx.bus:emit(
 							"agent/tool-start",
 							{ call = require("mare_lib").copy_deep(call), info = require("mare_lib").copy_deep(info) }
 						)
@@ -149,7 +149,7 @@ return function(D)
 					if type(partial) == "table" and type(partial.content) == "table" then
 						partial.content = array_content(partial.content)
 					end
-					ctx:emit("agent/tool-update", { call = call, partial = partial })
+					ctx.bus:emit("agent/tool-update", { call = call, partial = partial })
 				end,
 			})
 		end)
@@ -186,7 +186,7 @@ return function(D)
 		end
 		-- `completed` is written with the result (commit below): result first, then the
 		-- marker; recovery goes by whether the result exists (SPEC §3.6 part 4)
-		ctx:emit("agent/tool-end", { call = call, result = res })
+		ctx.bus:emit("agent/tool-end", { call = call, result = res })
 		return res
 	end
 

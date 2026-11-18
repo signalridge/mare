@@ -4,6 +4,8 @@
 -- (mare.input.content belongs to the input-queue work and is not on main).
 return function(D)
 	local ctx = D.ctx
+	-- (on mare.Ctx `policy` is still typed as the transition layer's method)
+	local policy = ctx.policy --[[@as mare.PolicyService]]
 	local participants = {}
 	local reserved
 	ctx:on("agent/end", function()
@@ -114,7 +116,7 @@ return function(D)
 			return nil, "aborted"
 		end
 		local event = { id = mare.crypto.random_hex(12), step = step, cancel = cancel, turn_id = turn_id }
-		local verdict = ctx:policy("agent/step-ready", event)
+		local verdict = policy:decide("agent/step-ready", { event })
 		if not verdict or verdict.decision ~= "allow" then
 			return nil, verdict and verdict.reason or "model step was not admitted"
 		end
@@ -310,11 +312,11 @@ return function(D)
 					on_commit(disclosures)
 				end
 				for _, message in ipairs(disclosures) do
-					ctx:emit("agent/message", { message = copy(message), entry_id = session:entry_id(message) })
+					ctx.bus:emit("agent/message", { message = copy(message), entry_id = session:entry_id(message) })
 				end
 				-- This is an observation after the durable linearization point. Subscribers
 				-- must query step_state; their errors cannot undo a committed transaction.
-				ctx:emit("agent/step-committed", { id = event.id, step = step, turn_id = turn_id })
+				ctx.bus:emit("agent/step-committed", { id = event.id, step = step, turn_id = turn_id })
 			end
 		end
 		return true, nil, event.id, disclosures

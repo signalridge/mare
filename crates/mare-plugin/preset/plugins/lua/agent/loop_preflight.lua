@@ -1,6 +1,8 @@
 -- agent.loop_preflight: run initialization, readiness checks, initial input consumption, and finalization.
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
+	-- (on mare.Ctx `policy` is still typed as the transition layer's method)
+	local policy = ctx.policy --[[@as mare.PolicyService]]
 	local orphans, append = D.persist.orphans, D.persist.append
 	local text_msg, drain, note_message = D.inputs.text_msg, D.inputs.drain, D.inputs.note_message
 
@@ -34,7 +36,7 @@ return function(D)
 			if not ok_schema then
 				S.run_error = "invalid output_schema: " .. tostring(compiled)
 				S.error_kind = "invalid"
-				ctx:emit("agent/error", { error = S.run_error })
+				ctx.bus:emit("agent/error", { error = S.run_error })
 			else
 				S.compiled_output_schema = compiled
 			end
@@ -69,12 +71,12 @@ return function(D)
 		elseif not prepared then
 			S.run_error = tostring(prepare_error)
 			S.termination_reason = "error"
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 		else
 			-- Own the entire admission callback scope without placing an opaque token in
 			-- the public policy payload. Cancellation closes nested provider preparation too.
 			local _, readiness = mare.task.select(function()
-				return ctx:policy("request/ready", { model = ctx.llm:current() })
+				return policy:decide("request/ready", { { model = ctx.llm:current() } })
 			end, function()
 				token:wait()
 			end)
@@ -83,7 +85,7 @@ return function(D)
 			elseif not readiness or readiness.decision ~= "allow" then
 				S.run_error = (readiness and readiness.reason) or "request readiness was not approved"
 				S.termination_reason = "error"
-				ctx:emit("agent/error", { error = S.run_error })
+				ctx.bus:emit("agent/error", { error = S.run_error })
 			end
 		end
 	end
@@ -106,7 +108,7 @@ return function(D)
 		local lease, lease_error = mare.request_lease()
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil
 		end
 		return lease
@@ -161,7 +163,7 @@ return function(D)
 			if not ok_out then
 				S.run_error = "output schema validation failed: " .. tostring(parsed)
 				S.error_kind = "invalid_output"
-				ctx:emit("agent/error", { error = S.run_error })
+				ctx.bus:emit("agent/error", { error = S.run_error })
 			else
 				S.structured = parsed
 			end

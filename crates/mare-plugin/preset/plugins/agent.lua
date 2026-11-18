@@ -25,9 +25,11 @@ return {
 	name = "agent",
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
-	inject = { "llm", "tools", "kernel" },
-	optional = { "context" },
 	provide = { "agent" },
+	-- a native Cordis plugin (CK-3, §14): `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
+	-- `policy` its decisions; session, compact and context are read when present (mare_lib.follow)
+	cordis = true,
+	inject = { "llm", "tools", "kernel", "task", "bus", "policy" },
 	config_schema = {
 		max_turns = { type = "integer", default = 200, desc = "Most model turns in one run." },
 		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once
@@ -82,6 +84,7 @@ return {
 		D.follow = {
 			session = require("mare_lib").follow(ctx, "session"),
 			compact = require("mare_lib").follow(ctx, "compact"),
+			context = require("mare_lib").follow(ctx, "context"),
 		}
 		D.persist = require("agent.persist")(D)
 		D.tool_exec = require("agent.tool_exec")(D)

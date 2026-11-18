@@ -70,7 +70,7 @@ return function(D)
 			S.interrupt()
 		else
 			S.run_error = err
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 		end
 	end
 
@@ -81,14 +81,15 @@ return function(D)
 		local frozen_model = model_snapshot.copy(model)
 		-- a sub-agent's prompt is assembled for it (its agent-layer sections, SPEC §5.5)
 		local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
-		local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
+		local context = D.follow.context()
+		local system = opts.system or (context and context:system_prompt(model, agent)) or ""
 		local history = orphans().repair(table.copy(A.messages))
-		history = ctx:waterfall("context/transform", history, model) or history
+		history = ctx.bus:waterfall("context/transform", history, model) or history
 		-- a context listener stopped the run (agent:halt, e.g. compaction can't free room):
 		-- nothing is sent
 		if A.halt then
 			S.run_error = A.halt
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil, nil
 		end
 		-- Commit the step's participant state and disclosures once, installing them into the
@@ -171,10 +172,10 @@ return function(D)
 		local function emit_stream(ev)
 			if not message_started then
 				message_started = true
-				ctx:emit("agent/message-start", { message = stream_message })
+				ctx.bus:emit("agent/message-start", { message = stream_message })
 			end
-			ctx:emit("agent/stream", ev)
-			ctx:emit("agent/message-update", { message = stream_message, event = ev })
+			ctx.bus:emit("agent/stream", ev)
+			ctx.bus:emit("agent/message-update", { message = stream_message, event = ev })
 		end
 		local function flush()
 			local ev = native:take_pending()
@@ -267,7 +268,7 @@ return function(D)
 			end
 		end
 		if msg.stop_reason == "error" then
-			ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
+			ctx.bus:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
 		end
 		return msg, rid
 	end
@@ -285,7 +286,7 @@ return function(D)
 				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
 				if ok then
 					if message_started then
-						ctx:emit("agent/message-end", { message = msg })
+						ctx.bus:emit("agent/message-end", { message = msg })
 					end
 					S.turns = S.turns - 1
 					return "retry"
@@ -308,7 +309,7 @@ return function(D)
 			and S.image_rounds < 2
 			and D.follow.compact()
 		if KI and KI.offload_images ~= nil and not require("mare_lib").callable(KI.offload_images) then
-			ctx:emit(
+			ctx.bus:emit(
 				"agent/notice",
 				{ level = "warning", text = "compact.offload_images must be a function when provided" }
 			)
@@ -319,7 +320,7 @@ return function(D)
 				n = KI:offload_images({ keep = S.image_rounds > 1 and 0 or nil }) or 0
 			end
 			if n > 0 then
-				ctx:emit("agent/notice", {
+				ctx.bus:emit("agent/notice", {
 					level = "info",
 					text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
 						tostring(msg.error),
@@ -328,7 +329,7 @@ return function(D)
 				})
 				S.turns = S.turns - 1
 				if message_started then
-					ctx:emit("agent/message-end", { message = msg })
+					ctx.bus:emit("agent/message-end", { message = msg })
 				end
 				return "retry"
 			end
@@ -344,7 +345,7 @@ return function(D)
 			append(msg, { message_started = message_started })
 		else
 			if message_started then
-				ctx:emit("agent/message-end", { message = msg })
+				ctx.bus:emit("agent/message-end", { message = msg })
 			end
 			-- the request ended without a reply message: not a crash on the next resume
 			persist({ kind = "request-end", payload = { request_id = rid } })
@@ -353,7 +354,7 @@ return function(D)
 		if truncated then
 			-- Codex: say so instead of silently stopping
 			local note = "Response truncated (max output tokens reached)."
-			ctx:emit("agent/notice", { level = "warning", text = note })
+			ctx.bus:emit("agent/notice", { level = "warning", text = note })
 			if mare.ui.connected() then
 				mare.ui.notify(note, "warning")
 			end
@@ -362,7 +363,7 @@ return function(D)
 			S.run_error = msg.error or "model error"
 			S.error_kind = msg.error_kind
 			S.termination_reason = outcome.model_error(S.error_kind)
-			ctx:emit("agent/error", { error = S.run_error })
+			ctx.bus:emit("agent/error", { error = S.run_error })
 			return "break", truncated
 		end
 		if msg.stop_reason == "aborted" or S.token:is_cancelled() then
@@ -377,7 +378,7 @@ return function(D)
 		if msg.stop_reason == "filtered" then
 			-- refused / content-filtered: say so, never retried (pi anthropic-messages.ts:1946)
 			local note = tostring(msg.error or "the model declined to answer")
-			ctx:emit("agent/notice", { level = "warning", text = note })
+			ctx.bus:emit("agent/notice", { level = "warning", text = note })
 			if mare.ui.connected() then
 				mare.ui.notify(note, "warning")
 			end

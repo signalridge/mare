@@ -87,7 +87,7 @@ return function(S)
 		A.messages = msgs or {}
 		A.next_turn, A.pending_custom = {}, {}
 		if not (opts and opts.notify == false) then
-			ctx:emit("agent/messages-replaced", { messages = A.messages })
+			ctx.bus:emit("agent/messages-replaced", { messages = A.messages })
 		end
 	end
 	--- restore recorded tool call states (session resume): orphan calls get their outcome
@@ -128,7 +128,7 @@ return function(S)
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
 			pcall(mare.crash.finish, "req:" .. rec.request_id)
-			ctx:emit("agent/notice", {
+			ctx.bus:emit("agent/notice", {
 				level = "warning",
 				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
 					prev
@@ -142,7 +142,7 @@ return function(S)
 			return nil, err
 		end
 		A.resume_request = { id = rec.request_id, attempt = attempt }
-		ctx:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt, clean = clean or nil })
+		ctx.bus:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt, clean = clean or nil })
 		if mare.mode == "tui" then
 			local delay = math.min(cfg.request_retry_base_ms * 2 ^ (attempt - 1), cfg.request_retry_max_ms)
 			ctx:spawn(function()

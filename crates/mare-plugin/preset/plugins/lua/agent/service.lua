@@ -15,7 +15,7 @@ local function enqueue(s, queue, text, opts)
 		kind == "steer" and s.A.turn_id or nil,
 		function()
 			if opts and opts.turn_id then
-				s.ctx:emit_local("agent/commit", { turn_id = opts.turn_id, kind = "queued" })
+				s.ctx.bus:emit("agent/commit", { turn_id = opts.turn_id, kind = "queued" })
 			end
 		end,
 		opts and opts.cancel
@@ -65,7 +65,7 @@ local function publish_end(s, res, turn_id)
 				s.settling = s.settling - 1
 			end,
 		})
-		s.ctx:emit("agent/end", res)
+		s.ctx.bus:emit("agent/end", res)
 	end
 	-- Cancelled end listeners cannot immediately restart an automatic chain. Once
 	-- that boundary settles, a later explicit resume may use idle admission again.
@@ -74,7 +74,7 @@ local function publish_end(s, res, turn_id)
 	end
 	-- After every end listener returned: busy when another run, or an outer end dispatch, is
 	-- still in progress (listeners wanting "idle" wait for busy == false).
-	s.ctx:emit("agent/settled", { turn_id = turn_id, busy = s.A.busy or s.settling > 0 })
+	s.ctx.bus:emit("agent/settled", { turn_id = turn_id, busy = s.A.busy or s.settling > 0 })
 end
 
 local function claim_prompt(s, opts)
@@ -95,7 +95,7 @@ local function finish_prompt(s, text, opts, turn_id)
 	local ok, res = pcall(function()
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		s.ctx:emit("agent/start", {
+		s.ctx.bus:emit("agent/start", {
 			text = text and mare.projection.project(text),
 			images = opts.images and mare.projection.project(opts.images),
 			content = opts.content and mare.projection.project(opts.content),
@@ -117,7 +117,7 @@ local function finish_prompt(s, text, opts, turn_id)
 	wake_if_noted(s)
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx:emit("agent/error", { error = res.error })
+		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	return res
@@ -152,7 +152,7 @@ local function run_notes(s)
 	s.A.token = mare.task.token()
 	s.A.turn_id = mare.crypto.random_hex(8)
 	local turn_id = s.A.turn_id
-	s.ctx:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
+	s.ctx.bus:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
 	local ok, res = pcall(function()
 		return s.run(s.note_message(s.drain(s.A.notes)), {})
 	end)
@@ -160,7 +160,7 @@ local function run_notes(s)
 	s.A.busy = false
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx:emit("agent/error", { error = res.error })
+		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	wake_if_noted(s)
@@ -241,7 +241,7 @@ local function agent_prompt(s, _, _, text, opts)
 			-- act on: no error_kind, so frontends treat it as internal
 			return { error = err, rejected = true }
 		end
-		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
+		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
 	if compacting(s) then
@@ -265,7 +265,7 @@ local function agent_prompt(s, _, _, text, opts)
 		return { error = SESSION_MOVED, error_kind = "stale_session", rejected = true }
 	end
 	local turn_id = claim_prompt(s, opts)
-	s.ctx:emit_local("agent/commit", { turn_id = turn_id, kind = "started" })
+	s.ctx.bus:emit("agent/commit", { turn_id = turn_id, kind = "started" })
 	if opts.wait == false then
 		s.ctx:spawn(function()
 			finish_prompt(s, text, opts, turn_id)
@@ -310,14 +310,14 @@ local function agent_continue(s, self, caller, opts)
 	s.A.token = mare.task.token()
 	s.A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
 	local turn_id = s.A.turn_id
-	s.ctx:emit("agent/start", { text = nil, continue = true, turn_id = turn_id })
+	s.ctx.bus:emit("agent/start", { text = nil, continue = true, turn_id = turn_id })
 	local ok, res = pcall(s.run, nil, opts or {})
 	ok, res = complete_run(s, ok, res)
 	s.A.busy = false
 	wake_if_noted(s)
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx:emit("agent/error", { error = res.error })
+		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	return res
@@ -337,7 +337,7 @@ local function agent_steer(s, _, _, text, opts)
 		if not ok then
 			error(err, 0)
 		end
-		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
+		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 	else
 		local ok, err = enqueue(s, s.A.follow, text, opts)
 		if not ok then
@@ -361,7 +361,7 @@ local function agent_follow_up(s, _, _, text, opts)
 		error(err, 0)
 	end
 	if s.A.busy then
-		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
+		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 	end
 	return true
 end
@@ -413,14 +413,15 @@ local function agent_abort(s, _, _, opts)
 	local request_id = opts and type(opts.request_id) == "string" and opts.request_id ~= "" and opts.request_id or nil
 	local claim, identity
 	local committed = false
-	if request_id and s.ctx.session and s.ctx.session.claim_operation then
+	local session = s.D.follow.session()
+	if request_id and session and session.claim_operation then
 		identity = {
 			request_id = request_id,
 			kind = "agent/abort",
 			fingerprint = mare.crypto.sha256("{}"),
 		}
 		local err
-		claim, err = s.ctx.session:claim_operation(identity, mare.task.token())
+		claim, err = session:claim_operation(identity, mare.task.token())
 		if not claim then
 			return nil, err, tostring(err):find("conflict", 1, true) ~= nil
 		end
@@ -431,8 +432,8 @@ local function agent_abort(s, _, _, opts)
 	end
 	local release_guard <close> = setmetatable({}, {
 		__close = function()
-			if claim and not committed and s.ctx.session and s.ctx.session.release_operation then
-				pcall(s.ctx.session.release_operation, s.ctx.session, claim, "aborted before commit")
+			if claim and not committed and session and session.release_operation then
+				pcall(session.release_operation, session, claim, "aborted before commit")
 			end
 		end,
 	})
@@ -629,7 +630,7 @@ return function(D)
 	s.ctx:on("compact/after", function()
 		wake_if_noted(s)
 	end)
-	s.ctx:on_local("compact/idle", function()
+	s.ctx:on("compact/idle", function()
 		wake_if_noted(s)
 	end)
 	-- A disposed session can no longer publish switch-complete. Retry once a replacement

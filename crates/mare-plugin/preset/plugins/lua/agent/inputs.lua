@@ -101,12 +101,14 @@ return function(D)
 			messages
 	end
 	local function owner(turn_id)
-		local info = ctx.session:info()
+		local info = D.follow.session():info()
 		return { session_id = info.id, generation = info.generation, turn_id = turn_id }
 	end
 	local function try_commit(q, messages, cancel, expected, operation)
 		expected.cancel = cancel
-		return ctx.session:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
+		return D.follow
+			.session()
+			:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
 	end
 	local function commit(q, messages, cancel, expected, operation)
 		local result, err = try_commit(q, messages, cancel, expected, operation)
@@ -132,12 +134,12 @@ return function(D)
 		})
 		while #pub_queue > 0 do
 			local item = table.remove(pub_queue, 1)
-			ctx:emit("agent/queue", mare.projection.project(item.queue))
+			ctx.bus:emit("agent/queue", mare.projection.project(item.queue))
 			if item.messages then
 				for _, message in ipairs(item.messages) do
-					ctx:emit("agent/message-start", { message = message })
-					ctx:emit("agent/message", { message = message })
-					ctx:emit("agent/message-end", { message = message })
+					ctx.bus:emit("agent/message-start", { message = message })
+					ctx.bus:emit("agent/message", { message = message })
+					ctx.bus:emit("agent/message-end", { message = message })
 				end
 			end
 		end
@@ -204,7 +206,7 @@ return function(D)
 		if peer_message == true then
 			msg.peer_message = true
 		end
-		return ctx:waterfall("input/transform", msg) or msg
+		return ctx.bus:waterfall("input/transform", msg) or msg
 	end
 
 	-- All queued inputs carry their stable durable identity.

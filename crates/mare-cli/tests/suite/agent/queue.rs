@@ -199,7 +199,8 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
             loaded['agent.service_events']=function(d) service=d.agent end
             loaded['agent.service_session']=function() end
             local ctx={on=function() end,on_local=function() end,on_dispose=function() end,with_service=function() end,inject=function() end}
-            local built,err=pcall(require('agent.service'),{ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={}})
+            -- the plugin's D: optional services are followers (no session here)
+            local built,err=pcall(require('agent.service'),{ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={},follow={session=function() end}})
             loaded['agent.service_events'],loaded['agent.service_session']=events,session
             assert(built,err)
             local ok=pcall(service.abort,service,nil)

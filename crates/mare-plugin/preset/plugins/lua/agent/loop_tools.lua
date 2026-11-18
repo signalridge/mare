@@ -69,7 +69,7 @@ return function(D)
 		if not message_persisted and not completion_persisted then
 			status = "persist-failed"
 		end
-		ctx:emit("agent/tool-result", {
+		ctx.bus:emit("agent/tool-result", {
 			call = call,
 			message = rm,
 			result_status = status,

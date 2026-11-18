@@ -46,13 +46,13 @@ return function(D)
 			if providers[name] == row then
 				mare.exec.check_mutation("activity provider removal")
 				providers[name] = nil
-				ctx:emit("agent/activity-changed", { namespace = name, kind = "removed" })
+				ctx.bus:emit("agent/activity-changed", { namespace = name, kind = "removed" })
 			end
 		end
 		caller:effect(function()
 			return remove
 		end, "agent activity " .. name)
-		ctx:emit("agent/activity-changed", { namespace = name, kind = "registered" })
+		ctx.bus:emit("agent/activity-changed", { namespace = name, kind = "registered" })
 		return remove
 	end
 	function M.request(req)
