@@ -224,13 +224,16 @@ async fn a_cleanup_shared_by_two_plugins_runs_once_per_registration() {
 const HOST_PROBE: &str = r#"return { name = "host-probe", cordis = true, inject = { "tools" }, apply = function(ctx)
   local function leaks(x)
     if type(x) ~= "table" and type(x) ~= "userdata" then return nil end
-    for _, k in ipairs({ "host", "_host", "root_spawn" }) do
+    -- `host` itself is cordis-lua's X1 facade (latch, sleep, now, capture, spawn in the caller's
+    -- own context): public and without rights of its own. The host's root is what must not leak.
+    for _, k in ipairs({ "_host", "root_spawn" }) do
       local ok, v = pcall(function() return x[k] end)
       if ok and v ~= nil then return k end
     end
     return nil
   end
-  mare._apply_leak = leaks(ctx) or (pcall(function() return ctx.fiber end) and leaks(ctx.fiber)) or "none"
+  mare._apply_leak = leaks(ctx) or (pcall(function() return ctx.fiber end) and leaks(ctx.fiber)) or leaks(ctx.host) or "none"
+  mare._probe_ctx = ctx
   ctx.tools:register("host_probe", { description = "probe", parameters = { type = "object" },
     execute = function(_, tctx)
       mare._tool_leak = leaks(ctx) or leaks(tctx) or "none"
@@ -239,12 +242,12 @@ const HOST_PROBE: &str = r#"return { name = "host-probe", cordis = true, inject 
 end }"#;
 
 /// The host's root spawn is not reachable from plugin code — neither from a plugin's ctx nor
-/// from inside a tool it registered (a restricted execution must not escape through it).
+/// from inside a tool it registered (a restricted execution must not escape through it). `ctx.host`
+/// is the X1 facade, public: a task it spawns from a sandboxed execution stays in that sandbox.
 /// Fidelity review B2-1 (review/ck/fidelity-decisions.md: "root spawn 不可经 ctx.host /
 /// Future._host 取得 … 补受限 peer、工具、host 三类端到端测试"); the restricted-peer case needs
 /// an RPC peer and is left to CK-4's connection fibers.
 #[tokio::test]
-#[ignore = "BUG: native ctx exposes `host` — owner cordis-core (checking whether it is internal)"]
 async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
     local(async {
         let env = TestEnv::new().await;
@@ -262,10 +265,32 @@ async fn the_hosts_root_spawn_is_not_reachable_from_plugin_or_tool_code() {
         exec(&h, "T:execute(CALL, {})").await;
         let (apply_leak, tool_leak): (String, String) =
             eval(&h, "return mare._apply_leak, tostring(mare._tool_leak)").await;
+        // the facade's spawn from a sandboxed execution: the task keeps that sandbox
+        let (outside, inside): (bool, Option<bool>) = eval(
+            &h,
+            r#"local item = mare.spill.save("owner", "secret")
+               local outside = pcall(mare.spill.read, "owner", item.handle)
+               local restricted = { sandbox = { level = "read-only", network = true,
+                 deny_read = { mare.paths.state .. "/spill-results" }, accept_partial = { "fs_deny_read" } } }
+               assert(mare.exec.run(restricted, function()
+                 mare._probe_ctx.host.spawn(function()
+                   mare._spawned_read = pcall(mare.spill.read, "owner", item.handle)
+                 end)
+                 return true
+               end))
+               for _ = 1, 100 do
+                 if mare._spawned_read ~= nil then break end
+                 mare.task.sleep(10)
+               end
+               return outside, mare._spawned_read"#,
+        )
+        .await;
         let p = problems(&h);
         h.shutdown().await;
-        assert_eq!(apply_leak, "none", "a plugin's ctx exposes the host: {p}");
-        assert_eq!(tool_leak, "none", "a tool's context exposes the host: {p}");
+        assert_eq!(apply_leak, "none", "a plugin's ctx exposes the host's root: {p}");
+        assert_eq!(tool_leak, "none", "a tool's context exposes the host's root: {p}");
+        assert!(outside, "precondition: the read is allowed outside the sandbox");
+        assert_eq!(inside, Some(false), "a task ctx.host spawned from a sandbox ran without it");
     })
     .await
 }
