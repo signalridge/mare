@@ -183,7 +183,7 @@ async fn decide_with_require_explicit_approval_denies_when_nobody_answers() {
         write_plugin(
             &env,
             "explicit",
-            r#"return { name = "explicit", cordis = true, inject = { "policy" }, apply = function(ctx)
+            r#"return { name = "explicit", inject = { "policy" }, apply = function(ctx)
   local policy = ctx.policy
   mare._has = function(point) return policy:has_voters(point) end
   mare._vote = function(point, vote) return policy:voter(point, function() return vote end) end

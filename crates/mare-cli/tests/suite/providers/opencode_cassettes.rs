@@ -558,18 +558,18 @@ async fn second_turn(rel: &str) -> (Value, Value) {
     let _: mlua::Value = eval(
         &h,
         r#"
-local m = assert(LLM:resolve(nil, MODEL))
+local m = assert(LLM:resolve(MODEL))
 local tool = function(name) return { name = name, description = name, parameters = { type = "object", properties = {} } } end
 local tools = { tool("lookup_rate"), tool("lookup_weather"), tool("get_weather") }
 local user = { role = "user", content = { { type = "text", text = "go" } } }
-local m1 = LLM:stream(nil, { model = m, tools = tools, messages = { user } }, function() end)
+local m1 = LLM:stream({ model = m, tools = tools, messages = { user } }, function() end)
 local history = { user, m1 }
 for _, b in ipairs(m1.content) do
   if b.type == "tool_call" then
     history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "{}" } } }
   end
 end
-return LLM:stream(nil, { model = m, tools = tools, messages = history }, function() end)
+return LLM:stream({ model = m, tools = tools, messages = history }, function() end)
 "#,
     )
     .await;
@@ -667,13 +667,13 @@ async fn replay_after_with_thinking_deltas(first: Vec<Value>) -> (Value, Value, 
     let m1: mlua::Value = eval(
         &h,
         r#"
-local m = assert(LLM:resolve(nil, "openrouter/anthropic/claude-sonnet-5-5"))
+local m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5-5"))
 local user = { role = "user", content = { { type = "text", text = "go" } } }
 local thinking = {}
-local M1 = LLM:stream(nil, { model = m, messages = { user } }, function(ev)
+local M1 = LLM:stream({ model = m, messages = { user } }, function(ev)
     if ev.type == "thinking_delta" then thinking[#thinking + 1] = ev.delta end
 end)
-LLM:stream(nil, { model = m, messages = { user, M1, { role = "user", content = { { type = "text", text = "again" } } } } }, function() end)
+LLM:stream({ model = m, messages = { user, M1, { role = "user", content = { { type = "text", text = "again" } } } } }, function() end)
 return { message = M1, thinking_deltas = table.concat(thinking) }"#,
     )
     .await;
