@@ -226,6 +226,8 @@ impl Host {
         // a same-name definition without `override = true` is refused (the kernel recorded the
         // problem); the earlier one stays, so it only warns
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
+        let mare: mlua::Table = kernel.lua().globals().get("mare")?;
+        crate::plugins::introspect::install_early(&kernel, &mare)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {
             let problems = package_hooks(&kernel, "init", &config).await;
@@ -238,6 +240,7 @@ impl Host {
         }
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
+        kernel.bind_declaration_problem_targets();
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
         for f in failures
             .iter()

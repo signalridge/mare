@@ -107,6 +107,10 @@ pub struct PluginDef {
     /// `wires = { "<wire>", … }`: the llm wire formats it registers (`llm:register_wire`), so a
     /// route can name the wire's plugin while that plugin is turned off or failed
     pub wires: Vec<String>,
+    /// `providers = { "<provider>", … }`: the llm provider names it registers
+    /// (`llm:register_provider`), declared up front so missing-provider diagnosis and
+    /// undeclared-provider warnings work reliably
+    pub providers: Vec<String>,
     /// `override = true`: may replace a same-name definition from a lower origin (SPEC §3.5.1)
     pub overrides: bool,
     /// the origin of the definition this one replaced (set when the definitions are merged)
@@ -125,6 +129,7 @@ pub struct Declared {
     pub name: String,
     pub tags: Vec<String>,
     pub wires: Vec<String>,
+    pub providers: Vec<String>,
     /// `builtin`, `package`, `user` or `project`
     pub origin: String,
     pub path: Option<std::path::PathBuf>,
@@ -145,6 +150,7 @@ impl PluginDef {
             name: self.name.clone(),
             tags: self.tags.clone(),
             wires: self.wires.clone(),
+            providers: self.providers.clone(),
             origin: self.source.origin.as_str().to_string(),
             path: self.source.path.clone(),
             provide: self.provide.clone(),

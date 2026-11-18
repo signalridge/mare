@@ -9,6 +9,7 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
+	providers = { "faux" },
 	config_schema = {
 		script_json = { type = "string", desc = "Scripted replies as JSON." },
 		script = { type = "string", desc = "Scripted replies." },

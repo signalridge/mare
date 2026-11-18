@@ -16,6 +16,7 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "anthropic-messages" },
+	providers = { "anthropic" },
 	config_schema = {
 		base_url = { type = "string", default = "https://api.anthropic.com", desc = "API endpoint root." },
 		-- thinking budget per effort (non-adaptive models) and the room kept for the answer

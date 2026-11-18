@@ -7,8 +7,46 @@ return function(D)
 	local params = D.params
 	local apply_overrides, read_catalog, add_listed =
 		D.catalog.apply_overrides, D.catalog.read_catalog, D.catalog.add_listed
+	local validate = require("llm.validate")
+
+	function llm.provider_from_config(_, _, id, pc, opts)
+		return validate.provider_from_config(id, pc, opts)
+	end
 
 	function llm.register_provider(_, caller, p)
+		local caller_plugin = validate.plugin_caller(caller, ctx, lib.caller_name(caller))
+		local ok, err_key, reason, unknown = validate.provider(p, providers)
+		if not ok then
+			if caller_plugin and mare.plugins and mare.plugins.report_problem then
+				mare.plugins.report_problem(caller_plugin, err_key, reason)
+			end
+			mare.log("warn", reason)
+			return nil, reason
+		end
+		if caller_plugin and mare.plugins then
+			if mare.plugins.clear_problem then
+				mare.plugins.clear_problem(caller_plugin, "provider:" .. p.name)
+			end
+			for _, field in ipairs(unknown or {}) do
+				mare.plugins.report_problem(
+					caller_plugin,
+					"provider-field:" .. p.name .. ":" .. field,
+					("provider %q: unknown field `%s`"):format(p.name, field)
+				)
+			end
+			if not validate.is_declared_provider(caller_plugin, p.name) then
+				mare.plugins.report_problem(
+					caller_plugin,
+					"undeclared-provider:" .. p.name,
+					("provider %q registered by plugin `%s` is not declared in `providers = { ... }`"):format(
+						p.name,
+						caller_plugin
+					)
+				)
+			elseif mare.plugins.clear_problem then
+				mare.plugins.clear_problem(caller_plugin, "undeclared-provider:" .. p.name)
+			end
+		end
 		providers[p.name] = p
 		for _, m in ipairs(p.models or {}) do
 			m.provider = p.name
@@ -48,9 +86,11 @@ return function(D)
 			ctx.bus:emit("llm/providers-changed")
 			return true
 		end
-		caller:effect(function()
-			return remove
-		end, "llm provider " .. p.name)
+		if caller and caller.effect then
+			caller:effect(function()
+				return remove
+			end, "llm provider " .. p.name)
+		end
 		ctx.bus:emit("llm/providers-changed")
 		return remove
 	end

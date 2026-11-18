@@ -144,6 +144,12 @@ function LlmService:cancel_side_requests(session_id) end
 function LlmService:side_requests_pending(session_id) end
 ---@param p mare.Provider
 function LlmService:register_provider(p) end
+--- Convert a user `providers.<id>` config table into a validated `mare.Provider` declaration.
+---@param id string
+---@param cfg table
+---@param opts? table
+---@return mare.Provider|nil, string|nil
+function LlmService:provider_from_config(id, cfg, opts) end
 --- What each registered provider is, as data (never its functions).
 ---@return {name: string, label?: string, login: boolean, login_label?: string, default_model?: string, no_key: boolean, configured: boolean}[]
 function LlmService:providers() end

@@ -198,6 +198,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 | `ctx.llm:cancel_side_requests(session_id)` | Optional lifecycle extension: cancel auxiliary requests belonging to a session. |
 | `ctx.llm:side_requests_pending(session_id)` | Optional lifecycle extension: whether auxiliary requests still belong to a session. |
 | `ctx.llm:register_provider(p)` |  |
+| `ctx.llm:provider_from_config(id, cfg, opts)` | Convert a user `providers.<id>` config table into a validated `mare.Provider` declaration. |
 | `ctx.llm:providers()` | What each registered provider is, as data (never its functions). |
 | `ctx.llm:provider_config(name)` | A provider's merged config (`mare.config.providers[name]`); may carry secrets. |
 | `ctx.llm:login_io(lio)` | The login io for an interactive login: `lio` completed with the connected UI's say/ask/choose. |
@@ -860,7 +861,9 @@ Defined in `types/mare/plugins.lua`.
 | `mare.plugins.status(name)` | The state of plugin `name`; an unknown name gives `defined = false`. |
 | `mare.plugins.list()` | Every defined plugin, in definition order. |
 | `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. During a full /reload, returns the failures as they were when the reload started (a half-reloaded tree has no meaningful answer); live again when it ends, before `reload/done`. |
-| `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
+| `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags", "wires", or "providers"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts. |
+| `mare.plugins.report_problem(plugin, key, message)` | Record or replace a non-fatal declaration problem on `plugin` under `(plugin, reporter, key)`. Automatically cleared when either the target plugin or the reporter reloads or unloads. |
+| `mare.plugins.clear_problem(plugin, key)` | Clear the declaration problem on `plugin` reported by the caller under `key`. |
 
 ## mare.policy
 

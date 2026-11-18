@@ -159,10 +159,21 @@ return function(D)
 				spec[k] = v
 			end
 		end
-		assert(type(name) == "string" and name ~= "", "register_wire needs a wire name")
-		if not spec.legacy_stream then
-			assert(type(spec.encode) == "function", ("register_wire(%s) needs spec.encode"):format(name))
-			assert(type(spec.decoder) == "function", ("register_wire(%s) needs spec.decoder"):format(name))
+		local validate = require("llm.validate")
+		local caller_plugin = validate.plugin_caller(caller, D.ctx, require("mare_lib").caller_name(caller))
+		local ok, key, reason = validate.wire(name, spec)
+		if not ok then
+			if caller_plugin then
+				if mare.plugins and mare.plugins.report_problem then
+					mare.plugins.report_problem(caller_plugin, key, reason)
+				end
+				mare.log("warn", reason)
+				return nil, reason
+			end
+			error(reason, 2)
+		end
+		if caller_plugin and mare.plugins and mare.plugins.clear_problem then
+			mare.plugins.clear_problem(caller_plugin, key)
 		end
 		local wire_stream = spec.legacy_stream
 			or function(endpoint, req, sink)

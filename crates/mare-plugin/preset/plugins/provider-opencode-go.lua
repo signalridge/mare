@@ -17,6 +17,7 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
+	providers = { "opencode-go" },
 	config_schema = {
 		base_url = {
 			type = "string",

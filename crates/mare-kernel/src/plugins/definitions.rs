@@ -119,6 +119,7 @@ const DEF_FIELDS: &[&str] = &[
     "contracts",
     "tags",
     "wires",
+    "providers",
     "flags",
     "required",
     "override",
@@ -257,6 +258,7 @@ impl Kernel {
         let flags = parse_flags(&name, table.get::<Value>("flags")?)?;
         let tags = list("tags")?;
         let wires = list("wires")?;
+        let providers = list("providers")?;
         let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
         Ok(PluginDef {
             name,
@@ -269,6 +271,7 @@ impl Kernel {
             flags,
             tags,
             wires,
+            providers,
             overrides,
             replaced: None,
             replaced_provide: vec![],
@@ -349,12 +352,13 @@ impl Kernel {
             .or_else(|| st.declared.iter().rev().find(|d| d.name == name && d.effective).cloned())
     }
 
-    /// The plugins whose definition declares `value` in `field` (`"tags"` or `"wires"`):
-    /// registered definitions in definition order, then the turned-off ones.
+    /// The plugins whose definition declares `value` in `field` (`"tags"`, `"wires"`, or
+    /// `"providers"`): registered definitions in definition order, then the turned-off ones.
     pub fn declaring(&self, field: &str, value: &str) -> Vec<String> {
         let has = |d: &Declared| match field {
             "tags" => d.tags.iter().any(|t| t == value),
             "wires" => d.wires.iter().any(|w| w == value),
+            "providers" => d.providers.iter().any(|p| p == value),
             _ => false,
         };
         let st = self.st();

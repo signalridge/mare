@@ -51,6 +51,13 @@ function M.declares(plugin, name)
 	if plugin == "provider-" .. name then
 		return true
 	end
+	if mare.plugins and mare.plugins.declaring then
+		for _, p in ipairs(mare.plugins.declaring("providers", name)) do
+			if p == plugin then
+				return true
+			end
+		end
+	end
 	if plugin == "provider-openai-compat" then
 		local eps = plugin_config(plugin).endpoints
 		return listed(M.COMPAT_BUILTIN, name)
@@ -72,12 +79,22 @@ function M.disabled(name)
 	if not mare.plugins then
 		return nil
 	end
-	for _, plugin in ipairs({ "provider-" .. name, "provider-openai-compat", "provider-openai" }) do
-		if mare.plugins.status(plugin).disabled and M.declares(plugin, name) then
-			return ("provider %s is disabled (plugin %s) — enable it or pick another model with /model"):format(
-				name,
-				plugin
-			)
+	local seen = {}
+	local candidates = { "provider-" .. name, "provider-openai-compat", "provider-openai" }
+	if mare.plugins.declaring then
+		for _, p in ipairs(mare.plugins.declaring("providers", name)) do
+			candidates[#candidates + 1] = p
+		end
+	end
+	for _, plugin in ipairs(candidates) do
+		if not seen[plugin] then
+			seen[plugin] = true
+			if mare.plugins.status(plugin).disabled and M.declares(plugin, name) then
+				return ("provider %s is disabled (plugin %s) — enable it or pick another model with /model"):format(
+					name,
+					plugin
+				)
+			end
 		end
 	end
 	return nil
@@ -87,7 +104,7 @@ setmetatable(M, {
 	__call = function(_, name)
 		local list = {}
 		for _, f in ipairs(mare.plugins.failures()) do
-			if f.plugin:sub(1, 9) == "provider-" and M.declares(f.plugin, name) then
+			if (f.plugin:sub(1, 9) == "provider-" or M.declares(f.plugin, name)) and M.declares(f.plugin, name) then
 				list[#list + 1] = f
 			end
 		end

@@ -15,8 +15,18 @@
 ---@field provide string[] the services its definition declares
 ---@field tags string[] its definition's `tags` (also for a definition turned off by the config)
 ---@field wires string[] its definition's `wires` (also for a definition turned off by the config)
+---@field providers string[] its definition's `providers` (also for a definition turned off by the config)
 ---@field sources mare.PluginSource[] every definition read under this name, lowest source first (SPEC §3.5.1 name slots): the replaced, the refused and the turned-off ones included
+---@field problems mare.PluginProblem[] active declaration warnings attached to this plugin
 ---@field failure? mare.PluginFailure its latest startup or reload failure, until a full /reload succeeds
+
+--- A non-fatal declaration warning attached to a plugin, keyed by `(plugin, reporter, key)`.
+---@class mare.PluginProblem
+---@field plugin string the target plugin name
+---@field reporter string the plugin (or `"host"`) that reported the problem
+---@field key string stable per-problem key under that reporter
+---@field kind "declaration"
+---@field message string
 
 --- One definition read under a plugin name.
 ---@class mare.PluginSource
@@ -24,6 +34,7 @@
 ---@field path? string its file or directory (none for a built-in compiled into mare)
 ---@field tags string[]
 ---@field wires string[]
+---@field providers string[]
 ---@field provide string[]
 ---@field override boolean it declares `override = true`
 
@@ -56,10 +67,22 @@ function mare.plugins.list() end
 ---@return mare.PluginFailure[]
 function mare.plugins.failures() end
 
---- The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined
---- ones in definition order, then the ones turned off by the config (`enabled = false`,
+--- The plugins whose definition declares `value` in `field` ("tags", "wires", or "providers"):
+--- the defined ones in definition order, then the ones turned off by the config (`enabled = false`,
 --- `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts.
----@param field "tags"|"wires"
+---@param field "tags"|"wires"|"providers"
 ---@param value string
 ---@return string[]
 function mare.plugins.declaring(field, value) end
+
+--- Record or replace a non-fatal declaration problem on `plugin` under `(plugin, reporter, key)`.
+--- Automatically cleared when either the target plugin or the reporter reloads or unloads.
+---@param plugin string
+---@param key string
+---@param message string
+function mare.plugins.report_problem(plugin, key, message) end
+
+--- Clear the declaration problem on `plugin` reported by the caller under `key`.
+---@param plugin string
+---@param key string
+function mare.plugins.clear_problem(plugin, key) end

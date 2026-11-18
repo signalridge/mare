@@ -114,6 +114,7 @@ return {
 			-- Internal methods: default access primary, so work done for a peer cannot call them;
 			-- plain reads without secrets or side effects are marked access = "peer".
 			register_provider = {},
+			provider_from_config = {},
 			-- used by provider plugins: a provider's config (it may carry secrets), the login io
 			-- for an interactive flow, whether a browser can be opened
 			provider_config = {},

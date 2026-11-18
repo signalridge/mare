@@ -17,6 +17,7 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "openai-responses" },
+	providers = { "openai" },
 	config_schema = {
 		base_url = { type = "string", desc = "API-key endpoint override (default https://api.openai.com/v1)." },
 		codex_base_url = {

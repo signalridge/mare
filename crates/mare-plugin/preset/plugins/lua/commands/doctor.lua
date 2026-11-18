@@ -17,6 +17,13 @@ return function(ctx)
 		"plugins",
 		#problems == 0 and (#ctx.kernel:plugins() .. " loaded") or table.concat(problems, "; ")
 	)
+	if mare.plugins and mare.plugins.list then
+		for _, st in ipairs(mare.plugins.list()) do
+			for _, dp in ipairs(st.problems or {}) do
+				add(false, "declaration", ("[%s] %s: %s (%s)"):format(dp.reporter, dp.plugin, dp.message, dp.key), true)
+			end
+		end
+	end
 	local warns = mare.config_warnings and mare.config_warnings() or {}
 	add(#warns == 0, "config", #warns == 0 and "no warnings" or table.concat(warns, "; "), #warns > 0)
 	if ui.caps then

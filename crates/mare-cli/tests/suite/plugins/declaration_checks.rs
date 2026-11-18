@@ -177,3 +177,284 @@ async fn plugin_declaration_checks_table() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn invalid_provider_declarations_are_refused_and_reported() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins/bad-providers");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let plugin_src = r#"
+return {
+  name = "bad-providers",
+  inject = { "llm" },
+  providers = { "valid-sib" },
+  apply = function(ctx)
+    ctx.llm:register_provider({})
+    ctx.llm:register_provider({ name = "bad-type", default_model = 123 })
+    ctx.llm:register_provider({ name = "bad-model", models = { { id = "" } } })
+    ctx.llm:register_provider({
+      name = "valid-sib",
+      is_configured = function() return true end,
+      models = { { id = "m1", name = "M1", context_window = 100000, max_output = 4096 } },
+    })
+    ctx.llm:register_provider({
+      name = "valid-sib",
+      is_configured = function() return false end,
+      models = { { id = "m2", name = "M2" } },
+    })
+    ctx.llm:register_wire({
+      name = "bad-wire",
+      encode = function() end,
+      decoder = function() end,
+      route = 42,
+    })
+  end,
+}
+"#;
+        std::fs::write(pdir.join("init.lua"), plugin_src).unwrap();
+
+        let h = env.host().user_plugins().no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (active, has_sib, has_m1, has_m2, still_orig_cfg, bad_absent, status_json): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local st = mare.plugins.status("bad-providers")
+            local p = LLM:provider("valid-sib")
+            return st.active == true,
+              p ~= nil,
+              LLM:resolve("valid-sib/m1") ~= nil,
+              LLM:resolve("valid-sib/m2") == nil,
+              p ~= nil and p.is_configured() == true,
+              LLM:provider("bad-type") == nil and LLM:provider("bad-model") == nil and LLM:wire("bad-wire") == nil,
+              mare.json.encode(st)
+            "#,
+        )
+        .await;
+
+        assert!(active, "plugin with invalid declarations should stay running");
+        assert!(has_sib && has_m1, "valid sibling provider must still register");
+        assert!(!has_m2 && still_orig_cfg, "duplicate provider must be refused keeping the first");
+        assert!(bad_absent, "invalid provider/wire declarations must be refused");
+
+        let status: serde_json::Value = serde_json::from_str(&status_json).unwrap();
+        let probs = status["problems"].as_array().expect("status.problems array");
+        assert!(probs.len() >= 5, "expected problems for each invalid declaration, got {probs:?}");
+        for prob in probs {
+            assert_eq!(prob["reporter"], "llm", "{prob}");
+            assert_eq!(prob["kind"], "declaration", "{prob}");
+            assert_eq!(prob["plugin"], "bad-providers", "{prob}");
+        }
+        let messages: Vec<&str> = probs.iter().filter_map(|p| p["message"].as_str()).collect();
+        assert!(messages.iter().any(|m| m.contains("name")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("default_model")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("models[1].id")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("duplicate") && m.contains("valid-sib")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("bad-wire") && m.contains("route")), "{messages:?}");
+        assert!(
+            h.kernel.problems().is_empty(),
+            "declaration problems must not populate handler errors: {:?}",
+            h.kernel.problems()
+        );
+
+        // `mare doctor` surfaces declaration warnings without failing the run.
+        let doctor_out = mare_cmd()
+            .args(["doctor"])
+            .env("MARE_HOME", env.home.path())
+            .env("NO_COLOR", "1")
+            .current_dir(env.cwd.clone())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let doctor_text = String::from_utf8_lossy(&doctor_out.stdout);
+        assert!(
+            doctor_text.contains("declaration") && doctor_text.contains("[llm] bad-providers"),
+            "expected declaration warning in mare doctor output:\n{doctor_text}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn undeclared_provider_names_warn_and_declared_ones_do_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("mixed-decl.lua"),
+            r#"return {
+  name = "mixed-decl",
+  inject = { "llm" },
+  providers = { "a" },
+  apply = function(ctx)
+    ctx.llm:register_provider({ name = "a", is_configured = function() return true end })
+    ctx.llm:register_provider({ name = "b", is_configured = function() return true end })
+  end,
+}"#,
+        )
+        .unwrap();
+
+        let h = env.host().user_plugins().no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (a_reg, b_reg, declaring_a, st_json, builtin_probs): (bool, bool, Vec<String>, String, usize) = eval(
+            &h,
+            r#"return LLM:provider("a") ~= nil,
+              LLM:provider("b") ~= nil,
+              mare.plugins.declaring("providers", "a"),
+              mare.json.encode(mare.plugins.status("mixed-decl")),
+              #mare.plugins.status("provider-anthropic").problems"#,
+        )
+        .await;
+
+        assert!(a_reg && b_reg, "undeclared provider name warns without blocking registration");
+        assert!(declaring_a.contains(&"mixed-decl".to_string()), "{declaring_a:?}");
+        assert_eq!(builtin_probs, 0, "built-in provider plugins must declare all registered providers");
+
+        let status: serde_json::Value = serde_json::from_str(&st_json).unwrap();
+        assert_eq!(status["providers"], serde_json::json!(["a"]));
+        let probs = status["problems"].as_array().unwrap();
+        assert_eq!(probs.len(), 1, "only undeclared `b` should warn: {probs:?}");
+        assert_eq!(probs[0]["key"], "undeclared-provider:b");
+        assert_eq!(probs[0]["reporter"], "llm");
+        assert!(probs[0]["message"].as_str().unwrap().contains("\"b\""));
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reported_problems_are_keyed_by_reporter_and_cleared_on_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let target_path = pdir.join("target-plug.lua");
+        let rep_path = pdir.join("other-rep.lua");
+        std::fs::write(&target_path, r#"return { name = "target-plug", apply = function() end }"#).unwrap();
+        std::fs::write(
+            &rep_path,
+            r#"return {
+  name = "other-rep",
+  apply = function()
+    mare.plugins.report_problem("target-plug", "k1", "first")
+    mare.plugins.report_problem("target-plug", "k2", "second")
+    mare.plugins.report_problem("target-plug", "k1", "updated")
+  end,
+}"#,
+        )
+        .unwrap();
+
+        let h = env.host().user_plugins().no_session().build().await;
+        let init_json: String = eval(
+            &h,
+            r#"
+            mare.plugins.report_problem("target-plug", "k1", "from host")
+            return mare.json.encode(mare.plugins.status("target-plug").problems)
+            "#,
+        )
+        .await;
+        let init_probs: Vec<serde_json::Value> = serde_json::from_str(&init_json).unwrap();
+        assert_eq!(init_probs.len(), 3, "two keys from other-rep + separate k1 from host: {init_probs:?}");
+        assert!(
+            init_probs.iter().any(|p| p["reporter"] == "other-rep" && p["key"] == "k1" && p["message"] == "updated")
+        );
+        assert!(
+            init_probs.iter().any(|p| p["reporter"] == "other-rep" && p["key"] == "k2" && p["message"] == "second")
+        );
+        assert!(init_probs.iter().any(|p| p["reporter"] == "host" && p["key"] == "k1" && p["message"] == "from host"));
+
+        // Reloading target clears all problems attached to target.
+        let bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        std::fs::write(&target_path, r#"return { name = "target-plug", apply = function() end }"#).unwrap();
+        std::fs::File::options().write(true).open(&target_path).unwrap().set_modified(bumped).unwrap();
+        h.kernel.reload(Some("target-plug")).await.unwrap();
+
+        let after_target_reload: String =
+            eval(&h, r#"return mare.json.encode(mare.plugins.status("target-plug").problems)"#).await;
+        assert_eq!(after_target_reload, "[]");
+
+        // Re-report from another plugin and host, then reload reporter -> clears only reporter's problem.
+        std::fs::write(
+            &rep_path,
+            r#"return {
+  name = "other-rep",
+  apply = function()
+    mare.plugins.report_problem("target-plug", "k3", "from rep reload test")
+  end,
+}"#,
+        )
+        .unwrap();
+        let bumped2 = std::time::SystemTime::now() + std::time::Duration::from_secs(4);
+        std::fs::File::options().write(true).open(&rep_path).unwrap().set_modified(bumped2).unwrap();
+        h.kernel.reload(Some("other-rep")).await.unwrap();
+        let p_after: String = eval(
+            &h,
+            r#"
+            mare.plugins.report_problem("target-plug", "k1", "host keeps this")
+            return mare.json.encode(mare.plugins.status("target-plug").problems)
+            "#,
+        )
+        .await;
+        assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&p_after).unwrap().len(), 2);
+
+        std::fs::write(&rep_path, r#"return { name = "other-rep", apply = function() end }"#).unwrap();
+        let bumped3 = std::time::SystemTime::now() + std::time::Duration::from_secs(6);
+        std::fs::File::options().write(true).open(&rep_path).unwrap().set_modified(bumped3).unwrap();
+        h.kernel.reload(Some("other-rep")).await.unwrap();
+        let remaining: String =
+            eval(&h, r#"return mare.json.encode(mare.plugins.status("target-plug").problems)"#).await;
+        let rem: Vec<serde_json::Value> = serde_json::from_str(&remaining).unwrap();
+        assert_eq!(rem.len(), 1);
+        assert_eq!(rem[0]["reporter"], "host");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn provider_from_config_converts_and_validates_user_config_entries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (ok_reg, route, model_ok, bad_nil, bad_err): (bool, String, bool, bool, String) = eval(
+            &h,
+            r#"
+            local decl, err = LLM:provider_from_config("custom-r", {
+              base_url = "https://example.test/v1",
+              api = "responses",
+              default_model = "gpt-x",
+              models = { { id = "gpt-x", name = "GPT X", context_window = 64000, max_output = 8192 } },
+            })
+            assert(decl ~= nil and err == nil, tostring(err))
+            local rm = LLM:register_provider(decl)
+            local bad, berr = LLM:provider_from_config("broken", { api = "chat" })
+            return rm ~= nil, decl.route, LLM:resolve("custom-r/gpt-x") ~= nil, bad == nil, tostring(berr)
+            "#,
+        )
+        .await;
+
+        assert!(ok_reg && model_ok, "converted declaration must register cleanly");
+        assert_eq!(route, "responses");
+        assert!(bad_nil && bad_err.contains("base_url"), "{bad_err}");
+
+        h.shutdown().await;
+    })
+    .await
+}

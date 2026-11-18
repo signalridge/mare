@@ -192,6 +192,9 @@ function Ctx:get(name) end
 --- The llm wire formats it registers (`llm:register_wire`), read without running it: a route over
 --- a wire that isn't registered blames this plugin (`llm:wire_owner`), also while it is off.
 ---@field wires? string[]
+--- The llm provider names it registers (`llm:register_provider`), declared up front so
+--- missing-provider diagnostics and undeclared-provider warnings work without running it.
+---@field providers? string[]
 --- Declarative CLI flags registered before startup (`mare.flags.get(name)`).
 ---@field flags? table<string, mare.FlagOpts>
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
