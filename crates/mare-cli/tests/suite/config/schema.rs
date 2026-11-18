@@ -175,9 +175,11 @@ async fn the_command_line_layer_is_checked_the_same_way() {
     .await
 }
 
-/// A local package (`mare.packages { { dir = … } }`) shipping `plugin`, with `opts`; the host
-/// built over it (startup problems are left for the caller to inspect).
-async fn package_host(plugin: (&str, &str), opts: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+async fn local_package_host(
+    plugin: (&str, &str),
+    pkg_fields: &str,
+    init_tail: &str,
+) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
     let env = TestEnv::new().await;
     let pkg = env.cwd.join("pkg");
     std::fs::create_dir_all(pkg.join("plugins")).unwrap();
@@ -186,13 +188,19 @@ async fn package_host(plugin: (&str, &str), opts: &str) -> (TestEnv, std::sync::
     std::fs::write(
         env.config_dir().join("init.lua"),
         format!(
-            "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg', opts = {opts} }} }}",
+            "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg'{pkg_fields} }} }}\n{init_tail}",
             pkg.to_string_lossy()
         ),
     )
     .unwrap();
     let h = mare_host::Host::new(env.host().user_config(false).no_session().opts).await.unwrap();
     (env, h)
+}
+
+/// A local package (`mare.packages { { dir = … } }`) shipping `plugin`, with `opts`; the host
+/// built over it (startup problems are left for the caller to inspect).
+async fn package_host(plugin: (&str, &str), opts: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    local_package_host(plugin, &format!(", opts = {opts}"), "").await
 }
 
 /// A package's `opts` (`mare.packages`, merged after the config files ran) go through the same
@@ -284,6 +292,121 @@ async fn package_opts_from_a_custom_source_are_checked() {
             h.shutdown().await;
             drop(env);
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn valid_package_plugin_options_in_init_lua_do_not_warn_and_pass_strict_config() {
+    local(async {
+        let (env, h) =
+            local_package_host(("probe", PROBE), "", "mare.plugin('probe', { count = 7, mode = 'deep' })\n").await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(w.is_empty(), "valid package plugin options must not warn: {w}");
+        assert_eq!(cfg["count"], 7);
+        assert_eq!(cfg["mode"], "deep");
+        h.shutdown().await;
+
+        let out = mare_cmd()
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "valid package plugin options must pass --strict-config: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn misspelled_package_plugin_option_warns_with_location_prunes_key_and_fails_strict_config() {
+    local(async {
+        let (env, h) =
+            local_package_host(("probe", PROBE), "", "mare.plugin('probe', { cont = 7, count = 99, mode = 'deep' })\n")
+                .await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(
+            w.contains("plugin `probe` has no option `cont` — did you mean `count`?") && w.contains("init.lua:3"),
+            "misspelled key must warn with hint and init.lua line: {w}"
+        );
+        assert!(
+            w.contains("plugin `probe` option `count`: 99 is above the maximum 10") && w.contains("init.lua:3"),
+            "out-of-range value must warn with init.lua line: {w}"
+        );
+        assert!(!w.contains("unknown plugin `probe`"), "{w}");
+        assert_eq!(cfg["count"], 1, "invalid count must fall back to default");
+        assert_eq!(cfg["mode"], "deep", "valid option stays");
+        let raw_probe: Value =
+            serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(mare.config.plugins.probe)").await)
+                .unwrap();
+        assert!(raw_probe.get("cont").is_none(), "unknown key must be pruned from config.plugins: {raw_probe}");
+        assert!(raw_probe.get("count").is_none(), "invalid key must be pruned from config.plugins: {raw_probe}");
+        h.shutdown().await;
+
+        let out = mare_cmd()
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--strict-config") && err.contains("`cont`"), "{err}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn init_lua_declared_package_checks_table_form_and_still_warns_unknown_plugin_names() {
+    local(async {
+        let (env, h) = local_package_host(
+            ("probe", PROBE),
+            "",
+            "mare.setup { plugins = { probe = { cont = 1, mode = 'deep' } } }\nmare.plugin('no_such_plugin', { x = 1 })\n",
+        )
+        .await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let (cfg, w) = cfg_and_warnings(&h).await;
+        assert!(
+            w.contains("plugin `probe` has no option `cont` — did you mean `count`?")
+                && w.contains("init.lua:3"),
+            "plugins table form must warn on package plugin option with location: {w}"
+        );
+        assert!(
+            w.contains("unknown plugin `no_such_plugin`") && w.contains("init.lua:4"),
+            "still-unknown plugin must still warn with original location: {w}"
+        );
+        assert_eq!(cfg["mode"], "deep");
+        let raw_probe: Value =
+            serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(mare.config.plugins.probe)").await)
+                .unwrap();
+        assert!(raw_probe.get("cont").is_none(), "unknown key in table form must be pruned: {raw_probe}");
+        h.shutdown().await;
+
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}\nmare.packages {{ {{ dir = {:?}, name = 'x/pkg' }} }}\nmare.plugin('no_such_plugin', {{ x = 1 }})\n",
+                env.cwd.join("pkg").to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let out = mare_cmd()
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--strict-config") && err.contains("unknown plugin `no_such_plugin`"), "{err}");
     })
     .await
 }

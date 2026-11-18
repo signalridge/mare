@@ -782,6 +782,9 @@ local function check_enabled(name, v)
 	return true
 end
 
+local deferred_plugins = {}
+local rechecking_deferred = false
+
 local function check_plugin(name, t)
 	if name == "preset" then
 		return check_plugin_preset(t)
@@ -821,6 +824,16 @@ local function check_plugin(name, t)
 	end
 	local defaults = mare._plugin_defaults[name]
 	if next(mare._plugin_defaults) ~= nil and defaults == nil then
+		if not collecting and not rechecking_deferred then
+			-- Package plugins are declared only after config files/CLI layers finish (merge_package_opts),
+			-- so defer unknown names with their original location instead of falsely warning mid-eval.
+			deferred_plugins[#deferred_plugins + 1] = {
+				name = name,
+				opts = type(t) == "table" and mare._deepcopy(t) or t,
+				at = validation_layer or where(),
+			}
+			return
+		end
 		local near = mare._closest(name, mare._plugin_defaults)
 		warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
 	elseif defaults then
@@ -890,6 +903,52 @@ local function clear_sources(key)
 			mare._sources[k] = nil
 		end
 	end
+end
+
+--- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts.
+--- Uses each entry's saved location `at` and prunes invalid keys from `plugins`.
+function mare._check_deferred_plugins(plugins)
+	if #deferred_plugins == 0 then
+		return nil
+	end
+	local entries = deferred_plugins
+	deferred_plugins = {}
+	local prev_layer = validation_layer
+	local prev_recheck = rechecking_deferred
+	rechecking_deferred = true
+	local rebuilt = {}
+	local ok, err = pcall(function()
+		for _, d in ipairs(entries) do
+			validation_layer = d.at
+			local opts = d.opts
+			check_plugin(d.name, opts)
+			if mare._plugin_defaults[d.name] ~= nil and type(opts) == "table" then
+				rebuilt[d.name] = rebuilt[d.name] or {}
+				merge(rebuilt[d.name], opts)
+			end
+		end
+	end)
+	validation_layer = prev_layer
+	rechecking_deferred = prev_recheck
+	if not ok then
+		error(err, 0)
+	end
+	if type(plugins) ~= "table" or next(rebuilt) == nil then
+		return nil
+	end
+	for name, clean in pairs(rebuilt) do
+		if type(plugins[name]) == "table" then
+			for k in pairs(plugins[name]) do
+				if clean[k] == nil then
+					plugins[name][k] = nil
+					clear_sources("plugins." .. name .. "." .. tostring(k))
+				else
+					plugins[name][k] = clean[k]
+				end
+			end
+		end
+	end
+	return plugins
 end
 
 -- the sources at `path` and below it

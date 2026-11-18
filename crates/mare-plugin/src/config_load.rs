@@ -113,6 +113,18 @@ pub fn merge_package_opts(
     if !sources.is_empty() {
         declare_plugins(lua, mare, sources, config_view)?;
     }
+    if let Ok(recheck) = mare.get::<mlua::Function>("_check_deferred_plugins") {
+        let arg = match config.get("plugins").filter(|v| v.is_object()) {
+            Some(v) => mare_shared::lua::config_to_lua(lua, v)?,
+            None => mlua::Value::Nil,
+        };
+        if let mlua::Value::Table(checked) = recheck.call::<mlua::Value>(arg)?
+            && let Some(root) = config.as_object_mut()
+        {
+            let json = mare_shared::lua::config_to_json(lua, mlua::Value::Table(checked))?;
+            root.insert("plugins".to_string(), json);
+        }
+    }
     let Ok(merge) = mare.get::<mlua::Function>("_merge_package_opts") else { return Ok(()) };
     let layer = match merge.call::<mlua::Value>(())? {
         mlua::Value::Table(t) => mare_shared::lua::config_to_json(lua, mlua::Value::Table(t))?,
