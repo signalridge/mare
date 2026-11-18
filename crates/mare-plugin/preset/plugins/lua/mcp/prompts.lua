@@ -51,7 +51,8 @@ return function(D)
 	end
 	local function apply_prompts(e, prompts)
 		e.prompts = {}
-		if not ctx.commands then
+		local commands = D.svc.commands
+		if not commands then
 			return
 		end
 		local seen = {}
@@ -66,7 +67,7 @@ return function(D)
 					for _, a in ipairs(type(p.arguments) == "table" and p.arguments or {}) do
 						args_doc[#args_doc + 1] = a.required and ("<%s>"):format(a.name) or ("[%s]"):format(a.name)
 					end
-					e.prompt_cmds[cmd] = ctx.commands:register(cmd, {
+					e.prompt_cmds[cmd] = commands:register(cmd, {
 						description = ("[MCP %s prompt] %s%s"):format(
 							e.name,
 							p.description or pname,

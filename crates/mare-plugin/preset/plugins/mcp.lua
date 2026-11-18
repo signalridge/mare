@@ -69,7 +69,8 @@ end
 
 return {
 	name = "mcp",
-	inject = { "tools", "bus" },
+	cordis = true,
+	inject = { "tools", "bus", "task" },
 	provide = { "mcp" },
 	config_schema = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus
@@ -100,7 +101,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call (ck2-interface §14.4)
-		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals" })
+		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals", "commands" })
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
 		local loaded_deferred = {} -- tool name → true once found by tool_search
