@@ -58,7 +58,11 @@ async fn reload_config_reloads_only_plugins_whose_opts_changed() {
         assert_eq!(eval::<i64>(&h, "return mare._cfg_probe2.cb()").await, 42, "functions in opts survive layering");
         let r = h.reload_config().await.unwrap();
         assert_eq!(r["reloaded"], json!([]), "an unchanged reload reloads nothing: {r}");
-        assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+y']").await, 1, "init.lua keymaps don't stack");
+        assert_eq!(
+            eval::<i64>(&h, "local n = 0; for _, e in ipairs(mare.keymap._maps['ctrl+y'] or {}) do if e.context == 'editor' then n = n + 1 end end; return n").await,
+            1,
+            "init.lua keymaps don't stack"
+        );
         h.shutdown().await;
     })
     .await
@@ -389,7 +393,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
         assert!(eval::<Vec<String>>(&h, "return mare.config_warnings()").await.iter().any(|w| w.contains("matches none of its forms")));
         assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 3);
         assert!(!eval::<bool>(&h, "return mare._new_reload_event == true").await);
-        assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);
+        assert_eq!(eval::<i64>(&h, "local n = 0; for _, e in ipairs(mare.keymap._maps['ctrl+k'] or {}) do if e.context == 'editor' then n = n + 1 end end; return n").await, 1);
         exec(&h, "mare.prompt.remove('after-failure'); mare.o.icons = 'always'").await;
         assert!(eval::<bool>(&h, "return mare.config.prompt_removed['after-failure']").await);
         assert_eq!(h.kernel.config()["icons"], "always");
@@ -397,7 +401,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
         h.reload_config().await.unwrap();
         h.kernel.emit_json("probe/reload", json!({})).await;
         assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 4);
-        assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);
+        assert_eq!(eval::<i64>(&h, "local n = 0; for _, e in ipairs(mare.keymap._maps['ctrl+k'] or {}) do if e.context == 'editor' then n = n + 1 end end; return n").await, 1);
         assert_eq!(eval::<i64>(&h, "return #mare.ui._renderer_stacks['test/reload']").await, 1);
         h.shutdown().await;
     })

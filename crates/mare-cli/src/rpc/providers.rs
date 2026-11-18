@@ -230,6 +230,9 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     let lua = conn.host.lua();
     let provider_table = lua.create_table()?;
     provider_table.set("name", def.name.as_str())?;
+    if def.replace {
+        provider_table.set("replace", true)?;
+    }
     let default_model = def.default_model.clone().unwrap_or_else(|| def.models[0].id.clone());
     provider_table.set("default_model", default_model)?;
     provider_table.set("is_configured", lua.create_function(|_, ()| Ok(true))?)?;

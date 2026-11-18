@@ -43,6 +43,13 @@ return function(D)
 				validate.clear_problem(caller_plugin, "undeclared-provider:" .. p.name)
 			end
 		end
+		if providers[p.name] ~= nil then
+			for ref, m in pairs(models) do
+				if m.provider == p.name then
+					models[ref] = nil
+				end
+			end
+		end
 		providers[p.name] = p
 		for _, m in ipairs(p.models or {}) do
 			m.provider = p.name

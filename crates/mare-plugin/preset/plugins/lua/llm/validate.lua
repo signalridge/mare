@@ -71,6 +71,7 @@ local PROVIDER_FIELDS = {
 	model_defaults = "table",
 	hosted_tools = "table",
 	models_dev = "string_or_boolean",
+	replace = "boolean",
 }
 
 local MODEL_FIELDS = {
@@ -185,7 +186,7 @@ function M.provider(p, existing_providers)
 		return false, "provider:unnamed", "provider `<unnamed>`: field `name` — must be a non-empty string"
 	end
 	local pname = p.name
-	if existing_providers and existing_providers[pname] ~= nil then
+	if existing_providers and existing_providers[pname] ~= nil and p.replace ~= true then
 		return false,
 			"provider:" .. pname,
 			("provider %q: field `name` — duplicate provider name (keeping first declaration)"):format(pname)

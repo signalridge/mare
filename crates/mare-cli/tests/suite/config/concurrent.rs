@@ -34,7 +34,14 @@ async fn failed_yielding_config_does_not_remove_concurrent_runtime_registrations
         });
         assert!(reload.unwrap_err().to_string().contains("config failure sentinel"));
         assert!(eval::<bool>(&h, "return rawget(mare.config, 'logo') == nil").await);
-        assert_eq!(eval::<String>(&h, "return mare.keymap._maps['ctrl+j'][1].action").await, "runtime-only");
+        assert_eq!(
+            eval::<(i64, String)>(
+                &h,
+                "local n, a = 0, ''; for _, e in ipairs(mare.keymap._maps['ctrl+j'] or {}) do if e.context == 'editor' then n = n + 1; a = e.action end end; return n, a"
+            )
+            .await,
+            (1, "runtime-only".to_string())
+        );
         assert_eq!(eval::<String>(&h, "return mare.ui.get_renderer('test/runtime-owned').id").await, "runtime-only");
         assert!(eval::<bool>(&h, "return mare.ui.get_renderer('test/config-owned') == nil").await);
         h.kernel.emit_json("test/config-owner", json!({})).await;

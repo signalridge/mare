@@ -131,6 +131,7 @@
 --- why this model can't be sent now (e.g. its route's wire plugin is disabled), or nil; the
 --- readiness contract refuses the prompt with it
 ---@field unavailable_for? fun(model: mare.Model): string|nil
+---@field replace? boolean allow replacing an existing provider of the same name
 
 ---@class mare.LlmService
 local LlmService = {}

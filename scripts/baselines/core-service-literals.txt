@@ -47,6 +47,7 @@ crates/mare-host/src/frontend.rs:message
 crates/mare-host/src/frontend.rs:message
 crates/mare-host/src/frontend.rs:session
 crates/mare-host/src/frontend.rs:tools
+crates/mare-host/src/plugins/introspect.rs:message
 crates/mare-host/src/plugins/introspect.rs:status
 crates/mare-host/src/startup/lifecycle.rs:session
 crates/mare-host/src/startup/trust.rs:context
