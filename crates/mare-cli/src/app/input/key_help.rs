@@ -4,41 +4,33 @@ use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
 impl App {
-    /// `?` inside a list overlay: its keys, searchable; Enter replays the key in the list.
+    /// `?` inside a list overlay: rows from live bindings of its context chain; Enter runs the action.
     pub(super) fn open_modal_help(&mut self) {
-        let tabs = matches!(&self.modal, Some(Modal::Select { tabs, .. }) if tabs.len() > 1);
-        let k = |c: KeyCode| KeyEvent::new(c, Modifiers::NONE);
-        let mut rows: Vec<(&str, &str, KeyEvent)> = vec![
-            ("↑", "previous item", k(KeyCode::Up)),
-            ("↓", "next item", k(KeyCode::Down)),
-            ("PgUp", "page up", k(KeyCode::PageUp)),
-            ("PgDn", "page down", k(KeyCode::PageDown)),
-            ("Home", "first item", k(KeyCode::Home)),
-            ("End", "last item", k(KeyCode::End)),
-            ("Enter", "choose the selected item", k(KeyCode::Enter)),
-            ("/", "search (fuzzy)", k(KeyCode::Char('/'))),
-            ("Esc", "clear search / close", k(KeyCode::Escape)),
-        ];
-        if tabs {
-            rows.push(("Tab ] →", "next tab", k(KeyCode::Tab)));
-            rows.push(("S-Tab [ ←", "previous tab", k(KeyCode::BackTab)));
-        }
-        if matches!(&self.modal, Some(Modal::Select { vim: true, .. })) {
-            rows.push(("j / k", "next / previous (a number first moves that many)", k(KeyCode::Down)));
-            rows.push(("g / G", "first / last", k(KeyCode::Home)));
-            if tabs {
-                rows.push(("h / l", "previous / next tab", k(KeyCode::Tab)));
+        let vim = matches!(&self.modal, Some(Modal::Select { vim: true, .. }));
+        let chain: &[&str] = if vim { &["select.vim", "select"] } else { &["select"] };
+        let mut items: Vec<SelectItem> = Vec::new();
+        let mut acts: Vec<HelpAct> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push_action = |action: &str, desc: String| {
+            let keys = self.keymap.hint(action, chain);
+            if keys.is_empty() {
+                return;
+            }
+            let label = keys.into_iter().map(mare_shared::bindings::key_label).collect::<Vec<_>>().join("/");
+            items.push(SelectItem { label, detail: Some(desc), ..Default::default() });
+            acts.push(HelpAct::Action(action.to_string()));
+        };
+        for a in mare_shared::bindings::CORE_ACTIONS {
+            if a.name.starts_with("select.") && seen.insert(a.name.to_string()) {
+                push_action(a.name, a.desc.to_string());
             }
         }
-        let items = rows
-            .iter()
-            .map(|(key, desc, _)| SelectItem {
-                label: (*key).to_string(),
-                detail: Some((*desc).to_string()),
-                ..Default::default()
-            })
-            .collect();
-        let acts = rows.into_iter().map(|(_, _, e)| HelpAct::Key(e)).collect();
+        for (_, action) in self.keymap.bindings_in_chain(chain) {
+            if seen.insert(action.clone()) {
+                let desc = if action.starts_with("fn:") { "(lua function)".to_string() } else { action.clone() };
+                push_action(&action, desc);
+            }
+        }
         if let Some(m) = self.modal.take() {
             self.modal_stack.push(m);
         }

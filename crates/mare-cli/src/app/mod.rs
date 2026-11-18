@@ -81,6 +81,7 @@ enum AppMsg {
 pub(in crate::app) enum KeyFocus {
     Editor,
     Transcript,
+    Select,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

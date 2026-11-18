@@ -291,3 +291,44 @@ async fn a_child_session_view_follows_appends_and_closes_by_title() {
     })
     .await
 }
+
+/// Modal hint bar and `?` help rows follow the live keymap bindings (SPEC §6.6 / §6.3.1).
+#[tokio::test]
+async fn modal_hint_bar_and_help_follow_bindings() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("select", "/", false)
+               mare.task.spawn(function()
+                 mare.ui.select({ title = "HintSelect", items = { "one", "two" } })
+               end)"#,
+        )
+        .await;
+        t.until("select open without search hint", |s| {
+            s.contains("HintSelect") && s.contains("Enter select") && !s.contains("/ search")
+        })
+        .await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("modal help open", |s| s.contains("choose the selected item")).await;
+        let help_screen = t.screen();
+        assert!(!help_screen.contains("search (fuzzy)"), "unbound select.search omitted from ?: {help_screen}");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("back to select", |s| s.contains("HintSelect") && !s.contains("choose the selected item")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select closed", |s| !s.contains("HintSelect")).await;
+
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("select", "<CR>", false)
+               mare.keymap.set("select", "<C-o>", "select.accept")
+               mare.task.spawn(function()
+                 mare.ui.select({ title = "HintAccept", items = { "one", "two" } })
+               end)"#,
+        )
+        .await;
+        t.until("hint shows Ctrl+O select", |s| s.contains("HintAccept") && s.contains("Ctrl+O select")).await;
+    })
+    .await
+}

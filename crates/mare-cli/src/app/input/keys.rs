@@ -106,6 +106,7 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
+<<<<<<< HEAD
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;
@@ -143,7 +144,10 @@ impl App {
                     let act = self.editor.apply(op);
                     return self.apply_editor_action(act);
                 }
-                return self.view_action(other).unwrap_or_else(|| self.lua_action(other, key));
+                return self
+                    .modal_action(other)
+                    .or_else(|| self.view_action(other))
+                    .unwrap_or_else(|| self.lua_action(other, key));
             }
         }
         true
@@ -271,6 +275,9 @@ impl App {
     /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
     fn handle_ctrl_c(&mut self) {
         if let Some(modal) = self.modal.take() {
+            if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
+                self.pending_prefix = None;
+            }
             match modal {
                 Modal::Select { reply: Some(reply), .. } => {
                     let _ = reply.send(Err(Dismissed::Interrupted));

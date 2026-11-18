@@ -105,6 +105,65 @@ return {
 				handles[#handles + 1] = mare.keymap.set("transcript", key, d[2])
 			end
 		end
+
+		local modal_defaults = {
+			{ "select", { "<Up>" }, "select.up" },
+			{ "select", { "<Down>" }, "select.down" },
+			{ "select", { "<PageUp>" }, "select.page_up" },
+			{ "select", { "<PageDown>" }, "select.page_down" },
+			{ "select", { "<Home>" }, "select.top" },
+			{ "select", { "<End>" }, "select.bottom" },
+			{ "select", { "<CR>" }, "select.accept" },
+			{ "select", { "<Esc>" }, "select.back" },
+			{ "select", { "/" }, "select.search" },
+			{ "select", { "<Tab>", "<Right>", "]" }, "select.tab_next" },
+			{ "select", { "<S-Tab>", "<Left>", "[" }, "select.tab_prev" },
+			{ "select", { "?" }, "select.help" },
+			{ "select", { "<S-Up>" }, "select.preview_up" },
+			{ "select", { "<S-Down>" }, "select.preview_down" },
+			{ "select", { "<S-PageUp>" }, "select.preview_page_up" },
+			{ "select", { "<S-PageDown>" }, "select.preview_page_down" },
+			{ "select", { "<S-Home>" }, "select.preview_top" },
+			{ "select", { "<S-End>" }, "select.preview_bottom" },
+			{ "select", { "<C-Up>" }, "select.body_up" },
+			{ "select", { "<C-Down>" }, "select.body_down" },
+			{ "select", { "<C-PageUp>" }, "select.body_page_up" },
+			{ "select", { "<C-PageDown>" }, "select.body_page_down" },
+			{ "select", { "<C-Home>" }, "select.body_top" },
+			{ "select", { "<C-End>" }, "select.body_bottom" },
+			{ "select.vim", { "k" }, "select.up" },
+			{ "select.vim", { "j" }, "select.down" },
+			{ "select.vim", { "g" }, "select.top" },
+			{ "select.vim", { "<S-g>" }, "select.bottom" },
+			{ "select.vim", { "l" }, "select.tab_next" },
+			{ "select.vim", { "h" }, "select.tab_prev" },
+			{ "confirm", { "y", "<S-y>" }, "confirm.yes" },
+			{ "confirm", { "n", "<S-n>" }, "confirm.no" },
+			{ "confirm", { "<Left>", "<Right>", "<Tab>", "<S-Tab>", "h", "l" }, "confirm.toggle" },
+			{ "confirm", { "<CR>" }, "confirm.accept" },
+			{ "confirm", { "<Esc>", "q" }, "confirm.cancel" },
+			{ "confirm", { "<Up>", "k" }, "confirm.scroll_up" },
+			{ "confirm", { "<Down>", "j" }, "confirm.scroll_down" },
+			{ "confirm", { "<PageUp>" }, "confirm.page_up" },
+			{ "confirm", { "<PageDown>" }, "confirm.page_down" },
+			{ "confirm", { "<Home>" }, "confirm.top" },
+			{ "confirm", { "<End>" }, "confirm.bottom" },
+			{ "help", { "<Up>" }, "help.up" },
+			{ "help", { "<Down>" }, "help.down" },
+			{ "help", { "<CR>" }, "help.accept" },
+			{ "help", { "<Esc>" }, "help.cancel" },
+			{ "info", { "<Up>", "k" }, "info.up" },
+			{ "info", { "<Down>", "j" }, "info.down" },
+			{ "info", { "<PageUp>" }, "info.page_up" },
+			{ "info", { "<PageDown>", "<Space>" }, "info.page_down" },
+			{ "info", { "<Home>" }, "info.top" },
+			{ "info", { "<End>" }, "info.bottom" },
+		}
+		for _, d in ipairs(modal_defaults) do
+			for _, key in ipairs(d[2]) do
+				handles[#handles + 1] = mare.keymap.set(d[1], key, d[3])
+			end
+		end
 		ctx:effect(function()
 			return function()
 				for _, h in ipairs(handles) do

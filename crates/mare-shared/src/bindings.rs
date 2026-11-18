@@ -188,7 +188,9 @@ impl Keymap {
     pub fn check_binding_target(&self, context: &str, key: &str, action: Option<&str>) -> Result<(), String> {
         self.check_bindable(context)?;
         if key.contains(' ') && !self.allows_sequences(context) {
-            return Err(format!("key sequences work in \"editor\" or \"transcript\" contexts, not \"{context}\""));
+            return Err(format!(
+                "key sequences work in \"editor\", \"transcript\", or \"select\" contexts, not \"{context}\""
+            ));
         }
         if let Some(act) = action
             && let Some(core) = find_core_action(act)
@@ -669,7 +671,9 @@ mod tests {
         assert!(When::parse(["typing"]).unwrap_err().contains("editor_empty"), "the error lists the known ones");
         let mut km = Keymap::default();
         assert!(km.check_bindable("n").unwrap_err().contains("unknown context \"n\""));
-        assert!(km.check_bindable("select").unwrap_err().contains("can't be bound yet"));
+        assert!(km.check_bindable("input").unwrap_err().contains("can't be bound yet"));
+        assert!(km.check_binding_target("select", "g g", Some("select.top")).is_ok());
+        assert!(km.check_binding_target("select.vim", "j", Some("select.down")).is_ok());
         assert!(km.check_binding_target("global", "g g", None).is_err());
         assert!(km.check_binding_target("transcript", "ctrl+x", Some("steer")).unwrap_err().contains("not available"));
         assert!(km.check_binding_target("global", "ctrl+x", Some("steer")).is_err());

@@ -3,30 +3,6 @@
 use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
-enum SelectOutcome {
-    Continue,
-    Close,
-    OpenHelp,
-    ReturnEarly,
-}
-
-struct SelectNavCtx<'a> {
-    items: &'a mut Vec<SelectItem>,
-    filter: &'a mut String,
-    selected: &'a mut usize,
-    tabs: &'a mut Vec<SelectTab>,
-    tab: &'a mut usize,
-    searching: &'a mut bool,
-    vim: bool,
-    count: &'a mut usize,
-    body_scroll: &'a mut usize,
-    body_max: usize,
-    preview_scroll: &'a mut usize,
-    preview_max: usize,
-    visible: &'a [usize],
-    step: usize,
-}
-
 fn scroll_pane(scroll: &mut usize, max: usize, delta: isize) {
     if delta < 0 {
         *scroll = scroll.saturating_sub(delta.unsigned_abs());
@@ -35,15 +11,14 @@ fn scroll_pane(scroll: &mut usize, max: usize, delta: isize) {
     }
 }
 
-fn apply_scroll_key(code: KeyCode, scroll: &mut usize, max: usize, page: isize, vim: bool) -> bool {
-    match code {
-        KeyCode::Up => scroll_pane(scroll, max, -1),
-        KeyCode::Down => scroll_pane(scroll, max, 1),
-        KeyCode::Char(c @ ('k' | 'j')) if vim => scroll_pane(scroll, max, if c == 'k' { -1 } else { 1 }),
-        KeyCode::PageUp => scroll_pane(scroll, max, -page),
-        KeyCode::PageDown => scroll_pane(scroll, max, page),
-        KeyCode::Home => *scroll = 0,
-        KeyCode::End => *scroll = max,
+fn apply_scroll_op(op: &str, scroll: &mut usize, max: usize, page: isize) -> bool {
+    match op {
+        "up" | "scroll_up" => scroll_pane(scroll, max, -1),
+        "down" | "scroll_down" => scroll_pane(scroll, max, 1),
+        "page_up" => scroll_pane(scroll, max, -page),
+        "page_down" => scroll_pane(scroll, max, page),
+        "top" => *scroll = 0,
+        "bottom" => *scroll = max,
         _ => return false,
     }
     true
@@ -60,74 +35,384 @@ impl App {
             self.handle_input_modal_key(key);
             return;
         }
-        let info_max = self.info_scroll_max;
-        let body_max = self.modal_body_scroll_max;
-        let preview_max = self.modal_preview_scroll_max;
-        let Some(modal) = self.modal.as_mut() else { return };
-        let mut close = false;
-        let mut open_help = false;
-        let mut help_choice: Option<Option<usize>> = None;
-        match modal {
-            Modal::Select { selected, body_scroll, reply, kind, .. } if kind == "confirm" => {
-                close = handle_confirm_modal_key(key, selected, body_scroll, body_max, reply);
+        match &mut self.modal {
+            None => {}
+            Some(Modal::Select { kind, .. }) if kind == "confirm" => self.handle_confirm_key(key),
+            Some(Modal::Select { .. }) => self.handle_select_key(key),
+            Some(Modal::Help { .. }) => self.handle_help_key(key),
+            Some(Modal::Input { .. }) => unreachable!(),
+            Some(Modal::Info { .. }) => self.handle_info_key(key),
+        }
+    }
+
+    fn handle_confirm_key(&mut self, key: KeyEvent) {
+        let ks = key_to_string(&key);
+        let _ = self.dispatch_bindings_stops(&["confirm"], &ks, false);
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent) {
+        if let Some(c) = mare_tui::keys::printable_char(&key) {
+            if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
+                filter.push(c);
+                *selected = 0;
             }
-            Modal::Select {
-                items,
-                filter,
-                selected,
-                reply,
-                tabs,
-                tab,
-                searching,
-                keys,
-                vim,
-                count,
-                body_scroll,
-                preview_scroll,
-                ..
-            } => {
-                match handle_select_modal_key(
-                    key,
-                    items,
-                    filter,
-                    selected,
-                    reply,
-                    tabs,
-                    tab,
-                    searching,
-                    keys,
-                    *vim,
-                    count,
-                    body_scroll,
-                    body_max,
-                    preview_scroll,
-                    preview_max,
-                ) {
-                    SelectOutcome::Continue => {}
-                    SelectOutcome::Close => close = true,
-                    SelectOutcome::OpenHelp => open_help = true,
-                    SelectOutcome::ReturnEarly => return,
+            return;
+        }
+        let ks = key_to_string(&key);
+        if self.dispatch_bindings_stops(&["help"], &ks, false) {
+            return;
+        }
+        if key.code == KeyCode::Backspace
+            && let Some(Modal::Help { filter, selected, .. }) = &mut self.modal
+        {
+            filter.pop();
+            *selected = 0;
+        }
+    }
+
+    fn handle_info_key(&mut self, key: KeyEvent) {
+        let ks = key_to_string(&key);
+        if self.dispatch_bindings_stops(&["info"], &ks, false) {
+            return;
+        }
+        // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6); any other unbound key closes it.
+        if ks != "ctrl+d" {
+            self.modal = self.modal_stack.pop();
+        }
+    }
+
+    fn handle_select_key(&mut self, key: KeyEvent) {
+        let ((prev_selected, prev_tab), (vim, searching), selected_is_selectable, extra_hit) = {
+            let Some(Modal::Select { items, filter, selected, tab, searching, keys, vim, .. }) = &self.modal else {
+                return;
+            };
+            let visible = filter_items(items, filter);
+            let sel_ok = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
+            let ctrl_char = match key.code {
+                KeyCode::Char(c) if key.modifiers.contains(Modifiers::CONTROL) && c.is_ascii_alphabetic() => {
+                    Some(((c.to_ascii_lowercase() as u8) & 0x1f) as char)
+                }
+                _ => None,
+            };
+            let extra = ctrl_char.filter(|cc| keys.iter().any(|(k, _)| k == cc)).or_else(|| match key.code {
+                KeyCode::Tab if keys.iter().any(|(k, _)| *k == '\t') => Some('\t'),
+                KeyCode::Char(c)
+                    if !*searching
+                        && !key.modifiers.contains(Modifiers::CONTROL)
+                        && keys.iter().any(|(k, _)| *k == c) =>
+                {
+                    Some(c)
+                }
+                _ => None,
+            });
+            ((*selected, *tab), (*vim, *searching), sel_ok, extra)
+        };
+        let ks = key_to_string(&key);
+
+        if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
+            let chain: &[&str] = if searching {
+                &["select.search", "select"]
+            } else if vim {
+                &["select.vim", "select"]
+            } else {
+                &["select"]
+            };
+            if self.complete_prefix(KeyFocus::Select, &key, &ks, chain) {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return;
+            }
+        }
+
+        // Plugin extra `keys` (`mare.ui.select{keys=...}`, ctrl keys and Tab included) win before the chain.
+        if let Some(ch) = extra_hit {
+            if selected_is_selectable {
+                if let Some(Modal::Select { items, filter, selected, reply, tab, .. }) = &mut self.modal {
+                    let vis = filter_items(items, filter);
+                    send_select_reply(reply, items, &vis, *selected, *tab, filter, Some(ch));
+                }
+                self.modal = self.modal_stack.pop();
+            } else {
+                self.finish_select_key(prev_selected, prev_tab, false);
+            }
+            return;
+        }
+
+        if searching {
+            if self.try_prefix(&["select.search"], &ks, KeyFocus::Select)
+                || self.run_bindings(&["select.search"], &ks, false)
+            {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return;
+            }
+            if let Some(c) = mare_tui::keys::printable_char(&key) {
+                if let Some(Modal::Select { filter, searching, selected, .. }) = &mut self.modal {
+                    filter.push(c);
+                    *searching = true;
+                    *selected = 0;
+                }
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return;
+            }
+            if self.try_prefix(&["select"], &ks, KeyFocus::Select) || self.run_bindings(&["select"], &ks, false) {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return;
+            }
+        } else {
+            let chain: &[&str] = if vim { &["select.vim", "select"] } else { &["select"] };
+            if self.try_prefix(chain, &ks, KeyFocus::Select) || self.run_bindings(chain, &ks, false) {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return;
+            }
+        }
+
+        // Fallbacks: (a) vim count prefix, (b) start search with printable char, (c) Backspace, (d) drop.
+        let mut keep_count = false;
+        if let Some(Modal::Select { filter, searching, selected, count, vim, .. }) = &mut self.modal {
+            if *vim
+                && !*searching
+                && !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT)
+                && let KeyCode::Char(d @ '0'..='9') = key.code
+                && (d != '0' || *count > 0)
+            {
+                *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
+                keep_count = true;
+            } else if let Some(c) = mare_tui::keys::printable_char(&key) {
+                filter.push(c);
+                *searching = true;
+                *selected = 0;
+            } else if key.code == KeyCode::Backspace {
+                filter.pop();
+                *selected = 0;
+                if filter.is_empty() {
+                    *searching = false;
                 }
             }
-            Modal::Help { items, filter, selected, .. } => {
-                help_choice = handle_help_modal_key(key, items, filter, selected);
+        }
+        self.finish_select_key(prev_selected, prev_tab, keep_count);
+    }
+
+    fn finish_select_key(&mut self, prev_selected: usize, prev_tab: usize, keep_count: bool) {
+        if let Some(Modal::Select { kind, items, filter, selected, tab, preview_scroll, count, .. }) = &mut self.modal
+            && kind != "confirm"
+        {
+            if !keep_count {
+                *count = 0;
             }
-            Modal::Input { .. } => unreachable!(),
-            Modal::Info { scroll, .. } => {
-                close = handle_info_modal_key(key, scroll, info_max);
+            let vis = filter_items(items, filter);
+            *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
+            if *selected != prev_selected || *tab != prev_tab {
+                *preview_scroll = 0;
             }
         }
-        if open_help {
-            self.open_modal_help();
-            return;
+    }
+
+    /// Route modal core actions (`select.*`, `confirm.*`, `help.*`, `info.*`).
+    /// Returns `None` for any other action name so view/Lua actions can handle it.
+    pub(super) fn modal_action(&mut self, action: &str) -> Option<bool> {
+        if let Some(op) = action.strip_prefix("select.") {
+            return Some(self.run_select_action(op));
         }
-        if let Some(choice) = help_choice {
-            self.dispatch_help_choice(choice);
-            return;
+        if let Some(op) = action.strip_prefix("confirm.") {
+            return Some(self.run_confirm_action(op));
+        }
+        if let Some(op) = action.strip_prefix("help.") {
+            return Some(self.run_help_action(op));
+        }
+        if let Some(op) = action.strip_prefix("info.") {
+            return Some(self.run_info_action(op));
+        }
+        None
+    }
+
+    fn run_confirm_action(&mut self, op: &str) -> bool {
+        let body_max = self.modal_body_scroll_max;
+        let Some(Modal::Select { kind, selected, body_scroll, reply, .. }) = &mut self.modal else {
+            return false;
+        };
+        if kind != "confirm" {
+            return false;
+        }
+        let send = |r: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>, i: Option<usize>| {
+            if let Some(r) = r.take() {
+                let _ = r.send(
+                    i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() })
+                        .ok_or(Dismissed::Cancelled),
+                );
+            }
+        };
+        let mut close = false;
+        match op {
+            "yes" => {
+                send(reply, Some(0));
+                close = true;
+            }
+            "no" => {
+                send(reply, Some(1));
+                close = true;
+            }
+            "toggle" => *selected = 1 - (*selected).min(1),
+            "accept" => {
+                send(reply, Some(*selected));
+                close = true;
+            }
+            "cancel" => {
+                send(reply, None);
+                close = true;
+            }
+            other if apply_scroll_op(other, body_scroll, body_max, 5) => {}
+            _ => return false,
         }
         if close {
             self.modal = self.modal_stack.pop();
         }
+        true
+    }
+
+    fn run_select_action(&mut self, op: &str) -> bool {
+        if op == "help" {
+            if matches!(&self.modal, Some(Modal::Select { kind, .. }) if kind != "confirm") {
+                self.pending_prefix = None;
+                self.open_modal_help();
+                return true;
+            }
+            return false;
+        }
+        let body_max = self.modal_body_scroll_max;
+        let preview_max = self.modal_preview_scroll_max;
+        let Some(Modal::Select {
+            kind,
+            items,
+            filter,
+            selected,
+            reply,
+            tabs,
+            tab,
+            searching,
+            count,
+            body_scroll,
+            preview_scroll,
+            ..
+        }) = &mut self.modal
+        else {
+            return false;
+        };
+        if kind == "confirm" {
+            return false;
+        }
+        let prev_selected = *selected;
+        let prev_tab = *tab;
+        let visible = filter_items(items, filter);
+        let n = visible.len();
+        let step = (*count).max(1);
+        let sel_pos: Vec<usize> = (0..n).filter(|&p| items[visible[p]].is_selectable()).collect();
+        let mv = |sel: &mut usize, to: usize, down: bool| {
+            *sel = skip_unselectable(items, &visible, to, down);
+        };
+        let mut close = false;
+        match op {
+            "up" | "down" => {
+                if !sel_pos.is_empty() {
+                    let m = sel_pos.len();
+                    let down = op == "down";
+                    let cur = sel_pos.iter().position(|&p| p == *selected);
+                    *selected = match (cur, down) {
+                        (Some(idx), true) => sel_pos[(idx + step) % m],
+                        (Some(idx), false) => sel_pos[(idx + m - (step % m)) % m],
+                        (None, true) => {
+                            (*selected + 1..n).find(|&p| items[visible[p]].is_selectable()).unwrap_or(sel_pos[0])
+                        }
+                        (None, false) => {
+                            (0..*selected).rev().find(|&p| items[visible[p]].is_selectable()).unwrap_or(sel_pos[m - 1])
+                        }
+                    };
+                }
+            }
+            "page_up" => mv(selected, selected.saturating_sub(10), false),
+            "page_down" => mv(selected, (*selected + 10).min(n.saturating_sub(1)), true),
+            "top" => mv(selected, 0, true),
+            "bottom" => mv(selected, n.saturating_sub(1), false),
+            "accept" => {
+                if visible.get(*selected).is_some_and(|&i| items[i].is_selectable()) {
+                    send_select_reply(reply, items, &visible, *selected, *tab, filter, None);
+                    close = true;
+                }
+            }
+            "back" => {
+                if *searching && !filter.is_empty() {
+                    filter.clear();
+                    *searching = false;
+                    *selected = 0;
+                } else {
+                    cancel_select_reply(reply);
+                    close = true;
+                }
+            }
+            "search" => *searching = true,
+            "tab_next" | "tab_prev" => {
+                let n_tabs = tabs.len();
+                if n_tabs < 2 {
+                    return false;
+                }
+                let next = if op == "tab_next" { *tab + 1 } else { *tab + n_tabs - 1 };
+                switch_select_tab(items, selected, filter, tabs, tab, next);
+            }
+            _ if op.strip_prefix("preview_").is_some_and(|sub| {
+                let (scroll, max) =
+                    if preview_max > 0 { (&mut *preview_scroll, preview_max) } else { (&mut *body_scroll, body_max) };
+                apply_scroll_op(sub, scroll, max, 5)
+            }) => {}
+            _ if op.strip_prefix("body_").is_some_and(|sub| {
+                let (scroll, max) =
+                    if body_max > 0 { (&mut *body_scroll, body_max) } else { (&mut *preview_scroll, preview_max) };
+                apply_scroll_op(sub, scroll, max, 5)
+            }) => {}
+            _ => return false,
+        }
+        if close {
+            self.pending_prefix = None;
+            self.modal = self.modal_stack.pop();
+        } else {
+            let vis = filter_items(items, filter);
+            *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
+            if *selected != prev_selected || *tab != prev_tab {
+                *preview_scroll = 0;
+            }
+        }
+        true
+    }
+
+    fn run_help_action(&mut self, op: &str) -> bool {
+        let picked = {
+            let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal else {
+                return false;
+            };
+            let visible = filter_items(items, filter);
+            match op {
+                "up" => {
+                    *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1));
+                    return true;
+                }
+                "down" => {
+                    *selected = (*selected + 1) % visible.len().max(1);
+                    return true;
+                }
+                "accept" => Some(visible.get(*selected).copied()),
+                "cancel" => Some(None),
+                _ => return false,
+            }
+        };
+        if let Some(choice) = picked {
+            self.dispatch_help_choice(choice);
+        }
+        true
+    }
+
+    fn run_info_action(&mut self, op: &str) -> bool {
+        let max = self.info_scroll_max;
+        let Some(Modal::Info { scroll, .. }) = &mut self.modal else {
+            return false;
+        };
+        apply_scroll_op(op, scroll, max, 10)
     }
 
     fn dispatch_help_choice(&mut self, choice: Option<usize>) {
@@ -145,255 +430,6 @@ impl App {
                 }
             }
         }
-    }
-}
-
-fn handle_confirm_modal_key(
-    key: KeyEvent,
-    selected: &mut usize,
-    body_scroll: &mut usize,
-    body_max: usize,
-    reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
-) -> bool {
-    let answer = |r: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>, i: Option<usize>| {
-        if let Some(r) = r.take() {
-            let _ = r.send(
-                i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() })
-                    .ok_or(Dismissed::Cancelled),
-            );
-        }
-    };
-    match key.code {
-        KeyCode::Char(c @ ('y' | 'Y' | 'n' | 'N')) => {
-            answer(reply, Some(usize::from(matches!(c, 'n' | 'N'))));
-            true
-        }
-        KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('h' | 'l') => {
-            *selected = 1 - (*selected).min(1);
-            false
-        }
-        code if apply_scroll_key(code, body_scroll, body_max, 5, true) => false,
-        KeyCode::Enter => {
-            answer(reply, Some(*selected));
-            true
-        }
-        KeyCode::Escape | KeyCode::Char('q') => {
-            answer(reply, None);
-            true
-        }
-        _ => false,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_select_modal_key(
-    key: KeyEvent,
-    items: &mut Vec<SelectItem>,
-    filter: &mut String,
-    selected: &mut usize,
-    reply: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>,
-    tabs: &mut Vec<SelectTab>,
-    tab: &mut usize,
-    searching: &mut bool,
-    keys: &[(char, String)],
-    vim: bool,
-    count: &mut usize,
-    body_scroll: &mut usize,
-    body_max: usize,
-    preview_scroll: &mut usize,
-    preview_max: usize,
-) -> SelectOutcome {
-    let visible = filter_items(items, filter);
-    // Ctrl+<letter> action keys are kept as control characters (`keys = {"ctrl+d"}`):
-    // they work while typing a search too, so letters can always search
-    let ctrl_char = match key.code {
-        KeyCode::Char(c) if key.modifiers.contains(Modifiers::CONTROL) && c.is_ascii_alphabetic() => {
-            Some(((c.to_ascii_lowercase() as u8) & 0x1f) as char)
-        }
-        _ => None,
-    };
-    // a count prefix (vim): digits while not searching
-    let step = (*count).max(1);
-    if !matches!(key.code, KeyCode::Char('0'..='9')) || *searching || !vim {
-        *count = 0;
-    }
-    let selected_is_selectable = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
-    let mut outcome = SelectOutcome::Continue;
-
-    match key.code {
-        KeyCode::Escape if *searching && !filter.is_empty() => {
-            filter.clear();
-            *searching = false;
-            *selected = 0;
-        }
-        KeyCode::Escape => {
-            cancel_select_reply(reply);
-            outcome = SelectOutcome::Close;
-        }
-        KeyCode::Enter => {
-            // An unselectable row stays visible but cannot complete the picker.
-            if !selected_is_selectable {
-                return SelectOutcome::ReturnEarly;
-            }
-            send_select_reply(reply, items, &visible, *selected, *tab, filter, None);
-            outcome = SelectOutcome::Close;
-        }
-        KeyCode::Char(_) if ctrl_char.is_some_and(|cc| keys.iter().any(|(k, _)| *k == cc)) => {
-            if selected_is_selectable {
-                send_select_reply(reply, items, &visible, *selected, *tab, filter, ctrl_char);
-                outcome = SelectOutcome::Close;
-            }
-        }
-        // `keys = {"tab"}`: Tab is an action on the item (the model picker's
-        // parameters, SPEC §6.8), also while typing a filter
-        KeyCode::Tab if keys.iter().any(|(k, _)| *k == '\t') => {
-            if selected_is_selectable {
-                send_select_reply(reply, items, &visible, *selected, *tab, filter, Some('\t'));
-                outcome = SelectOutcome::Close;
-            }
-        }
-        // an extra action key on the highlighted item (not while typing a filter)
-        KeyCode::Char(c)
-            if !*searching && !key.modifiers.contains(Modifiers::CONTROL) && keys.iter().any(|(k, _)| *k == c) =>
-        {
-            if selected_is_selectable {
-                send_select_reply(reply, items, &visible, *selected, *tab, filter, Some(c));
-                outcome = SelectOutcome::Close;
-            }
-        }
-        KeyCode::Char('?') if !*searching && filter.is_empty() => {
-            outcome = SelectOutcome::OpenHelp;
-        }
-        _ => {
-            let prev_selected = *selected;
-            let prev_tab = *tab;
-            let mut ctx = SelectNavCtx {
-                items,
-                filter,
-                selected,
-                tabs,
-                tab,
-                searching,
-                vim,
-                count,
-                body_scroll,
-                body_max,
-                preview_scroll,
-                preview_max,
-                visible: &visible,
-                step,
-            };
-            if !handle_select_nav_key(&key, &mut ctx) {
-                handle_select_filter_key(&key, ctx.filter, ctx.searching, ctx.selected);
-            }
-            if *selected != prev_selected || *tab != prev_tab {
-                *preview_scroll = 0;
-            }
-        }
-    }
-
-    // after a filter / tab change the first row may be unselectable
-    if !matches!(outcome, SelectOutcome::Close) {
-        let vis = filter_items(items, filter);
-        *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
-    }
-    outcome
-}
-
-fn handle_select_nav_key(key: &KeyEvent, ctx: &mut SelectNavCtx<'_>) -> bool {
-    let n_tabs = ctx.tabs.len();
-    let n = ctx.visible.len();
-    let mv = |selected: &mut usize, to: usize, down: bool| {
-        *selected = skip_unselectable(ctx.items, ctx.visible, to, down);
-    };
-    if key.modifiers.contains(Modifiers::SHIFT) {
-        let (scroll, max) = if ctx.preview_max > 0 {
-            (&mut *ctx.preview_scroll, ctx.preview_max)
-        } else {
-            (&mut *ctx.body_scroll, ctx.body_max)
-        };
-        if apply_scroll_key(key.code, scroll, max, 5, false) {
-            return true;
-        }
-    }
-    if key.modifiers.contains(Modifiers::CONTROL) {
-        let (scroll, max) = if ctx.body_max > 0 {
-            (&mut *ctx.body_scroll, ctx.body_max)
-        } else {
-            (&mut *ctx.preview_scroll, ctx.preview_max)
-        };
-        if apply_scroll_key(key.code, scroll, max, 5, false) {
-            return true;
-        }
-    }
-    match key.code {
-        KeyCode::Char(d @ '0'..='9') if ctx.vim && !*ctx.searching && (d != '0' || *ctx.count > 0) => {
-            *ctx.count = (*ctx.count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
-        }
-        KeyCode::Char('j') if ctx.vim && !*ctx.searching => {
-            mv(ctx.selected, (*ctx.selected + ctx.step).min(n.saturating_sub(1)), true);
-        }
-        KeyCode::Char('k') if ctx.vim && !*ctx.searching => {
-            mv(ctx.selected, ctx.selected.saturating_sub(ctx.step), false);
-        }
-        KeyCode::Char('g') if ctx.vim && !*ctx.searching => mv(ctx.selected, 0, true),
-        KeyCode::Char('G') if ctx.vim && !*ctx.searching => mv(ctx.selected, n.saturating_sub(1), false),
-        KeyCode::Char('l') if ctx.vim && !*ctx.searching && n_tabs > 1 => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + 1);
-        }
-        KeyCode::Char('h') if ctx.vim && !*ctx.searching && n_tabs > 1 => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + n_tabs - 1);
-        }
-        // ↑ / ↓ wrap around, past any headings
-        KeyCode::Up => {
-            let ok = |p: usize| ctx.visible.get(p).is_some_and(|&i| ctx.items[i].is_selectable());
-            let to = (0..*ctx.selected).rev().find(|&p| ok(p)).or_else(|| (0..n).rev().find(|&p| ok(p)));
-            *ctx.selected = to.unwrap_or(*ctx.selected);
-        }
-        KeyCode::Down => {
-            let ok = |p: usize| ctx.visible.get(p).is_some_and(|&i| ctx.items[i].is_selectable());
-            let to = (*ctx.selected + 1..n).find(|&p| ok(p)).or_else(|| (0..n).find(|&p| ok(p)));
-            *ctx.selected = to.unwrap_or(*ctx.selected);
-        }
-        KeyCode::PageUp => mv(ctx.selected, ctx.selected.saturating_sub(10), false),
-        KeyCode::PageDown => mv(ctx.selected, (*ctx.selected + 10).min(n.saturating_sub(1)), true),
-        KeyCode::Home => mv(ctx.selected, 0, true),
-        KeyCode::End => mv(ctx.selected, n.saturating_sub(1), false),
-        KeyCode::Tab | KeyCode::Right if n_tabs > 1 => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + 1);
-        }
-        KeyCode::BackTab | KeyCode::Left if n_tabs > 1 => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + n_tabs - 1);
-        }
-        KeyCode::Char(']') if n_tabs > 1 && !*ctx.searching => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + 1);
-        }
-        KeyCode::Char('[') if n_tabs > 1 && !*ctx.searching => {
-            switch_select_tab(ctx.items, ctx.selected, ctx.filter, ctx.tabs, ctx.tab, *ctx.tab + n_tabs - 1);
-        }
-        _ => return false,
-    }
-    true
-}
-
-fn handle_select_filter_key(key: &KeyEvent, filter: &mut String, searching: &mut bool, selected: &mut usize) {
-    match key.code {
-        KeyCode::Char('/') if !*searching => *searching = true,
-        KeyCode::Backspace => {
-            filter.pop();
-            *selected = 0;
-            if filter.is_empty() {
-                *searching = false;
-            }
-        }
-        // typing filters right away (the search border shows it); with vim keys a
-        // leading j/k/h/l/g/G/digit moves instead (`/` searches for those)
-        KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
-            filter.push(c);
-            *searching = true;
-            *selected = 0;
-        }
-        _ => {}
     }
 }
 
@@ -442,31 +478,6 @@ fn send_select_reply(
     }
 }
 
-fn handle_help_modal_key(
-    key: KeyEvent,
-    items: &[SelectItem],
-    filter: &mut String,
-    selected: &mut usize,
-) -> Option<Option<usize>> {
-    let visible = filter_items(items, filter);
-    match key.code {
-        KeyCode::Escape => return Some(None),
-        KeyCode::Enter => return Some(visible.get(*selected).copied()),
-        KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
-        KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
-        KeyCode::Backspace => {
-            filter.pop();
-            *selected = 0;
-        }
-        KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
-            filter.push(c);
-            *selected = 0;
-        }
-        _ => {}
-    }
-    None
-}
-
 impl App {
     fn handle_input_modal_key(&mut self, key: KeyEvent) {
         let ks = key_to_string(&key);
@@ -480,17 +491,4 @@ impl App {
             editor.insert_char(c);
         }
     }
-}
-
-fn handle_info_modal_key(key: KeyEvent, scroll: &mut usize, info_max: usize) -> bool {
-    if apply_scroll_key(key.code, scroll, info_max, 10, true) {
-        return false;
-    }
-    match key.code {
-        KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
-        // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6)
-        KeyCode::Char('d') if key.modifiers.contains(Modifiers::CONTROL) => {}
-        _ => return true,
-    }
-    false
 }

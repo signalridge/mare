@@ -36,7 +36,9 @@ async fn resume_picker_headings_are_never_selected() {
         t.key(KeyCode::Down, Modifiers::NONE);
         t.until("over the heading again", |s| s.contains("2 of 3")).await;
         t.key(KeyCode::Char('k'), Modifiers::NONE);
-        t.until("k stops at the first session", |s| s.contains("2 of 3")).await;
+        t.until("k wraps past the heading", |s| s.contains("3 of 3")).await;
+        t.key(KeyCode::Char('j'), Modifiers::NONE);
+        t.until("j wraps back over the heading", |s| s.contains("2 of 3")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("resumed", |s| !s.contains(" of 3") && s.contains("Ask mare")).await;
     })

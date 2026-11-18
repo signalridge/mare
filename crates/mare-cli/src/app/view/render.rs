@@ -417,6 +417,7 @@ impl App {
         let chain: Vec<&str> = match focus {
             KeyFocus::Editor => self.editor_chain(self.select.active()),
             KeyFocus::Transcript => self.transcript_chain(),
+            KeyFocus::Select => vec!["select"],
         };
         let prefix = format!("{p} ");
         let next: Vec<(String, String)> = self
@@ -557,9 +558,9 @@ impl App {
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
         let mut hints: Vec<(String, String)> =
             self.modal_hints().into_iter().map(|(k, d)| (k, d.to_string())).collect();
-        // a select's extra action keys (`mare.ui.select{keys=…}`), before "Esc cancel"
+        // a select's extra action keys (`mare.ui.select{keys=…}`), before "cancel"
         if let Some(Modal::Select { keys, searching: false, .. }) = &self.modal {
-            let at = hints.iter().position(|(k, _)| k == "Esc").unwrap_or(hints.len());
+            let at = hints.iter().position(|(_, d)| d == "cancel").unwrap_or(hints.len());
             for (i, (c, label)) in keys.iter().enumerate() {
                 hints.insert(at + i, (key_name(*c), if label.is_empty() { "action".into() } else { label.clone() }));
             }

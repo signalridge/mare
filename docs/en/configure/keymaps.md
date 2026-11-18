@@ -61,10 +61,16 @@ Keys are resolved along a context lookup chain determined by focus and state:
 | `input` | `input` → `text` | The `mare.ui.input` text dialog (falls back to `text` for line-editing keys). |
 | `transcript` | `transcript` → `global` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | Active while typing a `/` search in the transcript (printable keys append to the query before `transcript` and `global`). |
+| `select` | `select` | Selection dialogs (`mare.ui.select`); sequences are allowed. |
+| `select.vim` | `select.vim` → `select` | Active in a selection dialog opened with `vim = true` while not searching. |
+| `select.search` | `select.search` → `select` | Active while typing a `/` search filter in a selection dialog (printable keys append to the filter before `select`). |
+| `confirm` | `confirm` | Confirmation dialogs (`mare.ui.confirm`). |
+| `help` | `help` | Key help modals (`?`). |
+| `info` | `info` | Scrollable info overlays (`mare.ui.overlay`). |
 
 Printable rule: when a chain includes `text` and the key is a printable character without `Ctrl` or `Alt`, lookup stops after `text` so `global` bindings never steal typed text.
 
-`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. Modal dialog contexts (`select`, `select.search`, `confirm`, `help`, `info`) are reserved and cannot be bound yet. The install screen and startup error screen do not use the keymap.
+`context` may also be a list: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`. Plugins can declare subcontexts with `mare.keymap.context(name, { parent })` (where `name` is `parent .. "." .. seg` with `seg` matching `^[a-z][a-z0-9_-]*$`); `handle:remove()` removes the subcontext, its descendants, and all bindings in them. Any unknown context name is an error. The install screen and startup error screen do not use the keymap.
 
 ## Reserved key
 
@@ -128,6 +134,12 @@ In the `text` context (shared by `editor` and `input`), the line-editing actions
 In the `input` context, the dialog actions are `input.accept` (confirm the dialog text) and `input.cancel` (dismiss with `cancelled`).
 
 In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
+
+In modal contexts the actions and their default keys (registered by `keymap-default`) are:
+- `select` (`select.vim` adds `k`/`j`/`g`/`<S-g>`/`l`/`h`): `select.up` (`<Up>`), `select.down` (`<Down>`), `select.page_up` (`<PageUp>`), `select.page_down` (`<PageDown>`), `select.top` (`<Home>`), `select.bottom` (`<End>`), `select.accept` (`<CR>`), `select.back` (`<Esc>`), `select.search` (`/`), `select.tab_next` (`<Tab>`, `<Right>`, `]`), `select.tab_prev` (`<S-Tab>`, `<Left>`, `[`), `select.help` (`?`), `select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`), `select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`).
+- `confirm`: `confirm.yes` (`y`, `<S-y>`), `confirm.no` (`n`, `<S-n>`), `confirm.toggle` (`<Left>`, `<Right>`, `<Tab>`, `<S-Tab>`, `h`, `l`), `confirm.accept` (`<CR>`), `confirm.cancel` (`<Esc>`, `q`), `confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom` (`<Up>`/`k`, `<Down>`/`j`, `<PageUp>`, `<PageDown>`, `<Home>`, `<End>`).
+- `help`: `help.up` (`<Up>`), `help.down` (`<Down>`), `help.accept` (`<CR>`), `help.cancel` (`<Esc>`).
+- `info`: `info.up` (`<Up>`, `k`), `info.down` (`<Down>`, `j`), `info.page_up` (`<PageUp>`), `info.page_down` (`<PageDown>`, `<Space>`), `info.top` (`<Home>`), `info.bottom` (`<End>`).
 
 Plugins add more. The built-in `copy` plugin defines `copy.last` with no default key; the `agents` plugin defines `agents`, `agents.back`, `agents.prev` and `agents.next`.
 

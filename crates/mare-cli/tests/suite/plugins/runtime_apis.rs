@@ -372,6 +372,7 @@ async fn keymap_contexts_declare_and_release() {
             r#"
             local h = mare.keymap.context("editor.vi", { parent = "editor" })
             local ok_dup = pcall(mare.keymap.context, "editor.vi", { parent = "editor" })
+            local ok_inp = pcall(mare.keymap.context, "input.custom", { parent = "input" })
             local ok_sel = pcall(mare.keymap.context, "select.custom", { parent = "select" })
             local ok_nope = pcall(mare.keymap.context, "nope.sub", { parent = "nope" })
             local ok_bad = pcall(mare.keymap.context, "vi", { parent = "editor" })
@@ -391,12 +392,12 @@ async fn keymap_contexts_declare_and_release() {
                 if b.context == "editor.vi" then gone = false end
             end
             local ok_after = pcall(mare.keymap.set, "editor.vi", "x", "redraw")
-            return not ok_dup, not ok_sel, not ok_nope, not ok_bad, ok_bind, gone, not ok_after, not ok_wrong, seen_core and seen_lua
+            return not ok_dup, not ok_inp and ok_sel, not ok_nope, not ok_bad, ok_bind, gone, not ok_after, not ok_wrong, seen_core and seen_lua
         "#,
         )
         .await;
         assert!(dup_err, "second declare of same context errors");
-        assert!(sel_err, "parent = select (not bindable yet) errors");
+        assert!(sel_err, "input stays unbindable yet while select accepts subcontexts");
         assert!(nope_err, "parent = nope errors");
         assert!(bad_err, "bad name without parent prefix errors");
         assert!(bound_ok, "core action works in subcontext of editor");

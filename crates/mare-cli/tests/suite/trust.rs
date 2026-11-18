@@ -332,7 +332,9 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
         .unwrap();
 
         let mut p = cmd.pty(100, 30);
-        p.wait_raw("trust overlay", |raw| find_subslice(raw, b"Trust this folder?").is_some());
+        p.wait_raw("trust overlay", |raw| {
+            find_subslice(raw, b"Trust this folder?").is_some() && find_subslice(raw, b"all keys").is_some()
+        });
         let raw = p.bytes();
         let first_box = find_subslice(&raw, "╰".as_bytes()).expect("input box");
         let question = find_subslice(&raw, b"Trust this folder?").expect("trust question");
@@ -350,9 +352,13 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
             }
             let _ = saved;
         } else {
+            p.wait_raw("trust overlay closed after dismiss", |r| {
+                r.len() > before && find_subslice(&r[before..], b"Ask mare anything").is_some()
+            });
+            let after_close = p.bytes().len();
             p.send(b"zq7");
             p.wait_raw("input box took keys after Esc", |r| {
-                r.len() > before && find_subslice(&r[before..], b"zq7").is_some()
+                r.len() > after_close && find_subslice(&r[after_close..], b"zq7").is_some()
             });
         }
 

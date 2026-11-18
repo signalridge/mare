@@ -61,10 +61,16 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `input` | `input` → `text` | `mare.ui.input` の入力ダイアログ (行編集キーは `text` にフォールバック)。 |
 | `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
+| `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。 |
+| `select.vim` | `select.vim` → `select` | `vim = true` で開いた選択ダイアログで検索入力中でないときに有効。 |
+| `select.search` | `select.search` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (印字可能文字は `select` より先にフィルターへ追加されます)。 |
+| `confirm` | `confirm` | 確認ダイアログ (`mare.ui.confirm`)。 |
+| `help` | `help` | キーヘルプのモーダル (`?`)。 |
+| `info` | `info` | スクロール可能な情報オーバーレイ (`mare.ui.overlay`)。 |
 
 印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
 
-`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。その他のダイアログの名前 (`select`、`select.search`、`confirm`、`help`、`info`) は予約されており、まだ割り当てられません。インストール画面と起動エラー画面はキーマップを経由しません。
+`context` はリストでも構いません: `mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。プラグインは `mare.keymap.context(name, { parent })` でサブコンテキストを宣言できます (`name` は `parent .. "." .. seg`、`seg` は `^[a-z][a-z0-9_-]*$` に一致)。`handle:remove()` でそのコンテキスト、子孫、バインドをすべて削除します。未知のコンテキスト名はエラーです。インストール画面と起動エラー画面はキーマップを経由しません。
 
 ## 予約キー
 
@@ -128,6 +134,12 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 `input` コンテキストのダイアログアクションは、`input.accept` (入力を確定) と `input.cancel` (`cancelled` で閉じる) です。
 
 `transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
+
+モーダルコンテキストのアクションと既定キー (`keymap-default` が登録):
+- `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
+- `confirm`: `confirm.yes` (`y`、`<S-y>`)、`confirm.no` (`n`、`<S-n>`)、`confirm.toggle` (`<Left>`、`<Right>`、`<Tab>`、`<S-Tab>`、`h`、`l`)、`confirm.accept` (`<CR>`)、`confirm.cancel` (`<Esc>`、`q`)、`confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom` (`<Up>`/`k`、`<Down>`/`j`、`<PageUp>`、`<PageDown>`、`<Home>`、`<End>`)。
+- `help`: `help.up` (`<Up>`)、`help.down` (`<Down>`)、`help.accept` (`<CR>`)、`help.cancel` (`<Esc>`)。
+- `info`: `info.up` (`<Up>`、`k`)、`info.down` (`<Down>`、`j`)、`info.page_up` (`<PageUp>`)、`info.page_down` (`<PageDown>`、`<Space>`)、`info.top` (`<Home>`)、`info.bottom` (`<End>`)。
 
 プラグインはさらにアクションを追加します。組み込みの `copy` プラグインは、既定のキーを持たない `copy.last` を定義します。`agents` プラグインは `agents`、`agents.back`、`agents.prev`、`agents.next` を定義します。
 

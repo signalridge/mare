@@ -61,10 +61,16 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `input` | `input` → `text` | `mare.ui.input` 文本输入弹窗（行编辑按键回落到 `text`）。 |
 | `transcript` | `transcript` → `global` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | 在记录视图中输入 `/` 搜索词时生效（可打印字符先追加进搜索词，再查 `transcript` 和 `global`）。 |
+| `select` | `select` | 选择弹窗（`mare.ui.select`），支持按键序列。 |
+| `select.vim` | `select.vim` → `select` | 在 `vim = true` 的选择弹窗且未输入搜索时生效。 |
+| `select.search` | `select.search` → `select` | 在选择弹窗中输入 `/` 搜索词时生效（可打印字符先追加进过滤词，再查 `select`）。 |
+| `confirm` | `confirm` | 确认弹窗（`mare.ui.confirm`）。 |
+| `help` | `help` | 按键帮助浮层（`?`）。 |
+| `info` | `info` | 可滚动信息浮层（`mare.ui.overlay`）。 |
 
 可打印字符规则：当查找链包含 `text` 且按键是不带 `Ctrl`/`Alt` 的可打印字符时，查找在 `text` 之后停止，这样 `global` 里的绑定不会抢走打字输入。
 
-`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。其他模态对话框上下文（`select`、`select.search`、`confirm`、`help`、`info`）暂未开放绑定。安装画面和启动错误画面不走 keymap。
+`context` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。插件可以用 `mare.keymap.context(name, { parent })` 声明子上下文（`name` 为 `parent .. "." .. seg`，其中 `seg` 匹配 `^[a-z][a-z0-9_-]*$`）；`handle:remove()` 会连同后代子上下文及其绑定一起删除。任何未知的上下文名都是错误。安装画面和启动错误画面不走 keymap。
 
 ## 保留键
 
@@ -128,6 +134,12 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 在 `input` 上下文下，对话框动作有 `input.accept`（确认输入文本）和 `input.cancel`（以 `cancelled` 取消）。
 
 在 `transcript` 上下文下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
+
+模态上下文的动作及默认按键（由 `keymap-default` 注册）：
+- `select`（`select.vim` 补充 `k`/`j`/`g`/`<S-g>`/`l`/`h`）：`select.up`（`<Up>`）、`select.down`（`<Down>`）、`select.page_up`（`<PageUp>`）、`select.page_down`（`<PageDown>`）、`select.top`（`<Home>`）、`select.bottom`（`<End>`）、`select.accept`（`<CR>`）、`select.back`（`<Esc>`）、`select.search`（`/`）、`select.tab_next`（`<Tab>`、`<Right>`、`]`）、`select.tab_prev`（`<S-Tab>`、`<Left>`、`[`）、`select.help`（`?`）、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`）、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`）。
+- `confirm`：`confirm.yes`（`y`、`<S-y>`）、`confirm.no`（`n`、`<S-n>`）、`confirm.toggle`（`<Left>`、`<Right>`、`<Tab>`、`<S-Tab>`、`h`、`l`）、`confirm.accept`（`<CR>`）、`confirm.cancel`（`<Esc>`、`q`）、`confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom`（`<Up>`/`k`、`<Down>`/`j`、`<PageUp>`、`<PageDown>`、`<Home>`、`<End>`）。
+- `help`：`help.up`（`<Up>`）、`help.down`（`<Down>`）、`help.accept`（`<CR>`）、`help.cancel`（`<Esc>`）。
+- `info`：`info.up`（`<Up>`、`k`）、`info.down`（`<Down>`、`j`）、`info.page_up`（`<PageUp>`）、`info.page_down`（`<PageDown>`、`<Space>`）、`info.top`（`<Home>`）、`info.bottom`（`<End>`）。
 
 插件会添加更多动作。内置的 `copy` 插件定义了没有默认按键的 `copy.last`；`agents` 插件定义了 `agents`、`agents.back`、`agents.prev` 和 `agents.next`。
 
