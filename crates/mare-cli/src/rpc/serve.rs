@@ -445,7 +445,14 @@ async fn serve_inner<R, W>(
                     let is_shutdown = method == methods::SHUTDOWN;
                     // A peer's request runs, with everything it reaches (nested services, spawned
                     // tasks), for that peer: contract guards authorize against its grant.
-                    let request = REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params));
+                    // a request that reaches the plugin tree waits out a reload in progress, so it
+                    // never runs against a tree half reloaded (the kernel's reload barrier; the
+                    // whole Host::reload_all holds it); cancelling the request ends the wait
+                    let settled = reload_settled(&c, &method, cancel.clone());
+                    let request = REQUEST_CANCEL.scope(cancel, async {
+                        settled.await?;
+                        handle(&c, &method, &params).await
+                    });
                     let outcome = if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
                         request.await
                     } else {
@@ -2079,5 +2086,38 @@ mod envelope {
                 .flatten()
                 .and_then(|id| serde_json::from_value(id.clone()).ok())
         }
+    }
+}
+
+/// Requests that never wait for a reload in progress: the connection's lifecycle, cancelling work
+/// (a turn must stay cancellable while a reload runs: it may be what the turn's tools wait on),
+/// reading the host's state, and the model requests, which a reload in progress refuses instead
+/// ("configuration reload is in progress": the request gate, SPEC §3.6). Replies to the server's
+/// own callbacks are not requests at all.
+const RELOAD_EXEMPT: &[&str] = &[
+    methods::INITIALIZE,
+    methods::SHUTDOWN,
+    methods::PROMPT,
+    methods::PROMPT_TRY,
+    methods::ABORT,
+    methods::AGENT_CANCEL,
+    methods::SANDBOX_CANCEL,
+    methods::STATE_GET,
+    methods::STATUS_GET,
+];
+
+/// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a
+/// cancelled request stops waiting with a cancelled error.
+async fn reload_settled(
+    conn: &Rc<Conn>,
+    method: &str,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<(), proto::RpcError> {
+    if RELOAD_EXEMPT.contains(&method) {
+        return Ok(());
+    }
+    tokio::select! {
+        _ = conn.host.kernel.reload_barrier() => Ok(()),
+        _ = cancel.cancelled() => Err(proto::RpcError::coded("cancelled", "request cancelled")),
     }
 }

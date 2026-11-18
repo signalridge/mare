@@ -217,14 +217,7 @@ impl Kernel {
         const TARGET: &str = "<rows>";
         self.0.reload_incomplete.lock().unwrap().insert(TARGET.to_string());
         self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.0.reloading.send_modify(|n| *n += 1);
-        struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.0.send_modify(|n| *n = n.saturating_sub(1));
-            }
-        }
-        let _done = Done(&self.0.reloading);
+        let _hold = self.reload_hold();
         let result = self.apply_rows_inner().await;
         self.0.reload_incomplete.lock().unwrap().remove(TARGET);
         result

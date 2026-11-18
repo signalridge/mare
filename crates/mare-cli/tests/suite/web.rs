@@ -1638,3 +1638,119 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
     })
     .await
 }
+
+/// The same over RPC, the way a front end reloads: init.lua gains new `web-fetch-http` options,
+/// `command.run /reload`, then `web.fetch` must use them (plugin repo e2e-web-rpc.py:537).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
+    let server = MockServer::start().await;
+    server.route("/plain", vec![resp_with(200, "text/plain", "landed"); 4]);
+    let target = format!("{}/plain", server.base);
+    server.route("/redirect", vec![redirect_resp(&target); 4]);
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    let init = home.path().join("config/init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--yolo", "--rpc"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _init = rpc.call("initialize", json!({}), |_| json!(null));
+    // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
+    let owner = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let saved = rpc.call("prompt", json!({ "text": "save the session", "wait": true }), |_| json!(null));
+    assert!(saved["error"].is_null(), "{saved}");
+    let url = format!("{}/redirect", server.base);
+    let before = rpc.call("web.fetch", json!({ "url": url }), |_| json!(null));
+    assert_eq!(before["result"]["content"], "landed", "{before}");
+    // the e2e's runtime writes to the web plugin's config before the reload
+    for text in ["/web fetch http-text", "/web fetch auto"] {
+        let r = rpc.call("command.run", json!({ "text": text }), |_| json!(null));
+        assert!(r["error"].is_null(), "{text}: {r}");
+    }
+    std::fs::write(&init, r#"mare.plugin("web-fetch-http", { redirect = "manual" })"#).unwrap();
+    let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
+    assert!(reload["error"].is_null(), "{reload}");
+    let mut resumed = json!(null);
+    for _ in 0..100 {
+        resumed = rpc.call("session.resume", json!({ "session": owner["id"] }), |_| json!(null));
+        if resumed["error"].is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(resumed["error"].is_null(), "{resumed}");
+    let after = rpc.call("web.fetch", json!({ "url": url }), |_| json!(null));
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+    let msg = after["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("HTTP 302"), "the reloaded `redirect = manual` did not reach the backend: {after}");
+}
+
+/// A reload while a turn runs its tools never wedges the conversation: requests that reach the
+/// plugin tree wait for the reload (they never see it half done), while cancelling the turn does
+/// not wait — `abort` answers during the reload, the turn ends, the reload completes and the next
+/// prompt runs. (A plugin whose cleanup takes 3 s keeps the reload in progress meanwhile.) The
+/// requirement of the coordinator's ruling; nothing to port: dsh and Codex have no reload of a
+/// running host (see the commit message).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_during_a_turn_keeps_the_turn_cancellable_and_completes() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("slow-cleanup.lua"),
+        r#"return { name = "slow-cleanup", cordis = true, apply = function(ctx)
+  ctx:effect(function() return function() mare.task.sleep(3000) end end)
+end }"#,
+    )
+    .unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "test -f reloaded || sleep 30" } }] },
+            { "text": "after the reload" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--yolo", "--rpc"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let started = rpc.call("prompt", json!({ "text": "run a long tool", "wait": false }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
+    let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
+    assert!(reload["error"].is_null(), "{reload}");
+    let aborted = rpc.call("abort", json!({}), |_| json!(null));
+    let abort_ms = t0.elapsed().as_millis();
+    assert!(aborted["error"].is_null(), "{aborted}");
+    let info = rpc.call("session.messages", json!({}), |_| json!(null));
+    let info_ms = t0.elapsed().as_millis();
+    assert!(info["error"].is_null(), "{info}");
+    // the reloaded faux provider plays its script from the start: this time the tool returns
+    std::fs::write(home.path().join("reloaded"), "").unwrap();
+    let next = rpc.call("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+    assert!(abort_ms < 2000, "abort waited for the reload: {abort_ms} ms");
+    assert!(info_ms >= 2500, "session.messages did not wait for the reload: {info_ms} ms");
+    assert_eq!(next["result"]["result"]["text"], "after the reload", "the next prompt runs: {next}");
+}

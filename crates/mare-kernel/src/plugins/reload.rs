@@ -62,11 +62,20 @@ impl Kernel {
         (added, removed, replaced, refused)
     }
 
-    /// Reload one plugin (and its dependents) or everything. Re-reads sources from disk.
-    /// Resolves once no reload is in progress (tool calls arriving during a reload run after it).
+    /// Resolves once no reload is in progress: tool calls, and the frontends' requests that reach
+    /// the plugin tree, arriving during a reload run after it (the old engine applied a reload
+    /// without yielding, so nothing could run against a half-reloaded tree).
     pub async fn reload_barrier(&self) {
         let mut rx = self.0.reloading.subscribe();
         let _ = rx.wait_for(|n| *n == 0).await;
+    }
+
+    /// Hold the reload barrier ([`Self::reload_barrier`]) until the returned guard drops: the
+    /// kernel's own reloads, and the host's whole reload (init.lua, packages, definitions and the
+    /// plugin reload, `Host::reload_all` / `reload_config`), so it is one step for everything else.
+    pub fn reload_hold(&self) -> ReloadHold {
+        self.0.reloading.send_modify(|n| *n += 1);
+        ReloadHold(self.clone())
     }
 
     /// Hot reload (SPEC §3.6 part 5), in two steps:
@@ -120,14 +129,7 @@ impl Kernel {
         let target = name.unwrap_or("<all>").to_string();
         self.0.reload_incomplete.lock().unwrap().insert(target.clone());
         self.0.reload_generation.fetch_add(1, Ordering::Relaxed);
-        self.0.reloading.send_modify(|n| *n += 1);
-        struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.0.send_modify(|n| *n = n.saturating_sub(1));
-            }
-        }
-        let _done = Done(&self.0.reloading);
+        let _hold = self.reload_hold();
         let result = self.reload_inner(name).await;
         {
             let mut incomplete = self.0.reload_incomplete.lock().unwrap();
@@ -249,5 +251,14 @@ impl Kernel {
         self.sync_plugin_flags();
         self.emit("kernel/reloaded", MultiValue::new()).await;
         Ok(ReloadReport { applied, failures, pending })
+    }
+}
+
+/// A held reload barrier ([`Kernel::reload_hold`]); dropping it releases the hold.
+pub struct ReloadHold(Kernel);
+
+impl Drop for ReloadHold {
+    fn drop(&mut self) {
+        self.0.0.reloading.send_modify(|n| *n = n.saturating_sub(1));
     }
 }

@@ -46,6 +46,7 @@ pub use plugins::ESSENTIAL_SERVICES;
 pub use plugins::ctx_api::{root_ctx, test_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
+pub use plugins::reload::ReloadHold;
 pub use plugins::reload::ReloadReport;
 pub use plugins::tree::PluginTreeRow;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};

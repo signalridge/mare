@@ -71,6 +71,18 @@ impl Host {
         if matches!(event, "frontend/prompt" | "frontend/continue" | "frontend/steer" | "frontend/follow-up") {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
+        // queued input waits out a reload in progress; a prompt or continue does not (a reload in
+        // progress refuses it: the request gate, SPEC §3.6), nor do abort, abort-turn, busy and
+        // state (a turn must stay cancellable while a reload runs)
+        if matches!(event, "frontend/steer" | "frontend/follow-up") {
+            match &cancel {
+                Some(cancel) => tokio::select! {
+                    _ = self.kernel.reload_barrier() => {}
+                    _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+                },
+                None => self.kernel.reload_barrier().await,
+            }
+        }
         if self.kernel.listener_count(event) == 0 {
             // requests are blocked (a core plugin failed) and the agent waits for what failed
             // (PENDING on the tree): answer as the agent would have, not sent (SPEC §3.3)
@@ -269,6 +281,12 @@ impl Host {
         {
             self.kernel.emit_json("agent/notice", serde_json::json!({"level": "error", "text": reason})).await;
             return serde_json::json!({ "ok": false, "message": reason });
+        }
+        // a typed command waits out a reload in progress (not /quit, /exit, /status); typed text
+        // is a prompt, which a reload in progress refuses (the request gate, SPEC §3.6)
+        let command = text.trim_start().starts_with('/');
+        if command && !matches!(text.trim(), "/quit" | "/exit" | "/status") {
+            self.kernel.reload_barrier().await;
         }
         let t = match self.lua().create_table() {
             Ok(t) => t,

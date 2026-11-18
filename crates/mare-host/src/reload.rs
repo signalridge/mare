@@ -28,6 +28,10 @@ impl Host {
         let gate = std::rc::Rc::new(self.reload_gate.clone().try_lock_owned().map_err(|_| {
             anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
         })?);
+        // the whole reload is one step for the frontends' requests and tool calls (the kernel's
+        // reload barrier), held as long as the gate: a slot sync below that outlives this call
+        // keeps both
+        let hold = std::rc::Rc::new(self.kernel.reload_hold());
         self.reload_active.set(true);
         let _activity = ReloadActivity(&self.reload_active);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
@@ -43,7 +47,7 @@ impl Host {
         if slot_state(&old) != slot_state(&new) || self.slot_sync_pending.get() {
             self.slot_sync_pending.set(true);
             let this = self.clone();
-            let held = gate.clone();
+            let held = (gate.clone(), hold.clone());
             let config = new.clone();
             let sync = tokio::task::spawn_local(async move {
                 let _held = held;
@@ -131,6 +135,10 @@ impl Host {
         let _reload_guard = self.reload_gate.try_lock().map_err(|_| {
             anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
         })?;
+        // the whole reload is one step for the frontends' requests and tool calls (the kernel's
+        // reload barrier): they run before it starts or after it ends, never against a tree
+        // half reloaded (the old engine applied a reload without yielding)
+        let _hold = self.kernel.reload_hold();
         self.reload_active.set(true);
         let _activity = ReloadActivity(&self.reload_active);
         self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));

@@ -470,6 +470,9 @@ impl SessionEntry {
         // Serialize config mutations per session in receive order without blocking other sessions.
         tokio::task::spawn_local(async move {
             while let Some((config_id, value, reply)) = config_rx.recv().await {
+                // a config mutation reaches the plugin tree: it waits out a reload in progress
+                // (prompts wait in Host::frontend, cancel does not wait)
+                cfg_host.kernel.reload_barrier().await;
                 let res = set_config_option(&cfg_host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
                 let _ = reply.send(res);
             }
