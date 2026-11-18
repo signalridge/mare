@@ -272,7 +272,7 @@ pub(super) async fn subscribe(
 /// for the wire as the step's own arguments were (runtime-only fields such as a request's `cancel`
 /// stay in the process; the answer's `value` is restored onto the original by `hook.call`).
 pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, proto::RpcError> {
-    let internal = |message: String| proto::RpcError::coded("internal", message);
+    let internal = |message: String| services::error(mare_kernel::internal_error("hooks.next", &message));
     let lua = conn.host.lua();
     let rpc = rpc_service(conn).ok_or_else(|| internal("the rpc host plugin is not running".into()))?;
     let invoke = invoker(conn).map_err(|e| internal(e.to_string()))?;
@@ -281,14 +281,17 @@ pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Res
     let (ok, value, event) = pcall
         .call_async::<(bool, mlua::Value, Option<String>)>((invoke, rpc, "next", conn.ctx_id, params.next_id))
         .await
-        .map_err(|error| proto::RpcError::coded("invalid_arguments", error.to_string()))?;
+        .map_err(|error| services::error(error.into()))?;
     if !ok {
         if let mlua::Value::Table(error) = &value
             && let (Ok(code), Ok(message)) = (error.get::<String>("code"), error.get::<String>("message"))
         {
             return Err(proto::RpcError::coded(&code, message));
         }
-        return Err(proto::RpcError::coded("invalid_arguments", value.to_string().unwrap_or_default()));
+        return Err(match value {
+            mlua::Value::Error(error) => services::error((*error).into()),
+            other => internal(other.to_string().unwrap_or_default()),
+        });
     }
     let projected = mare_kernel::project_event_args(
         conn.host.lua(),

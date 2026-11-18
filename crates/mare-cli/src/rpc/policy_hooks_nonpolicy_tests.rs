@@ -86,11 +86,9 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             lua.load("np_rpc.contexts[np_id] = np_saved_ctx").exec().unwrap();
             // The protocol currently lists no parallel event; advertise a test-only one to
             // exercise the same remote hook path without changing the public event list.
-            host.kernel.set_remote_hooks(&[
-                ("request/prepare", "serial"),
-                ("audit/parallel", "parallel"),
-                ("tool/rewrite", "waterfall"),
-            ]);
+            let mut remote_hooks = proto::headless::REMOTE_HOOKS.to_vec();
+            remote_hooks.push(("audit/parallel", "parallel"));
+            host.kernel.set_remote_hooks(&remote_hooks);
 
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
             // a timeout, an RPC error, a malformed reply and a disconnect to emit_checked and

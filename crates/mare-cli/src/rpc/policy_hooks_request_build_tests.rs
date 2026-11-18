@@ -18,6 +18,10 @@ struct Rig {
 /// A host with `primary/m` → `fallback/m`, an RPC client with `capabilities.hooks` subscribed to
 /// `request/build` (waterfall), and optionally an RPC event subscription.
 async fn rig(events: Option<serde_json::Value>) -> Rig {
+    rig_with_peer_hooks(events, false).await
+}
+
+async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_hooks: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::new(mare_host::HostOptions {
         cwd: dir.path().to_owned(),
@@ -26,8 +30,8 @@ async fn rig(events: Option<serde_json::Value>) -> Rig {
             "model": "primary/m",
             "fallback_models": ["fallback/m"],
             "plugins": { "permissions": { "enabled": false } },
-            // a restricted peer: may prompt, nothing else
-            "peer": { "allow": ["prompt"] }
+            "peer": { "allow": if peer_hooks { vec!["prompt", "hooks.subscribe"] } else { vec!["prompt"] } },
+            "public_events": if peer_hooks { vec!["request/build"] } else { vec![] },
         }),
         load_init: false,
         project_trusted: false,
@@ -627,6 +631,184 @@ async fn request(
             return msg;
         }
     }
+}
+
+fn start_request_build_waterfall(host: &Arc<Host>) -> tokio::task::JoinHandle<mlua::Result<mlua::Value>> {
+    let lua = host.lua().clone();
+    tokio::task::spawn_local(async move {
+        lua.load(r#"return rb_ctx:waterfall_checked("request/build", { model = "m" })"#).eval_async().await
+    })
+}
+
+async fn next_hook_call(cr: &mut Reader) -> J {
+    loop {
+        let msg = rpc_read(cr).await;
+        if msg["method"] == methods::HOOK_CALL {
+            return msg;
+        }
+    }
+}
+
+async fn next_hook_transport_error(disconnect: bool) {
+    let _host_guard = HOST_LOCK.lock().await;
+    let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
+    let (peer, peer_server) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(peer_server);
+    let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+    let (pr, mut pw) = tokio::io::split(peer);
+    let mut pr = BufReader::new(pr);
+    let init = request(
+        &mut pr,
+        &mut pw,
+        "init",
+        methods::INITIALIZE,
+        json!({"capabilities":{"hooks":true},"callbackTimeoutMs":if disconnect { 30_000 } else { 200 }}),
+    )
+    .await;
+    assert!(init["error"].is_null(), "{init}");
+    let sub = request(
+        &mut pr,
+        &mut pw,
+        "sub",
+        methods::HOOKS_SUBSCRIBE,
+        json!({"hooks":[{"event":"request/build","mode":"waterfall"}]}),
+    )
+    .await;
+    assert!(sub["error"].is_null(), "{sub}");
+
+    let mut waterfall = start_request_build_waterfall(&host);
+    let outer = tokio::select! {
+        result = &mut waterfall => panic!("waterfall ended before the outer hook: {result:?}"),
+        call = next_hook_call(&mut cr) => call,
+    };
+    assert_eq!(outer["method"], methods::HOOK_CALL, "{outer}");
+    assert!(outer["params"]["nextId"].is_string(), "{outer}");
+    rpc_send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":"next","method":methods::HOOKS_NEXT,
+            "params":{"nextId":outer["params"]["nextId"]}}),
+    )
+    .await;
+    let inner = next_hook_call(&mut pr).await;
+    assert_eq!(inner["method"], methods::HOOK_CALL, "{inner}");
+    assert_eq!(inner["params"]["event"], "request/build", "{inner}");
+    let peer = if disconnect {
+        drop((pr, pw));
+        None
+    } else {
+        // Keep the peer connected without answering until its callback deadline expires.
+        Some((pr, pw))
+    };
+    let reply = loop {
+        let msg = rpc_read(&mut cr).await;
+        if msg["id"] == "next" {
+            break msg;
+        }
+    };
+    let expected = if disconnect { "disconnected" } else { "timed_out" };
+    assert_eq!(reply["error"]["data"]["code"], expected, "{reply}");
+    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":outer["id"],"result":{"value":{"model":"m"}}})).await;
+    waterfall.await.unwrap().unwrap();
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
+    finish(host, server).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_reports_inner_remote_disconnect() {
+    tokio::task::LocalSet::new().run_until(next_hook_transport_error(true)).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_reports_inner_remote_timeout() {
+    tokio::task::LocalSet::new().run_until(next_hook_transport_error(false)).await;
+}
+
+async fn next_hook_unstructured_error(rust_error: bool) {
+    const SECRET: &str = "private exception detail: never sent to client";
+    let _host_guard = HOST_LOCK.lock().await;
+    let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+    let lua = host.lua();
+    if rust_error {
+        let failure = lua
+            .create_function(|_, _: mlua::MultiValue| -> mlua::Result<mlua::Value> {
+                Err(mlua::Error::external(std::io::Error::other(SECRET)))
+            })
+            .unwrap();
+        lua.globals().set("next_rust_failure", failure).unwrap();
+        lua.load(r#"rb_ctx:on("request/build", function() next_rust_failure() end, { priority = -10 })"#)
+            .exec()
+            .unwrap();
+    } else {
+        lua.globals().set("next_failure_secret", SECRET).unwrap();
+    }
+    let sub = request(
+        &mut cr,
+        &mut cw,
+        "outer-sub",
+        methods::HOOKS_SUBSCRIBE,
+        json!({"hooks":[{"event":"request/build","mode":"waterfall","prepend":true}]}),
+    )
+    .await;
+    let outer_id = sub["result"]["ids"][0].clone();
+    assert!(outer_id.is_string(), "{sub}");
+    let mut waterfall = start_request_build_waterfall(&host);
+    let outer = tokio::select! {
+        result = &mut waterfall => panic!("waterfall ended before the outer hook: {result:?}"),
+        call = next_hook_call(&mut cr) => call,
+    };
+    assert_eq!(outer["method"], methods::HOOK_CALL, "{outer}");
+    assert_eq!(outer["params"]["hook"], outer_id, "{outer}");
+    assert!(outer["params"]["nextId"].is_string(), "{outer}");
+    if !rust_error {
+        // Exercise a Lua error value directly, without a Rust callback turning it into Value::Error.
+        lua.globals().set("next_test_rpc", host.service_table("rpc").unwrap()).unwrap();
+        lua.globals().set("next_test_id", outer["params"]["nextId"].as_str().unwrap()).unwrap();
+        lua.load(
+            r#"local found = false
+            for _, slots in pairs(next_test_rpc.nexts) do
+                local slot = slots[next_test_id]
+                if slot then
+                    slot.next = function() error(next_failure_secret, 0) end
+                    found = true
+                end
+            end
+            assert(found)"#,
+        )
+        .exec()
+        .unwrap();
+    }
+    rpc_send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":"next","method":methods::HOOKS_NEXT,
+            "params":{"nextId":outer["params"]["nextId"]}}),
+    )
+    .await;
+    let reply = loop {
+        let msg = rpc_read(&mut cr).await;
+        if msg["id"] == "next" {
+            break msg;
+        }
+        if msg["method"] == methods::HOOK_CALL {
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"next":true}})).await;
+        }
+    };
+    assert_eq!(reply["error"]["data"]["code"], "internal", "{reply}");
+    assert!(!reply.to_string().contains(SECRET), "unstructured exception leaked: {reply}");
+    assert!(!reply.to_string().contains("stack traceback"), "unstructured stack leaked: {reply}");
+    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":outer["id"],"result":{"value":{"model":"m"}}})).await;
+    waterfall.await.unwrap().unwrap();
+    finish(host, server).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_masks_unstructured_rust_error() {
+    tokio::task::LocalSet::new().run_until(next_hook_unstructured_error(true)).await;
+}
+
+#[tokio::test]
+async fn rpc_hooks_next_masks_unstructured_lua_error() {
+    tokio::task::LocalSet::new().run_until(next_hook_unstructured_error(false)).await;
 }
 
 /// CK-2 audit B4 #1/#2: a protocol client reads `nextId` off a real `hook.call` frame and asks

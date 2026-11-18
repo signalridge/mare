@@ -164,7 +164,10 @@ impl RpcClient {
         if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
             cmd.env("MARE_TEST_OFFLINE", "1");
         }
-        let mut child = cmd.spawn().expect("spawn mare --rpc");
+        Self::from_child(cmd.spawn().expect("spawn mare --rpc"))
+    }
+
+    fn from_child(mut child: Child) -> Self {
         let stdin = child.stdin.take().expect("take stdin");
         let stdout = child.stdout.take().expect("take stdout");
         Self {
@@ -416,26 +419,9 @@ mod tests {
         let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"started":true}}"#;
         let (first, second) = if event_first { (event, reply) } else { (reply, event) };
         let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
-        let mut child =
+        let child =
             Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let mut client = RpcClient {
-            child,
-            stdin: Some(stdin),
-            lines: Some(spawn_line_reader(stdout)),
-            next_id: 0,
-            events: Vec::new(),
-            tool_calls: Vec::new(),
-            hook_calls: Vec::new(),
-            statuses: Vec::new(),
-            approvals: Vec::new(),
-            notices: Vec::new(),
-            on_tool: None,
-            on_hook: None,
-            on_approval: None,
-            on_method: None,
-        };
+        let mut client = RpcClient::from_child(child);
         assert_eq!(client.call("prompt", json!({}))["started"], true);
         assert_eq!(client.wait_event("agent/tool-start")["type"], "agent/tool-start");
         client.wait_exit();
