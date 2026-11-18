@@ -249,6 +249,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 };
                 entries.push(Entry {
                     action: e.get("action")?,
+                    unbound: e.get::<Option<bool>>("unbound")?.unwrap_or(false),
                     when,
                     declines: e.get::<Option<bool>>("lua")?.unwrap_or(false),
                     seq: e.get::<Option<u64>>("seq")?.unwrap_or(0),

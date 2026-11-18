@@ -1,6 +1,5 @@
--- Key bindings (vim.keymap-style, SPEC §6.3.1): the binding stacks, their /reload snapshots and
--- the default bindings. Installed by the core right after ui_components.lua / ui_shell.lua, before init.lua runs;
--- the defaults go through the same API, so users can change or delete them.
+-- Key binding API (vim.keymap-style, SPEC §6.3.1): binding stacks and /reload snapshots.
+-- Installed by the core before init.lua; default bindings belong to the keymap-default plugin.
 
 local mare = ...
 local ui = mare.ui
@@ -14,14 +13,32 @@ end
 -- keymaps (vim.keymap-style). Actions are core action names ("transcript", "interrupt",
 -- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw",
 -- "suspend", "steer", "history-search", "external-editor", "paste-image", "select-mode")
--- or Lua functions. Modes are the core's layers: "editor" (the input) and "transcript" (Ctrl+T
+-- or Lua functions, or false to mask lower bindings. Modes are "editor" (the input) and "transcript" (Ctrl+T
 -- and plugin views); a binding's `when` names predicates the core evaluates (no Lua per key).
 ---------------------------------------------------------------------------
 mare.keymap = { _maps = {}, _fns = {}, _refs = {}, _n = 0, _seq = 0, _actions = {} }
 
--- the core keeps a copy of each layer's stack (preset entries live here, in `_maps[key]`, with
--- their mode): after a change the key's whole stack goes to the core, layer by layer
+-- the core keeps a copy of each mode's stack (`_maps[key]` keeps entries for every mode):
+-- after a change the key's whole stack goes to the core, mode by mode
 local LAYERS = { "editor", "transcript" }
+
+local function source_rank()
+	local layer = mare.config_origin().layer
+	return layer == "project" and 3 or layer == "user" and 2 or 1
+end
+
+-- Restore old entries at their original (rank, seq) position as well as inserting new ones.
+local function insert_entry(stack, entry)
+	local i = #stack + 1
+	while i > 1 do
+		local previous = stack[i - 1]
+		if previous.rank < entry.rank or (previous.rank == entry.rank and previous.seq < entry.seq) then
+			break
+		end
+		i = i - 1
+	end
+	table.insert(stack, i, entry)
+end
 
 local function retain(id)
 	if mare.keymap._fns[id] then
@@ -50,8 +67,16 @@ local function rebind(key)
 		for _, e in ipairs(st or {}) do
 			if e.mode == layer then
 				-- a Lua action or function can decline, so it doesn't hide the bindings below it
-				local lua = mare.keymap._fns[e.action] ~= nil or mare.keymap._actions[e.action] ~= nil
-				list[#list + 1] = { action = e.action, seq = e.seq, all = e._all, none = e._none, lua = lua }
+				local unbound = e.action == false
+				local lua = not unbound and (mare.keymap._fns[e.action] ~= nil or mare.keymap._actions[e.action] ~= nil)
+				list[#list + 1] = {
+					action = unbound and "" or e.action,
+					unbound = unbound,
+					seq = e.seq,
+					all = e._all,
+					none = e._none,
+					lua = lua,
+				}
 			end
 		end
 		ui._set_bindings(layer, key, list)
@@ -101,8 +126,9 @@ end
 --- hold for the binding to take the key ("editor_empty", "completion_open", "paste_burst",
 --- "working"; "!x" negates). `mode` may be a list of modes. The returned handle undoes the
 --- binding: `handle:remove()` or `mare.keymap.remove(handle)`.
-function mare.keymap.set(mode, key, action, opts)
+local function set(mode, key, action, opts, rank)
 	opts = opts or {}
+	rank = rank or source_rank()
 	key = normalize_seq(key)
 	local modes = type(mode) == "table" and mode or { mode or "editor" }
 	if #modes == 0 then
@@ -123,9 +149,9 @@ function mare.keymap.set(mode, key, action, opts)
 		end
 		modes, opts = requested_modes, requested_opts
 		local handle = { key = key, _pending = true, _cancelled = false }
-		local item = { key = key, modes = modes, handle = handle }
+		local item = { key = key, modes = modes, handle = handle, rank = rank }
 		local function validate()
-			if not opts.unique or handle._cancelled then
+			if action == false or not opts.unique or handle._cancelled then
 				return
 			end
 			local previous = {}
@@ -167,7 +193,7 @@ function mare.keymap.set(mode, key, action, opts)
 				actual_opts[k] = v
 			end
 			actual_opts.unique = false -- checked against the complete staged and runtime state
-			handle._actual = mare.keymap.set(modes, key, action, actual_opts)
+			handle._actual = set(modes, key, action, actual_opts, item.rank)
 			handle.entry, handle.entries = handle._actual.entry, handle._actual.entries
 		end
 		function handle.remove(h)
@@ -178,7 +204,7 @@ function mare.keymap.set(mode, key, action, opts)
 		table.insert(mare._config_keymaps, handle)
 		return handle
 	end
-	if opts.unique then
+	if action ~= false and opts.unique then
 		for _, e in ipairs(mare.keymap._maps[key] or {}) do
 			for _, m in ipairs(modes) do
 				if e.mode == m then
@@ -204,11 +230,12 @@ function mare.keymap.set(mode, key, action, opts)
 			action = id,
 			desc = opts.desc,
 			when = opts.when,
+			rank = rank,
 			seq = mare.keymap._seq,
 			_all = all,
 			_none = none,
 		}
-		table.insert(st, entry)
+		insert_entry(st, entry)
 		retain(id)
 		entries[#entries + 1] = entry
 	end
@@ -224,14 +251,22 @@ function mare.keymap.set(mode, key, action, opts)
 	return handle
 end
 
---- del(mode, key): remove the current (topmost) binding of key in mode; the previous one comes back.
+function mare.keymap.set(mode, key, action, opts)
+	if action == false and opts and opts.when ~= nil then
+		error("mare.keymap.set: an unbinding (false) takes no `when`", 2)
+	end
+	return set(mode, key, action, opts)
+end
+
+--- del(mode, key): remove the topmost binding of key in mode in the caller's source layer.
 function mare.keymap.del(mode, key)
 	mode = mode or "editor"
 	key = normalize_seq(key)
 	check("del", mode, key, nil, 2)
+	local rank = source_rank()
 	local st = mare.keymap._maps[key] or {}
 	for i = #st, 1, -1 do
-		if st[i].mode == mode then
+		if st[i].mode == mode and st[i].rank == rank then
 			local e = table.remove(st, i)
 			release(e.action)
 			break
@@ -273,10 +308,9 @@ function mare.keymap._config_snapshot(handles)
 		end
 	end
 	for key, stack in pairs(mare.keymap._maps) do
-		for index, entry in ipairs(stack) do
+		for _, entry in ipairs(stack) do
 			if owned[entry] then
-				saved[#saved + 1] =
-					{ key = key, index = index, entry = entry, callback = mare.keymap._fns[entry.action] }
+				saved[#saved + 1] = { key = key, entry = entry, callback = mare.keymap._fns[entry.action] }
 			end
 		end
 	end
@@ -295,7 +329,7 @@ function mare.keymap._config_restore(saved, current)
 			if item.callback then
 				mare.keymap._fns[item.entry.action] = item.callback
 			end
-			table.insert(stack, math.min(item.index, #stack + 1), item.entry)
+			insert_entry(stack, item.entry)
 			retain(item.entry.action)
 		end
 		keys[item.key] = true
@@ -378,7 +412,7 @@ function mare.keymap._invoke(id, ev)
 	return r ~= false
 end
 
---- list() -> { {key, mode, desc, action, when} }: the topmost binding of each key in each mode
+--- list() -> { {key, mode, desc, action, when} }: the topmost binding of each unmasked key in each mode
 function mare.keymap.list()
 	local out = {}
 	for k, st in pairs(mare.keymap._maps) do
@@ -387,13 +421,15 @@ function mare.keymap.list()
 			local m = st[i]
 			if not seen[m.mode] then
 				seen[m.mode] = true
-				out[#out + 1] = {
-					key = k,
-					mode = m.mode,
-					desc = m.desc or (named(m.action) or {}).desc or m.action,
-					action = m.action,
-					when = m.when,
-				}
+				if m.action ~= false then
+					out[#out + 1] = {
+						key = k,
+						mode = m.mode,
+						desc = m.desc or (named(m.action) or {}).desc or m.action,
+						action = m.action,
+						when = m.when,
+					}
+				end
 			end
 		end
 	end
@@ -408,73 +444,4 @@ end
 --- non-declinable one in its stack never fires and isn't listed; conditional or declinable ones do not hide it.
 function mare.keymap.keys_for(action, mode)
 	return ui._keys_for(action, mode or "editor")
-end
-
--- default bindings go through the same API, so they can be changed or deleted
-local defaults = {
-	{ "<Esc>", "interrupt", "interrupt the agent · twice when idle: rewind picker (/undo)" },
-	{ "<C-c>", "clear-or-quit", "interrupt / clear input · twice to exit" },
-	{ "<C-d>", "quit-if-empty", "exit when the input is empty" },
-	{ "<C-o>", "toggle-expand", "toggle compact / expanded tool output and thinking" },
-	{ "<C-t>", "transcript", "expanded transcript" },
-	{ "<C-s>", "steer", "send the input into the running turn" },
-	{ "<M-CR>", "follow-up", "queue the input as a follow-up" },
-	{ "<C-r>", "history-search", "search input history (the review plugin takes Ctrl+R; ↑ then Ctrl+R searches)" },
-	{ "<C-g>", "external-editor", "edit the input in $EDITOR" },
-	{ "<C-v>", "paste-image", "paste an image from the clipboard" },
-	{ "<Tab>", "complete", "complete @file or /command" },
-	{ "<C-l>", "redraw", "redraw the screen" },
-	{ "<C-z>", "suspend", "suspend mare (resume with fg)" },
-	-- Kimi Code / Claude Code: the running bash command becomes a background job (the agent goes
-	-- on); with nothing running, Ctrl+B stays the editor's cursor-left
-	{ "<C-b>", "background", "move the running command to the background" },
-	-- SPEC §6.5: the mouse is the terminal's until asked; then a drag selects live-area text and
-	-- releasing copies it (OSC 52 over SSH)
-	{ "<M-s>", "select-mode", "select text in the live area with the mouse, release copies" },
-	-- Claude Code "? for shortcuts": only on an empty input, so `?` still types into a draft, a
-	-- completion query and a fast unbracketed paste (Codex chat_composer.rs:3635-3637)
-	{
-		"?",
-		"keymap-help",
-		"all key bindings (on an empty input)",
-		when = { "editor_empty", "!completion_open", "!paste_burst" },
-	},
-}
--- Windows (SPEC §2.2): the terminal owns Ctrl+V (text paste), so images paste with Alt+V
--- (like Kimi Code); Ctrl+Z can't suspend there and only explains why
-if mare.os == "windows" then
-	-- Windows Terminal binds Alt+Enter to fullscreen unless forwarded (mare doctor explains)
-	table.insert(defaults, { "<C-q>", "follow-up", "queue the input as a follow-up" })
-	for _, d in ipairs(defaults) do
-		if d[2] == "paste-image" then
-			d[1] = "<M-v>"
-		elseif d[2] == "suspend" then
-			d[3] = "suspend is not supported on Windows"
-		end
-	end
-end
-for _, d in ipairs(defaults) do
-	mare.keymap.set("editor", d[1], d[2], { desc = d[3], when = d.when })
-end
-
--- the transcript overlay (Ctrl+T, a plugin's view): less / vim keys. A key bound to nothing
--- there does nothing; while a search is being typed (`/`) the search input takes the keys.
-local view_defaults = {
-	{ { "q", "<C-t>" }, "view.close", "close the transcript" },
-	{ { "<Esc>", "<C-c>" }, "view.back", "clear the search, else close the transcript" },
-	{ { "k", "<Up>" }, "view.up", "scroll up a line" },
-	{ { "j", "<Down>" }, "view.down", "scroll down a line" },
-	{ { "b", "<PageUp>" }, "view.page_up", "scroll up a page" },
-	{ { "<Space>", "f", "<PageDown>" }, "view.page_down", "scroll down a page" },
-	{ { "g", "<Home>" }, "view.top", "go to the top" },
-	{ { "<S-g>", "<End>" }, "view.bottom", "go to the bottom" },
-	{ { "/" }, "view.search", "search" },
-	{ { "y" }, "view.copy", "copy the message at the reading position" },
-	{ { "n" }, "view.next_match", "next search match" },
-	{ { "<S-n>" }, "view.prev_match", "previous search match" },
-}
-for _, d in ipairs(view_defaults) do
-	for _, key in ipairs(d[1]) do
-		mare.keymap.set("transcript", key, d[2], { desc = d[3] })
-	end
 end

@@ -178,6 +178,7 @@ impl Term {
             .config(config)
             .args(args);
         b.opts.mode = Mode::Tui;
+        b.opts.load_init = env.config_dir().join("init.lua").exists();
         let owned = OwnedVt::new(env, b.opts, w, h).await;
         let mut t = Self { owned, parser: vt100::Parser::new(nz(h), nz(w), 2000), ended: 0 };
         t.step().await;

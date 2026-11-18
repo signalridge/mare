@@ -16,6 +16,7 @@ use mare_kernel::{Origin, PluginSource};
 macro_rules! builtins {
     ($($m:ident)::+) => {
         $($m)::+![
+            "keymap-default",
             "theme-default",
             "llm",
             "provider-openai",

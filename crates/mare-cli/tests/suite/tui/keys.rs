@@ -2,6 +2,101 @@
 
 use super::*;
 
+#[tokio::test]
+async fn keymap_default_off_leaves_core_actions_unbound() {
+    local(async {
+        let config = json!({"plugins": {"keymap-default": {"enabled": false}}});
+        let mut t = Term::with(json!([]), config, 80, 24).await;
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.screen().contains("Ask mare"), "Ctrl+T must leave the input visible: {}", t.screen());
+        assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.action == "transcript" then return false end end return true"#).await);
+        assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.action == "agents" then return true end end return false"#).await, "other plugins keep their keys");
+    }).await;
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.screen().contains("Transcript (expanded)"), "{}", t.screen());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn init_lua_binding_beats_a_later_plugin_binding() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                r#"mare.keymap.set("editor", "<C-l>", function() mare.g.HIT = "user" end)"#,
+            )
+            .unwrap();
+        })
+        .await;
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-l>", function() mare.g.HIT = "plugin" end)"#).await;
+        t.step().await;
+        t.ctrl('l');
+        assert_eq!(eval::<String>(&t.vt.host, "return mare.g.HIT").await, "user");
+        t.vt.host.reload_config().await.unwrap();
+        exec(&t.vt.host, "mare.g.HIT = nil").await;
+        t.step().await;
+        t.ctrl('l');
+        assert_eq!(eval::<String>(&t.vt.host, "return mare.g.HIT").await, "user");
+        exec(&t.vt.host, r#"mare.keymap.del("editor", "<C-l>"); mare.keymap.del("editor", "<C-l>"); mare.g.HIT = nil"#)
+            .await;
+        t.step().await;
+        t.ctrl('l');
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return mare.g.HIT").await,
+            "user",
+            "runtime del cannot remove the user binding"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn false_unbinds_until_removed() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(env.config_dir().join("init.lua"), r#"mare.keymap.set("editor", "<C-t>", false)"#).unwrap();
+        }).await;
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.screen().contains("Ask mare"), "Ctrl+T must leave the input visible: {}", t.screen());
+        assert!(eval::<bool>(&t.vt.host, r#"if #mare.keymap.keys_for("transcript") ~= 0 then return false end for _, b in ipairs(mare.keymap.list()) do if b.mode == "editor" and b.key == "ctrl+t" then return false end end return true"#).await);
+        exec(&t.vt.host, r#"H = mare.keymap.set("editor", "<C-o>", false, { unique = true })"#).await;
+        t.step().await;
+        t.vt.dismiss_notices();
+        t.ctrl('o');
+        t.step().await;
+        assert!(!t.screen().contains("Tool output:"), "{}", t.screen());
+        exec(&t.vt.host, "H:remove()").await;
+        t.step().await;
+        t.ctrl('o');
+        t.step().await;
+        assert!(t.screen().contains("Tool output:"), "{}", t.screen());
+        assert!(eval::<bool>(&t.vt.host, r#"local ok, err = pcall(mare.keymap.set, "editor", "<C-o>", false, { when = "working" }); return not ok and err:find("mare.keymap.set: an unbinding %(false%) takes no `when`") ~= nil"#).await);
+    }).await;
+}
+
+#[tokio::test]
+async fn del_removes_only_its_own_layer() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(env.config_dir().join("init.lua"), r#"mare.keymap.del("editor", "<C-t>")"#).unwrap();
+        }).await;
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.screen().contains("Transcript (expanded)"), "{}", t.screen());
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-y>", "redraw"); mare.keymap.del("editor", "<C-y>")"#).await;
+        assert!(eval::<bool>(&t.vt.host, r#"for _, b in ipairs(mare.keymap.list()) do if b.mode == "editor" and b.key == "ctrl+y" then return false end end return true"#).await);
+    }).await;
+}
+
 /// SE bug 2: Esc Esc rewinds only with an empty input (Codex app_backtrack.rs:150); with a
 /// draft it does nothing, and a rewind never puts the old prompt over a draft. SPEC §6.8.1 row 1:
 /// it opens the /undo picker (newest prompt first) instead of rewinding one prompt at once.

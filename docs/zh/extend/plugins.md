@@ -114,7 +114,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 ```
 
-`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带标签的有 `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals` 以及所有内置 provider。用 `override = true` 替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
+`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带标签的有 `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`keymap-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals` 以及所有内置 provider。用 `override = true` 替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
 
 按领域划分的内置插件：
 
@@ -123,7 +123,7 @@ mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 | 核心 | `agent`、`llm`、`session`、`context`、`compact`、`tools`、`tools-apply-patch`、`jobs`、`mcp` |
 | Provider | `provider-openai`、`provider-anthropic`、`provider-google`、`provider-openai-compat`、`provider-opencode-go` |
 | 安全 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
-| 界面 | `ui`、`statusline`、`theme-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status`、`output` |
+| 界面 | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status`、`output` |
 | 日常维护 | `pkg`、`profile`、`lua-console`、`update-check`、`onboarding`、`user-config` |
 
 ## 检查与重新加载

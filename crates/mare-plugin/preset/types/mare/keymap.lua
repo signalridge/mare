@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS definitions: key bindings (entry: types/mare.lua)
 
----@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()
+---@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()|false
 --- A layer: "editor" (the input) or "transcript" (Ctrl+T and plugin views). Any other name is an
 --- error; the dialog names ("select", "confirm", "input", "help", "info") are reserved.
 ---@alias mare.KeyMode "editor"|"transcript"
@@ -13,17 +13,19 @@ mare.keymap = {}
 --- "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode.
 --- `when`: the binding takes the key only while these hold, otherwise the key goes on to the
 --- binding below it (then the editor). The handle undoes the binding (`handle:remove()`).
+--- Config bindings rank above plugin bindings: project above user, then newest within a layer.
+--- `false` masks the caller's layer and below; it accepts no `when` and ignores `unique`.
 ---@param mode mare.KeyMode|mare.KeyMode[]
 ---@param key string
 ---@param action mare.KeyAction
 ---@param opts? {desc?: string, unique?: boolean, when?: mare.KeyWhen|mare.KeyWhen[]}
 ---@return {key: string, entry: table, entries: table[], remove: fun(self)}
 function mare.keymap.set(mode, key, action, opts) end
---- Remove the topmost binding of `key` in `mode`; the one below comes back.
+--- Remove the topmost binding of `key` in `mode` in the caller's layer; the one below comes back.
 ---@param mode mare.KeyMode
 ---@param key string
 function mare.keymap.del(mode, key) end
---- The topmost binding of each key in each mode.
+--- The topmost binding of each unmasked key in each mode.
 ---@return {key: string, mode: mare.KeyMode, desc: string, action: string, when?: mare.KeyWhen|mare.KeyWhen[]}[]
 function mare.keymap.list() end
 --- The keys that run `action` in `mode` (default "editor"), newest binding first (for hints).

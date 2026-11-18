@@ -114,7 +114,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- add back what you need
 ```
 
-`minimal` turns off every built-in tagged neither `minimal` nor `provider`. The tagged ones are `agent`, `llm`, `tools`, `session`, `context`, `ui`, `statusline`, `commands`, `theme-default`, `permissions`, `approvals`, `approval-review-model`, `agent-approvals`, and every built-in provider. A plugin that replaced a built-in with `override = true`, and every package, user or project plugin, is not affected. An explicit `enabled` in any layer beats the preset. An unknown preset name is a configuration error: it is reported and no preset applies (`--strict-config` refuses to start). `preset` is reserved, so no plugin can be named so.
+`minimal` turns off every built-in tagged neither `minimal` nor `provider`. The tagged ones are `agent`, `llm`, `tools`, `session`, `context`, `ui`, `statusline`, `commands`, `theme-default`, `keymap-default`, `permissions`, `approvals`, `approval-review-model`, `agent-approvals`, and every built-in provider. A plugin that replaced a built-in with `override = true`, and every package, user or project plugin, is not affected. An explicit `enabled` in any layer beats the preset. An unknown preset name is a configuration error: it is reported and no preset applies (`--strict-config` refuses to start). `preset` is reserved, so no plugin can be named so.
 
 The built-in plugins, by area:
 
@@ -123,7 +123,7 @@ The built-in plugins, by area:
 | Core | `agent`, `llm`, `session`, `context`, `compact`, `tools`, `tools-apply-patch`, `jobs`, `mcp` |
 | Providers | `provider-openai`, `provider-anthropic`, `provider-google`, `provider-openai-compat`, `provider-opencode-go` |
 | Safety | `permissions`, `approvals`, `approval-review-model`, `agent-approvals`, `repeat-guard` |
-| Interface | `ui`, `statusline`, `theme-default`, `commands`, `copy`, `images`, `file-ref`, `shell-mode`, `agents`, `review`, `changes`, `notify`, `usage`, `status`, `output` |
+| Interface | `ui`, `statusline`, `theme-default`, `keymap-default`, `commands`, `copy`, `images`, `file-ref`, `shell-mode`, `agents`, `review`, `changes`, `notify`, `usage`, `status`, `output` |
 | Housekeeping | `pkg`, `profile`, `lua-console`, `update-check`, `onboarding`, `user-config` |
 
 ## Inspect and reload

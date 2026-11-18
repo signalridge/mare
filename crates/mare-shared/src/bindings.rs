@@ -103,6 +103,8 @@ impl When {
 pub struct Entry {
     /// a core action ("transcript"), a named Lua action, or a Lua function id ("fn:3")
     pub action: String,
+    /// an explicit unbinding that masks every entry below it
+    pub unbound: bool,
     pub when: When,
     /// a Lua action or function: it can decline (return `false`), so the key goes on to the
     /// binding below it. Core actions and unregistered names take the key
@@ -123,7 +125,10 @@ struct LayerMap {
 impl LayerMap {
     fn reindex(&mut self) {
         self.prefixes.clear();
-        for key in self.binds.keys() {
+        for (key, stack) in &self.binds {
+            if stack.last().is_some_and(|entry| entry.unbound) {
+                continue;
+            }
             let mut at = 0;
             while let Some(i) = key[at..].find(' ') {
                 self.prefixes.insert(key[..at + i].to_string());
@@ -153,7 +158,7 @@ impl Keymap {
         }
     }
 
-    /// `key`'s stack in `layer`, bottom first (empty when unbound).
+    /// `key`'s stack in `layer`, bottom first (empty when no entries are registered).
     pub fn stack(&self, layer: Layer, key: &str) -> &[Entry] {
         self.layers[layer.index()].binds.get(key).map_or(&[], Vec::as_slice)
     }
@@ -164,9 +169,14 @@ impl Keymap {
         !l.binds.contains_key(key) && l.prefixes.contains(key)
     }
 
-    /// The actions to try for `key` in this state (predicate bits), top of the stack first.
+    /// The actions to try for `key` in this state, top first and stopping at an unbinding.
     pub fn candidates(&self, layer: Layer, key: &str, state: u8) -> impl Iterator<Item = &str> {
-        self.stack(layer, key).iter().rev().filter(move |e| e.when.holds(state)).map(|e| e.action.as_str())
+        self.stack(layer, key)
+            .iter()
+            .rev()
+            .take_while(|e| !e.unbound)
+            .filter(move |e| e.when.holds(state))
+            .map(|e| e.action.as_str())
     }
 
     /// Every bound key of `layer` with its topmost action, sorted by key.
@@ -174,7 +184,7 @@ impl Keymap {
         let mut out: Vec<(String, String)> = self.layers[layer.index()]
             .binds
             .iter()
-            .filter_map(|(k, st)| st.last().map(|e| (k.clone(), e.action.clone())))
+            .filter_map(|(k, st)| st.last().filter(|e| !e.unbound).map(|e| (k.clone(), e.action.clone())))
             .collect();
         out.sort();
         out
@@ -186,6 +196,9 @@ impl Keymap {
         let mut found: Vec<(u64, &str)> = vec![];
         for (key, stack) in &self.layers[layer.index()].binds {
             for e in stack.iter().rev() {
+                if e.unbound {
+                    break;
+                }
                 if e.action == action {
                     found.push((e.seq, key));
                     break;
@@ -240,11 +253,17 @@ mod tests {
     use super::*;
 
     fn e(action: &str, seq: u64) -> Entry {
-        Entry { action: action.into(), when: When::default(), declines: false, seq }
+        Entry { action: action.into(), unbound: false, when: When::default(), declines: false, seq }
     }
 
     fn w(action: &str, seq: u64, when: &[&str]) -> Entry {
-        Entry { action: action.into(), when: When::parse(when.iter().copied()).unwrap(), declines: false, seq }
+        Entry {
+            action: action.into(),
+            unbound: false,
+            when: When::parse(when.iter().copied()).unwrap(),
+            declines: false,
+            seq,
+        }
     }
 
     #[test]
@@ -267,6 +286,37 @@ mod tests {
         assert!(!km.is_prefix(Layer::Transcript, "ctrl+x"));
         km.set(Layer::Editor, "ctrl+x g".into(), vec![]);
         assert!(!km.is_prefix(Layer::Editor, "ctrl+x"));
+    }
+
+    #[test]
+    fn an_unbound_entry_stops_candidates_keys_for_and_bindings() {
+        let mut km = Keymap::default();
+        let mask = Entry { unbound: true, ..e("", 2) };
+        km.set(Layer::Editor, "ctrl+t".into(), vec![e("transcript", 1), mask.clone()]);
+        assert!(km.candidates(Layer::Editor, "ctrl+t", 0).next().is_none());
+        assert!(km.keys_for("transcript", Layer::Editor).is_empty());
+        assert!(km.bindings(Layer::Editor).is_empty());
+
+        let above = Entry { declines: true, ..e("optional", 3) };
+        km.set(Layer::Editor, "ctrl+t".into(), vec![e("transcript", 1), mask, above]);
+        assert_eq!(km.candidates(Layer::Editor, "ctrl+t", 0).collect::<Vec<_>>(), ["optional"]);
+        assert!(km.keys_for("transcript", Layer::Editor).is_empty());
+        assert_eq!(km.keys_for("optional", Layer::Editor), ["ctrl+t"]);
+        assert_eq!(km.bindings(Layer::Editor), [("ctrl+t".into(), "optional".into())]);
+    }
+
+    #[test]
+    fn a_masked_sequence_is_no_prefix() {
+        let mut km = Keymap::default();
+        let mask = Entry { unbound: true, ..e("", 2) };
+        km.set(Layer::Editor, "ctrl+x g".into(), vec![e("git", 1), mask]);
+        assert!(!km.is_prefix(Layer::Editor, "ctrl+x"));
+        km.set(Layer::Editor, "ctrl+x h".into(), vec![e("help", 3)]);
+        assert!(km.is_prefix(Layer::Editor, "ctrl+x"));
+        km.set(Layer::Editor, "ctrl+x h".into(), vec![]);
+        assert!(!km.is_prefix(Layer::Editor, "ctrl+x"));
+        km.set(Layer::Editor, "ctrl+x g".into(), vec![e("git", 1)]);
+        assert!(km.is_prefix(Layer::Editor, "ctrl+x"));
     }
 
     #[test]

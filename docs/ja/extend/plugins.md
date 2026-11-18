@@ -114,7 +114,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 ```
 
-`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。タグ付きのものは `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals`、およびすべての組み込みプロバイダーです。`override = true` で組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
+`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。タグ付きのものは `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`keymap-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals`、およびすべての組み込みプロバイダーです。`override = true` で組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
 
 組み込みプラグインを分野別に示します。
 
@@ -123,7 +123,7 @@ mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 | コア | `agent`、`llm`、`session`、`context`、`compact`、`tools`、`tools-apply-patch`、`jobs`、`mcp` |
 | プロバイダー | `provider-openai`、`provider-anthropic`、`provider-google`、`provider-openai-compat`、`provider-opencode-go` |
 | 安全性 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
-| インターフェース | `ui`、`statusline`、`theme-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status`、`output` |
+| インターフェース | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status`、`output` |
 | 管理 | `pkg`、`profile`、`lua-console`、`update-check`、`onboarding`、`user-config` |
 
 ## 確認と再読み込み

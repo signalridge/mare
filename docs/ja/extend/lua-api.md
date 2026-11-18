@@ -763,9 +763,9 @@
 
 | | |
 |---|---|
-| `mare.keymap.set(mode, key, action, opts)` | Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "&lt;C-t&gt;", "&lt;M-CR&gt;", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode. `when`: the binding takes the key only while these hold, otherwise the key goes on to the binding below it (then the editor). The handle undoes the binding (`handle:remove()`). |
-| `mare.keymap.del(mode, key)` | Remove the topmost binding of `key` in `mode`; the one below comes back. |
-| `mare.keymap.list()` | The topmost binding of each key in each mode. |
+| `mare.keymap.set(mode, key, action, opts)` | Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "&lt;C-t&gt;", "&lt;M-CR&gt;", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode. `when`: the binding takes the key only while these hold, otherwise the key goes on to the binding below it (then the editor). The handle undoes the binding (`handle:remove()`). Config bindings rank above plugin bindings: project above user, then newest within a layer. `false` masks the caller's layer and below; it accepts no `when` and ignores `unique`. |
+| `mare.keymap.del(mode, key)` | Remove the topmost binding of `key` in `mode` in the caller's layer; the one below comes back. |
+| `mare.keymap.list()` | The topmost binding of each unmasked key in each mode. |
 | `mare.keymap.keys_for(action, mode)` | The keys that run `action` in `mode` (default "editor"), newest binding first (for hints). |
 | `mare.keymap.action(name, fn, opts)` | A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`. Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`), "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they decline in views the agents plugin didn't open). `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines (the key goes on to the binding below, then the editor), anything else takes the key; decide before waiting on anything. An error takes the key and shows a notice. The handle removes it (`ctx.ui:action` does that when the plugin is disposed). |
 | `mare.keymap.remove(handle)` | Remove a specific binding returned by `set`. |

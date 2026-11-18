@@ -405,7 +405,7 @@ return function(D)
 		else
 			local action = list[1].action
 			if action == false or action == "none" then
-				mare.keymap.del("editor", list[1].key)
+				mare.keymap.set("editor", list[1].key, false)
 			else
 				mare.keymap.set("editor", list[1].key, action)
 			end

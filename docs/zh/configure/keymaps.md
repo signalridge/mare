@@ -20,12 +20,12 @@ end, { desc = "say hello" })
 | 字段 | 含义 |
 |---|---|
 | `desc` | 显示在 `/hotkeys` 和 `?` 帮助中的文本。 |
-| `unique` | 为 `true` 时，如果该按键在该模式中已被绑定，则抛出错误。 |
-| `when` | 一个谓词或谓词列表。只有全部成立时，这个绑定才会接管按键。 |
+| `unique` | 为 `true` 时，如果该按键在该模式中已被绑定，则抛出错误。解绑（`false`）时忽略此项。 |
+| `when` | 一个谓词或谓词列表。只有全部成立时，这个绑定才会接管按键。解绑（`false`）不能带条件。 |
 
 `set` 返回一个句柄。`handle:remove()` 撤销该绑定。
 
-绑定按键叠放。适用的最新绑定接管按键。移除它会让下面的那个恢复，编辑器自身的处理位于最底层。
+绑定按键叠放：插件绑定低于用户 `init.lua` 的绑定，用户绑定又低于项目 `.mare/init.lua` 的绑定，与加载顺序无关。同一层中，适用的最新绑定接管按键。移除它会让下面的那个恢复，编辑器自身的处理位于最底层。
 
 ## 按键写法
 
@@ -128,7 +128,7 @@ mare.keymap.set("editor", "<M-d>", "greet")
 
 ## keys 简写
 
-`mare.setup { keys = { ... } }` 从一张表中绑定编辑器按键。值为 `false` 或 `"none"` 会移除该按键当前的绑定。
+`mare.setup { keys = { ... } }` 从一张表中绑定编辑器按键。值为 `false` 或 `"none"` 会屏蔽该按键在插件层及以下的绑定。
 
 ```lua
 mare.setup {
@@ -145,13 +145,14 @@ mare.setup {
 
 | 调用 | 作用 |
 |---|---|
-| `mare.keymap.del(mode, key)` | 移除 `mode` 中 `key` 的最新绑定。下面的那个会恢复。 |
+| `mare.keymap.set(mode, key, false)` | 屏蔽此模式下该按键在调用者所在层及以下的绑定；移除返回的句柄可解除屏蔽。 |
+| `mare.keymap.del(mode, key)` | 只移除调用者所在层中 `mode` 下 `key` 的最新绑定。下面的那个会恢复。 |
 | `mare.keymap.remove(handle)` | 移除某次 `set` 调用返回的绑定。 |
-| `mare.keymap.list()` | 每个模式中每个按键的最新绑定，形如 `{ key, mode, desc, action, when }`。 |
+| `mare.keymap.list()` | 每个模式中未被屏蔽的按键的最上层绑定，形如 `{ key, mode, desc, action, when }`。 |
 | `mare.keymap.keys_for(action, mode)` | 运行某个动作的按键，最新的在前。 |
 
 ```lua
-mare.keymap.del("editor", "<C-z>")      -- disable suspend
+mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 ```
 
 `/hotkeys` 在 TUI 中显示同样的列表，同时列出编辑器固定的 readline 按键。在空输入上按 `?` 可以得到可搜索的列表。在 `init.lua` 中创建的绑定会在 `/reload config` 时被丢弃并重新创建。
@@ -159,6 +160,8 @@ mare.keymap.del("editor", "<C-z>")      -- disable suspend
 有些按键属于输入编辑器本身（光标移动、`Ctrl+W`、`Ctrl+U`、`Enter`）。同一按键上的绑定优先于它们。
 
 ## 默认键位
+
+核心动作的默认键由内置插件 `keymap-default` 登记。`mare.plugin("keymap-default", { enabled = false })` 会关闭这整套默认键；其他插件登记的按键不受影响。
 
 编辑器模式：
 

@@ -20,12 +20,12 @@ end, { desc = "say hello" })
 | Field | Meaning |
 |---|---|
 | `desc` | Text shown in `/hotkeys` and the `?` help. |
-| `unique` | When `true`, raise an error if the key is already bound in that mode. |
-| `when` | A predicate or a list of predicates. The binding takes the key only while all hold. |
+| `unique` | When `true`, raise an error if the key is already bound in that mode. Ignored for `false`. |
+| `when` | A predicate or a list of predicates. The binding takes the key only while all hold. An unbinding (`false`) cannot have a condition. |
 
 `set` returns a handle. `handle:remove()` undoes that binding.
 
-Bindings stack per key. The newest binding that applies takes the key. Removing it brings the one below back, and the editor's own handling sits at the bottom.
+Bindings stack per key: plugin bindings come below user `init.lua` bindings, which come below project `.mare/init.lua` bindings, regardless of load order. Within a layer, the newest applicable binding takes the key. Removing it brings the one below back, and the editor's own handling sits at the bottom.
 
 ## Key notation
 
@@ -128,7 +128,7 @@ A function you pass directly to `set` behaves the same way.
 
 ## The keys shorthand
 
-`mare.setup { keys = { ... } }` binds editor keys from a table. A value of `false` or `"none"` removes the current binding of that key.
+`mare.setup { keys = { ... } }` binds editor keys from a table. A value of `false` or `"none"` masks bindings at the plugin layer and below for that key.
 
 ```lua
 mare.setup {
@@ -145,13 +145,14 @@ Writing one key two ways with different actions (`"<C-o>"` and `"ctrl+o"`) is an
 
 | Call | Does |
 |---|---|
-| `mare.keymap.del(mode, key)` | Remove the newest binding of `key` in `mode`. The one below comes back. |
+| `mare.keymap.set(mode, key, false)` | Mask bindings for the key in this mode at the caller's layer and below. Remove the returned handle to lift the mask. |
+| `mare.keymap.del(mode, key)` | Remove the newest binding of `key` in `mode` in the caller's own layer. The one below comes back. |
 | `mare.keymap.remove(handle)` | Remove the binding a `set` call returned. |
-| `mare.keymap.list()` | The newest binding of each key in each mode, as `{ key, mode, desc, action, when }`. |
+| `mare.keymap.list()` | The top binding of each unmasked key in each mode, as `{ key, mode, desc, action, when }`. |
 | `mare.keymap.keys_for(action, mode)` | The keys that run an action, newest first. |
 
 ```lua
-mare.keymap.del("editor", "<C-z>")      -- disable suspend
+mare.keymap.set("editor", "<C-z>", false) -- disable suspend
 ```
 
 `/hotkeys` shows the same list in the TUI, together with the editor's fixed readline keys. Press `?` on an empty input for a searchable list. Bindings made in `init.lua` are dropped and made again on `/reload config`.
@@ -159,6 +160,8 @@ mare.keymap.del("editor", "<C-z>")      -- disable suspend
 Some keys belong to the input editor itself (cursor movement, `Ctrl+W`, `Ctrl+U`, `Enter`). A binding on the same key takes priority over them.
 
 ## Default bindings
+
+Core action defaults come from the built-in `keymap-default` plugin. `mare.plugin("keymap-default", { enabled = false })` disables all of them; bindings registered by other plugins remain.
 
 Editor mode:
 
