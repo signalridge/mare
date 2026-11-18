@@ -42,7 +42,7 @@ async fn never_precedes_custom_answerers_and_ask_still_executes() {
             Q:set("ask")
             local allowed = RUN()
             assert(allowed.content == "ran")
-            return blocked.refused == true, before, ran, answered, #S:records("approval/decided")
+            return blocked.refused == true, before, ran, answered, #S:records("approval/resolved")
         "#,
         )
         .await;
@@ -110,7 +110,7 @@ async fn reviewer_timeout_invalid_result_unload_and_cancel_fail_closed() {
             local token = mare.task.token(); token:cancel()
             local result = Q:request("tool", {}, function() return {decision="ask"} end, function() error("must not ask") end, token)
             assert(result.decision == "deny" and reviewed == 0)
-            return ran, answered, #S:records("approval/decided")
+            return ran, answered, #S:records("approval/resolved")
         "#).await;
         assert_eq!((ran, answered, outcomes), (0, 0, 4));
         h.shutdown().await;
@@ -1209,7 +1209,7 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
                 end
             end)
             -- the public result is the last thing the parent publishes for the approval
-            C.cordis:on("tool/approval-result", function() public_tx:send(true) end)
+            C.cordis:on("approval/resolved", function() public_tx:send(true) end)
             C.cordis:get("policy"):voter("tool/approval-host", function(call, info, verdict)
                 answered = true
                 return {
@@ -1236,7 +1236,7 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
             recheck_release_tx:send(true)
             assert(not ok and tostring(err):find("cancelled", 1, true), "expected cancelled child, got: " .. tostring(err))
             -- hang guard only: wait until the parent has published its final result
-            assert(mare.task.timeout(15000, function() public_rx:recv() end), "no public tool/approval-result")
+            assert(mare.task.timeout(15000, function() public_rx:recv() end), "no public approval/resolved")
         "#).await;
         let results: String = eval(&h, "return mare.json.encode(RESULTS)").await;
         let results: Vec<serde_json::Value> = serde_json::from_str(&results).unwrap();
@@ -1402,8 +1402,10 @@ async fn network_session_cache_respects_later_net_approval_deny() {
                 end
                 return { decision = "deny", reason = "later net deny" }
             end)
-            C.cordis:on("net/approval-result", function(ev)
-                NET_RESULTS[#NET_RESULTS + 1] = ev.decision
+            C.cordis:on("approval/resolved", function(ev)
+                if ev.category == "network" then
+                    NET_RESULTS[#NET_RESULTS + 1] = ev.result.decision
+                end
             end)
         "#,
         )
@@ -1694,7 +1696,7 @@ async fn custom_opts_approve_allow_still_runs_tool_approval_voters_and_denies() 
                     return { decision = "allow", source = "user" }
                 end,
             })
-            local decided = S:records("approval/decided")
+            local decided = S:records("approval/resolved")
             local last_decided = decided[#decided]
             return res.refused == true,
                 res.is_error == true,
@@ -2063,8 +2065,8 @@ async fn headless_review_all_with_shared_allow_and_no_rpc_host_denies() {
             &h,
             r#"
             local decision
-            C.cordis:on("tool/approval-result", function(ev)
-                decision = ev.decision
+            C.cordis:on("approval/resolved", function(ev)
+                decision = ev.result and ev.result.decision
             end)
             local child_script = {
                 { tool_calls = {{ name = "write", arguments = { path = "headless-child-review.txt", content = "nope" } }} },
@@ -2112,8 +2114,8 @@ async fn headless_review_all_with_shared_allow_and_no_rpc_host_denies() {
             &h2,
             r#"
             local decision
-            C.cordis:on("tool/approval-result", function(ev)
-                decision = ev.decision
+            C.cordis:on("approval/resolved", function(ev)
+                decision = ev.result and ev.result.decision
             end)
             local child_script = {
                 { tool_calls = {{ name = "write", arguments = { path = "headless-parent-review.txt", content = "nope" } }} },
@@ -2317,8 +2319,8 @@ async fn grandchild_review_all_with_shared_allow_and_no_rpc_host_denies_as_unava
             &h,
             r#"
             local decision
-            C.cordis:on("tool/approval-result", function(ev)
-                decision = ev.decision
+            C.cordis:on("approval/resolved", function(ev)
+                decision = ev.result and ev.result.decision
             end)
             local child_script = {
                 { text = "child done" }
@@ -2432,9 +2434,9 @@ async fn review_all_consecutive_same_tool_calls_not_cached_by_first_approval() {
             local approval_results = {}
             local second_rule_verdict = nil
             mare.ui.connected = function() return true end
-            C.cordis:on("tool/approval-result", function(ev)
-                local id = ev.call and ev.call.id or ""
-                approval_results[id] = ev.decision
+            C.cordis:on("approval/resolved", function(ev)
+                local id = ev.result and ev.result.call and ev.result.call.id or ""
+                approval_results[id] = ev.result and ev.result.decision
             end)
             C.cordis:on("agent/approval-dialog", function(ev)
                 local call = ev and ev.call or nil
@@ -2568,13 +2570,13 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
             for _, m in ipairs(res.messages or {}) do
                 if m.role == "tool_result" then tool_result = { is_error = m.is_error == true } end
             end
-            -- the parent's approval audit for the child's tool call: asked (call id) -> decided
+            -- the parent's approval audit for the child's tool call: requested (call id) -> resolved
             local asked, decided = {}, {}
-            for _, r in ipairs(S:records("approval/asked")) do
-                if r.category == "tool" then asked[r.id] = r.call_id end
+            for _, r in ipairs(S:records("approval/requested")) do
+                if r.category == "tool" then asked[r.approval_id] = r.call_id end
             end
-            for _, r in ipairs(S:records("approval/decided")) do
-                if asked[r.id] then decided[#decided + 1] = r.result.decision end
+            for _, r in ipairs(S:records("approval/resolved")) do
+                if asked[r.approval_id] then decided[#decided + 1] = r.result.decision end
             end
             return mare.json.encode({ gate_calls = gate_calls, results = results, tool_result = tool_result, decided = decided })
             "#,
@@ -2691,6 +2693,65 @@ async fn a_targeted_reload_of_approvals_keeps_the_sessions_policy() {
         )
         .await;
         assert_eq!((before.as_str(), after.as_str(), refused, wrote), ("untrusted", "untrusted", true, 0));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failed `approval/requested` record write fails the approval before asking any answerer or
+/// emitting `approval/requested`.
+#[tokio::test]
+async fn failed_approval_record_write_fails_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let (refused, ran_count, answered_count, requested_events): (bool, i64, i64, i64) = eval(
+            &h,
+            r#"
+            local req_events = 0
+            C.cordis:on("approval/requested", function() req_events = req_events + 1 end)
+            local orig_record = S.record
+            S.record = function(self, kind, data, opts)
+                if kind == "approval/requested" then
+                    return nil, "injected audit write failure"
+                end
+                return orig_record(self, kind, data, opts)
+            end
+            local r = RUN()
+            return r.refused == true, ran, answered, req_events
+        "#,
+        )
+        .await;
+        assert!(refused, "approval must fail when approval/requested record fails");
+        assert_eq!((ran_count, answered_count, requested_events), (0, 0, 0));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Pre-change session files containing `approval/asked` / `approval/decided` records are still
+/// readable via `session:records("approval/requested")` and `session:records("approval/resolved")`.
+#[tokio::test]
+async fn session_records_reads_legacy_approval_asked_and_decided() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        expose(&h);
+        let (req_id, res_id, res_dec): (Option<String>, Option<String>, Option<String>) = eval(
+            &h,
+            r#"
+            S:record("approval/asked", { id = "legacy-1", category = "tool", call_id = "c-legacy", snapshot = "snap-1" })
+            S:record("approval/decided", { id = "legacy-1", category = "tool", result = { decision = "allow" } })
+            local reqs = S:records("approval/requested")
+            local ress = S:records("approval/resolved")
+            return reqs[1] and reqs[1].approval_id, ress[1] and ress[1].approval_id, ress[1] and ress[1].result and ress[1].result.decision
+        "#,
+        )
+        .await;
+        assert_eq!(req_id.as_deref(), Some("legacy-1"));
+        assert_eq!(res_id.as_deref(), Some("legacy-1"));
+        assert_eq!(res_dec.as_deref(), Some("allow"));
         h.shutdown().await;
     })
     .await

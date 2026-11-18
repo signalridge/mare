@@ -7,6 +7,12 @@ use sha2::{Digest, Sha256};
 
 use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, rt_err, strict_lua_to_json};
 
+pub fn random_hex(n: usize) -> String {
+    let mut v = vec![0u8; n];
+    rand::fill(&mut v[..]);
+    v.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 // Parse JSON while rejecting duplicate object members (after JSON unescaping) at every depth.
 // Objects and arrays are walked directly so `{"$serde_json::private::Number":"1"}` stays an
 // object instead of triggering serde_json/arbitrary_precision's internal number-map token, while
@@ -310,14 +316,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             lua.create_string(&v)
         })?,
     )?;
-    c.set(
-        "random_hex",
-        lua.create_function(|_, n: usize| {
-            let mut v = vec![0u8; n];
-            rand::fill(&mut v[..]);
-            Ok(v.iter().map(|b| format!("{b:02x}")).collect::<String>())
-        })?,
-    )?;
+    c.set("random_hex", lua.create_function(|_, n: usize| Ok(random_hex(n)))?)?;
     c.set("uuid", lua.create_function(|_, ()| Ok(uuid::Uuid::now_v7().to_string()))?)?;
     c.set("base64_encode", lua.create_function(|_, s: mlua::LuaString| Ok(STANDARD.encode(&*s.as_bytes())))?)?;
     c.set(

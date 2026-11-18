@@ -50,10 +50,11 @@
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
 ---   tool/approval-host is the separate human RPC answerer. Protected arguments require a
 ---   human answer from the host or TUI. Automatic policy votes cannot satisfy that boundary.
---- tool/approval-result {call, info, decision, outcome?, amendment?, permissions?, permission_constraints?, scope?, source?,
---   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
---   (what was decided — the permissions plugin caches allow_session / persists amendments;
---   source "error" = a sub-agent's dialog answered outside the choices below),
+--- approval/requested {approval_id, category, call_id?, snapshot?, child_approval_id?}:
+--   public lifecycle start for an approval request (pairs with `approval/resolved` via `approval_id`).
+--- approval/resolved {approval_id, category, call_id?, result: mare.ApprovalAudit}:
+--   public lifecycle completion for an approval request (what was decided — the permissions
+--   plugin caches allow_session / persists amendments on `pipeline/approval-decided`),
 -- permission/changed {preset?, label?, partial?},
 -- tool/authorized {call, permissions?, scope?}: internal observation after durable execution admission;
 --   grants are committed from a private receipt, never by this event.
@@ -66,7 +67,7 @@
 -- agent/child-start / agent/child-end {id, agent_id, name?, label?, ok?, status?, run_id?,
 --   seq?, task?, child_session_id?, parent_session?, parent_generation?, text?, error?, usage?}:
 --   the host-generated child session identity and terminal outcome, where recorded;
--- agent/child-approval {origin, request_id, ...}, tool/approval-result {child_approval_id, ...}:
+-- agent/child-approval {origin, request_id, ...}, approval/requested|resolved {approval_id, ..., result: {child_approval_id, ...}}:
 --   request_id pairs the open child approval with its completion independently of model call ids;
 -- agent/approval-queue {pending = [origin, …]} (sub-agent approval requests waiting behind the
 --   one being answered, oldest first; agent-approvals shows them under the editor),
@@ -74,7 +75,7 @@
 --   allow list; a vote, re-run as a veto even when a cached grant exists), net/approval-host
 --   (policy {host, port, approval_binding?}: the human/RPC answerer; without one, an `allow`
 --   vote answers; nobody answering = refused; allow_session / allow_amend are cached per
---   session and host:port in core), net/approval-result {host, port, decision},
+--   session and host:port in core), approval/requested & approval/resolved (category = "network"),
 -- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
 --   idempotent}; the session stores it durably),
 --   PERSISTENCE ACKNOWLEDGEMENT: a listener of agent/persist, agent/request,
@@ -201,7 +202,8 @@ function mare.status.hook(def) end
 
 -- approval/changed {policy,revision}: independent policy state invalidates frozen grants/prompts.
 -- approval/review-result {category,snapshot?,result}: automatic reviewer outcome (no raw history).
--- approval/policy, approval/asked and approval/decided are durable custom session records.
+-- approval/policy, approval/requested and approval/resolved are durable custom session records
+-- (readers also accept legacy approval/asked and approval/decided entries).
 -- web/providers-changed { kind = "search"|"fetch" }: web search/fetch backend registration changed.
 -- session/before-switch (policy {reason:"new"|"resume", target_path?:string}): cancelable pre-switch hook.
 -- session/before-fork (policy {before_id?:string, keep_all?:boolean, id?:string, name?:string}): cancelable pre-fork hook.
@@ -218,9 +220,11 @@ function mare.status.hook(def) end
 -- Custom hosts/replacement services can subscribe directly. Always compare revision at use;
 -- notification delivery is not an execution authorization or a persistence barrier.
 
--- tool/approval-result public: mare.ApprovalAudit (closed call{id,name}, decision/source,
--- outcome?, scope?, child_approval_id?). It never carries execution arguments or free-form text.
--- The full in-process bookkeeping result (permissions, amendments, child origin) is the separate
--- `pipeline/approval-decided`, not a public event: frontend taps and RPC hooks never get it.
+-- approval/requested public: {approval_id, category, call_id?, snapshot?, child_approval_id?}.
+-- approval/resolved public: {approval_id, category, call_id?, result: mare.ApprovalAudit} (closed
+-- call{id,name}, decision/source, outcome?, scope?, child_approval_id?). Never carries execution
+-- arguments or free-form text.
+-- The full in-process bookkeeping result (permissions, amendments, child origin, rule_token) is the
+-- separate `pipeline/approval-decided`, not a public event: frontend taps and RPC hooks never get it.
 -- agent/tool-start public uses the original model call; its full rewritten started call is local.
 -- Policy dispatch taps carry only {dispatch="policy"}; authorized policy hooks retain full inputs.

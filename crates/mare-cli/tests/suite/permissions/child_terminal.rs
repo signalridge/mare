@@ -1,5 +1,5 @@
 //! One terminal state per sub-agent approval: the parent decides between the answer and the
-//! child's cancellation before any `tool/approval-result` listener sees either, then publishes
+//! child's cancellation before any `approval/resolved` listener sees either, then publishes
 //! that one state completely (local observers, rule persistence, public event).
 //!
 //! Reference: dsh packages/core/tools/tests/tools.spec.ts:948 (caller cancellation overtaking an
@@ -9,7 +9,7 @@
 use super::*;
 
 /// Observers record every origin result: a pausing listener (ahead of or behind the built-in
-/// permissions listener) and a late recorder. The public `tool/approval-result` listener is the last thing the
+/// permissions listener) and a late recorder. The public `approval/resolved` listener is the last thing the
 /// parent publishes for an approval, so it bounds the wait for "all local results delivered".
 const OBSERVE: &str = r#"
     SEEN = {}
@@ -33,8 +33,9 @@ const OBSERVE: &str = r#"
         if ev.origin then seen("recorder", ev) end
     end)
     PUBLIC = {}
-    C.cordis:on("tool/approval-result", function(ev)
-        PUBLIC[#PUBLIC + 1] = { id = ev.child_approval_id, decision = ev.decision, source = ev.source }
+    C.cordis:on("approval/resolved", function(ev)
+        local r = ev.result or {}
+        PUBLIC[#PUBLIC + 1] = { id = r.child_approval_id, decision = r.decision, source = r.source }
         PUBLIC_TX:send(true)
     end)
     function SPAWN(file)
@@ -55,7 +56,7 @@ const OBSERVE: &str = r#"
     end
     -- hang guard only: the parent publishes promptly once released
     function AWAIT_PUBLIC()
-        assert(mare.task.timeout(15000, function() PUBLIC_RX:recv() end), "no public tool/approval-result")
+        assert(mare.task.timeout(15000, function() PUBLIC_RX:recv() end), "no public approval/resolved")
     end
 "#;
 

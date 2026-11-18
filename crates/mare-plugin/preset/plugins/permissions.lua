@@ -1,6 +1,6 @@
 -- permissions: sandbox + approval presets (SPEC §5.9). A builtin Lua plugin. Rust validates and
 -- enforces policy; permission preferences live here. This uses public primitives: the kernel `policy` dispatch
--- (tool/before votes; the agent asks on `ask` and reports `tool/approval-result`), the sandbox
+-- (tool/before votes; the agent asks on `ask` and reports `approval/requested` / `approval/resolved`), the sandbox
 -- primitives (mare.proc.sandbox, session:set_sandbox_mode), ui.select / ui.confirm / ui.notify
 -- and session records. Disable or replace it in init.lua; without it mare runs with full access.
 --

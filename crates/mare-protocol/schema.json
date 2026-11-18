@@ -11577,10 +11577,26 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "tool/approval-result"
+                  "const": "approval/requested"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/ApprovalResult"
+                  "$ref": "#/notifications/event/$defs/ApprovalRequested"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "approval/resolved"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/ApprovalResolved"
                 }
               },
               "required": [
@@ -11902,7 +11918,8 @@
                       "agent/steer",
                       "agent/child-start",
                       "agent/child-end",
-                      "tool/approval-result",
+                      "approval/requested",
+                      "approval/resolved",
                       "llm/retry",
                       "compact/start",
                       "compact/pruned",
@@ -12543,6 +12560,63 @@
             "ok"
           ],
           "additionalProperties": true
+        },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/notifications/event/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
         },
         "ApprovalResult": {
           "type": "object",
@@ -15623,10 +15697,26 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "tool/approval-result"
+              "const": "approval/requested"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/ApprovalResult"
+              "$ref": "#/headless/line/$defs/ApprovalRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/ApprovalResolved"
             }
           },
           "required": [
@@ -16071,7 +16161,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/41/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/42/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -16125,7 +16215,8 @@
                   "agent/steer",
                   "agent/child-start",
                   "agent/child-end",
-                  "tool/approval-result",
+                  "approval/requested",
+                  "approval/resolved",
                   "llm/retry",
                   "compact/start",
                   "compact/pruned",
@@ -16768,6 +16859,63 @@
             "ok"
           ],
           "additionalProperties": true
+        },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/headless/line/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
         },
         "ApprovalResult": {
           "type": "object",
@@ -17707,10 +17855,26 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "tool/approval-result"
+              "const": "approval/requested"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalResolved"
             }
           },
           "required": [
@@ -18617,6 +18781,63 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
+        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -19390,7 +19611,8 @@
       "agent/steer",
       "agent/child-start",
       "agent/child-end",
-      "tool/approval-result",
+      "approval/requested",
+      "approval/resolved",
       "llm/retry",
       "compact/start",
       "compact/pruned",

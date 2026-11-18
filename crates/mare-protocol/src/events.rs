@@ -261,6 +261,23 @@ pub struct ApprovalResult {
     pub child_approval_id: Option<u64>,
     pub scope: Option<crate::PermissionGrantScope>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRequested {
+    pub approval_id: String,
+    pub category: String,
+    pub call_id: Option<String>,
+    pub snapshot: Option<Value>,
+    pub child_approval_id: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalResolved {
+    pub approval_id: String,
+    pub category: String,
+    pub call_id: Option<String>,
+    pub result: ApprovalResult,
+}
 payload!(Retry { attempt: u64, delay_ms: f64, error: String, kind: Option<String>, reset: bool });
 payload!(CompactStart { messages: u64 });
 payload!(CompactPruned { count: u64, tokens_before: f64, tokens_after: f64 });
@@ -590,18 +607,34 @@ mod tests {
 
     #[test]
     fn approval_audit_is_closed_and_never_accepts_execution_data() {
-        let valid = json!({"call":{"id":"call-1","name":"effect"},"decision":"allow","source":"user"});
-        assert!(validate_builtin("tool/approval-result", &valid).is_ok());
+        let result = json!({"call":{"id":"call-1","name":"effect"},"decision":"allow","source":"user"});
+        let resolved = json!({
+            "approval_id": "ap-1",
+            "category": "tool",
+            "call_id": "call-1",
+            "result": result
+        });
+        assert!(validate_builtin("approval/resolved", &resolved).is_ok());
         for field in ["arguments", "schema", "cwd", "snapshot", "origin"] {
-            let mut invalid = valid.clone();
-            invalid["call"][field] = json!("private execution data");
-            assert!(validate_builtin("tool/approval-result", &invalid).is_err(), "accepted call.{field}");
+            let mut invalid = resolved.clone();
+            invalid["result"]["call"][field] = json!("private execution data");
+            assert!(validate_builtin("approval/resolved", &invalid).is_err(), "accepted result.call.{field}");
         }
         for field in ["info", "permissions", "amendment", "reason", "human_approval"] {
-            let mut invalid = valid.clone();
-            invalid[field] = json!("private execution data");
-            assert!(validate_builtin("tool/approval-result", &invalid).is_err(), "accepted {field}");
+            let mut invalid = resolved.clone();
+            invalid["result"][field] = json!("private execution data");
+            assert!(validate_builtin("approval/resolved", &invalid).is_err(), "accepted result.{field}");
         }
+        let requested = json!({
+            "approval_id": "ap-1",
+            "category": "tool",
+            "call_id": "call-1",
+            "snapshot": "sha256:abc"
+        });
+        assert!(validate_builtin("approval/requested", &requested).is_ok());
+        let mut bad_req = requested.clone();
+        bad_req["arguments"] = json!({"secret": "x"});
+        assert!(validate_builtin("approval/requested", &bad_req).is_err(), "accepted unexpected request field");
     }
 
     #[test]
@@ -642,7 +675,7 @@ mod tests {
     fn all_public_events_have_typed_builtin_contracts() {
         for def in crate::event_registry::PROTOCOL_EVENTS {
             let mut payload = (def.example)();
-            if !matches!(def.name, "tool/approval-result" | "approval/review-result")
+            if !matches!(def.name, "approval/requested" | "approval/resolved" | "approval/review-result")
                 && let Some(obj) = payload.as_object_mut()
             {
                 obj.insert("_ext".to_string(), json!(1));

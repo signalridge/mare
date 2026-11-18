@@ -155,6 +155,21 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         return vote("deny", Some(format!("approval params serialization failed: {e}")), None);
                     }
                 };
+                // Drain already-queued kernel tap events (notably `approval/requested`) onto the
+                // wire before emitting the `approval.request` callback so clients observe the
+                // lifecycle event before the interactive prompt.
+                let flushed = if let Some(c) = cancel.as_ref() {
+                    tokio::select! {
+                        biased;
+                        _ = c.cancelled() => false,
+                        ok = conn.flush_events() => ok,
+                    }
+                } else {
+                    conn.flush_events().await
+                };
+                if !flushed || cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    return unavailable("RPC host: no answer to approval.request");
+                }
                 let request =
                     conn.call_with_timeout(methods::APPROVAL_REQUEST, params_json, conn.approval_timeout.get());
                 let result = if let Some(cancel) = cancel {

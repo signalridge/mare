@@ -351,3 +351,135 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+/// Reference: Codex app-server `serverRequest/resolved` correlation (`turn_start.rs:3191-3206`).
+/// `approval/requested` is published after the record is written and before waiting for the RPC
+/// `approval.request` callback; `approval/resolved` follows the decision with the same
+/// `approval_id` and `call_id`, and both durable session records hold that `approval_id`.
+#[test]
+fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
+    use std::io::{BufRead, Write};
+    use std::time::Duration;
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"id":"call-req-1","name":"write","arguments":{"path":"ok.txt","content":"hi"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--permission", "read-only", "--approval-policy", "ask", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, msg: Value| {
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = |stage: &str, timeout: Duration| {
+        rx.recv_timeout(timeout)
+            .unwrap_or_else(|error| panic!("RPC response timed out while waiting for {stage}: {error:?}"))
+    };
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}}}),
+    );
+    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
+    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let mut order: Vec<&'static str> = Vec::new();
+    let mut requested_data: Option<Value> = None;
+    let mut resolved_data: Option<Value> = None;
+    let mut ask_call_id: Option<String> = None;
+    loop {
+        let m = next("approval lifecycle", Duration::from_secs(15));
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            let p = &m["params"];
+            match p.get("type").and_then(|v| v.as_str()) {
+                Some("approval/requested") => {
+                    order.push("requested");
+                    requested_data = Some(p["data"].clone());
+                }
+                Some("approval/resolved") => {
+                    order.push("resolved");
+                    resolved_data = Some(p["data"].clone());
+                }
+                Some("agent/end") => break,
+                _ => {}
+            }
+        } else if m.get("method").and_then(|v| v.as_str()) == Some("approval.request") {
+            order.push("callback");
+            assert!(
+                requested_data.is_some(),
+                "approval/requested must precede the approval.request callback (order={order:?})"
+            );
+            ask_call_id = m["params"]["callId"].as_str().map(str::to_string);
+            // Answer late (after observing requested -> callback).
+            send(&mut input, json!({"jsonrpc":"2.0", "id":m["id"], "result":{"decision":"allow"}}));
+        }
+    }
+    send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
+    while next("shutdown response", Duration::from_secs(10))["id"] != 3 {}
+    let _ = child.wait();
+
+    assert_eq!(order, vec!["requested", "callback", "resolved"]);
+    let req = requested_data.expect("approval/requested event");
+    let res = resolved_data.expect("approval/resolved event");
+    let approval_id = req["approval_id"].as_str().expect("requested approval_id");
+    assert!(!approval_id.is_empty());
+    assert_eq!(req["category"], "tool");
+    assert_eq!(req["call_id"], ask_call_id.as_deref().unwrap());
+    assert_eq!(res["approval_id"], approval_id);
+    assert_eq!(res["category"], "tool");
+    assert_eq!(res["call_id"], req["call_id"]);
+    assert_eq!(res["result"]["decision"], "allow");
+    assert_eq!(res["result"]["call"]["id"], req["call_id"]);
+
+    let sessions_dir = home.path().join("state/sessions");
+    let mut raw = String::new();
+    let mut stack = vec![sessions_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                raw.push_str(&std::fs::read_to_string(&p).expect("session file"));
+                raw.push('\n');
+            }
+        }
+    }
+    assert!(!raw.is_empty(), "expected persisted session file in {}", sessions_dir.display());
+    let customs: Vec<Value> =
+        raw.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["type"] == "custom").collect();
+    let rec_req = customs
+        .iter()
+        .find(|e| e["kind"] == "approval/requested" && e["data"]["approval_id"] == approval_id)
+        .expect("approval/requested session record");
+    let rec_res = customs
+        .iter()
+        .find(|e| e["kind"] == "approval/resolved" && e["data"]["approval_id"] == approval_id)
+        .expect("approval/resolved session record");
+    assert_eq!(rec_req["data"]["category"], "tool");
+    assert_eq!(rec_req["data"]["call_id"], req["call_id"]);
+    assert_eq!(rec_res["data"]["category"], "tool");
+    assert_eq!(rec_res["data"]["result"]["decision"], "allow");
+}

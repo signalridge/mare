@@ -4,7 +4,7 @@
 --
 -- Presentation only (dsh `client/ui-approval` beside the `ApprovalService` policy): the host keeps
 -- the queue (one dialog at a time, in arrival order), the rule snapshot and its one-time token,
--- the elevation and the `tool/approval-result` report. It asks this plugin through the bail event
+-- the elevation and the `approval/resolved` report. It asks this plugin through the bail event
 -- `agent/approval-dialog {call, info, verdict, rule?}` and accepts only
 -- `{choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?}` (no choice =
 -- dismissed); with this plugin off, failing or answering anything else the request is

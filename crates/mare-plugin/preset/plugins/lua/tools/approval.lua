@@ -258,6 +258,7 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
+		local req_opts = { emit_resolved = false }
 		local ok, a, human_receipt = pcall(function()
 			local copy = require("mare_lib").copy_deep
 			-- The compiled declaration is private to the execution pipeline. Policy observers
@@ -308,15 +309,15 @@ return function(D)
 				verdict = verdict,
 				schema = mare.projection.project(copy(declaration)),
 				history = D.svc.agent and D.svc.agent:messages() or {},
-			}, check_policy, answer, cancel)
+			}, check_policy, answer, cancel, req_opts)
 		end)
 		if cancel and cancel:is_cancelled() then
-			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, req_opts.approval_id
 		end
 		if not ok then
-			return { decision = "deny", reason = tostring(a), source = "error" }
+			return { decision = "deny", reason = tostring(a), source = "error" }, nil, req_opts.approval_id
 		end
-		return a, human_receipt
+		return a, human_receipt, req_opts.approval_id
 	end
 
 	--- the tool result the model reads for a denied approval (prompt design §2.4, the texts of

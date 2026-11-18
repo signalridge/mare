@@ -230,7 +230,7 @@ answer, a timeout, or a disconnect denies access; listener presence alone never 
 command wants a host outside the network allow list, mare sends `approval.request`. Decisions
 (Codex `ReviewDecision`): `allow` runs it once; `allow_session` and `allow_amend` (with an
 `amendment`, a rule for the permissions plugin to persist) run it and are reported as
-`tool/approval-result` / `net/approval-result` events for the permissions plugin to cache —
+`approval/resolved` (with `approval_id` matching `approval/requested`) and `pipeline/approval-decided` events for the permissions plugin to cache —
 core keeps only the per-session network host cache; `deny` refuses; `abort` refuses and ends the
 current turn. No answer, an invalid answer or a disconnect counts as `deny`. A denied call is
 never re-run automatically.

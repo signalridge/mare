@@ -415,7 +415,7 @@ return {
 			local state = agent and agent:state()
 			return state and state.turn_id or "manual"
 		end
-		local function request(category, action, policy_check, answer, cancel)
+		local function request(category, action, policy_check, answer, cancel, opts)
 			assert(
 				type(policy_check) == "function" and type(answer) == "function",
 				"approval requires separate policy and answer callbacks"
@@ -429,19 +429,42 @@ return {
 					end
 				end
 			end
-			local id = mare.crypto.random_hex(16)
+			local opts_tbl = type(opts) == "table" and opts or nil
+			local id = (opts_tbl and type(opts_tbl.approval_id) == "string" and opts_tbl.approval_id ~= "")
+					and opts_tbl.approval_id
+				or mare.crypto.random_hex(16)
+			local call_id = action.call and action.call.id or nil
+			local snapshot = action.call and action.call.snapshot or (opts_tbl and opts_tbl.snapshot or nil)
+			if snapshot == nil and category == "network" and action.host ~= nil then
+				snapshot = { host = action.host, port = action.port }
+			end
+			local child_approval_id = opts_tbl and opts_tbl.child_approval_id or nil
 			local binding = {
 				owner = incarnation,
 				turn = current_turn(),
 				request = id,
 				snapshot = action.call and action.call.snapshot or mare.crypto.sha256(mare.json.encode(action)),
 			}
-			record("approval/asked", {
-				id = id,
+			record("approval/requested", {
+				approval_id = id,
 				category = category,
-				call_id = action.call and action.call.id,
-				snapshot = action.call and action.call.snapshot,
+				call_id = call_id,
+				snapshot = snapshot,
+				child_approval_id = child_approval_id,
 			})
+			if opts_tbl then
+				opts_tbl.approval_id = id
+			end
+			ctx.bus:emit("approval/requested", {
+				approval_id = id,
+				category = category,
+				call_id = call_id,
+				snapshot = snapshot ~= nil and mare.text.redact(snapshot) or nil,
+				child_approval_id = child_approval_id,
+			})
+			if opts_tbl then
+				opts_tbl.requested = true
+			end
 			local snapshot_lease <close> = mare.approvals.register_snapshot(binding, action)
 			local ok, result, receipt = pcall(decide, category, action, policy_check, answer, cancel, binding)
 			snapshot_lease:release()
@@ -493,11 +516,32 @@ return {
 				result =
 					{ decision = "deny", reason = "approval cancelled", source = "cancelled", outcome = "cancelled" }
 			end
-			record("approval/decided", { id = id, category = category, result = result })
+			record("approval/resolved", {
+				approval_id = id,
+				category = category,
+				call_id = call_id,
+				child_approval_id = child_approval_id,
+				result = result,
+			})
+			if not (opts_tbl and opts_tbl.emit_resolved == false) then
+				ctx.bus:emit("approval/resolved", {
+					approval_id = id,
+					category = category,
+					call_id = call_id,
+					result = mare.approvals.public_result({
+						call = action.call or { id = call_id or "", name = category },
+						decision = result.decision,
+						source = result.source,
+						outcome = result.outcome,
+						child_approval_id = child_approval_id,
+						scope = result.scope,
+					}),
+				})
+			end
 			if not is_allow(result.decision) then
 				receipt = nil
 			end
-			return result, receipt
+			return result, receipt, id
 		end
 		require("mare_lib").service(ctx, "approvals", {
 			delegation_services = function()
@@ -526,8 +570,8 @@ return {
 			gate = function(_, _, category)
 				return gate(category)
 			end,
-			request = function(_, _, category, action, policy_check, answer, cancel)
-				return request(category, action, policy_check, answer, cancel)
+			request = function(_, _, category, action, policy_check, answer, cancel, opts)
+				return request(category, action, policy_check, answer, cancel, opts)
 			end,
 			admit = function(_, _, cancel)
 				return admit(cancel)

@@ -85,7 +85,7 @@ function mare.agent.identity(id) end
 ---@return string[]
 function mare.agent.uncarried(value) end
 --- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,
---- by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it).
+--- by the `rule_token` of its `pipeline/approval-decided` event (the permissions plugin persists it).
 ---@param token integer
 ---@return table|nil rule
 function mare.agent.take_rule(token) end

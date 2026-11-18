@@ -149,7 +149,7 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             loop {
                 let m = next(&mut cr, "the second turn's end").await;
                 assert_ne!(m["method"], "approval.request", "asked after approvals were withdrawn: {m}");
-                decided |= m["method"] == "event" && m["params"]["type"] == "tool/approval-result";
+                decided |= m["method"] == "event" && m["params"]["type"] == "approval/resolved";
                 if is_turn_end(&m) {
                     break;
                 }

@@ -19,6 +19,26 @@ return function(D)
 		ctx.bus:emit("session/named", { name = name })
 		return true
 	end
+	local LEGACY_RECORD_KINDS = {
+		["approval/requested"] = "approval/asked",
+		["approval/resolved"] = "approval/decided",
+	}
+
+	local function normalize_record_data(kind, entry)
+		local data = entry.data
+		if LEGACY_RECORD_KINDS[kind] and entry.kind == LEGACY_RECORD_KINDS[kind] and type(data) == "table" then
+			if data.approval_id == nil and data.id ~= nil then
+				local copy = {}
+				for k, v in pairs(data) do
+					copy[k] = v
+				end
+				copy.approval_id = data.id
+				return copy
+			end
+		end
+		return data
+	end
+
 	local TRUSTED_FILTERED_KINDS = {
 		["permission/preset"] = true,
 		["sandbox/mode"] = true,
@@ -237,12 +257,13 @@ return function(D)
 		if current then
 			D.history.ensure_full()
 		end
+		local legacy_kind = LEGACY_RECORD_KINDS[kind]
 		local out = mare.json.array({})
 		local entries = current and D.history.events_for(S.leaf) or S.list
 		for _, e in ipairs(entries) do
-			if e.type == "custom" and e.kind == kind then
+			if e.type == "custom" and (e.kind == kind or (legacy_kind and e.kind == legacy_kind)) then
 				if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
-					out[#out + 1] = e.data
+					out[#out + 1] = normalize_record_data(kind, e)
 				end
 			end
 		end

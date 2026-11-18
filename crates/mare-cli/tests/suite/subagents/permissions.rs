@@ -102,7 +102,7 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
         assert_eq!(task, "write the a file", "the task is the prompt's first line");
         assert!(agent_id.starts_with("agent-"), "{agent_id}");
         assert_eq!(info_label, "explorer");
-        assert_eq!(result_origin, "explorer", "the parent's tool/approval-result names the origin");
+        assert_eq!(result_origin, "explorer", "the parent's approval decision names the origin");
         assert_eq!(decision, "allow");
         assert_eq!(std::fs::read_to_string(env.cwd.join("a.txt")).unwrap(), "hi", "allowed → the write ran");
         h.shutdown().await;

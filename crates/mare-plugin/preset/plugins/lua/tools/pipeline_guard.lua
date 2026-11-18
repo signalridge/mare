@@ -222,6 +222,16 @@ return function(D, projection)
 					-- policy); "off" never wins an intersection
 					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 				end
+				local function emit_approval_resolved(approval_id, call_tbl, event)
+					if approval_id then
+						ctx.bus:emit("approval/resolved", {
+							approval_id = approval_id,
+							category = "tool",
+							call_id = call_tbl.id,
+							result = mare.approvals.public_result(event),
+						})
+					end
+				end
 				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization
 				if verdict.decision == "ask" then
 					local service = D.svc.permissions
@@ -229,9 +239,14 @@ return function(D, projection)
 						verdict.requested_permissions, verdict.permission_scope =
 							service:describe_request(frozen, expected_binding)
 					end
-					local a, human_receipt =
+					local a, human_receipt, approval_id =
 						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
 					if registry[call.name] ~= def or not definition_current(def) then
+						emit_approval_resolved(approval_id, frozen, {
+							call = frozen,
+							decision = "deny",
+							source = "policy",
+						})
 						return {
 							content = "Tool call blocked: declared tool definition changed",
 							is_error = true,
@@ -286,6 +301,11 @@ return function(D, projection)
 						a.source = "policy"
 					end
 					if a.decision == "retry" then
+						emit_approval_resolved(approval_id, frozen, {
+							call = frozen,
+							decision = "deny",
+							source = "policy",
+						})
 						if a.voided then
 							-- an approval was given under the old policy: it is void, start over
 							ctx.bus:emit("tool/snapshot-void", {
@@ -401,7 +421,7 @@ return function(D, projection)
 						scope = permission_scope,
 					}
 					ctx.bus:emit("pipeline/approval-decided", approval_event)
-					ctx.bus:emit("tool/approval-result", mare.approvals.public_result(approval_event))
+					emit_approval_resolved(approval_id, frozen, approval_event)
 					if a.decision == "unavailable" then
 						local session = D.svc.session
 						if session then

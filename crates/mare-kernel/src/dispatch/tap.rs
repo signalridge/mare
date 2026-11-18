@@ -260,7 +260,7 @@ fn must_deliver(event: &str) -> bool {
     if let Some(delivery) = mare_protocol::event_registry::delivery_of(event) {
         return delivery == mare_protocol::event_registry::EventDelivery::Required;
     }
-    event.ends_with("/approval-result")
+    matches!(event, "approval/requested" | "approval/resolved")
         || event.ends_with("/approval")
         || matches!(event, "tool/before" | "tool/rewrite" | "app/shutdown" | "trust/changed")
         || event.starts_with("session/")

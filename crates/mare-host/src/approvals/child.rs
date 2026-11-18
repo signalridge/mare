@@ -191,11 +191,12 @@ impl Host {
     /// asks the user (the dialog names the sub-agent and its task); otherwise (headless) it is
     /// `unavailable`, i.e. denied. The call and info carry `origin`
     /// (`{agent_id, id, label?, task?, run_id?, phase?}`); `agent/child-approval` announces the
-    /// request and the parent's `tool/approval-result` reports the outcome (with `call.origin`),
-    /// so `/permission log`, status integrations and headless exit codes see it like the
-    /// parent's own approvals. Ported from Claude Code (sub-agent prompts in the main session,
-    /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
-    /// answers a subagent's requests, tagged with its source).
+    /// request and the parent's `approval/requested` + `approval/resolved` report the lifecycle
+    /// and outcome (with `child_approval_id`), so `/permission log`, status integrations and
+    /// headless exit codes see it like the parent's own approvals. Ported from Claude Code
+    /// (sub-agent prompts in the main session, labelled with the agent) and Kimi CLI
+    /// (`subagents/runner.py`: the root approval runtime answers a subagent's requests, tagged
+    /// with its source).
     async fn answer_child_approval(self: &Arc<Self>, ticket: u64, a: child_events::ChildApproval) {
         let child_events::ChildApproval {
             origin,
@@ -236,12 +237,19 @@ impl Host {
             }
         };
         self.kernel.emit("agent/child-approval", MultiValue::from_vec(vec![asked])).await;
+        let approval_id = mare_binding::codec::random_hex(16);
+        let req_opts = self.lua().create_table().ok();
+        if let Some(opts) = &req_opts {
+            let _ = opts.set("approval_id", approval_id.as_str());
+            let _ = opts.set("child_approval_id", ticket);
+            let _ = opts.set("emit_resolved", false);
+        }
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
         // call; otherwise the parent's approval path answers (see shared_rule.rs)
         let decision = async {
             if self.service_table("approvals").is_some() {
                 return self
-                    .review_child_approval(shares_rules, review_required, &call, &info, &verdict)
+                    .review_child_approval(shares_rules, review_required, &call, &info, &verdict, req_opts.as_ref())
                     .await
                     .unwrap_or_else(|e| {
                         (serde_json::json!({"decision":"deny","reason":e.to_string()}), "error", false)
@@ -398,12 +406,39 @@ impl Host {
         // `cancelled`. Publication then completes even if the child is cancelled meanwhile —
         // observers never get a second, contradictory result for the same approval.
         // the full in-process value under its own process-only name; the public projection below
+        let requested_emitted =
+            req_opts.as_ref().and_then(|t| t.get::<Option<bool>>("requested").ok().flatten()).unwrap_or(false);
+        let call_id = call.get("id").and_then(|v| v.as_str()).map(str::to_string);
+        if !requested_emitted {
+            self.kernel
+                .emit_json(
+                    "approval/requested",
+                    serde_json::json!({
+                        "approval_id": approval_id,
+                        "category": "tool",
+                        "call_id": call_id,
+                        "snapshot": call.get("snapshot").cloned(),
+                        "child_approval_id": ticket,
+                    }),
+                )
+                .await;
+        }
         self.kernel.emit("pipeline/approval-decided", MultiValue::from_vec(vec![local_result])).await;
         // A rule no listener took is withdrawn; a taken one was persisted as approved.
         if let Some(token) = rule_token {
             proposed_rule::revoke(self.lua(), token);
         }
-        self.kernel.emit_json("tool/approval-result", mare_binding::approval::public_result(&result_event)).await;
+        self.kernel
+            .emit_json(
+                "approval/resolved",
+                serde_json::json!({
+                    "approval_id": approval_id,
+                    "category": "tool",
+                    "call_id": call_id,
+                    "result": mare_binding::approval::public_result(&result_event),
+                }),
+            )
+            .await;
         vote["source"] = source.into();
         let _ = reply.send(child_events::ChildApprovalReply { vote, human_approved });
     }
@@ -415,6 +450,7 @@ impl Host {
         call: &serde_json::Value,
         info: &serde_json::Value,
         verdict: &serde_json::Value,
+        req_opts: Option<&mlua::Table>,
     ) -> mlua::Result<(serde_json::Value, &'static str, bool)> {
         let lua = self.lua();
         let service =
@@ -536,8 +572,10 @@ impl Host {
             )?,
         )?;
         let request: mlua::Function = service.get("request")?;
-        let (result, receipt): (Value, Value) =
-            request.call_async((service, "tool", action, check_policy, answer)).await?;
+        let (result, receipt): (Value, Value) = match req_opts {
+            Some(opts) => request.call_async((service, "tool", action, check_policy, answer, Value::Nil, opts)).await?,
+            None => request.call_async((service, "tool", action, check_policy, answer)).await?,
+        };
         let mut vote = mare_shared::lua::lua_to_json(lua, result)?;
         if let Some(d @ ("allow_session" | "allow_amend")) =
             vote.get("decision").and_then(|v| v.as_str()).map(str::to_owned).as_deref()
@@ -905,7 +943,7 @@ mod tests {
                 let info = serde_json::json!({});
                 let verdict = serde_json::json!({"decision":"ask"});
 
-                let (vote, source, _) = host.review_child_approval(false, false, &call, &info, &verdict).await.unwrap();
+                let (vote, source, _) = host.review_child_approval(false, false, &call, &info, &verdict, None).await.unwrap();
                 assert_eq!(vote["decision"], "allow", "unexpected vote: {vote}");
                 assert_eq!(source, "reviewer");
 
@@ -977,8 +1015,11 @@ mod tests {
                 let verdict = serde_json::json!({"decision":"ask"});
                 for kind in ["big", "function"] {
                     lua.load(format!("SET_HISTORY('{kind}')")).exec_async().await.unwrap();
-                    let error =
-                        host.review_child_approval(false, false, &call, &info, &verdict).await.unwrap_err().to_string();
+                    let error = host
+                        .review_child_approval(false, false, &call, &info, &verdict, None)
+                        .await
+                        .unwrap_err()
+                        .to_string();
                     let expected = if kind == "big" { "exceeds resource limit" } else { "unsupported JSON value" };
                     assert!(error.contains(expected), "{kind}: {error}");
                 }
@@ -1055,7 +1096,7 @@ mod tests {
 
                 for (raw, want) in [("9007199254740993", "integer:9007199254740993"), ("0.1", "float:0.1")] {
                     let (vote, _, _) =
-                        host.review_child_approval(false, false, &call_with(raw), &info, &verdict).await.unwrap();
+                        host.review_child_approval(false, false, &call_with(raw), &info, &verdict, None).await.unwrap();
                     assert_eq!(vote["decision"], "allow", "{raw}: {vote}");
                     let seen: std::collections::HashMap<String, String> = lua.load("return SEEN").eval().unwrap();
                     assert_eq!(seen["hist_int"], "integer:9007199254740993", "{seen:?}");
@@ -1072,7 +1113,7 @@ mod tests {
 
                 for raw in ["1.00000000000000001", "18446744073709551616"] {
                     let error = host
-                        .review_child_approval(false, false, &call_with(raw), &info, &verdict)
+                        .review_child_approval(false, false, &call_with(raw), &info, &verdict, None)
                         .await
                         .unwrap_err()
                         .to_string();

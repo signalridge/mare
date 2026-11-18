@@ -43,7 +43,7 @@ impl Host {
     /// Network approval (SPEC §5.9): a sandboxed process asking for a host outside the allow
     /// list becomes a `net/approval` policy vote (fail-closed; nobody listening = refused).
     /// `allow_session` / `allow_amend` are cached per session and host:port (Codex
-    /// `HostApprovalKey`); every outcome is reported as `net/approval-result`.
+    /// `HostApprovalKey`); every outcome is reported as `approval/requested` and `approval/resolved`.
     pub(crate) fn install_net_approver(self: &Arc<Self>) {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<mare_binding::netproxy::NetAsk>(256);
         mare_binding::netproxy::set_approver(self.lua(), Some(mare_binding::netproxy::NetApprover::new(tx)));
@@ -88,10 +88,29 @@ impl Host {
                     let vetoed = recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await;
                     if vetoed {
                         let _ = ask.reply.send(false);
+                        let approval_id = mare_binding::codec::random_hex(16);
                         h.kernel
                             .emit_json(
-                                "net/approval-result",
-                                serde_json::json!({ "host": ask.host, "port": ask.port, "decision": "deny" }),
+                                "approval/requested",
+                                serde_json::json!({
+                                    "approval_id": approval_id,
+                                    "category": "network",
+                                    "snapshot": { "host": ask.host, "port": ask.port },
+                                }),
+                            )
+                            .await;
+                        h.kernel
+                            .emit_json(
+                                "approval/resolved",
+                                serde_json::json!({
+                                    "approval_id": approval_id,
+                                    "category": "network",
+                                    "result": mare_binding::approval::public_result(&serde_json::json!({
+                                        "call": { "id": "", "name": "network" },
+                                        "decision": "deny",
+                                        "source": "policy",
+                                    })),
+                                }),
                             )
                             .await;
                         continue;
@@ -99,24 +118,32 @@ impl Host {
                     let _ = ask.reply.send(true);
                     continue;
                 }
+                let approval_id = mare_binding::codec::random_hex(16);
+                let req_opts = h.lua().create_table().ok();
+                if let Some(opts) = &req_opts {
+                    let _ = opts.set("approval_id", approval_id.as_str());
+                    let _ = opts.set("emit_resolved", false);
+                }
                 // If the proxy client disappears, drop the policy wait immediately. Dropping an
                 // RPC approval callback also tells the host to dismiss its request.
                 let answer = tokio::select! {
                     biased;
                     _ = ask.reply.closed() => None,
-                    answer = h.ask_net(&ask.host, ask.port) => Some(answer),
+                    answer = h.ask_net(&ask.host, ask.port, req_opts.as_ref()) => Some(answer),
                 };
-                let (mut allowed, mut decision) = match answer {
-                    Some(Ok((d, grant))) => {
+                let (mut allowed, mut decision, mut source) = match answer {
+                    Some(Ok((d, grant, src))) => {
                         let ok = matches!(d.as_str(), "allow" | "allow_session" | "allow_amend");
-                        (ok, if ok { grant } else { d })
+                        (ok, if ok { grant } else { d }, src)
                     }
-                    Some(Err(_)) | None => (false, "deny".to_string()),
+                    Some(Err(_)) => (false, "deny".to_string(), "error".to_string()),
+                    None => (false, "deny".to_string(), "cancelled".to_string()),
                 };
                 if allowed && h.kernel.policy_epoch() != epoch {
                     if recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await {
                         allowed = false;
                         decision = "deny".into();
+                        source = "policy".into();
                     } else {
                         epoch = h.kernel.policy_epoch();
                         key.0 = format!("{sid}:{revision}:{epoch}");
@@ -129,18 +156,46 @@ impl Host {
                     }
                 } else {
                     decision = "deny".into();
+                    source = "cancelled".into();
+                }
+                let requested_emitted =
+                    req_opts.as_ref().and_then(|t| t.get::<Option<bool>>("requested").ok().flatten()).unwrap_or(false);
+                if !requested_emitted {
+                    h.kernel
+                        .emit_json(
+                            "approval/requested",
+                            serde_json::json!({
+                                "approval_id": approval_id,
+                                "category": "network",
+                                "snapshot": { "host": ask.host, "port": ask.port },
+                            }),
+                        )
+                        .await;
                 }
                 h.kernel
                     .emit_json(
-                        "net/approval-result",
-                        serde_json::json!({ "host": ask.host, "port": ask.port, "decision": decision }),
+                        "approval/resolved",
+                        serde_json::json!({
+                            "approval_id": approval_id,
+                            "category": "network",
+                            "result": mare_binding::approval::public_result(&serde_json::json!({
+                                "call": { "id": "", "name": "network" },
+                                "decision": decision,
+                                "source": source,
+                            })),
+                        }),
                     )
                     .await;
             }
         });
     }
 
-    async fn ask_net(&self, host: &str, port: u16) -> mlua::Result<(String, String)> {
+    async fn ask_net(
+        &self,
+        host: &str,
+        port: u16,
+        req_opts: Option<&mlua::Table>,
+    ) -> mlua::Result<(String, String, String)> {
         // The network policy requires an affirmative grant; listener presence alone
         // is not approval (observers can abstain or disappear before dispatch).
         let lua = self.lua();
@@ -218,8 +273,14 @@ impl Host {
         review_action.set("history", history)?;
         let v = if let Some(service) = self.service_table("approvals") {
             let request: mlua::Function = service.get("request")?;
-            let (result, receipt): (mlua::Table, Value) =
-                request.call_async((service, "network", review_action, check_policy, answer)).await?;
+            let (result, receipt): (mlua::Table, Value) = match req_opts {
+                Some(opts) => {
+                    request
+                        .call_async((service, "network", review_action, check_policy, answer, Value::Nil, opts))
+                        .await?
+                }
+                None => request.call_async((service, "network", review_action, check_policy, answer)).await?,
+            };
             if !receipt.is_nil() {
                 let receipt = mare_shared::lua::lua_to_json(lua, receipt)?;
                 if !mare_binding::approval::consume_receipt(lua, &receipt, None, None) {
@@ -231,22 +292,27 @@ impl Host {
             let vote = lua.create_table()?;
             vote.set("decision", "deny")?;
             vote.set("unavailable", true)?;
+            vote.set("source", "none")?;
             vote
         };
         let mut d: String = v.get("decision")?;
         if v.get::<Option<bool>>("unavailable")?.unwrap_or(false) {
             d = "unavailable".into();
         }
+        let mut source = v
+            .get::<Option<String>>("source")?
+            .unwrap_or_else(|| if d == "unavailable" { "none".into() } else { "policy".into() });
         if matches!(d.as_str(), "allow" | "allow_session" | "allow_amend")
             && net_vote_violates_sandbox(lua, &v, host, port, &self.cwd)?
         {
             // A network answer only grants this host/port. Every policy profile must still
             // permit that network operation; a reviewer cannot erase its network ceiling.
             d = "deny".into();
+            source = "policy".into();
         }
         let grant =
             v.get::<Option<String>>("grant")?.unwrap_or_else(|| if d == "allow" { "allow".into() } else { d.clone() });
-        Ok((d, grant))
+        Ok((d, grant, source))
     }
 }
 

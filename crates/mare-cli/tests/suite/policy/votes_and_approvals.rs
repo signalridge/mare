@@ -126,7 +126,7 @@ async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
                    if call.arguments.command:find("one") then return { decision = "allow", grant = "allow_session" } end
                    return { decision = "deny", abort = true }
                end)
-               C.cordis:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+               C.cordis:on("approval/resolved", function(e) RESULTS[#RESULTS + 1] = e.result.decision end)"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();
@@ -153,7 +153,7 @@ async fn unknown_host_asks_net_approval_once_per_session() {
             // net/approval-host is who answers, and that answer is cached for the session.
             r#"ASKED, OUTCOMES = {}, {}
                C.cordis:get("policy"):voter("net/approval-host", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
-               C.cordis:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)
+               C.cordis:on("approval/resolved", function(e) if e.category == "network" then OUTCOMES[#OUTCOMES + 1] = e.result.decision end end)
                -- a plain observer of net/approval is not a voter: the host is still asked (a-rnh4 #3)
                C.cordis:on("net/approval", function() end)"#,
         )
@@ -176,6 +176,60 @@ async fn unknown_host_asks_net_approval_once_per_session() {
         // a deny-listed / local host is never offered for approval
         assert!(proxy.denied().iter().all(|(h, _)| h != "localhost"));
         h.shutdown().await;
+    })
+    .await
+}
+
+/// Network approvals publish `approval/requested` before waiting and `approval/resolved` after
+/// deciding, with `category = "network"` and the same `approval_id`.
+#[tokio::test]
+async fn net_approval_emits_requested_and_resolved_with_same_id() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"ORDER, REQUESTED, RESOLVED = {}, {}, {}
+               C.cordis:on("approval/requested", function(ev)
+                   if ev.category == "network" then
+                       ORDER[#ORDER + 1] = "requested"
+                       REQUESTED[#REQUESTED + 1] = ev
+                   end
+               end)
+               C.cordis:on("approval/resolved", function(ev)
+                   if ev.category == "network" then
+                       ORDER[#ORDER + 1] = "resolved"
+                       RESOLVED[#RESOLVED + 1] = ev
+                   end
+               end)
+               C.cordis:get("policy"):voter("net/approval-host", function()
+                   ORDER[#ORDER + 1] = "voter"
+                   return { decision = "allow", grant = "allow_session" }
+               end)"#,
+        )
+        .await;
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(b"CONNECT net-pair.invalid:443 HTTP/1.1\r\nHost: net-pair.invalid:443\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s.read(&mut buf)).await;
+        let raw: String = eval(&h, "return mare.json.encode({ order = ORDER, req = REQUESTED, res = RESOLVED })").await;
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        h.shutdown().await;
+        assert_eq!(v["order"], json!(["requested", "voter", "resolved"]), "{v}");
+        let req = &v["req"][0];
+        let res = &v["res"][0];
+        assert_eq!(req["approval_id"], res["approval_id"], "{v}");
+        assert!(req["approval_id"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+        assert_eq!(res["category"], "network", "{v}");
+        assert_eq!(res["result"]["decision"], "allow_session", "{v}");
     })
     .await
 }
@@ -317,7 +371,7 @@ async fn nobody_to_answer_is_unavailable_and_recorded() {
             &h,
             r#"RESULTS = {}
                C.cordis:get("policy"):voter("tool/before", function() return "ask" end)
-               C.cordis:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+               C.cordis:on("approval/resolved", function(e) RESULTS[#RESULTS + 1] = e.result.decision end)"#,
         )
         .await;
         h.prompt("go", json!({})).await.unwrap();
@@ -340,7 +394,7 @@ async fn dropping_proxy_cancels_an_unanswered_network_approval() {
         expose(&h);
         exec(&h, r#"ASKED, OUTCOMES = false, {}
           C.cordis:get("policy"):voter("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = 0 })
-          C.cordis:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
+          C.cordis:on("approval/resolved", function(e) if e.category == "network" then OUTCOMES[#OUTCOMES + 1] = e.result.decision end end)"#).await;
         let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
             mare_binding::netproxy::NetPolicy::deny_all(),
             None,

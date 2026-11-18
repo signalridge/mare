@@ -28,11 +28,15 @@ fn headless_approval_audit_never_exposes_rewrite_only_execution_data() {
         "full local data was not observed: {stdout}\n{stderr}"
     );
     assert!(!stdout.contains(APPROVAL_PRIVACY_SECRET) && !stderr.contains(APPROVAL_PRIVACY_SECRET));
-    let audit: Value = stdout
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|record| record["type"] == "tool/approval-result")
-        .expect("public audit missing");
-    assert_eq!(audit["data"]["call"].as_object().unwrap().len(), 2, "{audit}");
-    assert_eq!(audit["data"]["decision"], "unavailable");
+    let events: Vec<Value> = stdout.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect();
+    let audit = events.iter().find(|record| record["type"] == "approval/resolved").expect("public audit missing");
+    let approval_id = audit["data"]["approval_id"].as_str().expect("approval_id");
+    assert!(
+        events
+            .iter()
+            .any(|record| record["type"] == "approval/requested" && record["data"]["approval_id"] == approval_id),
+        "matching approval/requested missing: {stdout}"
+    );
+    assert_eq!(audit["data"]["result"]["call"].as_object().unwrap().len(), 2, "{audit}");
+    assert_eq!(audit["data"]["result"]["decision"], "unavailable");
 }

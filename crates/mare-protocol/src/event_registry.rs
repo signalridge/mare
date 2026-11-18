@@ -374,15 +374,28 @@ protocol_events! {
         host_emitted: "crates/mare-host/src/approvals/child.rs",
         example: json!({"id": 1, "ok": true}),
     },
-    "tool/approval-result" => ApprovalResult(events::ApprovalResult) {
+    "approval/requested" => ApprovalRequested(events::ApprovalRequested) {
         mode: Emit,
         delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
-        doc: "Audit outcome of a tool approval decision.",
-        host_emitted: "crates/mare-host/src/approvals/child.rs",
-        example: json!({"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"}),
+        doc: "Approval prompt opened or requested for an action.",
+        example: json!({"approval_id": "ap-1", "category": "tool", "call_id": "c-1", "snapshot": "snap-1"}),
+    },
+    "approval/resolved" => ApprovalResolved(events::ApprovalResolved) {
+        mode: Emit,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Approval prompt resolved with its decision outcome.",
+        example: json!({
+            "approval_id": "ap-1",
+            "category": "tool",
+            "call_id": "c-1",
+            "result": {"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"},
+        }),
     },
     "llm/retry" => Retry(events::Retry) {
         mode: Emit,
@@ -678,7 +691,7 @@ mod tests {
             }
             let expected_delivery = if matches!(
                 def.name,
-                "agent/turn-end" | "tool/approval-result" | "session/changed" | "session/entry"
+                "agent/turn-end" | "approval/requested" | "approval/resolved" | "session/changed" | "session/entry"
             ) {
                 EventDelivery::Required
             } else {

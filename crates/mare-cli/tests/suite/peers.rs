@@ -1769,7 +1769,7 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
     );
     let _wd = watchdog(session.child.id(), 45);
     let mut peer = session.peer();
-    peer.call("events.subscribe",json!({"include":["tool/before","tool/approval","tool/approval-result","agent/tool-start","agent/tool-result"]}),|_|json!(null));
+    peer.call("events.subscribe",json!({"include":["tool/before","tool/approval","approval/requested","approval/resolved","agent/tool-start","agent/tool-result"]}),|_|json!(null));
     let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
     let mut primary_audit = false;
     loop {
@@ -1779,9 +1779,9 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
             "primary observer leaked execution-only data: {line}"
         );
         assert_ne!(line["method"], "stream.failed", "{line}");
-        if line["method"] == "event" && line["params"]["type"] == "tool/approval-result" {
+        if line["method"] == "event" && line["params"]["type"] == "approval/resolved" {
             primary_audit = true;
-            assert_eq!(line["params"]["data"]["call"].as_object().unwrap().len(), 2, "{line}");
+            assert_eq!(line["params"]["data"]["result"]["call"].as_object().unwrap().len(), 2, "{line}");
         }
         if line["id"] == id && line.get("method").is_none() {
             assert!(line.get("error").is_none() && line.to_string().contains("observed"), "{line}");
@@ -1796,9 +1796,9 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
         assert_ne!(line["method"], "stream.failed", "{line}");
         if line["method"] == "event" {
             let event = &line["params"];
-            if event["type"] == "tool/approval-result" {
+            if event["type"] == "approval/resolved" {
                 peer_audit = true;
-                assert_eq!(event["data"]["call"].as_object().unwrap().len(), 2);
+                assert_eq!(event["data"]["result"]["call"].as_object().unwrap().len(), 2);
             }
             if event["type"] == "agent/tool-start" {
                 start = true;

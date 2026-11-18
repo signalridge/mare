@@ -71,7 +71,7 @@ Defined in `types/mare/services/approvals.lua`.
 | `ctx.approvals:inheritance()` | All ancestor constraints plus this session's live policy, copied for delegation. |
 | `ctx.approvals:set(value)` | Persist a session override before changing the effective policy. |
 | `ctx.approvals:gate(category)` |  |
-| `ctx.approvals:request(category, action, policy, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
+| `ctx.approvals:request(category, action, policy, answer, cancel, opts)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
 | `ctx.approvals:register_reviewer(name, review, opts)` | Register a reviewer owned by the calling ctx; automatically withdrawn on dispose. |
 
 ## ctx.changes
@@ -601,7 +601,7 @@ Defined in `types/mare/agent.lua`.
 | `mare.agent.cancel(id)` | Cancel a subagent by id or name. |
 | `mare.agent.identity(id)` | A host-owned binding, if the child has a transcript. For display association only. |
 | `mare.agent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare doctor` uses it for the parameter rules. |
-| `mare.agent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it). |
+| `mare.agent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `pipeline/approval-decided` event (the permissions plugin persists it). |
 | `mare.agent.rule_lift(call, info)` | In a sub-agent sharing its parent's permission configuration (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too. |
 | `mare.agent.permission_lift(call)` | Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
 | `mare.agent.permission_commit(call, permissions, scope)` | Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |

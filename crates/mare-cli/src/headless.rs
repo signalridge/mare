@@ -316,16 +316,18 @@ impl HeadlessRunState {
                 self.requested_calls.remove(id);
             }
         }
-        if ev.name == "tool/approval-result" {
-            let requested = ev
+        if ev.name == "approval/resolved" {
+            let result = ev.payload.get("result").unwrap_or(&ev.payload);
+            let call_id = ev
                 .payload
-                .pointer("/call/id")
+                .get("call_id")
                 .and_then(|id| id.as_str())
-                .and_then(|id| self.requested_calls.remove(id));
-            match ev.payload.get("decision").and_then(|d| d.as_str()) {
+                .or_else(|| result.pointer("/call/id").and_then(|id| id.as_str()));
+            let requested = call_id.and_then(|id| self.requested_calls.remove(id));
+            match result.get("decision").and_then(|d| d.as_str()) {
                 Some("unavailable") => {
                     self.approval_unavailable = true;
-                    self.denials.push(denial_line(&ev.payload, requested.as_ref()));
+                    self.denials.push(denial_line(result, requested.as_ref()));
                 }
                 Some("abort") => self.approval_abort = true,
                 _ => {}
@@ -380,7 +382,7 @@ fn setup_tap(
         tx,
         Arc::new(move |name| {
             let output = json && json_event(name, &filter_extra, stream_deltas);
-            let tracking = matches!(name, "tool/approval-result" | "usage/changed");
+            let tracking = matches!(name, "approval/resolved" | "usage/changed");
             let cache = name == "agent/message";
             (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
                 selected: output,
@@ -812,7 +814,7 @@ async fn run_inner(
 /// Widest a denied call's summary goes on its stderr line.
 const DENIAL_SUMMARY_WIDTH: usize = 100;
 
-/// `mare:   denied <tool>: <one-line summary> (<reason or source>)` for a `tool/approval-result`
+/// `mare:   denied <tool>: <one-line summary> (<reason or source>)` for an `approval/resolved`
 /// nobody answered (Codex `event_processor_with_human_output.rs:144-148` prints one `declined`
 /// line per command the same way).
 fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value>) -> String {

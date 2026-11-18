@@ -6,7 +6,7 @@
 --   2. live events: `agent/child-start/end` carry the host-assigned child session identity;
 --      only a unique attested identity can associate a live child with a file. Unmatched
 --      children remain separate; `workflow/*` supplies run names;
---   3. approvals: the one being asked (`agent/child-approval`, until its `tool/approval-result`)
+--   3. approvals: the one being asked (`agent/child-approval`, until its `approval/resolved`)
 --      and the queue behind it (`agent/approval-queue`), with the host's origin identity:
 --      matching live members are marked waiting, with their place in the (FIFO) order.
 -- Kimi subagent-activity-store.ts keeps the same separation (pure state, the views read it);
