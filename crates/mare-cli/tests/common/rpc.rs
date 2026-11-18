@@ -155,11 +155,19 @@ pub struct RpcClient {
 impl RpcClient {
     /// Spawn `mare_bin()` with `args`, `env` overrides, and `cwd`.
     pub fn spawn(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path) -> Self {
+        Self::spawn_with_env_removed(args, env, cwd, &[])
+    }
+
+    /// Spawn with explicit removals for variables that must not be inherited.
+    pub fn spawn_with_env_removed(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path, removed: &[&str]) -> Self {
         ensure_test_offline();
         let mut cmd = Command::new(mare_bin());
         cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).current_dir(cwd);
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        for name in removed {
+            cmd.env_remove(name);
         }
         if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
             cmd.env("MARE_TEST_OFFLINE", "1");

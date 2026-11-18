@@ -2,6 +2,117 @@
 use crate::common::*;
 use serde_json::{Value, json};
 
+fn rpc_login_client(root: &std::path::Path) -> crate::common::rpc::RpcClient {
+    use std::collections::BTreeMap;
+
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let script = root.join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    crate::common::rpc::RpcClient::spawn_with_env_removed(
+        &["--rpc", "--peer", "--yolo", "--model", "faux/echo"],
+        &env,
+        root,
+        &["OPENAI_API_KEY"],
+    )
+}
+
+fn rpc_openai_provider(client: &mut crate::common::rpc::RpcClient) -> Value {
+    let providers = client.call("llm.list_providers", json!({}));
+    providers["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["provider"] == "openai")
+        .expect("openai provider")
+        .clone()
+}
+
+#[test]
+fn rpc_login_without_a_ui_or_key_is_refused_with_needs_ui() {
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_login_client(root.path());
+    client.call("initialize", json!({}));
+
+    let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
+    assert_eq!(error["data"]["code"], "llm.needs_ui", "{error}");
+    assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
+    assert!(!root.path().join("home/config/auth.json").exists(), "refused login wrote auth.json");
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn rpc_login_prompts_for_the_key_through_ui_input() {
+    use std::{cell::RefCell, rc::Rc};
+
+    const KEY: &str = "sk-test-ui-secret-1234567890";
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_login_client(root.path());
+    let prompts: Rc<RefCell<Vec<Value>>> = Rc::default();
+    let seen = prompts.clone();
+    client.on_method = Some(Box::new(move |client, msg| {
+        if msg["method"] == "ui.input" {
+            seen.borrow_mut().push(msg["params"].clone());
+            client.send(json!({ "id": msg["id"], "result": { "text": KEY } }));
+            return true;
+        }
+        false
+    }));
+    client.call("initialize", json!({ "capabilities": { "ui": true } }));
+
+    assert_eq!(client.call("llm.login", json!({ "provider": "openai", "method": "api_key" })), json!({}));
+    let prompts = prompts.borrow();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0]["title"].as_str().unwrap().to_lowercase().contains("openai"), "{}", prompts[0]);
+    assert_eq!(prompts[0]["secret"], true, "{}", prompts[0]);
+
+    let providers = client.call("llm.list_providers", json!({}));
+    assert!(!providers.to_string().contains(KEY), "provider listing leaked the key: {providers}");
+    let openai = providers["data"].as_array().unwrap().iter().find(|p| p["provider"] == "openai").unwrap();
+    assert_eq!(openai["logged_in"], true, "{openai}");
+    assert_eq!(openai["account"], "sk-…7890", "{openai}");
+
+    let auth_path = root.path().join("home/config/auth.json");
+    let auth: Value = serde_json::from_slice(&std::fs::read(&auth_path).unwrap()).unwrap();
+    assert_eq!(auth["openai"]["key"], KEY);
+    let logout = client.call("llm.logout", json!({ "provider": "openai" }));
+    assert_eq!(logout["removed"], json!(["openai"]), "{logout}");
+    let auth: Value = serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+    assert!(auth.get("openai").is_none(), "logout left an openai credential");
+    assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_login_client(root.path());
+    let prompts: Rc<RefCell<Vec<Value>>> = Rc::default();
+    let seen = prompts.clone();
+    client.on_method = Some(Box::new(move |client, msg| {
+        if msg["method"] == "ui.input" {
+            seen.borrow_mut().push(msg["params"].clone());
+            client.send(json!({ "id": msg["id"], "result": { "text": null } }));
+            return true;
+        }
+        false
+    }));
+    client.call("initialize", json!({ "capabilities": { "ui": true } }));
+
+    let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
+    assert_eq!(error["data"]["code"], "llm.login_failed", "{error}");
+    assert_eq!(prompts.borrow().len(), 1, "login must reach the UI prompt");
+    assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
+    assert!(!root.path().join("home/config/auth.json").exists(), "cancelled login wrote auth.json");
+    client.shutdown_and_wait();
+}
+
 #[tokio::test]
 async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
     local(async {
