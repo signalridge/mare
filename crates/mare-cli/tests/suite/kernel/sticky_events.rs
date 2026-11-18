@@ -178,50 +178,36 @@ async fn a_legacy_plugin_calls_cordis_built_in_services_without_a_caller() {
     .await
 }
 
-/// The `-r <id>` session, then a new one, then a full reload: what the reload does to the session
-/// plugin's startup (Fable batch 11).
-async fn resume_new_then_reload() -> (String, String, i64) {
-    let env = TestEnv::new().await;
-    let script = serde_json::json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }]);
-    let first = env.host().faux(script.clone()).build().await;
-    expose(&first);
-    first.prompt("first", serde_json::json!({})).await.unwrap();
-    let resumed_id: String = eval(&first, "return C.session:info().id").await;
-    first.shutdown().await;
-
-    let h = env.host().faux(script).args(serde_json::json!({ "resume": resumed_id })).build().await;
-    expose(&h);
-    assert_eq!(eval::<String>(&h, "return C.session:info().id").await, resumed_id, "-r opened the session");
-    exec(&h, "C.session:new()").await;
-    h.prompt("second", serde_json::json!({})).await.unwrap();
-    let new_id: String = eval(&h, "return C.session:info().id").await;
-    assert_ne!(new_id, resumed_id);
-    exec(&h, r#"mare._starts = 0 C:on("session/start", function() mare._starts = mare._starts + 1 end)"#).await;
-    h.reload_all().await.unwrap();
-    let (after, starts): (String, i64) = eval(&h, "return C.session:info().id, mare._starts").await;
-    h.shutdown().await;
-    (new_id, after, starts)
-}
-
-/// Fable batch 11: the sticky replay of app/ready serves the deferred start only. A full
-/// `/reload` restarts every plugin; replayed to them, the session plugin would run its startup
-/// again and fire `session/start`.
+/// `-r <id>`, then a new session, then a full `/reload` (Fable batch 11):
+/// - the sticky replay of app/ready serves the deferred start only: a full reload restarts every
+///   plugin, and replayed to them the session plugin would run its startup again and fire
+///   `session/start`;
+/// - the reload keeps the session the user moved to: neither the command line's `-r` session
+///   again (the old path replayed startup) nor an empty one (the restarted session plugin kept
+///   nothing).
 #[tokio::test]
-async fn a_full_reload_does_not_replay_startup_to_the_restarted_plugins() {
+async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
     local(async {
-        let (_, _, starts) = resume_new_then_reload().await;
+        let env = TestEnv::new().await;
+        let script = serde_json::json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }]);
+        let first = env.host().faux(script.clone()).build().await;
+        expose(&first);
+        first.prompt("first", serde_json::json!({})).await.unwrap();
+        let resumed_id: String = eval(&first, "return C.session:info().id").await;
+        first.shutdown().await;
+
+        let h = env.host().faux(script).args(serde_json::json!({ "resume": resumed_id })).build().await;
+        expose(&h);
+        assert_eq!(eval::<String>(&h, "return C.session:info().id").await, resumed_id, "-r opened the session");
+        exec(&h, "C.session:new()").await;
+        h.prompt("second", serde_json::json!({})).await.unwrap();
+        let new_id: String = eval(&h, "return C.session:info().id").await;
+        assert_ne!(new_id, resumed_id);
+        exec(&h, r#"mare._starts = 0 C:on("session/start", function() mare._starts = mare._starts + 1 end)"#).await;
+        h.reload_all().await.unwrap();
+        let (after, starts): (String, i64) = eval(&h, "return C.session:info().id, mare._starts").await;
+        h.shutdown().await;
         assert_eq!(starts, 0, "the reload fired session/start again");
-    })
-    .await
-}
-
-/// After `-r <id>` and a new session, a full reload must keep the new session: neither the
-/// command line's `-r` session again (the old path replayed startup) nor an empty one (the tree:
-/// the restarted session plugin kept nothing).
-#[tokio::test]
-async fn a_full_reload_keeps_the_session_the_user_moved_to() {
-    local(async {
-        let (new_id, after, _) = resume_new_then_reload().await;
         assert_eq!(after, new_id, "the reload left the session the user was in");
     })
     .await
