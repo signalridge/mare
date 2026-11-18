@@ -203,9 +203,6 @@ impl UserData for Sandbox {
             }
             let _timers = TimerScope(timers);
             if let Err(e) = limits.size(code.len()) {
-                if limits.stopped.is_cancelled() || limits.cancel.is_cancelled() {
-                    this.terminated.store(true, Ordering::SeqCst);
-                }
                 return nil_err(&lua, e);
             }
             let deadline = Instant::now() + limits.timeout;

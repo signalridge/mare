@@ -532,21 +532,51 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         "expected state_lost notice after worker close: {after_limit}"
     );
 
-    // Timeout race (50ms) must also reap the worker process.
-    let timeout_pids = retained_worker_pids(mare_pid);
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+
+    // Separate session without max_instructions override so timeoutMs=50 genuinely hits the 50ms timeout.
+    let timeout_home = tempfile::tempdir().unwrap();
+    let timeout_cfg = timeout_home.path().join("config");
+    std::fs::create_dir_all(&timeout_cfg).unwrap();
+    std::fs::write(
+        timeout_cfg.join("init.lua"),
+        "mare.setup { model = \"faux/echo\" }\n\
+         mare.plugin(\"sandbox\", { execution_mode = \"persistent-in-memory\" })\n",
+    )
+    .unwrap();
+    let (mut t_child, mut t_rpc) = spawn_rpc_with_args(timeout_home.path(), &["--yolo"]);
+    let t_mare_pid = t_child.id();
+    let t_init = t_rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(t_init.get("error").is_none(), "{t_init}");
+    let t_seed =
+        t_rpc.call("sandbox.run", json!({ "id": "t-seed", "code": "counter = 7; return counter" }), |_| json!(null));
+    assert_eq!(t_seed["result"]["result"], 7, "{t_seed}");
+    let timeout_pids = retained_worker_pids(t_mare_pid);
     assert_eq!(timeout_pids.len(), 1, "expected 1 worker pid before timeout: {timeout_pids:?}");
     let timed_out =
-        rpc.call("sandbox.run", json!({ "id": "timeout", "code": "while true do end", "timeoutMs": 50 }), |_| {
-            json!(null)
-        });
+        t_rpc.call("sandbox.run", json!({ "id": "timeout", "code": "sleep(500)", "timeoutMs": 50 }), |_| json!(null));
     assert_eq!(timed_out["result"]["isError"], true, "{timed_out}");
+    assert!(
+        timed_out["result"]["error"].as_str().unwrap_or("").contains("time limit"),
+        "expected time limit error: {timed_out}"
+    );
     for pid in &timeout_pids {
         assert!(
             !std::path::Path::new(&format!("/proc/{pid}")).exists(),
             "timed-out persistent worker pid {pid} survived"
         );
     }
-
-    rpc.call("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    let after_timeout = t_rpc.call(
+        "sandbox.run",
+        json!({ "id": "after-timeout", "code": "assert(counter == nil); return 'cleared'" }),
+        |_| json!(null),
+    );
+    assert_eq!(after_timeout["result"]["result"], "cleared", "{after_timeout}");
+    assert!(
+        after_timeout["result"]["output"].as_str().unwrap_or("").contains("environment was lost"),
+        "expected state_lost notice after timeout: {after_timeout}"
+    );
+    t_rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(t_child.wait().unwrap().success());
 }

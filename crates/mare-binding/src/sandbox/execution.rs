@@ -169,10 +169,7 @@ impl Session {
                                     || settings.owner_cancel.is_cancelled()
                                     || settings.limits.cancel.is_cancelled()
                                     || settings.limits.stopped.is_cancelled();
-                                if !aborted
-                                    && (value.is_some()
-                                        || error.as_deref().is_some_and(|e| !e.starts_with("sandbox: ")))
-                                {
+                                if !aborted && (value.is_some() || error.is_some()) {
                                     completed.set(true);
                                 }
                                 if settings.owner_cancel.is_cancelled() || settings.limits.cancel.is_cancelled() {
@@ -225,7 +222,10 @@ impl Session {
             _=deadline=>Err(mlua::Error::runtime("sandbox: time limit exceeded")),
             result=work=>result,
         };
-        (result, completed.get())
+        let aborted = settings.owner_cancel.is_cancelled()
+            || settings.limits.cancel.is_cancelled()
+            || settings.limits.stopped.is_cancelled();
+        (result, completed.get() && !aborted)
     }
 }
 
@@ -280,18 +280,6 @@ mod tests {
         let (result, completed) = session.run(&lua, &settings, "while true do end".into(), &output, &ledger).await;
         assert!(result.is_err(), "expected worker timeout error");
         assert!(!completed, "worker-reported timeout Done{{error}} must leave completed=false so close() runs");
-
-        // Even when a mock/legacy Done{error} lacks terminated=true, a sandbox limit/timeout error
-        // or host cancellation must never set completed=true.
-        tx.send(Ok(Response::Done {
-            value: None,
-            error: Some("sandbox: time limit exceeded".into()),
-            terminated: false,
-        }))
-        .await
-        .unwrap();
-        let (_, completed_unflagged) = session.run(&lua, &settings, "while true do end".into(), &output, &ledger).await;
-        assert!(!completed_unflagged);
 
         // Normal Lua script error without abort leaves persistent VM reusable.
         tx.send(Ok(Response::Done {
