@@ -174,10 +174,6 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `agent.wait` | `{id, timeoutMs?}` | `{id, status, timedOut, text?, messages?, usage?, error?}` (cancellable via `$/cancelRequest` without cancelling the child) |
 | `agent.steer` | `{id, text}` | `{delivered: boolean}` |
 | `agent.cancel` | `{id}` | `{cancelled: boolean}` |
-| `jobs.list` | `{owner?}` | `{jobs: [...]}` (sanitized job snapshots without host handle) |
-| `jobs.read` | `{id, maxBytes?}` | `{text, dropped?, done?}` |
-| `jobs.background` | `{id}` | `{ok: true}` |
-| `jobs.kill` | `{id, reason?, silent?}` | `{killed: boolean}` |
 | `shutdown` | `{}` | clean exit |
 
 Remote event modes: `agent/queue` and `status/changed` use `emit`; `request/prepare` uses `serial`; `request/build`, `tool/result`, and `tool/rewrite` use `waterfall`. Decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval` use `policy`. `emit` uses the one-way `hook.notify`; `serial`, `waterfall`, and `policy` use `hook.call`. On the cordis tree, `priority` does not order listeners; use `prepend`.
