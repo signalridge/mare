@@ -3766,16 +3766,263 @@
     "steer": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "TextParams",
+        "title": "QueueInputParams",
         "type": "object",
         "properties": {
           "text": {
             "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/steer/params/$defs/Attachment"
+            },
+            "default": []
+          },
+          "content": {
+            "description": "Optional structured content parts (text, image, video, audio, file) alongside `attachments`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/steer/params/$defs/ContentPart"
+            }
           }
         },
         "required": [
           "text"
-        ]
+        ],
+        "$defs": {
+          "Attachment": {
+            "description": "A file (text is inlined into the prompt), an image (path, URL, or base64 data), or a\nvideo/audio attachment (recognised and explicitly rejected with `unsupported`).",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/steer/params/$defs/AttachmentKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "data": {
+                "description": "base64 media data (with `mime`)",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "mime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "url": {
+                "description": "media URL or `data:` URI",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "optional display name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "AttachmentKind": {
+            "description": "Explicit attachment kind (`file`, `image`, `video`, or `audio`).",
+            "type": "string",
+            "enum": [
+              "file",
+              "image",
+              "video",
+              "audio"
+            ]
+          },
+          "ContentPart": {
+            "description": "Unified multimodal prompt/message content part alongside file and image attachments.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "image"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "video"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "audio"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "file"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "path"
+                ]
+              }
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3800,16 +4047,263 @@
     "follow_up": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "TextParams",
+        "title": "QueueInputParams",
         "type": "object",
         "properties": {
           "text": {
             "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/follow_up/params/$defs/Attachment"
+            },
+            "default": []
+          },
+          "content": {
+            "description": "Optional structured content parts (text, image, video, audio, file) alongside `attachments`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/follow_up/params/$defs/ContentPart"
+            }
           }
         },
         "required": [
           "text"
-        ]
+        ],
+        "$defs": {
+          "Attachment": {
+            "description": "A file (text is inlined into the prompt), an image (path, URL, or base64 data), or a\nvideo/audio attachment (recognised and explicitly rejected with `unsupported`).",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/follow_up/params/$defs/AttachmentKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "data": {
+                "description": "base64 media data (with `mime`)",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "mime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "url": {
+                "description": "media URL or `data:` URI",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "optional display name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "AttachmentKind": {
+            "description": "Explicit attachment kind (`file`, `image`, `video`, or `audio`).",
+            "type": "string",
+            "enum": [
+              "file",
+              "image",
+              "video",
+              "audio"
+            ]
+          },
+          "ContentPart": {
+            "description": "Unified multimodal prompt/message content part alongside file and image attachments.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "image"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "video"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "audio"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "file"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "path"
+                ]
+              }
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3877,6 +4371,13 @@
                 "type": "string"
               },
               "images": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": true
+              },
+              "content": {
                 "type": [
                   "array",
                   "null"

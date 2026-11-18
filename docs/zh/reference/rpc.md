@@ -187,6 +187,8 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `text` | `string` | 是 |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 结果: `OkResult`
 
@@ -1252,6 +1254,8 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `text` | `string` | 是 |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 结果: `OkResult`
 

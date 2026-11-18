@@ -869,10 +869,15 @@ pub struct PromptResult {
     pub turn_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TextParams {
+pub struct QueueInputParams {
     pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// Optional structured content parts (text, image, video, audio, file) alongside `attachments`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<ContentPart>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -932,6 +937,8 @@ pub struct CancelledInput {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<Value>>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }

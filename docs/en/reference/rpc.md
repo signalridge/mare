@@ -187,6 +187,8 @@ Result: `FlagsListResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `text` | `string` | yes |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 Result: `OkResult`
 
@@ -1252,6 +1254,8 @@ Result: `StatusParams`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `text` | `string` | yes |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 Result: `OkResult`
 

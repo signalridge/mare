@@ -187,6 +187,8 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `text` | `string` | はい |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 結果: `OkResult`
 
@@ -1252,6 +1254,8 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `text` | `string` | はい |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 結果: `OkResult`
 

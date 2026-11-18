@@ -356,6 +356,45 @@ async fn build_ordered_input(
     Ok((blocks, images))
 }
 
+async fn build_input_opts(
+    conn: &Conn,
+    text: &str,
+    attachments: &[proto::Attachment],
+    content: &[proto::ContentPart],
+) -> Result<J, proto::RpcError> {
+    let (blocks, images) = build_ordered_input(conn, text, attachments, content).await?;
+    let mut opts = json!({
+        "images": images,
+        "source": if conn.primary { "rpc" } else { "peer" },
+    });
+    if !blocks.is_empty() {
+        opts["content"] = json!(blocks);
+    }
+    Ok(opts)
+}
+
+async fn dispatch_queue_input(conn: &Conn, host: &Host, p: &Option<J>, steer: bool) -> Result<J, proto::RpcError> {
+    let invalid = |msg: String| rpc_err(codes::INVALID_PARAMS, msg);
+    let qp: proto::QueueInputParams = params_req(p).map_err(invalid)?;
+    let cancel = super::request_cancel();
+    let session_cancel = host.session_cancel_token();
+    let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
+    if op_cancel.is_cancelled() {
+        return Err(rpc_err(codes::CANCELLED, "cancelled"));
+    }
+    let opts = build_input_opts(conn, &qp.text, &qp.attachments, &qp.content).await?;
+    let res = if steer {
+        host.steer_with_cancel(&qp.text, opts, op_cancel.clone()).await
+    } else {
+        host.follow_up_with_cancel(&qp.text, opts, op_cancel.clone()).await
+    };
+    match res {
+        Ok(()) => Ok(ok()),
+        Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
+        Err(e) => Err(super::failure(e)),
+    }
+}
+
 /// `prompt` requests seen per session id -> request id: a SHA-256 fingerprint of the prompt
 /// content (to detect a conflicting reuse) and the answer a repeat gets. Bounded per session and
 /// globally across sessions by session count, total entry count, and estimated byte budget:
@@ -1171,18 +1210,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     }
                 }
             };
-            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content).await?;
+            let mut opts = build_input_opts(conn, &pp.text, &pp.attachments, &pp.content).await?;
             let text = pp.text;
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
-            let mut opts = json!({
-                "images": images,
-                "turn_id": turn_id,
-                "source": if conn.primary { "rpc" } else { "peer" },
-            });
-            if !blocks.is_empty() {
-                opts["content"] = json!(blocks);
-            }
+            opts["turn_id"] = json!(turn_id);
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
             }
@@ -1334,36 +1366,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             }
         }
-        methods::STEER => {
-            let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            let source = if conn.primary { "rpc" } else { "peer" };
-            let cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
-            if op_cancel.is_cancelled() {
-                return Err(rpc_err(codes::CANCELLED, "cancelled"));
-            }
-            match host.steer_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
-                Ok(()) => Ok(ok()),
-                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
-                Err(e) => Err(internal(e)),
-            }
-        }
-        methods::FOLLOW_UP => {
-            let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            let source = if conn.primary { "rpc" } else { "peer" };
-            let cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
-            if op_cancel.is_cancelled() {
-                return Err(rpc_err(codes::CANCELLED, "cancelled"));
-            }
-            match host.follow_up_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
-                Ok(()) => Ok(ok()),
-                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
-                Err(e) => Err(internal(e)),
-            }
-        }
+        methods::STEER => dispatch_queue_input(conn, host, p, true).await,
+        methods::FOLLOW_UP => dispatch_queue_input(conn, host, p, false).await,
         methods::ABORT => {
             let ap: proto::AbortParams = params(p).map_err(invalid)?;
             let mut reply = host.abort_with_inputs_for(ap.request_id.as_deref()).await.map_err(|e| {
