@@ -399,7 +399,8 @@ impl Kernel {
         // a deferred plugin that failed: reported like a reload failure (the startup notices
         // were collected before it ran); never blocking, deferred plugins are not essential
         let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
-        let failed: Vec<String> = self
+        // async: booted.loader() may wait for the loader's fiber, which yields
+        let report: Function = self
             .lua()
             .load(
                 r#"local booted = ...
@@ -413,7 +414,8 @@ impl Kernel {
                 return out"#,
             )
             .set_name("=deferred failures")
-            .call(booted)?;
+            .into_function()?;
+        let failed: Vec<String> = mare_shared::lua::call_async(self.lua(), &report, booted).await?;
         for msg in failed {
             if !self.problems().contains(&msg) {
                 tracing::warn!("{msg}");

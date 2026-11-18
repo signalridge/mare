@@ -90,3 +90,37 @@ async fn a_deferred_plugins_command_is_waited_for_not_unknown() {
     })
     .await
 }
+
+/// The real binary's startup path (`mare --rpc`, which starts the deferred rows before it serves):
+/// every deferred plugin starts, and starting them logs no error. The deferred-failure report used
+/// to run its Lua synchronously, outside a coroutine, so its wait on the loader raised "attempt
+/// to yield from outside a coroutine" and start_deferred failed (flip regression, w4:p6).
+#[test]
+fn the_binary_starts_every_deferred_plugin_without_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = home.path().join("deferred-started");
+    std::fs::write(
+        dir.join("late.lua"),
+        format!(
+            r#"return {{ name = "late", startup = "deferred", apply = function()
+  local f = assert(io.open({:?}, "w")) f:write("yes") f:close()
+end }}"#,
+            marker.display().to_string()
+        ),
+    )
+    .unwrap();
+    let out = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    let log = std::fs::read_to_string(home.path().join("state/log/mare.log")).unwrap_or_default();
+    assert!(!log.contains("starting the deferred plugins"), "{log}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(marker.exists(), "the deferred plugin did not start: {log}");
+}
