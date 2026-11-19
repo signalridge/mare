@@ -907,6 +907,56 @@ fn b18b_session_history_contract_renames_drops_legacy_methods_and_supports_snake
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replaced_by"], 3, "{et}");
 
+    // Contract error coding over RPC (never masked as -32603 `internal`):
+    let missing_items =
+        c.call("session.search_items", json!({ "session_id": "b18b-missing", "query": "b18b" }), |_| json!(null));
+    assert_ne!(missing_items["error"]["code"], -32603, "{missing_items}");
+    assert_eq!(missing_items["error"]["data"]["code"], "unavailable", "{missing_items}");
+
+    let empty_q = c.call("session.search", json!({ "query": "   " }), |_| json!(null));
+    assert_ne!(empty_q["error"]["code"], -32603, "{empty_q}");
+    assert_eq!(empty_q["error"]["data"]["code"], "invalid_arguments", "{empty_q}");
+
+    let bad_cursor = c.call("session.search", json!({ "query": "b18b", "cursor": "not-base64!" }), |_| json!(null));
+    assert_ne!(bad_cursor["error"]["code"], -32603, "{bad_cursor}");
+    assert_eq!(bad_cursor["error"]["data"]["code"], "invalid_arguments", "{bad_cursor}");
+
+    let bad_item = c.call("session.get_item", json!({ "item_id": "bad-token" }), |_| json!(null));
+    assert_ne!(bad_item["error"]["code"], -32603, "{bad_item}");
+    assert_eq!(bad_item["error"]["data"]["code"], "invalid_arguments", "{bad_item}");
+
+    let missing_trace = c.call("session.trace", json!({ "session_id": "b18b-missing" }), |_| json!(null));
+    assert_ne!(missing_trace["error"]["code"], -32603, "{missing_trace}");
+    assert_eq!(missing_trace["error"]["data"]["code"], "unavailable", "{missing_trace}");
+
+    let bad_seq = c.call("session.trace_item", json!({ "session_id": "b18b-child", "seq": 0 }), |_| json!(null));
+    assert_ne!(bad_seq["error"]["code"], -32603, "{bad_seq}");
+    assert_eq!(bad_seq["error"]["data"]["code"], "invalid_arguments", "{bad_seq}");
+
+    let oob_seq = c.call("session.trace_item", json!({ "session_id": "b18b-child", "seq": 9999 }), |_| json!(null));
+    assert_ne!(oob_seq["error"]["code"], -32603, "{oob_seq}");
+    assert_eq!(oob_seq["error"]["data"]["code"], "unavailable", "{oob_seq}");
+
+    // Mutate `b18b-child` on disk so previous item_id / event_id generation becomes stale (`stale_session`).
+    let child_path = sdir.join("2026-01-03T00-00-00Z_b18b-child.jsonl");
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&child_path).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"message","id":"c4","parent":"c3","timestamp":3040,"message":{"role":"user","content":"mutated tail"}})
+        )
+        .unwrap();
+    }
+    let stale_item = c.call("session.get_item", json!({ "item_id": item_id }), |_| json!(null));
+    assert_ne!(stale_item["error"]["code"], -32603, "{stale_item}");
+    assert_eq!(stale_item["error"]["data"]["code"], "stale_session", "{stale_item}");
+
+    let stale_trace = c.call("session.trace_item", json!({ "event_id": item_id }), |_| json!(null));
+    assert_ne!(stale_trace["error"]["code"], -32603, "{stale_trace}");
+    assert_eq!(stale_trace["error"]["data"]["code"], "stale_session", "{stale_trace}");
+
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
@@ -925,6 +975,14 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
                 json!({"type":"message","id":"ld1","timestamp":1010,"message":{"role":"user","content":"hidden lua needle"}}),
             ],
         );
+        let host_only_path = write_persisted_session(
+            &sdir,
+            "2026-01-01T12-00-00Z_lua-host-only",
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"id":"lua-host-only","cwd":canon_cwd,"created":1500}),
+                json!({"type":"message","id":"lho1","timestamp":1510,"message":{"role":"user","content":"host only lua needle"}}),
+            ],
+        );
         write_persisted_session(
             &sdir,
             "2026-01-02T00-00-00Z_lua-allowed",
@@ -939,39 +997,60 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
         std::fs::create_dir_all(plug.parent().unwrap()).unwrap();
         std::fs::write(
             plug,
-            r#"return {
+            format!(
+                r#"return {{
                 name = "b18b-lua-probe",
-                inject = { "session", "tools" },
+                inject = {{ "session", "tools", "policy" }},
                 apply = function(ctx)
+                    local tool_denied = {tool_denied}
+                    ctx.policy:voter("tool/before", function(call)
+                        if call.name == "b18b_probe_tool" then
+                            return {{
+                                decision = "allow",
+                                sandbox = {{
+                                    level = "read-only",
+                                    network = true,
+                                    deny_read = {{ tool_denied }},
+                                    accept_partial = {{ "fs_deny_read" }},
+                                }},
+                            }}
+                        end
+                    end)
                     mare._b18b_host_check = function()
-                        local s = ctx.session:search({ query = "lua needle" })
-                        local items = ctx.session:search_items({ session_id = "lua-allowed", query = "visible lua" })
-                        local item = ctx.session:get_item({ item_id = items.hits[1].event_id })
+                        local s = ctx.session:search({{ query = "lua needle" }})
+                        local items = ctx.session:search_items({{ session_id = "lua-allowed", query = "visible lua" }})
+                        local item = ctx.session:get_item({{ item_id = items.hits[1].event_id }})
                         local ts = ctx.session:trace("lua-allowed")
-                        local ti = ctx.session:trace_item({ event_id = items.hits[1].event_id })
-                        return {
+                        local ti = ctx.session:trace_item({{ event_id = items.hits[1].event_id }})
+                        return {{
                             search_count = #s.hits,
-                            search_sid = s.hits[1] and s.hits[1].session_id or nil,
+                            search_sids = (function()
+                                local ids = {{}}
+                                for _, h in ipairs(s.hits) do ids[#ids + 1] = h.session_id end
+                                return table.concat(ids, ",")
+                            end)(),
                             item_sid = item.session_id,
                             trace_sid = ts.target.session_id,
                             ti_sid = ti.session_id,
-                        }
+                        }}
                     end
-                    ctx.tools:register("b18b_probe_tool", {
+                    ctx.tools:register("b18b_probe_tool", {{
                         side_effect = "read",
                         description = "probe session history under tool sandbox",
-                        parameters = { type = "object" },
+                        parameters = {{ type = "object" }},
                         execute = function()
-                            local s = ctx.session:search({ query = "lua needle" })
-                            mare._b18b_tool_report = {
+                            local s = ctx.session:search({{ query = "lua needle" }})
+                            mare._b18b_tool_report = {{
                                 count = #s.hits,
                                 sid = s.hits[1] and s.hits[1].session_id or "",
-                            }
-                            return { content = "ok" }
+                            }}
+                            return {{ content = "ok" }}
                         end,
-                    })
+                    }})
                 end,
-            }"#,
+            }}"#,
+                tool_denied = serde_json::to_string(&host_only_path.to_string_lossy()).unwrap()
+            ),
         )
         .unwrap();
 
@@ -999,17 +1078,24 @@ async fn b18b_session_history_lua_proxy_works_on_host_and_confines_tools() {
         )
         .await;
 
-        let (sc, ssid, isid, tsid, tisid): (usize, String, String, String, String) = eval(
+        let (sc, ssids, isid, tsid, tisid): (usize, String, String, String, String) = eval(
             &h,
-            "local r = mare._b18b_host_check(); return r.search_count, r.search_sid, r.item_sid, r.trace_sid, r.ti_sid",
+            "local r = mare._b18b_host_check(); return r.search_count, r.search_sids, r.item_sid, r.trace_sid, r.ti_sid",
         )
         .await;
-        assert_eq!((sc, ssid.as_str(), isid.as_str(), tsid.as_str(), tisid.as_str()), (1, "lua-allowed", "lua-allowed", "lua-allowed", "lua-allowed"));
+        assert_eq!((sc, isid.as_str(), tsid.as_str(), tisid.as_str()), (2, "lua-allowed", "lua-allowed", "lua-allowed"));
+        assert!(ssids.contains("lua-allowed") && ssids.contains("lua-host-only"), "{ssids}");
+        assert!(!ssids.contains("lua-denied"), "{ssids}");
 
         let prompt_res = h.prompt("run probe tool", json!({})).await.unwrap();
         assert_eq!(prompt_res["text"], "probe done", "{prompt_res}");
-        let (tool_count, tool_sid): (usize, String) =
-            eval(&h, "return mare._b18b_tool_report.count, mare._b18b_tool_report.sid").await;
+        let tr = tool_results(&h).await;
+        let (has_report, tool_count, tool_sid): (bool, usize, String) = eval(
+            &h,
+            "local r = mare._b18b_tool_report; if not r then return false, 0, '' end; return true, r.count, r.sid",
+        )
+        .await;
+        assert!(has_report, "probe tool did not populate _b18b_tool_report; tool_results={tr}");
         assert_eq!((tool_count, tool_sid.as_str()), (1, "lua-allowed"));
 
         h.shutdown().await;

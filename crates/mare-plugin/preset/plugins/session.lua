@@ -174,6 +174,7 @@ return {
 			short_id = true,
 			live_snapshot = true,
 			baseline_cut = true,
+			hold = true,
 		}
 		local spi_raise = {
 			persist_message = true,

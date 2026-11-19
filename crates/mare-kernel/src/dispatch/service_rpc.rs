@@ -514,7 +514,11 @@ impl Kernel {
         arguments: Json,
         cancel: CancellationToken,
     ) -> Result<Json, ServiceCallError> {
-        mare_shared::session_barrier::check_unpoisoned(self.lua())?;
+        if let Err(err) = mare_shared::session_barrier::check_unpoisoned(self.lua())
+            && !self.allows_when_poisoned(name, method)
+        {
+            return Err(err.into());
+        }
         let (_, caller_cancel) = self.service_caller(caller)?;
         let (implementation, definition, provider_cancel, unconfined, errors) = {
             let state = self.st();

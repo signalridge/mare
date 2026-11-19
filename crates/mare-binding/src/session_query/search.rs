@@ -43,7 +43,10 @@ pub(super) fn validate_text_query(q: &str, kind: &str) -> mlua::Result<String> {
 pub(super) fn pattern(q: &str) -> mlua::Result<regex::Regex> {
     let norm = validate_text_query(q, "query")?;
     let expression = norm.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"\s+");
-    regex::RegexBuilder::new(&expression).case_insensitive(true).build().map_err(rt_err)
+    regex::RegexBuilder::new(&expression)
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))
 }
 
 #[cfg(test)]
@@ -522,7 +525,7 @@ pub(super) fn search_sources(
         std::sync::Arc::new(move || token.is_cancelled()),
     )
     .map_err(|_| {
-        rt_err(if cancel.is_cancelled() {
+        super::query_err(if cancel.is_cancelled() {
             "QUERY_CANCELLED: query cancelled"
         } else {
             "QUERY_INDEX_FAILED: session search index failed"

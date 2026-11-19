@@ -193,12 +193,19 @@ return function(D)
 		end
 		local unrestricted = mare.contracts.permitted("session", "update")
 		local resolved_host_cwd = D.normalize_cwd(mare.cwd)
+		local function same_project(cwd)
+			return type(cwd) == "string" and cwd ~= "" and D.normalize_cwd(cwd) == resolved_host_cwd
+		end
 		if
 			session_id == S.id
-			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
+			or (
+				unrestricted
+				and S.path
+				and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path))
+			)
 		then
-			if not unrestricted and D.normalize_cwd(S.cwd or mare.cwd) ~= resolved_host_cwd then
-				lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
+			if not unrestricted and not same_project(S.cwd or mare.cwd) then
+				lib.fail("unknown_session", ("no session matches %q"):format(session_id))
 			end
 			return D.current_session_snapshot()
 		end
@@ -209,14 +216,22 @@ return function(D)
 		local resolved_path = unrestricted and mare.fs.exists(session_id) and mare.fs.resolve(session_id) or nil
 		if aok and type(arows) == "table" then
 			for _, r in ipairs(arows) do
-				if resolved_path and (r.path == resolved_path or r.path == session_id) then
-					hits = { r }
-					break
-				elseif resolved_query and r.id == resolved_query then
-					hits = { r }
-					break
-				elseif resolved_query and type(r.id) == "string" and r.id:sub(1, #resolved_query) == resolved_query then
-					hits[#hits + 1] = r
+				-- Fail closed for restricted callers: rows without an explicit matching cwd are
+				-- excluded before id/prefix matching so cross-project sessions cannot be probed.
+				if unrestricted or same_project(r.cwd) then
+					if resolved_path and (r.path == resolved_path or r.path == session_id) then
+						hits = { r }
+						break
+					elseif resolved_query and r.id == resolved_query then
+						hits = { r }
+						break
+					elseif
+						resolved_query
+						and type(r.id) == "string"
+						and r.id:sub(1, #resolved_query) == resolved_query
+					then
+						hits[#hits + 1] = r
+					end
 				end
 			end
 		end
@@ -226,15 +241,12 @@ return function(D)
 		local row = hits[1]
 		if row then
 			if row.id == S.id then
-				if not unrestricted and D.normalize_cwd(S.cwd or mare.cwd) ~= resolved_host_cwd then
-					lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
+				if not unrestricted and not same_project(S.cwd or mare.cwd) then
+					lib.fail("unknown_session", ("no session matches %q"):format(session_id))
 				end
 				return D.current_session_snapshot()
 			end
-			local row_cwd = (type(row.cwd) == "string" and row.cwd ~= "" and row.cwd) or mare.cwd
-			if not unrestricted and D.normalize_cwd(row_cwd) ~= resolved_host_cwd then
-				lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
-			end
+			local known_row_cwd = type(row.cwd) == "string" and row.cwd ~= "" and row.cwd or nil
 			local hdr = {}
 			if type(row.path) == "string" and row.path ~= "" then
 				local ok_rc, rc = pcall(mare.store.read_from_compaction, row.path)
@@ -242,6 +254,11 @@ return function(D)
 					hdr = rc.header
 				end
 			end
+			local header_cwd = type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd or nil
+			if not unrestricted and not same_project(header_cwd or known_row_cwd) then
+				lib.fail("unknown_session", ("no session matches %q"):format(session_id))
+			end
+			local row_cwd = header_cwd or known_row_cwd or (unrestricted and mare.cwd) or nil
 			local created = tonumber(hdr.created) or tonumber(row.created) or 0
 			return D.session_snapshot({
 				session_id = row.id,
@@ -438,7 +455,7 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				id = S.id,
-				cwd = mare.cwd,
+				cwd = S.cwd or mare.cwd,
 				created = S.created,
 				parent_session = S.parent_session,
 			},

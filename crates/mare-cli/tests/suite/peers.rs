@@ -1992,6 +1992,10 @@ fn peer_session_list_and_primary_session_mutations() {
         ("session.get_item", json!({ "item_id": "invalid" })),
         ("session.trace", json!({ "session_id": sid })),
         ("session.trace_item", json!({ "session_id": sid, "seq": 1 })),
+        ("session.fork", json!({ "session_id": sid })),
+        ("session.close", json!({ "session_id": sid })),
+        ("session.rewind", json!({ "session_id": sid })),
+        ("session.add_record", json!({ "session_id": sid, "kind": "x/y", "data": {} })),
     ] {
         let denied = peer.call(method, params, |_| json!(null));
         assert_eq!(
@@ -2131,6 +2135,91 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
         "peer session.list must filter out cwd_slug collisions and unknown-cwd rows: {peer_after_collision}"
     );
 
+    // peer session.get must fail closed with `unknown_session` on cross-project, collision,
+    // missing-cwd rows, and ambiguous cross-project prefixes.
+    for target in [other_sid.as_str(), "slug-collision-other", "missing-cwd-session", "missing-cwd"] {
+        let resp = peer.call("session.get", json!({ "session_id": target }), |_| json!(null));
+        assert_eq!(
+            resp["error"]["data"]["code"], "unknown_session",
+            "peer session.get({target}) must return unknown_session without leaking boundary: {resp}"
+        );
+    }
+
     drop(peer);
+    s.shutdown();
+}
+
+#[test]
+fn rpc_poisoned_diagnostic_reads_remain_available_after_session_poison() {
+    let poison_plugin = r#"
+return {
+    name = "rpc-poison-trigger",
+    inject = { "session", "commands" },
+    apply = function(ctx)
+        ctx.commands:register("poison-for-test", {
+            description = "poisons the session barrier on demand",
+            run = function()
+                mare.task.fail_session("simulated-rpc-poison-failure")
+            end,
+        })
+    end,
+}
+"#;
+    let script = json!([
+        { "text": "healthy initial reply" },
+        { "text": "unreachable" }
+    ]);
+    let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
+    let _wd = watchdog(s.child.id(), 45);
+
+    let ok_turn = s.primary.call("prompt", json!({ "text": "hello healthy", "wait": true }), |_| json!(null));
+    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
+
+    let pre = s.primary.call("state.get", json!({}), |_| json!(null));
+    let sid = pre["result"]["session_id"].as_str().unwrap().to_string();
+
+    let rec_res = s.primary.call(
+        "session.add_record",
+        json!({ "session_id": sid, "kind": "test/diag-record", "data": { "marker": "kept-before-poison" }, "sync": true }),
+        |_| json!(null),
+    );
+    assert!(rec_res.get("error").is_none(), "{rec_res}");
+
+    // Trip the session barrier outside tool execution context via /poison-for-test.
+    let trip = s.primary.call("command.run", json!({ "text": "/poison-for-test" }), |_| json!(null));
+    assert!(trip.get("error").is_none(), "{trip}");
+
+    // Mutating operations must now be refused by the poison barrier.
+    let blocked = s.primary.call("session.update", json!({ "session_id": sid, "name": "blocked" }), |_| json!(null));
+    assert!(blocked.get("error").is_some(), "mutating RPC must fail once poisoned: {blocked}");
+
+    // All 5 read-only diagnostic RPCs marked `poisoned = "allow"` must succeed.
+    let listed = s.primary.call("session.list", json!({}), |_| json!(null));
+    assert!(listed.get("error").is_none(), "session.list must work while poisoned: {listed}");
+    assert!(
+        listed["result"]["data"].as_array().unwrap().iter().any(|r| r["session_id"] == sid),
+        "session.list missing active session while poisoned: {listed}"
+    );
+
+    let got = s.primary.call("session.get", json!({ "session_id": sid }), |_| json!(null));
+    assert!(got.get("error").is_none(), "session.get must work while poisoned: {got}");
+    assert_eq!(got["result"]["session_id"], sid);
+
+    let items = s.primary.call("session.list_items", json!({ "session_id": sid }), |_| json!(null));
+    assert!(items.get("error").is_none(), "session.list_items must work while poisoned: {items}");
+    assert!(!items["result"]["data"].as_array().unwrap().is_empty(), "{items}");
+
+    let recs = s
+        .primary
+        .call("session.list_records", json!({ "session_id": sid, "kind": "test/diag-record" }), |_| json!(null));
+    assert!(recs.get("error").is_none(), "session.list_records must work while poisoned: {recs}");
+    let rec_arr = recs["result"]["data"].as_array().unwrap();
+    assert_eq!(rec_arr.len(), 1, "expected diagnostic custom record while poisoned: {recs}");
+    assert_eq!(rec_arr[0]["marker"], "kept-before-poison");
+
+    let msgs = s.primary.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    assert!(msgs.get("error").is_none(), "agent.list_messages must work while poisoned: {msgs}");
+    assert!(!msgs["result"]["data"].as_array().unwrap().is_empty(), "{msgs}");
+
     s.shutdown();
 }

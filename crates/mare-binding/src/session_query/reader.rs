@@ -104,8 +104,8 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             let guard = CancelOnDrop(cancel.clone());
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
-                let args: Read =
-                    serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                let args: Read = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
+                    .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
                 let source = scope(&lua)?;
                 let projector = crate::projection::JsonProjector::from_lua(&lua)?;
                 Ok((args, source, live, projector))

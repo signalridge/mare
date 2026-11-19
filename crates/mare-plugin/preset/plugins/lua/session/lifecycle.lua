@@ -347,7 +347,7 @@ return function(D)
 			local before =
 				ctx.policy:decide("session/before-switch", table.pack({ reason = "resume", target_path = path }))
 			if not before or before.decision ~= "allow" then
-				error((before and before.reason) or "session switch cancelled", 0)
+				require("mare_lib").fail("cancelled", (before and before.reason) or "session switch cancelled")
 			end
 		end
 		local lease <close> = D.store.begin_switch()
@@ -358,7 +358,7 @@ return function(D)
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
 			end
-			error(drain_err, 0)
+			require("mare_lib").fail("busy", drain_err)
 		end
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
 		-- checks its format under the lock — and only then read. A file
@@ -590,7 +590,7 @@ return function(D)
 	local function new_session(opts)
 		local before = ctx.policy:decide("session/before-switch", table.pack({ reason = "new" }))
 		if not before or before.decision ~= "allow" then
-			error((before and before.reason) or "session switch cancelled", 0)
+			require("mare_lib").fail("cancelled", (before and before.reason) or "session switch cancelled")
 		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
@@ -602,7 +602,7 @@ return function(D)
 				or S.path ~= expected.path
 				or S.file ~= expected.file
 			then
-				error("active session changed before switch", 0)
+				require("mare_lib").fail("stale_session", "active session changed before switch")
 			end
 		end
 		local owner = S.id
@@ -611,7 +611,7 @@ return function(D)
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
 			end
-			error(drain_err, 0)
+			require("mare_lib").fail("busy", drain_err)
 		end
 		if type(opts) == "table" and opts.close_entries then
 			lease.close_entries = opts.close_entries
@@ -704,19 +704,39 @@ return function(D)
 		if type(session_id) ~= "string" or session_id == "" then
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
-		local matches_active = session_id == S.id
-			or (S.id and S.id:sub(1, #session_id) == session_id and #session_id >= 4)
+		local exact_active = session_id == S.id
 			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
-		if matches_active then
+		if exact_active then
 			if D.store.turn_active() then
 				lib.fail("busy", "cannot close session while a turn is running")
 			end
 			new_session({})
 			return {}
 		end
-		local target = D.metadata.resolve_any(session_id)
+		local target, rerr, err_kind = D.metadata.resolve_any(session_id)
+		local prefix_active = S.id and S.id:sub(1, #session_id) == session_id and #session_id >= 4
 		if not target then
-			lib.fail("unknown_session", ("no session matches %q"):format(session_id))
+			if err_kind == "invalid_arguments" then
+				lib.fail("invalid_arguments", rerr or ("session id %q is ambiguous"):format(session_id))
+			end
+			if prefix_active then
+				if D.store.turn_active() then
+					lib.fail("busy", "cannot close session while a turn is running")
+				end
+				new_session({})
+				return {}
+			end
+			lib.fail(err_kind or "unknown_session", rerr or ("no session matches %q"):format(session_id))
+		end
+		if target.id == S.id then
+			if D.store.turn_active() then
+				lib.fail("busy", "cannot close session while a turn is running")
+			end
+			new_session({})
+			return {}
+		end
+		if prefix_active then
+			lib.fail("invalid_arguments", ("session id %q is ambiguous"):format(session_id))
 		end
 		return {}
 	end

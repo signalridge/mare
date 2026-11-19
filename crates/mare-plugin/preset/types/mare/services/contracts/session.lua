@@ -234,6 +234,7 @@ return {
 				}, { "session_id" }),
 				order = { "..." },
 				result = session_snapshot,
+				errors = { "unknown_entry" },
 			},
 			close = {
 				doc = "Unload the active session runtime and release its lock without exiting the host.",
@@ -464,7 +465,7 @@ return {
 			live_snapshot = { optional = true, access = "peer", poisoned = "allow" },
 			claim_operation = { optional = true, access = "peer" },
 			release_operation = { optional = true, access = "peer", poisoned = "allow" },
-			hold = { optional = true, access = "peer" },
+			hold = { optional = true, access = "peer", poisoned = "allow" },
 			commit_step = { optional = true, access = "peer" },
 		},
 	},

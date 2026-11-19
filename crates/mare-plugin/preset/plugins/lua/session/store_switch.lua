@@ -18,7 +18,10 @@ local function require_idle(st)
 	end
 	local failure = st.ctx.agent:persist_error()
 	if failure then
-		error("Cannot switch sessions while persistence records are pending: " .. tostring(failure), 0)
+		require("mare_lib").fail(
+			"persist_failed",
+			"Cannot switch sessions while persistence records are pending: " .. tostring(failure)
+		)
 	end
 end
 
@@ -77,7 +80,7 @@ local function holds()
 end
 
 local function hold(st)
-	if st.switch_lease then
+	if st.switch_lease and not poison_reason() then
 		require("mare_lib").fail("busy", "Cannot bind a call to the session while it is switching; retry")
 	end
 	local token = {}

@@ -1146,3 +1146,99 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
     })
     .await
 }
+
+#[test]
+fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "orig answer" }, { "text": "after" }]).to_string()).unwrap();
+
+    let rpc_call = |child_stdout: &mut BufReader<std::process::ChildStdout>,
+                    child_stdin: &mut std::process::ChildStdin,
+                    id: i64,
+                    method: &str,
+                    params: Value|
+     -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(child_stdin, "{req}").unwrap();
+        child_stdin.flush().unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = child_stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "unexpected EOF waiting for {method}");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("id").and_then(Value::as_i64) == Some(id) {
+                return v;
+            }
+        }
+    };
+
+    // 1. Seed a persisted session via normal RPC startup.
+    let mut seed = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut s_out = BufReader::new(seed.stdout.take().unwrap());
+    let mut s_in = seed.stdin.take().unwrap();
+    assert!(rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "capabilities": {} })).get("error").is_none());
+    let orig_sid = rpc_call(&mut s_out, &mut s_in, 2, "state.get", json!({}))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        rpc_call(&mut s_out, &mut s_in, 3, "prompt", json!({ "text": "hello seed", "wait": true }),)
+            .get("error")
+            .is_none()
+    );
+    let _ = rpc_call(&mut s_out, &mut s_in, 4, "shutdown", json!({}));
+    drop(s_in);
+    assert!(seed.wait().unwrap().success());
+
+    // 2. Launch CLI with `-c --fork-session` and `--resume <orig_sid> --fork-session`.
+    for (label, extra_args) in [
+        ("continue", vec!["--rpc", "-c", "--fork-session", "--yolo", "--model", "faux/echo"]),
+        ("resume", vec!["--rpc", "--resume", orig_sid.as_str(), "--fork-session", "--yolo", "--model", "faux/echo"]),
+    ] {
+        let mut child = mare_cmd()
+            .args(&extra_args)
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &faux)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut stdin = child.stdin.take().unwrap();
+        assert!(rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "capabilities": {} })).get("error").is_none());
+        let st = rpc_call(&mut out, &mut stdin, 2, "state.get", json!({}))["result"].clone();
+        let forked_sid = st["session_id"].as_str().unwrap().to_string();
+        assert_ne!(forked_sid, orig_sid, "{label} --fork-session must create a new session: {st}");
+        let snap =
+            rpc_call(&mut out, &mut stdin, 3, "session.get", json!({ "session_id": forked_sid }))["result"].clone();
+        assert_eq!(snap["parent_session_id"], orig_sid, "{label} --fork-session parent_session_id: {snap}");
+        let msgs =
+            rpc_call(&mut out, &mut stdin, 4, "agent.list_messages", json!({ "session_id": forked_sid }))["result"]
+                .clone();
+        assert!(
+            !msgs["data"].as_array().unwrap().is_empty(),
+            "{label} --fork-session must copy parent history: {msgs}"
+        );
+        let _ = rpc_call(&mut out, &mut stdin, 5, "shutdown", json!({}));
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+}

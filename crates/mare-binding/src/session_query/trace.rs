@@ -99,8 +99,8 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             let guard = CancelOnDrop(cancel.clone());
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
-                let args: TraceEventArgs =
-                    serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                let args: TraceEventArgs = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
+                    .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
                 let (session_id, seq, expected_gen) = if let Some(eid) = &args.event_id {
                     let p: Position = decode(eid)?;
                     if let Some(sid) = &args.session_id

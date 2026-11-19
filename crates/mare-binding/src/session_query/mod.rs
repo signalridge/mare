@@ -8,7 +8,7 @@ mod trace;
 mod tests;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use mare_shared::lua::{lua_to_json, rt_err};
+use mare_shared::lua::lua_to_json;
 use mlua::{Lua, Table};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,8 +126,8 @@ pub(super) fn digest(v: &impl Serialize) -> String {
 }
 
 pub(super) fn scope(lua: &Lua) -> mlua::Result<SourceScope> {
-    let context =
-        mare_shared::exec_ctx::current(lua).ok_or_else(|| rt_err("history requires a tool execution context"))?;
+    let context = mare_shared::exec_ctx::current(lua)
+        .ok_or_else(|| coded_err("denied", "history requires a tool execution context"))?;
     let cwd: String = context.get("cwd")?;
     let active = crate::exec_ctx::active(lua)?;
     let cwd = active.as_ref().map_or(cwd, |a| a.cwd.to_string_lossy().into_owned());
@@ -144,7 +144,7 @@ pub(super) fn parse_live(lua: &Lua, opts: &Option<Table>) -> mlua::Result<Vec<Li
     if matches!(val, mlua::Value::Nil) {
         return Ok(Vec::new());
     }
-    serde_json::from_value(lua_to_json(lua, val)?).map_err(rt_err)
+    serde_json::from_value(lua_to_json(lua, val)?).map_err(|e| coded_err("invalid_arguments", e.to_string()))
 }
 
 pub(super) fn text(entry: &Value) -> String {
@@ -203,8 +203,13 @@ pub(crate) fn query_err(message: impl Into<String>) -> mlua::Error {
         "QUERY_INVALID_CURSOR" | "QUERY_INVALID_FILTER" | "QUERY_INVALID_QUERY" | "QUERY_EVENT_TOO_LARGE" => {
             "invalid_arguments"
         }
-        "QUERY_NOT_FOUND" | "QUERY_STORAGE_UNAVAILABLE" | "QUERY_CAPABILITY_UNAVAILABLE" => "unavailable",
+        "QUERY_NOT_FOUND"
+        | "QUERY_SESSION_UNAVAILABLE"
+        | "QUERY_STORAGE_UNAVAILABLE"
+        | "QUERY_CAPABILITY_UNAVAILABLE" => "unavailable",
         "QUERY_SOURCE_CHANGED" | "QUERY_SOURCE_CONFLICT" => "stale_session",
+        "QUERY_INVALID_LINEAGE" => "corrupt",
+        "QUERY_INDEX_FAILED" => "io",
         "QUERY_UNAUTHORIZED" => "denied",
         "QUERY_BUDGET_EXCEEDED" => "overloaded",
         _ => return mlua::Error::runtime(message),

@@ -138,7 +138,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     if spec.scope != mare_kernel::contracts::Scope::Session {
-        let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close") {
+        let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
             let req = request_cancel();
             if req.is_cancelled() {
                 return Err(error(mare_kernel::ServiceCallError::Cancelled));

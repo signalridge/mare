@@ -846,7 +846,44 @@ fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
     assert_eq!(rew["result"]["leaf_id"], first_leaf, "{rew}");
     assert!(rew["result"].get("generation").is_none(), "{rew}");
 
-    // session.fork: supports inactive session_id & returns mare.Session with parent_session_id.
+    // session.fork: supports inactive session_id, before_item_id boundary, and rejects unknown_entry.
+    let bad_fork =
+        rpc.call("session.fork", json!({ "session_id": s1_id, "before_item_id": "nonexistent-entry" }), |_| {
+            json!(null)
+        });
+    assert_eq!(
+        bad_fork["error"]["data"]["code"], "session.unknown_entry",
+        "invalid before_item_id must fail with session.unknown_entry: {bad_fork}"
+    );
+    assert!(rpc.call("prompt", json!({ "text": "two-again", "wait": true }), |_| json!(null)).get("error").is_none());
+    let items_after = rpc.call("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
+    let items_arr = items_after["result"]["data"].as_array().unwrap();
+    let second_user_id = items_arr
+        .iter()
+        .find(|it| it["parent"] == first_leaf)
+        .and_then(|it| it["id"].as_str())
+        .expect("turn 2 root item must point to first_leaf")
+        .to_string();
+    let partial_fork = rpc.call(
+        "session.fork",
+        json!({ "session_id": s1_id, "before_item_id": second_user_id, "name": "forked-before-turn2" }),
+        |_| json!(null),
+    );
+    assert!(partial_fork.get("error").is_none(), "{partial_fork}");
+    assert_eq!(partial_fork["result"]["parent_session_id"], s1_id, "{partial_fork}");
+
+    // Cross-cwd session.create sets live_snapshot cwd to target cwd, not mare.cwd.
+    let other_proj = tempfile::tempdir().unwrap();
+    let created_other =
+        rpc.call("session.create", json!({ "cwd": other_proj.path().to_string_lossy() }), |_| json!(null));
+    assert!(created_other.get("error").is_none(), "{created_other}");
+    let other_live_cwd = created_other["result"]["cwd"].as_str().unwrap().to_string();
+    assert_eq!(
+        dunce::canonicalize(&other_live_cwd).unwrap(),
+        dunce::canonicalize(other_proj.path()).unwrap(),
+        "{created_other}"
+    );
+
     let s2 = rpc.call("session.create", json!({ "name": "second" }), |_| json!(null))["result"].clone();
     let s2_id = s2["session_id"].as_str().unwrap().to_string();
     let got_s1 = rpc.call("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"].clone();

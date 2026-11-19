@@ -121,7 +121,7 @@ impl From<mlua::Error> for ServiceCallError {
         if let Some(known) = error.chain().find_map(|cause| cause.downcast_ref::<Self>()) {
             return known.clone();
         }
-        if let Some(coded) = error.downcast_ref::<mare_shared::errors::Coded>() {
+        if let Some(coded) = error.chain().find_map(|cause| cause.downcast_ref::<mare_shared::errors::Coded>()) {
             return Self::coded(coded.code, coded.message.clone());
         }
         internal("service call", &error.to_string())
@@ -339,5 +339,21 @@ mod tests {
             Value::String(lua.create_string(&undeclared_printed).unwrap()),
         );
         assert_eq!(clamped_undeclared.code(), "internal");
+    }
+
+    #[test]
+    fn settle_error_preserves_coded_error_across_callback_error_chain() {
+        let lua = Lua::new();
+        let declared = BTreeMap::new();
+        let wrapped = mlua::Error::CallbackError {
+            traceback: "stack traceback:\n\ttest".to_owned(),
+            cause: std::sync::Arc::new(mlua::Error::external(mare_shared::errors::Coded {
+                code: "unavailable",
+                message: "session unavailable in this workspace".to_owned(),
+            })),
+        };
+        let settled = settle_error(&lua, "session", "search_items", &declared, Value::Error(Box::new(wrapped)));
+        assert_eq!(settled.code(), "unavailable");
+        assert_eq!(settled.message(), "session unavailable in this workspace");
     }
 }

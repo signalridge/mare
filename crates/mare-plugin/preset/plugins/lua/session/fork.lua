@@ -470,9 +470,10 @@ return function(D)
 		end
 		local target
 		if opts.session_id ~= S.id then
-			target = D.metadata.resolve_any(opts.session_id)
+			local rerr, err_kind
+			target, rerr, err_kind = D.metadata.resolve_any(opts.session_id)
 			if not target then
-				lib.fail("unknown_session", ("no session matches %q"):format(opts.session_id))
+				lib.fail(err_kind or "unknown_session", rerr or ("no session matches %q"):format(opts.session_id))
 			end
 			if target.id == S.id then
 				target = nil
@@ -488,10 +489,27 @@ return function(D)
 			local msg = tostring(err)
 			if msg:find("entry is absent", 1, true) then
 				lib.fail("session.unknown_entry", msg)
-			elseif msg:find("turn is running", 1, true) or msg:find("switching", 1, true) then
+			elseif
+				msg:find("turn is running", 1, true)
+				or msg:find("switching", 1, true)
+				or msg:find("session locked", 1, true)
+				or msg:find("still stopping", 1, true)
+				or msg:find("did not stop", 1, true)
+				or msg:find("already open in this process", 1, true)
+			then
 				lib.fail("busy", msg)
-			else
+			elseif
+				msg:find("session file is corrupt", 1, true)
+				or msg:find("damaged", 1, true)
+				or msg:find("malformed", 1, true)
+			then
+				lib.fail("corrupt", msg)
+			elseif msg:find("session fork cancelled", 1, true) then
+				lib.fail("cancelled", msg)
+			elseif msg:find("no recorded completed turn", 1, true) or msg:find("Cannot fork", 1, true) then
 				lib.fail("invalid_arguments", msg)
+			else
+				lib.fail("persist_failed", msg)
 			end
 		end
 		local snap = D.current_session_snapshot()

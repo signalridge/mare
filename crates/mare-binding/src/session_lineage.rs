@@ -1,6 +1,6 @@
 //! Read-only lineage of authorized native session headers. No writer or serializer.
 //! Independent implementation of dsh session-query/src/tracing.ts:119-181 @ fcc0ad4621.
-use mare_shared::lua::rt_err;
+use crate::session_query::query_err;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use tokio_util::sync::CancellationToken;
@@ -16,24 +16,25 @@ pub(super) fn trace(headers: &[Value], target: &str, cancel: &CancellationToken)
         if let Some(old) = by_id.insert(id, header)
             && old != header
         {
-            return Err(rt_err("QUERY_SOURCE_CONFLICT: conflicting logical session headers"));
+            return Err(query_err("QUERY_SOURCE_CONFLICT: conflicting logical session headers"));
         }
     }
-    let target_header =
-        *by_id.get(target).ok_or_else(|| rt_err("QUERY_SESSION_UNAVAILABLE: session unavailable in this workspace"))?;
+    let target_header = *by_id
+        .get(target)
+        .ok_or_else(|| query_err("QUERY_SESSION_UNAVAILABLE: session unavailable in this workspace"))?;
     let mut seen = HashSet::from([target]);
     let mut ancestors = Vec::new();
     let mut at = target_header;
     let mut boundary = false;
     while let Some(parent) = at["parent_session"].as_str() {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(query_err("QUERY_CANCELLED: query cancelled"));
         }
         if !seen.insert(parent) {
-            return Err(rt_err("QUERY_INVALID_LINEAGE: session ancestry contains a cycle"));
+            return Err(query_err("QUERY_INVALID_LINEAGE: session ancestry contains a cycle"));
         }
         if ancestors.len() == 1000 {
-            return Err(rt_err("QUERY_BUDGET_EXCEEDED: ancestry result limit exceeded"));
+            return Err(query_err("QUERY_BUDGET_EXCEEDED: ancestry result limit exceeded"));
         }
         let Some(next) = by_id.get(parent) else {
             boundary = true;
@@ -66,13 +67,13 @@ pub(super) fn trace(headers: &[Value], target: &str, cancel: &CancellationToken)
         cancel: &CancellationToken,
     ) -> mlua::Result<Vec<Value>> {
         if cancel.is_cancelled() {
-            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            return Err(query_err("QUERY_CANCELLED: query cancelled"));
         }
         let mut out = Vec::new();
         for child in children.get(id).into_iter().flatten() {
             *count += 1;
             if depth >= 32 || *count > 1000 {
-                return Err(rt_err("QUERY_BUDGET_EXCEEDED: lineage result depth/count limit exceeded"));
+                return Err(query_err("QUERY_BUDGET_EXCEEDED: lineage result depth/count limit exceeded"));
             }
             let id = child["id"].as_str().unwrap_or_default();
             out.push(json!({"session":node(child),"descendants":descend(id,children,depth+1,count,cancel)?}));

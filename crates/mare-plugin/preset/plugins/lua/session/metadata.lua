@@ -315,6 +315,12 @@ return function(D)
 		local ok, err, detail = session.rewind_conversation(session, ctx, before_item_id or false, {
 			summarize = opts.summarize == true,
 		})
+		if restore_files and changes_turn and (ok or (type(detail) == "table" and detail.rewound)) then
+			local changes = D.follow.changes()
+			if changes then
+				changes:rewind(changes_turn, {})
+			end
+		end
 		if not ok then
 			local msg = tostring(err or "session.rewind failed")
 			if type(detail) == "table" and detail.rewound then
@@ -328,14 +334,10 @@ return function(D)
 				lib.fail("busy", msg)
 			elseif msg:find("no such session entry", 1, true) then
 				lib.fail("session.unknown_entry", msg)
+			elseif msg:find("cancelled", 1, true) or msg:find("aborted", 1, true) then
+				lib.fail("cancelled", msg)
 			else
 				lib.fail("persist_failed", msg)
-			end
-		end
-		if restore_files and changes_turn then
-			local changes = D.follow.changes()
-			if changes then
-				changes:rewind(changes_turn, {})
 			end
 		end
 		return D.current_session_snapshot()
