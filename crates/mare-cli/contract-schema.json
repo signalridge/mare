@@ -747,7 +747,7 @@
     }
   },
   "hooks.subscribe": {
-    "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect.",
+    "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -761,6 +761,7 @@
           "type": "integer"
         },
         "timeout_ms": {
+          "minimum": 1,
           "type": "integer"
         },
         "callbacks": {

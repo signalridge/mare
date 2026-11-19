@@ -24,16 +24,6 @@ local function fail(code, message)
 	error(calls.coded(code, message), 0)
 end
 
-local function as_owner(prims, id, fn)
-	local results = prims.owner.enter(id, function()
-		return table.pack(pcall(fn))
-	end)
-	if not results[1] then
-		error(results[2], 0)
-	end
-	return table.unpack(results, 2, results.n)
-end
-
 function RpcService:connect(id)
 	if self.fibers[id] then
 		return self.fibers[id]
@@ -75,13 +65,8 @@ function RpcService:provide(id, name, impl, options)
 	end
 	local prims, ids = self.prims, self.ids
 	local function caller(svc)
-		for f in calls.fibers_up(svc.ctx and svc.ctx.fiber) do
-			local owner = ids[f] or calls.owners[f]
-			if owner then
-				return owner
-			end
-		end
-		return nil
+		local _, owner = calls.resolve_caller(svc.ctx and svc.ctx.fiber, ids)
+		return owner
 	end
 	local Remote = cordis.class("rpc " .. name, mare.Service)
 	function Remote:constructor(c)
@@ -92,7 +77,7 @@ function RpcService:provide(id, name, impl, options)
 		end
 		Remote.super.constructor(self, c, name, options)
 	end
-	return as_owner(prims, id, function()
+	return calls.as_owner(prims, id, function()
 		local fiber = ctx:plugin(Remote)
 		local ok, raised = pcall(cordis.await, fiber)
 		if not ok or fiber.state ~= cordis.FiberState.ACTIVE then

@@ -15,7 +15,7 @@ pub(super) struct Rig {
     pub(super) _dir: tempfile::TempDir,
 }
 
-/// A host with `primary/m` → `fallback/m`, an RPC client with `capabilities.hooks` subscribed to
+/// A host with `primary/m` → `fallback/m`, an RPC client with `capabilities.callbacks` subscribed to
 /// `request/build` (waterfall), and optionally an RPC event subscription.
 pub(super) async fn rig(events: Option<serde_json::Value>) -> Rig {
     rig_with_peer_hooks(events, false).await

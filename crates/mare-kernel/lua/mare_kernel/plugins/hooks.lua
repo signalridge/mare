@@ -25,19 +25,6 @@ local function is_null(rpc, v)
 	return v == nil or v == cordis.null or (rpc ~= nil and rpc.null ~= nil and v == rpc.null)
 end
 
-local function as_owner(prims, owner_id, fn)
-	if not owner_id then
-		return fn()
-	end
-	local results = prims.owner.enter(owner_id, function()
-		return table.pack(pcall(fn))
-	end)
-	if not results[1] then
-		error(results[2], 0)
-	end
-	return table.unpack(results, 2, results.n)
-end
-
 return function(prims, Service)
 	local FALLBACK_CONTRACT = {
 		doc = "Subscribe to Cordis bus events and policy decision points.",
@@ -52,7 +39,7 @@ return function(prims, Service)
 						event = { type = "string" },
 						priority = { type = "integer" },
 						prepend = { type = "boolean" },
-						timeout_ms = { type = "integer" },
+						timeout_ms = { type = "integer", minimum = 1 },
 					},
 					required = { "event" },
 					additionalProperties = false,
@@ -87,23 +74,6 @@ return function(prims, Service)
 		prims.owner.enter(owner, Hooks.super.constructor, self, ctx, "hooks", options)
 	end
 
-	local function resolve_caller(caller_ctx)
-		local rpc_svc = caller_ctx:get("rpc")
-		local conn_id, owner_id
-		for f in calls.fibers_up(caller_ctx and caller_ctx.fiber) do
-			if not conn_id and rpc_svc and rpc_svc.ids then
-				conn_id = rpc_svc.ids[f]
-			end
-			if not owner_id then
-				owner_id = conn_id or calls.owners[f]
-			end
-			if conn_id and owner_id then
-				break
-			end
-		end
-		return conn_id, owner_id
-	end
-
 	local function call_tracked(self, conn_id, event, fn, ...)
 		if not conn_id then
 			return true, fn(...)
@@ -120,11 +90,37 @@ return function(prims, Service)
 		return ok, reply, slot.revoked
 	end
 
-	local function invoke_handle(rpc, opts, event, mode, args)
-		if opts.timeout_ms ~= nil then
-			return rpc.with_timeout(opts.timeout_ms, opts.handle, event, mode, args)
+	local function pack_args(rpc, conn_id, event, ...)
+		if conn_id then
+			return rpc.project(event, ...)
 		end
-		return opts.handle(event, mode, args)
+		local args = table.pack(...)
+		args.n = nil
+		return args
+	end
+
+	local function invoke_checked(this, rpc, conn_id, event, fn, deny_on_revoke, ...)
+		local ok, reply, mid_revoked = call_tracked(this, conn_id, event, fn, ...)
+		if not ok then
+			error(reply, 0)
+		end
+		if conn_id then
+			local why = mid_revoked or rpc.revoked(conn_id, event)
+			if why then
+				if deny_on_revoke then
+					return false, { decision = "deny", reason = "RPC host hook: " .. why }
+				end
+				fail("denied", why)
+			end
+		end
+		return true, reply
+	end
+
+	local function invoke_handle(rpc, timeout_ms, handle, event, mode, args)
+		if timeout_ms ~= nil then
+			return rpc.with_timeout(timeout_ms, handle, event, mode, args)
+		end
+		return handle(event, mode, args)
 	end
 
 	function Hooks:subscribe(event, opts)
@@ -135,9 +131,26 @@ return function(prims, Service)
 		end
 		local this = self
 		local caller = self.ctx
-		local conn_id, owner_id = resolve_caller(caller)
 		local rpc = prims.rpc
-		local prepend = opts.prepend == true or (type(opts.priority) == "number" and opts.priority > 0)
+		local rpc_svc = caller:get("rpc")
+		local conn_id, owner_id = calls.resolve_caller(caller and caller.fiber, rpc_svc and rpc_svc.ids)
+		local prepend
+		if opts.prepend ~= nil then
+			prepend = opts.prepend == true
+		else
+			prepend = type(opts.priority) == "number" and opts.priority > 0
+		end
+		local timeout_ms = opts.timeout_ms
+		if timeout_ms ~= nil then
+			if type(timeout_ms) ~= "number" or timeout_ms < 1 or timeout_ms % 1 ~= 0 or timeout_ms >= math.huge then
+				fail("invalid_arguments", "timeout_ms must be a positive integer")
+			end
+			if conn_id then
+				local host_cap = prims.policy and prims.policy.timeout_ms and math.max(1, prims.policy.timeout_ms())
+					or 30000
+				timeout_ms = math.min(timeout_ms, host_cap)
+			end
+		end
 		local points = prims.policy and prims.policy.points or {}
 		local rewrite_points = prims.policy and prims.policy.rewrite_points or {}
 		local is_policy = in_list(points, event)
@@ -158,26 +171,17 @@ return function(prims, Service)
 			local function make_policy_fn()
 				if is_policy then
 					return function(...)
-						local args
 						if conn_id then
 							local why = rpc.revoked(conn_id, event)
 							if why then
 								return { decision = "deny", reason = "RPC host hook: " .. why }
 							end
-							args = rpc.project(event, ...)
-						else
-							args = table.pack(...)
-							args.n = nil
 						end
-						local ok, reply, mid_revoked = call_tracked(this, conn_id, event, handle, event, "policy", args)
-						if not ok then
-							error(reply, 0)
-						end
-						if conn_id then
-							local why = mid_revoked or rpc.revoked(conn_id, event)
-							if why then
-								return { decision = "deny", reason = "RPC host hook: " .. why }
-							end
+						local args = pack_args(rpc, conn_id, event, ...)
+						local passed, reply =
+							invoke_checked(this, rpc, conn_id, event, handle, true, event, "policy", args)
+						if not passed then
+							return reply
 						end
 						if not is_envelope(reply) then
 							fail(
@@ -192,25 +196,11 @@ return function(prims, Service)
 					end
 				end
 				return function(call)
-					local args, token
-					if conn_id then
-						if rpc.revoked(conn_id, event) then
-							return nil
-						end
-						args, token = rpc.project(event, call)
-					else
-						args = { call }
+					if conn_id and rpc.revoked(conn_id, event) then
+						return nil
 					end
-					local ok, reply, mid_revoked = call_tracked(this, conn_id, event, handle, event, "waterfall", args)
-					if not ok then
-						error(reply, 0)
-					end
-					if conn_id then
-						local why = mid_revoked or rpc.revoked(conn_id, event)
-						if why then
-							fail("denied", why)
-						end
-					end
+					local args, token = pack_args(rpc, conn_id, event, call)
+					local _, reply = invoke_checked(this, rpc, conn_id, event, handle, false, event, "waterfall", args)
 					if not is_envelope(reply) then
 						fail("invalid_result", ("remote hook on `%s` answered neither next nor value"):format(event))
 					end
@@ -231,7 +221,7 @@ return function(prims, Service)
 				end
 			end
 			local fn = make_policy_fn()
-			local reg_opts = { prepend = prepend, timeout_ms = opts.timeout_ms }
+			local reg_opts = { prepend = prepend, timeout_ms = timeout_ms }
 			local function do_register()
 				if is_policy then
 					return policy:voter(event, fn, reg_opts)
@@ -241,10 +231,10 @@ return function(prims, Service)
 			local dispose
 			if conn_id then
 				dispose = rpc.as_host(function()
-					return as_owner(prims, owner_id, do_register)
+					return calls.as_owner(prims, owner_id, do_register)
 				end)
 			else
-				dispose = as_owner(prims, owner_id, do_register)
+				dispose = calls.as_owner(prims, owner_id, do_register)
 			end
 			return function()
 				return dispose()
@@ -267,41 +257,32 @@ return function(prims, Service)
 		local listener
 		if mode == "emit" then
 			listener = function(...)
-				local args
-				if conn_id then
-					if rpc.revoked(conn_id, event) or not rpc.callbacks_active(conn_id) then
-						return
-					end
-					args = rpc.project(event, ...)
-				else
-					args = table.pack(...)
-					args.n = nil
+				if conn_id and (rpc.revoked(conn_id, event) or not rpc.callbacks_active(conn_id)) then
+					return
 				end
-				invoke_handle(rpc, opts, event, "emit", args)
+				local args = pack_args(rpc, conn_id, event, ...)
+				invoke_handle(rpc, timeout_ms, handle, event, "emit", args)
 			end
 		elseif mode == "parallel" or mode == "serial" then
 			listener = function(...)
-				local args
-				if conn_id then
-					if rpc.revoked(conn_id, event) then
-						return nil
-					end
-					args = rpc.project(event, ...)
-				else
-					args = table.pack(...)
-					args.n = nil
+				if conn_id and rpc.revoked(conn_id, event) then
+					return nil
 				end
-				local ok, reply, mid_revoked =
-					call_tracked(this, conn_id, event, invoke_handle, rpc, opts, event, mode, args)
-				if not ok then
-					error(reply, 0)
-				end
-				if conn_id then
-					local why = mid_revoked or rpc.revoked(conn_id, event)
-					if why then
-						fail("denied", why)
-					end
-				end
+				local args = pack_args(rpc, conn_id, event, ...)
+				local _, reply = invoke_checked(
+					this,
+					rpc,
+					conn_id,
+					event,
+					invoke_handle,
+					false,
+					rpc,
+					timeout_ms,
+					handle,
+					event,
+					mode,
+					args
+				)
 				if not is_envelope(reply) then
 					fail("invalid_result", ("remote hook on `%s` answered no { value } envelope"):format(event))
 				end
@@ -318,24 +299,21 @@ return function(prims, Service)
 					return nextFn()
 				end
 				local packed = table.pack(...)
-				local args, token
-				if conn_id then
-					args, token = rpc.project(event, table.unpack(packed, 1, n - 1))
-				else
-					args = table.pack(table.unpack(packed, 1, n - 1))
-					args.n = nil
-				end
-				local ok, reply, mid_revoked =
-					call_tracked(this, conn_id, event, invoke_handle, rpc, opts, event, "waterfall", args)
-				if not ok then
-					error(reply, 0)
-				end
-				if conn_id then
-					local why = mid_revoked or rpc.revoked(conn_id, event)
-					if why then
-						fail("denied", why)
-					end
-				end
+				local args, token = pack_args(rpc, conn_id, event, table.unpack(packed, 1, n - 1))
+				local _, reply = invoke_checked(
+					this,
+					rpc,
+					conn_id,
+					event,
+					invoke_handle,
+					false,
+					rpc,
+					timeout_ms,
+					handle,
+					event,
+					"waterfall",
+					args
+				)
 				if not is_envelope(reply) then
 					fail("invalid_result", ("remote hook on `%s` answered neither next nor value"):format(event))
 				end
@@ -355,7 +333,7 @@ return function(prims, Service)
 			fail("invalid_arguments", ("unknown hook mode `%s`"):format(tostring(mode)))
 		end
 
-		local dispose = as_owner(prims, owner_id, function()
+		local dispose = calls.as_owner(prims, owner_id, function()
 			return caller:on(event, listener, prepend)
 		end)
 		return function()

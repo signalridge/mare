@@ -225,7 +225,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
         .await;
 }
 
-/// Revoking `capabilities.hooks` via re-initialize fails closed for `emit_checked` and
+/// Revoking `capabilities.callbacks` via re-initialize fails closed for `emit_checked` and
 /// `tool/rewrite`, denies `policy`, and refuses new subscriptions (a withdrawn client's
 /// notifications are dropped).
 #[tokio::test]
@@ -356,7 +356,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
         .await;
 }
 
-/// Revoking `capabilities.hooks` must fail closed on `waterfall_checked("tool/result", ...)` during
+/// Revoking `capabilities.callbacks` must fail closed on `waterfall_checked("tool/result", ...)` during
 /// real tool execution rather than falling back to the ordinary listener and keeping the unredacted result.
 #[tokio::test]
 async fn revoked_hooks_capability_fails_real_tool_result_path() {
@@ -629,23 +629,8 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             lua.globals().set("win_ctx", ctx).unwrap();
             lua.globals().set("win_policy", policy_tbl).unwrap();
             let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-            let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-            let release_rx = std::rc::Rc::new(tokio::sync::Mutex::new(release_rx));
             lua.globals()
                 .set("notify_win_sub_entered", lua.create_function(move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap())
-                .unwrap();
-            lua.globals()
-                .set(
-                    "wait_win_sub_release",
-                    lua.create_async_function(move |_, ()| {
-                        let rx = release_rx.clone();
-                        async move {
-                            let _ = rx.lock().await.recv().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
-                )
                 .unwrap();
             lua.load(
                 r#"
@@ -656,7 +641,6 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     if WAIT_NEXT_REWRITER then
                         WAIT_NEXT_REWRITER = false
                         notify_win_sub_entered()
-                        wait_win_sub_release()
                     end
                     return dispose
                 end
@@ -665,8 +649,8 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             .exec()
             .unwrap();
 
-            // `tool/rewrite` rewriter attaches inside `hooks:subscribe`, then yields before
-            // `hooks:subscribe` returns its disposer or the RPC reply reaches the client.
+            // Trigger `tool/rewrite` immediately as soon as `policy:rewriter` attaches, before
+            // the client waits for `hooks.subscribe`'s reply.
             rpc_send(
                 &mut cw,
                 json!({
@@ -697,10 +681,13 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             });
             tokio::pin!(rw_fut);
 
+            let mut sub_reply = None;
             let hook_call = loop {
                 tokio::select! {
                     msg = rpc_read(&mut cr) => {
-                        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/rewrite" {
+                        if msg["id"] == 2 {
+                            sub_reply = Some(msg);
+                        } else if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/rewrite" {
                             break msg;
                         }
                     }
@@ -720,15 +707,17 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                 .unwrap();
             assert!(
                 step.as_deref() == Some("from-in-window-hook") && reason.is_none(),
-                "hook failed while subscribe was still in flight: step={step:?}, reason={reason:?}"
+                "hook failed immediately on attachment: step={step:?}, reason={reason:?}"
             );
 
-            let _ = release_tx.send(());
-            let sub_reply = loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 2 {
-                    break msg;
-                }
+            let sub_reply = match sub_reply {
+                Some(reply) => reply,
+                None => loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 2 {
+                        break msg;
+                    }
+                },
             };
             assert!(sub_reply["error"].is_null(), "{sub_reply}");
             let reg_id = sub_reply["result"]["registration_id"].clone();

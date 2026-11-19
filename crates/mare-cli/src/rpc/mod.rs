@@ -3,8 +3,8 @@
 //!
 //! * host → mare requests are handled concurrently (each in its own local task), so a long
 //!   `prompt {wait: true}` never blocks the responses to mare's own callbacks;
-//! * mare → host callbacks (`tool.call`, `hook.call`, `ui.*`) are JSON-RPC requests with ids
-//!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s).
+//! * mare → host callbacks (`tool.call`, `callback.call`, `ui.*`) are JSON-RPC requests with ids
+//!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s, max 600s).
 //!   Human approvals have no deadline unless `approvalTimeoutMs` is explicitly set;
 //! * everything the host registers (tools, hooks, UI forwarding) belongs to one connection ctx
 //!   and is disposed when the connection closes;
@@ -17,8 +17,8 @@
 //!
 //! Layout: the connection (`Conn`) and the helpers every handler shares live here; `access`
 //! (which methods a connection may call), `dispatch` (host → mare requests), `options`,
-//! `inbound` (peer messages), `host_tools` (host tools and hooks), `forward_approvals`,
-//! `forward_ui` and `serve` (the connection loop) hold the rest.
+//! `inbound` (peer messages), `host_tools` (host tools), `forward_approvals`, `tree_hooks` (remote
+//! event policy/projection rules), `forward_ui`, and `serve` (the connection loop) hold the rest.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

@@ -12,14 +12,16 @@ return {
 		methods = {
 			subscribe = {
 				doc = "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. "
-					.. "Returns a registration removed on release or client disconnect.",
+					.. "Returns a registration removed on release or client disconnect. "
+					.. "`prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); "
+					.. "`timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
 				expose = "both",
 				access = "peer",
 				params = object({
 					event = string,
 					priority = integer,
 					prepend = boolean,
-					timeout_ms = integer,
+					timeout_ms = { type = "integer", minimum = 1 },
 				}, { "event" }),
 				order = { "event", "..." },
 				registration = true,

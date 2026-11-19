@@ -143,7 +143,7 @@ impl PeerClient {
             .map_err(|e| ClientError::new("unavailable", e))?;
         let mut client = Self::from_connection(conn, path.to_string(), session);
         let handshake = async {
-            client.request("initialize", json!({"capabilities": {"ui": false, "hooks": false}}), &opts).await?;
+            client.request("initialize", json!({"capabilities": {"ui": false}}), &opts).await?;
             let info = client.request("peer.info", json!({}), &opts).await?;
             if info["pid"] != entry["pid"] || info["name"] != entry["name"] {
                 return Err(ClientError::new(

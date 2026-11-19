@@ -1,4 +1,4 @@
-//! Host tools and hooks registered on the connection ctx (tools service, kernel listeners).
+//! Host tools registered on the connection ctx (tools service).
 
 use std::rc::Weak;
 

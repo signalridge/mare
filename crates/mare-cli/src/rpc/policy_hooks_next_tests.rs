@@ -108,7 +108,7 @@ async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
             let _host_guard = HOST_LOCK.lock().await;
             let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
             let init = request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE,
-                json!({"capabilities": {"hooks": true, "providers": true}})).await;
+                json!({"capabilities": {"providers": true}})).await;
             assert!(init["error"].is_null(), "{init}");
             let effect_count = || -> i64 {
                 host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()
@@ -194,55 +194,82 @@ async fn rpc_cancelled_voter_does_not_hang_subsequent_calls() {
             assert_eq!(call["params"]["arguments"]["mode"], "policy", "{call}");
             vote.abort();
             let _ = vote.await;
+            let inflight_empty: bool =
+                host.lua().load("return next(rb_ctx:get('hooks').inflight) == nil").eval().unwrap();
+            assert!(inflight_empty, "cancelled voter left an entry in hooks.inflight");
+
+            let lua2 = host.lua().clone();
+            let second_vote = tokio::task::spawn_local(async move {
+                lua2.load("return rb_ctx:get('policy'):decide('tool/before', { {} })").eval_async::<Table>().await
+            });
+            let second_call = next_hook_call(&mut cr).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0", "id":second_call["id"], "result":{"value":{"decision":"allow"}}}),
+            )
+            .await;
+            let second_decision = second_vote.await.unwrap().unwrap();
+            assert_eq!(second_decision.get::<String>("decision").unwrap(), "allow");
             finish(host, server).await;
         })
         .await;
 }
 
+async fn peer_waterfall_revoked_in_flight(option_changes: &[(&str, J)]) {
+    let _host_guard = HOST_LOCK.lock().await;
+    let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
+    let (peer, peer_server) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(peer_server);
+    let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+    let (pr, mut pw) = tokio::io::split(peer);
+    let mut pr = BufReader::new(pr);
+    let init = request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"callbacks":true}})).await;
+    assert!(init["error"].is_null(), "{init}");
+    let sub = request(
+        &mut pr,
+        &mut pw,
+        "sub",
+        "hooks.subscribe",
+        json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
+    )
+    .await;
+    assert!(sub["error"].is_null(), "{sub}");
+    let waterfall = start_request_build_waterfall(&host);
+    let call = next_hook_call(&mut pr).await;
+    for (id, values) in option_changes {
+        let response = request(&mut cr, &mut cw, id, methods::OPTIONS_SET, json!({"values":values})).await;
+        assert!(response["error"].is_null(), "{response}");
+    }
+    rpc_send(
+        &mut pw,
+        json!({"jsonrpc":"2.0", "id":call["id"],
+        "result":{"value":{"model":"revoked-peer-rewrite"}}}),
+    )
+    .await;
+    let result = tokio::time::timeout(Duration::from_secs(10), waterfall).await.unwrap().unwrap();
+    assert!(result.is_err(), "the revoked peer's waterfall reply was accepted: {result:?}");
+    drop((pr, pw));
+    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+    finish(host, server).await;
+}
+
 #[tokio::test]
 async fn rpc_peer_waterfall_reply_stays_revoked_after_the_grant_is_restored() {
     tokio::task::LocalSet::new()
-        .run_until(async {
-            let _host_guard = HOST_LOCK.lock().await;
-            let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
-            let (peer, peer_server) = tokio::io::duplex(1 << 20);
-            let (sr, sw) = tokio::io::split(peer_server);
-            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
-            let (pr, mut pw) = tokio::io::split(peer);
-            let mut pr = BufReader::new(pr);
-            let init =
-                request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"callbacks":true}}))
-                    .await;
-            assert!(init["error"].is_null(), "{init}");
-            let sub = request(
-                &mut pr,
-                &mut pw,
-                "sub",
-                "hooks.subscribe",
-                json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
-            )
-            .await;
-            assert!(sub["error"].is_null(), "{sub}");
-            let waterfall = start_request_build_waterfall(&host);
-            let call = next_hook_call(&mut pr).await;
-            for (id, allow) in [("revoke", json!([])), ("restore", json!(["prompt", "hooks.subscribe"]))] {
-                let response =
-                    request(&mut cr, &mut cw, id, methods::OPTIONS_SET, json!({"values":{"peer":{"allow":allow}}}))
-                        .await;
-                assert!(response["error"].is_null(), "{response}");
-            }
-            rpc_send(
-                &mut pw,
-                json!({"jsonrpc":"2.0", "id":call["id"],
-                "result":{"value":{"model":"revoked-peer-rewrite"}}}),
-            )
-            .await;
-            let result = tokio::time::timeout(Duration::from_secs(10), waterfall).await.unwrap().unwrap();
-            assert!(result.is_err(), "the revoked peer's waterfall reply was accepted: {result:?}");
-            drop((pr, pw));
-            tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
-            finish(host, server).await;
-        })
+        .run_until(peer_waterfall_revoked_in_flight(&[
+            ("revoke", json!({"peer":{"allow":[]}})),
+            ("restore", json!({"peer":{"allow":["prompt", "hooks.subscribe"]}})),
+        ]))
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_peer_waterfall_reply_stays_revoked_after_public_events_withdrawn_in_flight() {
+    tokio::task::LocalSet::new()
+        .run_until(peer_waterfall_revoked_in_flight(&[
+            ("revoke-pub", json!({"public_events":[]})),
+            ("restore-pub", json!({"public_events":["request/build"]})),
+        ]))
         .await;
 }
 

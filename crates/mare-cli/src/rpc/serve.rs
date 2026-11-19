@@ -797,7 +797,7 @@ pub(super) mod tests {
             let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":false},"callbackTimeoutMs":100}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":false},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 1 { break; } }
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":"net/approval","callbacks":["handle"]}})).await;
             loop {

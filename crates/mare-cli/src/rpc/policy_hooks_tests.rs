@@ -1,10 +1,10 @@
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
 
-/// Remote voters on decision points (A3: a remote participant in a decision is a voter,
-/// `mode = "policy"`, of a point the policy service lists): without capabilities.hooks nothing
-/// subscribes; a deny, `false`, a malformed or a missing answer is a deny; a withdrawn capability
-/// turns an existing voter into a deny; a point the service does not list refuses a remote voter.
+/// Remote voters on decision points (A3: a remote participant in a policy decision point the
+/// policy service lists): without `capabilities.callbacks` nothing subscribes; a deny, `false`,
+/// a malformed or a missing answer is a deny; a withdrawn capability turns an existing voter into a
+/// deny; a point the service does not list refuses a remote voter.
 #[tokio::test]
 async fn rpc_dispatch_category_enforces_all_policy_events() {
     tokio::task::LocalSet::new()
@@ -472,7 +472,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
             lua.globals().set("proj_test_token", token).unwrap();
 
-            // 1. Policy hook with a nested function must fail-closed (`deny`) without calling hook.call.
+            // 1. Policy hook with a nested function must fail-closed (`deny`) without calling callback.call.
             let vote_fn: Table = lua
                 .load(r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", cb = function() end }, {} })"#)
                 .eval_async()
@@ -484,7 +484,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 "{vote_fn:?}"
             );
 
-            // 2. Policy hook with a nested userdata must fail-closed (`deny`) without calling hook.call.
+            // 2. Policy hook with a nested userdata must fail-closed (`deny`) without calling callback.call.
             let vote_ud: Table = lua
                 .load(r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", tok = proj_test_token }, {} })"#)
                 .eval_async()
@@ -662,7 +662,7 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
             lua.globals().set("fix_test_token", token).unwrap();
 
-            // 1a. Non-policy conversion failure aborts emit_checked (`request/prepare`) without calling hook.call.
+            // 1a. Non-policy conversion failure aborts emit_checked (`request/prepare`) without calling callback.call.
             let err = lua
                 .load(r#"return fix_test_ctx:get("bus"):emit_checked("request/prepare", { bad = function() end })"#)
                 .exec_async()

@@ -1095,15 +1095,18 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let held_hook: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
     let held_slot = Rc::clone(&held_hook);
     client.on_method = Some(Box::new(move |_c, msg| {
-        if msg["method"] == "hook.call" && msg["params"]["event"] == "request/ready" && held_slot.borrow().is_none() {
+        if msg["method"] == "callback.call"
+            && msg["params"]["arguments"]["event"] == "request/ready"
+            && held_slot.borrow().is_none()
+        {
             *held_slot.borrow_mut() = Some(msg["id"].clone());
             return true;
         }
         false
     }));
-    let initialized = client.call("initialize", json!({ "capabilities": { "hooks": true } }));
+    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     let session = initialized["session_id"].as_str().expect("session_id").to_string();
-    client.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/ready", "mode": "policy" }] }));
+    client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     client.call("events.subscribe", json!({ "include": ["agent/*"] }));
 
     let prompt = client.call("prompt", json!({ "text": "busy turn", "wait": false }));
@@ -2151,7 +2154,9 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     );
 
     // Disconnecting a peer holding an in-flight `callback.call` on `tool/before` fails closed immediately (no hang).
+    client.call("events.subscribe", json!({ "include": ["agent/tool-end", "agent/message"] }));
     let peer_prompt_req;
+    let disconnect_started;
     {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let p_init = peer.call(
@@ -2170,9 +2175,108 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
                 break;
             }
         }
+        disconnect_started = std::time::Instant::now();
         // Drop `peer` without replying to `callback.call`.
     }
     let res = client.wait(peer_prompt_req).expect("disconnecting voter should fail closed cleanly, not hang");
+    assert!(
+        disconnect_started.elapsed() < std::time::Duration::from_secs(5),
+        "disconnect took {:?}",
+        disconnect_started.elapsed()
+    );
     assert!(res.is_object(), "{res}");
+    let tool_err = res["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool_result" && m["tool_name"] == "read")
+        .expect("expected read tool_result in prompt messages");
+    assert_eq!(tool_err["is_error"], json!(true), "disconnected voter must deny read: {tool_err}");
+    assert!(!res.to_string().contains("hello"), "a.txt leaked past tool/before: {res}");
+    assert!(
+        !client.events.iter().filter(|ev| ev["turn_id"] == res["turnId"]).any(|ev| ev.to_string().contains("hello")),
+        "a.txt leaked into step 3 events: {:?}",
+        client.events
+    );
+    client.shutdown_and_wait();
+}
+
+/// B16 A-review regression: `hooks.subscribe { timeout_ms }` enforces `minimum = 1`, clamps remote
+/// callers to the host's `kernel.policy_timeout()` ceiling (cannot disable or exceed it), and
+/// expires in-flight bus callbacks with `$/cancelRequest` rather than waiting for `callbackTimeoutMs`.
+#[test]
+fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { policy_timeout_ms = 120 }").unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        r#"[
+            {"tool_calls":[{"name":"read","arguments":{"path":"secret.txt"}}]},
+            {"text":"done"},
+            {"text":"done-2"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(root.path().join("secret.txt"), "top-secret\n").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let _ = client
+        .call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 999_999_999u64 }));
+
+    // `timeout_ms <= 0` is rejected (`invalid_arguments`, schema minimum = 1).
+    for bad in [0i64, -10] {
+        let err = client
+            .call_err("hooks.subscribe", json!({ "event": "tool/before", "timeout_ms": bad, "callbacks": ["handle"] }));
+        assert_eq!(err["data"]["code"], json!("invalid_arguments"), "timeout_ms={bad}: {err}");
+    }
+
+    // 1. Over-large `timeout_ms` is clamped to host `policy_timeout_ms` (120ms): silent voter fails closed fast.
+    let huge_sub =
+        client
+            .call("hooks.subscribe", json!({ "event": "tool/before", "timeout_ms": 999_999, "callbacks": ["handle"] }))
+            ["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let seen_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let c_flag = seen_cancel.clone();
+    client.on_method = Some(Box::new(move |_c, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
+            c_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            return true;
+        }
+        // Leave `callback.call` unanswered to trigger the clamped timeout.
+        msg.get("method").and_then(Value::as_str) == Some("callback.call")
+    }));
+    client.call("events.subscribe", json!({ "include": ["agent/tool-end"] }));
+    let t0 = std::time::Instant::now();
+    let res = client.call("prompt", json!({ "text": "read it", "wait": true }));
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "clamped policy timeout took {:?}", t0.elapsed());
+    let tool_err = res["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool_result" && m["tool_name"] == "read")
+        .expect("expected read tool_result in prompt messages");
+    assert_eq!(tool_err["is_error"], json!(true), "{tool_err}");
+    assert!(!res.to_string().contains("top-secret"), "{res}");
+    assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest on timeout");
+    client.call("registrations.release", json!({ "registration_id": huge_sub }));
+
+    // 2. Short `timeout_ms = 50` on a bus hook expires faster than the large initialize `callbackTimeoutMs`.
+    seen_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _bus_sub =
+        client.call("hooks.subscribe", json!({ "event": "status/changed", "timeout_ms": 50, "callbacks": ["handle"] }));
+    let t1 = std::time::Instant::now();
+    let _ = client.call("prompt", json!({ "text": "trigger status", "wait": true }));
+    assert!(t1.elapsed() < std::time::Duration::from_secs(3), "bus timeout_ms took {:?}", t1.elapsed());
+    assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest for bus timeout_ms");
     client.shutdown_and_wait();
 }

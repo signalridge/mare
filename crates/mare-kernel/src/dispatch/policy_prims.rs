@@ -26,8 +26,17 @@ fn voters(kernel: &Kernel, list: Table) -> mlua::Result<Vec<Voter>> {
         let entry = entry?;
         let timeout = match entry.get::<Option<f64>>("timeout_ms")? {
             None => Some(kernel.policy_timeout()),
-            Some(ms) if ms > 0.0 => Some(std::time::Duration::from_millis(ms as u64)),
-            Some(_) => None,
+            Some(0.0) => None,
+            Some(ms) if ms.is_finite() && ms > 0.0 => {
+                let floored = ms.floor();
+                let ms_u64 = if floored >= u64::MAX as f64 { u64::MAX } else { (floored as u64).max(1) };
+                Some(std::time::Duration::from_millis(ms_u64))
+            }
+            Some(bad) => {
+                return Err(mlua::Error::runtime(format!(
+                    "invalid_arguments: policy timeout_ms must be 0 or a positive finite number, got {bad}"
+                )));
+            }
         };
         out.push(Voter {
             f: entry.get("fn")?,
@@ -67,6 +76,16 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
         })?,
     )?;
     t.set("points", lua.create_sequence_from(super::policy::POLICY_POINTS.iter().copied())?)?;
+    let k = kernel.clone();
+    t.set(
+        "timeout_ms",
+        lua.create_function(move |_, ()| {
+            let ms = Kernel::from_weak(&k)
+                .map(|kernel| u64::try_from(kernel.policy_timeout().as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(30_000);
+            Ok(ms)
+        })?,
+    )?;
     // `unconfined(what)`: a voter / rewriter takes part in every later decision, so a sandboxed
     // execution (a model tool's `mare.exec.run`: an active exec_ctx) may not register one
     // (ck2-quick #4). A restricted connection's work is the contract guard's (a grant decides per
@@ -128,4 +147,27 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
         })?,
     )?;
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn voters_only_treats_exact_zero_as_none_and_rejects_negative_or_nan() {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let make_list = |ms: Value| -> mlua::Result<Vec<Voter>> {
+            let entry = k.lua().create_table()?;
+            entry.set("fn", k.lua().create_function(|_, ()| Ok("allow"))?)?;
+            entry.set("timeout_ms", ms)?;
+            let list = k.lua().create_table()?;
+            list.set(1, entry)?;
+            voters(&k, list)
+        };
+        assert_eq!(make_list(Value::Integer(0)).unwrap()[0].timeout, None);
+        assert_eq!(make_list(Value::Integer(25)).unwrap()[0].timeout, Some(std::time::Duration::from_millis(25)));
+        assert!(make_list(Value::Integer(-1)).is_err());
+        assert!(make_list(Value::Number(f64::NAN)).is_err());
+        assert!(make_list(Value::Number(f64::INFINITY)).is_err());
+    }
 }

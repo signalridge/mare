@@ -29,6 +29,37 @@ function M.caller_fiber(caller)
 	return caller.fiber, caller
 end
 
+---Resolve `(conn_id, owner_id)` walking `M.fibers_up(fiber)` nearest-first.
+function M.resolve_caller(fiber, rpc_ids)
+	local conn_id, owner_id
+	for f in M.fibers_up(fiber) do
+		if not conn_id and rpc_ids then
+			conn_id = rpc_ids[f]
+		end
+		if not owner_id then
+			owner_id = conn_id or M.owners[f]
+		end
+		if conn_id and owner_id then
+			break
+		end
+	end
+	return conn_id, owner_id
+end
+
+---Enter `owner_id` (no-op when nil) while invoking `fn`, propagating Lua errors cleanly.
+function M.as_owner(prims, owner_id, fn)
+	if not owner_id then
+		return fn()
+	end
+	local results = prims.owner.enter(owner_id, function()
+		return table.pack(pcall(fn))
+	end)
+	if not results[1] then
+		error(results[2], 0)
+	end
+	return table.unpack(results, 2, results.n)
+end
+
 ---The fibers from `fiber` up, nearest first, as an iterator. The walk ends at `stop` (exclusive) and
 ---at the root: a fiber without a runtime, or one whose parent context's fiber is itself (cordis'
 ---root, fiber.lua `Fiber.__get.name`).

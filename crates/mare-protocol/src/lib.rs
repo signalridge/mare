@@ -106,6 +106,8 @@ pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
+/// Maximum timeout accepted for `initialize.callbackTimeoutMs` (aligned with Codex `600s` hook max).
+pub const MAX_CALLBACK_TIMEOUT_MS: u64 = 600_000;
 
 pub const JSONRPC: &str = "2.0";
 

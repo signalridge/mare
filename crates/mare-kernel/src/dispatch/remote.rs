@@ -152,13 +152,17 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     t.set(
         "with_timeout",
         lua.create_async_function(|_, (ms, f, args): (f64, mlua::Function, MultiValue)| async move {
-            if ms <= 0.0 || !ms.is_finite() {
-                return f.call_async::<MultiValue>(args).await;
+            if !ms.is_finite() || ms < 1.0 {
+                return Err(mlua::Error::external(ServiceCallError::Arguments(
+                    "timeout_ms must be a positive finite integer".into(),
+                )));
             }
-            tokio::time::timeout(std::time::Duration::from_millis(ms as u64), f.call_async::<MultiValue>(args))
+            let floored = ms.floor();
+            let millis = if floored >= u64::MAX as f64 { u64::MAX } else { (floored as u64).max(1) };
+            tokio::time::timeout(std::time::Duration::from_millis(millis), f.call_async::<MultiValue>(args))
                 .await
                 .map_err(|_| {
-                    mlua::Error::external(ServiceCallError::coded("timeout", format!("hook timed out after {ms}ms")))
+                    mlua::Error::external(ServiceCallError::coded("timed_out", format!("hook timed out after {ms}ms")))
                 })?
         })?,
     )?;

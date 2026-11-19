@@ -529,8 +529,11 @@ async fn handle(
                     format!("protocol {v} is not supported (server speaks {})", proto::PROTOCOL_VERSION),
                 ));
             }
-            conn.timeout
-                .set(Duration::from_millis(ip.callback_timeout_ms.unwrap_or(proto::DEFAULT_CALLBACK_TIMEOUT_MS)));
+            conn.timeout.set(Duration::from_millis(
+                ip.callback_timeout_ms
+                    .unwrap_or(proto::DEFAULT_CALLBACK_TIMEOUT_MS)
+                    .clamp(1, proto::MAX_CALLBACK_TIMEOUT_MS),
+            ));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
             // a peer connection never takes over the session's UI / approvals / elicitation
             let is_owner = conn.is_owner();
