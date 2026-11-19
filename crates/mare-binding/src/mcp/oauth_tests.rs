@@ -124,7 +124,32 @@ fn mcp_oauth_file_names_are_safe_and_keyed_by_url() {
     assert_ne!(oauth_file("srv", "https://a.example/mcp"), oauth_file("srv", "https://b.example/mcp"));
     // a trailing slash isn't a different server
     assert_eq!(oauth_file("srv", "https://a.example/mcp/"), oauth_file("srv", "https://a.example/mcp"));
-    assert_ne!(oauth_file("srv", "https://a.example/mcp"), legacy_oauth_file("srv"));
+}
+
+#[test]
+fn logout_only_removes_url_keyed_oauth_file() {
+    let dir = tempfile::tempdir().unwrap();
+    struct RestoreEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                None => unsafe { std::env::remove_var("MARE_HOME") },
+            }
+        }
+    }
+    let _guard = RestoreEnv(std::env::var_os("MARE_HOME"));
+    unsafe { std::env::set_var("MARE_HOME", dir.path()) };
+
+    let url_path = oauth_file("srv", "https://a.example/mcp");
+    let old_name_only = dir.path().join("state").join("mcp-oauth").join("srv.json");
+    std::fs::create_dir_all(url_path.parent().unwrap()).unwrap();
+    std::fs::write(&url_path, "{}").unwrap();
+    std::fs::write(&old_name_only, "{}").unwrap();
+
+    assert!(logout("srv", Some("https://a.example/mcp")).unwrap());
+    assert!(!url_path.exists());
+    assert!(old_name_only.exists(), "logout must not touch unhashed <key>.json files");
 }
 
 #[test]

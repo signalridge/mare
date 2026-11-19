@@ -65,26 +65,16 @@ pub fn oauth_file(key: &str, url: &str) -> PathBuf {
     mare_shared::paths::state_dir().join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
 }
 
-/// The pre-URL-hash file of `key` (never read; removed on logout).
-pub(crate) fn legacy_oauth_file(key: &str) -> PathBuf {
-    mare_shared::paths::state_dir().join("mcp-oauth").join(format!("{}.json", safe_name(key)))
-}
-
-/// Forget the tokens of `key` at `url` (and the legacy name-only file). True when any existed.
+/// Forget the tokens of `key` at `url`. True when any existed.
 pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
-    let mut any = false;
-    let mut paths = vec![legacy_oauth_file(key)];
-    if let Some(u) = url {
-        paths.push(oauth_file(key, u));
+    let Some(u) = url else {
+        return Ok(false);
+    };
+    match std::fs::remove_file(oauth_file(key, u)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
-    for p in paths {
-        match std::fs::remove_file(&p) {
-            Ok(()) => any = true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(any)
 }
 
 pub struct FileCredentialStore(pub PathBuf);
