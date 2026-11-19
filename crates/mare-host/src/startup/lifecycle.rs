@@ -322,15 +322,10 @@ impl Host {
         // child host names its own session): kept current by session/changed, and read once now
         // for the session the plugins started with; a message sent before this point carries none
         host.install_peer_session_hook()?;
-        let id = host
-            .call_service("session", "info", MultiValue::new())
-            .await
+        let id = session_info_for_kernel(&host.kernel)
             .ok()
-            .and_then(|values| values.into_iter().next())
-            .and_then(|value| match value {
-                mlua::Value::Table(info) => info.get::<Option<String>>("id").ok().flatten(),
-                _ => None,
-            });
+            .flatten()
+            .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
         mare_binding::peers::session_cell(host.lua()).set(id);
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
@@ -340,7 +335,18 @@ impl Host {
         }
         Ok(host)
     }
+}
 
+/// Read the active session's `info()` table via the kernel service registry, if loaded.
+pub(crate) fn session_info_for_kernel(kernel: &mare_kernel::Kernel) -> mlua::Result<Option<Table>> {
+    let Some(svc) = crate::ui_wait::service_table_for_kernel(kernel, "session") else {
+        return Ok(None);
+    };
+    let info: Table = svc.get::<mlua::Function>("info")?.call(svc)?;
+    Ok(Some(info))
+}
+
+impl Host {
     fn install_reload_policy(self: &Arc<Self>) -> Result<()> {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;

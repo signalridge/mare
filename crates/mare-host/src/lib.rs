@@ -138,9 +138,7 @@ impl Host {
 
     /// The `session:info()` table of the currently loaded session, if any.
     pub fn session_info(&self) -> mlua::Result<Option<Table>> {
-        let Some(svc) = self.service_table("session") else { return Ok(None) };
-        let info: Table = svc.get::<mlua::Function>("info")?.call(svc.clone())?;
-        Ok(Some(info))
+        startup::session_info_for_kernel(&self.kernel)
     }
 
     /// Project secrets and asynchronously emit a `ui/print` observation event.

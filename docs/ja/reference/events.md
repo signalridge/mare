@@ -1032,3 +1032,112 @@ Registered web search or fetch providers changed.
   "kind": "added"
 }
 ```
+
+## interaction
+
+### `interaction/requested`
+
+Interactive prompt opened and waiting for a responder.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `interaction_id` | `string` | はい |  |
+| `kind` | `InteractionKind` | はい |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**例**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "title": "Pick"
+}
+```
+
+### `interaction/resolved`
+
+Interactive prompt finished with answered, cancelled, or unavailable.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `interaction_id` | `string` | はい |  |
+| `kind` | `InteractionKind` | はい |  |
+| `outcome` | `InteractionOutcome` | はい |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**例**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "outcome": "answered"
+}
+```
+
+## ui
+
+### `ui/print`
+
+Ephemeral UI print output outside the durable session log.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | はい | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `lines` | `string[] \| null` |  |  |
+
+**例**
+
+```json
+{
+  "text": "hello",
+  "lines": [
+    "hello"
+  ]
+}
+```
+
+### `ui/card`
+
+UI card emitted via ui.card (persistent cards are also written to session records).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string \| null` |  |  |
+| `block_id` | `integer \| null` |  |  |
+| `title` | `string` | はい |  |
+| `markdown` | `string` | はい |  |
+| `kind` | `string` | はい |  |
+| `persistent` | `boolean` | はい |  |
+| `after_entry_id` | `string \| null` |  |  |
+| `meta` | `any` |  |  |
+
+**例**
+
+```json
+{
+  "title": "Note",
+  "markdown": "**hi**",
+  "kind": "info",
+  "persistent": false
+}
+```

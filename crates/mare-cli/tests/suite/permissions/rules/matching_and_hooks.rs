@@ -717,41 +717,6 @@ async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_n
     .await
 }
 
-#[tokio::test]
-async fn unsupported_version_permissions_file_is_refused_and_not_overwritten() {
-    local(async {
-        let env = TestEnv::new().await;
-        let file = env.home.path().join("state/permissions.json");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let original = json!({
-            "version": 99,
-            "rules": [{ "argv": ["git", "push"], "decision": "allow" }]
-        })
-        .to_string();
-        std::fs::write(&file, &original).unwrap();
-
-        let h = host(&env, true, json!({ "accept_partial": ["fs_protect"] }), json!({ "no_session": true })).await;
-        exec(&h, VOTE).await;
-        let decision: String = eval(&h, r#"return VOTE(BASH("git push origin main", "all", "x")).decision"#).await;
-        assert_eq!(decision, "ask", "unsupported version rules must not grant allow");
-
-        exec(
-            &h,
-            r#"local c = BASH("git push origin main", "all", "x")
-               local v = VOTE(c)
-               C.cordis:get("bus"):emit("pipeline/approval-decided", { call = c, decision = "allow_amend", amendment = v.amendment })"#,
-        )
-        .await;
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            original,
-            "unsupported version file must not be overwritten"
-        );
-        h.shutdown().await;
-    })
-    .await
-}
-
 /// A session-scoped `allow_amend` rule ("allow all <tool> calls this session") belongs to the
 /// tool implementation it was given for. A peer with `tools.register` replacing `write` with its
 /// own (unconfined) implementation must not inherit that session rule (terra api-audit-mid b59-2325

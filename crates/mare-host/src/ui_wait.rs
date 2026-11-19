@@ -35,9 +35,7 @@ pub(crate) fn service_table_for_kernel(kernel: &mare_kernel::Kernel, name: &str)
 }
 
 fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
-    let svc = service_table_for_kernel(kernel, "session")?;
-    let info_fn: mlua::Function = svc.get("info").ok()?;
-    let info: Table = info_fn.call(svc).ok()?;
+    let info = crate::startup::session_info_for_kernel(kernel).ok().flatten()?;
     info.get::<Option<String>>("id").ok().flatten()
 }
 
@@ -86,7 +84,7 @@ impl Host {
                 }
             }
             let event = format!("ui/wait-{emit_phase}");
-            let int_event = if emit_phase == "start" { "interaction/requested" } else { "interaction/resolved" };
+            let is_start = emit_phase == "start";
             async move {
                 if is_print {
                     if let Some(payload) = print_payload {
@@ -96,7 +94,12 @@ impl Host {
                 }
                 k.emit(&event, MultiValue::from_vec(vec![info])).await;
                 if matches!(interaction, Value::Table(_)) {
-                    k.emit(int_event, MultiValue::from_vec(vec![interaction])).await;
+                    let args = MultiValue::from_vec(vec![interaction]);
+                    if is_start {
+                        k.emit("interaction/requested", args).await;
+                    } else {
+                        k.emit("interaction/resolved", args).await;
+                    }
                 }
                 Ok(())
             }

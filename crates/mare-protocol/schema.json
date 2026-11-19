@@ -11624,6 +11624,70 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "interaction/requested"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/InteractionRequested"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "interaction/resolved"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/InteractionResolved"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "ui/print"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/UiPrint"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "ui/card"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/UiCard"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "not": {
                     "enum": [
                       "agent/start",
@@ -11664,7 +11728,11 @@
                       "session/entry",
                       "model/changed",
                       "usage/changed",
-                      "web/providers-changed"
+                      "web/providers-changed",
+                      "interaction/requested",
+                      "interaction/resolved",
+                      "ui/print",
+                      "ui/card"
                     ]
                   }
                 },
@@ -12964,6 +13032,152 @@
           },
           "required": [
             "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/notifications/event/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/notifications/event/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/notifications/event/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
           ],
           "additionalProperties": true
         }
@@ -15750,6 +15964,70 @@
           "type": "object",
           "properties": {
             "type": {
+              "type": "string",
+              "const": "interaction/requested"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/InteractionRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/InteractionResolved"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/print"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/UiPrint"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/card"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/UiCard"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "session"
             },
             "data": {
@@ -15895,7 +16173,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/42/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/46/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -15969,6 +16247,10 @@
                   "model/changed",
                   "usage/changed",
                   "web/providers-changed",
+                  "interaction/requested",
+                  "interaction/resolved",
+                  "ui/print",
+                  "ui/card",
                   "session",
                   "turn.failed",
                   "settled",
@@ -17272,6 +17554,152 @@
             "kind"
           ],
           "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/line/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/line/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/headless/line/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -17897,6 +18325,70 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/WebProvidersChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/requested"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionResolved"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/print"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/UiPrint"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/card"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/UiCard"
             }
           },
           "required": [
@@ -19193,6 +19685,152 @@
             "kind"
           ],
           "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -19364,7 +20002,11 @@
       "session/entry",
       "model/changed",
       "usage/changed",
-      "web/providers-changed"
+      "web/providers-changed",
+      "interaction/requested",
+      "interaction/resolved",
+      "ui/print",
+      "ui/card"
     ]
   },
   "errors": {

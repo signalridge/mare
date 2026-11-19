@@ -255,6 +255,187 @@
       "type": "object"
     }
   },
+  "jobs.background": {
+    "description": "Mark a job as backgrounded so completion emits a notification.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "jobs.kill": {
+    "description": "Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "silent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "killed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "killed"
+      ],
+      "type": "object"
+    }
+  },
+  "jobs.list": {
+    "description": "Background jobs in start order, optionally filtered by owner.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "background": {
+                "type": "boolean"
+              },
+              "code": {
+                "type": "integer"
+              },
+              "description": {
+                "type": "string"
+              },
+              "ended": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kill_reason": {
+                "type": "string"
+              },
+              "kill_requested": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "over_limit": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "signal": {
+                "type": "integer"
+              },
+              "started": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "killed",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              "stop_unconfirmed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "owner",
+              "status",
+              "started"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "jobs.read": {
+    "description": "Read new output from a job since the last read (consumes it), with a trailing [status: ...] line.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "max_bytes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "dropped": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  },
   "llm.get_model": {
     "description": "The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection.",
     "params": {
@@ -983,6 +1164,108 @@
         "ready",
         "efforts",
         "parameters"
+      ],
+      "type": "object"
+    }
+  },
+  "query.call": {
+    "description": "Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": true,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "query.providers": {
+    "description": "Registered query providers and the operations they serve, sorted by name.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "operations": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "priority": {
+                "type": "integer"
+              },
+              "source": {
+                "additionalProperties": false,
+                "properties": {
+                  "capability": {
+                    "enum": [
+                      "in-process",
+                      "opaque"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "capability"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "generation",
+              "priority",
+              "operations",
+              "source"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
       ],
       "type": "object"
     }

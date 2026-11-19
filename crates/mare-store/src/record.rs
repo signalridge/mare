@@ -80,6 +80,13 @@ macro_rules! core_records {
         impl CoreRecordType {
             pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
 
+            /// Canonical `"type"` tag string for this core record variant.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $tag,)*
+                }
+            }
+
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
                     $($tag => Some(Self::$variant),)*

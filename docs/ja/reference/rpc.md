@@ -371,7 +371,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `killed` | `boolean` | はい |  |
 
 #### `jobs.list`
 
@@ -379,7 +383,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `owner` | `string` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `jobs.read`
 
@@ -388,7 +397,13 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `id` | `string` | はい |  |
 | `max_bytes` | `integer` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `done` | `boolean` |  |  |
+| `dropped` | `integer` |  |  |
+| `text` | `string` | はい |  |
 
 ### llm
 
@@ -1011,13 +1026,23 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | `operation` | `string` | はい |  |
 | `provider` | `string` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `provider` | `string` |  |  |
 
 #### `query.providers`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 ### registrations
 

@@ -35,7 +35,7 @@ impl Transcript {
         let now = mare_binding::task::now_ms();
         let messages = spec.get("messages").and_then(Json::as_array);
         let mut entries = Vec::with_capacity(2 + messages.map_or(0, Vec::len));
-        entries.push(json!({"type":"session", "version":mare_store::CURRENT_VERSION, "id":id,
+        entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "id":id,
             "cwd":cwd, "created":now, "parent_session":parent, "run_id":run, "seq":seq,
             "label":spec.get("label").or_else(|| spec.get("name")),
             "meta":{"phase":spec.get("phase"), "task":spec.get("task").or_else(|| spec.get("description"))}}));

@@ -1032,3 +1032,112 @@ Registered web search or fetch providers changed.
   "kind": "added"
 }
 ```
+
+## interaction
+
+### `interaction/requested`
+
+Interactive prompt opened and waiting for a responder.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `interaction_id` | `string` | 是 |  |
+| `kind` | `InteractionKind` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**示例**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "title": "Pick"
+}
+```
+
+### `interaction/resolved`
+
+Interactive prompt finished with answered, cancelled, or unavailable.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `interaction_id` | `string` | 是 |  |
+| `kind` | `InteractionKind` | 是 |  |
+| `outcome` | `InteractionOutcome` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**示例**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "outcome": "answered"
+}
+```
+
+## ui
+
+### `ui/print`
+
+Ephemeral UI print output outside the durable session log.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 是 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `lines` | `string[] \| null` |  |  |
+
+**示例**
+
+```json
+{
+  "text": "hello",
+  "lines": [
+    "hello"
+  ]
+}
+```
+
+### `ui/card`
+
+UI card emitted via ui.card (persistent cards are also written to session records).
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string \| null` |  |  |
+| `block_id` | `integer \| null` |  |  |
+| `title` | `string` | 是 |  |
+| `markdown` | `string` | 是 |  |
+| `kind` | `string` | 是 |  |
+| `persistent` | `boolean` | 是 |  |
+| `after_entry_id` | `string \| null` |  |  |
+| `meta` | `any` |  |  |
+
+**示例**
+
+```json
+{
+  "title": "Note",
+  "markdown": "**hi**",
+  "kind": "info",
+  "persistent": false
+}
+```

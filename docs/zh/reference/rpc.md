@@ -371,7 +371,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `killed` | `boolean` | 是 |  |
 
 #### `jobs.list`
 
@@ -379,7 +383,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `owner` | `string` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `jobs.read`
 
@@ -388,7 +397,13 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `id` | `string` | 是 |  |
 | `max_bytes` | `integer` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `done` | `boolean` |  |  |
+| `dropped` | `integer` |  |  |
+| `text` | `string` | 是 |  |
 
 ### llm
 
@@ -1011,13 +1026,23 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | `operation` | `string` | 是 |  |
 | `provider` | `string` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `provider` | `string` |  |  |
 
 #### `query.providers`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 ### registrations
 

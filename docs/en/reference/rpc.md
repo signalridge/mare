@@ -371,7 +371,11 @@ Result: `object`
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `killed` | `boolean` | yes |  |
 
 #### `jobs.list`
 
@@ -379,7 +383,12 @@ Result: `object`
 |---|---|---|---|
 | `owner` | `string` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `jobs.read`
 
@@ -388,7 +397,13 @@ Result: `object`
 | `id` | `string` | yes |  |
 | `max_bytes` | `integer` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `done` | `boolean` |  |  |
+| `dropped` | `integer` |  |  |
+| `text` | `string` | yes |  |
 
 ### llm
 
@@ -1011,13 +1026,23 @@ Result: `ProviderUnregisterResult`
 | `operation` | `string` | yes |  |
 | `provider` | `string` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `provider` | `string` |  |  |
 
 #### `query.providers`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 ### registrations
 

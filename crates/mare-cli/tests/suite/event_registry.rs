@@ -243,12 +243,11 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "agent/child-approval",
     "agent/commit",
     "agent/messages-replaced",
-    "agent/persist",
     "agent/queue",
     "agent/request-resumed",
+    "agent/run-end",
     "agent/settled",
     "agent/step-committed",
-    "agent/tool-state",
     "agent/turn-stopping",
     "app/exit_requested",
     "app/ready",
@@ -340,7 +339,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "ui/background",
     "ui/caps",
     "ui/caps-changed",
-    "ui/card",
     "ui/commit:after",
     "ui/commit:before",
     "ui/external_output",
@@ -357,11 +355,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
 
 /// Dynamic emit calls where the event name is computed at runtime rather than a literal.
 const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
-    (
-        "crates/mare-plugin/preset/plugins/lua/agent/persist.lua",
-        "ctx.bus:bail(\"agent/\" .. rec.kind)",
-        "internal persistence dispatch across record kinds request, request-end, request-aborted, run-end",
-    ),
     (
         "crates/mare-kernel/src/dispatch/events.rs",
         ".emit(event)",

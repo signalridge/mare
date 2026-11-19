@@ -1032,3 +1032,112 @@ Registered web search or fetch providers changed.
   "kind": "added"
 }
 ```
+
+## interaction
+
+### `interaction/requested`
+
+Interactive prompt opened and waiting for a responder.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `interaction_id` | `string` | yes |  |
+| `kind` | `InteractionKind` | yes |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**Example**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "title": "Pick"
+}
+```
+
+### `interaction/resolved`
+
+Interactive prompt finished with answered, cancelled, or unavailable.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `interaction_id` | `string` | yes |  |
+| `kind` | `InteractionKind` | yes |  |
+| `outcome` | `InteractionOutcome` | yes |  |
+| `title` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+
+**Example**
+
+```json
+{
+  "interaction_id": "int-1",
+  "kind": "select",
+  "outcome": "answered"
+}
+```
+
+## ui
+
+### `ui/print`
+
+Ephemeral UI print output outside the durable session log.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `lossy` | yes | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `lines` | `string[] \| null` |  |  |
+
+**Example**
+
+```json
+{
+  "text": "hello",
+  "lines": [
+    "hello"
+  ]
+}
+```
+
+### `ui/card`
+
+UI card emitted via ui.card (persistent cards are also written to session records).
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `lossy` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string \| null` |  |  |
+| `block_id` | `integer \| null` |  |  |
+| `title` | `string` | yes |  |
+| `markdown` | `string` | yes |  |
+| `kind` | `string` | yes |  |
+| `persistent` | `boolean` | yes |  |
+| `after_entry_id` | `string \| null` |  |  |
+| `meta` | `any` |  |  |
+
+**Example**
+
+```json
+{
+  "title": "Note",
+  "markdown": "**hi**",
+  "kind": "info",
+  "persistent": false
+}
+```
