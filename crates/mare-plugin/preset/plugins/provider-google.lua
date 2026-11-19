@@ -117,6 +117,11 @@ return {
 			login = function(lio)
 				llm:login_api_key("google", "Gemini API key", lio)
 			end,
+			catalog_target = function()
+				return {
+					url = mare.http.build_url(llm:base_url("google", cfg.base_url) .. "/models", { pageSize = "1000" }),
+				}
+			end,
 			-- GET {base}/models (SPEC §3.3.2 model catalogue): the generateContent models, with
 			-- their token limits and thinking support
 			list_models = function()
@@ -134,15 +139,30 @@ return {
 				if not resp.ok then
 					error(("Google GET /models: HTTP %s"):format(tostring(resp.status)))
 				end
-				local j = resp:json() or {}
+				local items, lossless_items =
+					require("mare_lib").decode_models_envelope(resp:text(), "models", "name", "Google GET /models")
 				local out = {}
-				for _, m in ipairs(type(j.models) == "table" and j.models or {}) do
-					local id = type(m) == "table" and type(m.name) == "string" and m.name:gsub("^models/", "")
-					local gen = false
-					for _, meth in ipairs(type(m) == "table" and m.supportedGenerationMethods or {}) do
-						gen = gen or meth == "generateContent"
+				for i, m in ipairs(items) do
+					local id = m.name:gsub("^models/", "")
+					if id == "" then
+						error("Google GET /models: invalid response", 0)
 					end
-					if id and gen then
+					local gen = false
+					local lossless_m = lossless_items and lossless_items[i]
+					local lossless_methods = lossless_m and lossless_m.supportedGenerationMethods
+					if lossless_methods ~= nil then
+						if type(lossless_methods) ~= "table" or not mare.json.is_array(lossless_methods) then
+							error("Google GET /models: invalid response", 0)
+						end
+						for j = 1, #lossless_methods do
+							local meth = lossless_methods[j]
+							if type(meth) ~= "string" or meth == "" then
+								error("Google GET /models: invalid response", 0)
+							end
+							gen = gen or meth == "generateContent"
+						end
+					end
+					if gen then
 						out[#out + 1] = {
 							id = id,
 							name = type(m.displayName) == "string" and m.displayName or nil,

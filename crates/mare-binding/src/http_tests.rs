@@ -257,8 +257,11 @@ async fn same_origin_client_reuses_pooled_tcp_connection() {
         .eval_async()
         .await
         .unwrap();
-    // Let hyper's background connection task return the keep-alive socket to the pool.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Drop the response userdata and let hyper's background connection task return the socket to the pool.
+    lua.gc_collect().unwrap();
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
     let b2: String = lua
         .load(
             r#"

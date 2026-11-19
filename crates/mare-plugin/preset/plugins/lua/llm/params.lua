@@ -225,8 +225,25 @@ return function(D)
 					effort_opts[#effort_opts + 1] = { value = v }
 				end
 			end
+			local fallback_only = { "low", "medium", "high" }
+			if
+				type(model.efforts) ~= "table"
+				and type(model.default_effort) == "string"
+				and model.default_effort ~= ""
+			then
+				local seen = false
+				for _, v in ipairs(fallback_only) do
+					if v == model.default_effort then
+						seen = true
+						break
+					end
+				end
+				if not seen then
+					fallback_only[#fallback_only + 1] = model.default_effort
+				end
+			end
 			derived.define.effort = {
-				only = model.efforts or { "low", "medium", "high" },
+				only = model.efforts or fallback_only,
 				options = effort_opts,
 				default = model.default_effort,
 				aliases = model.effort_map,

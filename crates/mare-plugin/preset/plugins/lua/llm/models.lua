@@ -54,6 +54,7 @@ return function(D)
 		for _, m in ipairs(p.models or {}) do
 			m.provider = p.name
 			m.ref = p.name .. "/" .. m.id
+			D.catalog.register_static(m.ref, m)
 			models[m.ref] = apply_overrides(m)
 		end
 		-- user-defined models for this provider: [models."provider/id"]
@@ -73,7 +74,7 @@ return function(D)
 			end
 		end
 		if p.list_models then
-			local c = read_catalog(p.name)
+			local c = read_catalog(p.name, D.catalog.catalog_scope(p))
 			add_listed(p, c and c.models)
 		end
 		local function remove()
@@ -81,6 +82,7 @@ return function(D)
 				return false
 			end
 			providers[p.name] = nil
+			D.catalog.clear_provider(p.name)
 			for ref, m in pairs(models) do
 				if m.provider == p.name then
 					models[ref] = nil

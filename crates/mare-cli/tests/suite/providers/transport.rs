@@ -699,15 +699,13 @@ async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
             .expect("origin server must receive /auth/oauth/token");
         assert!(token_req.body.contains("rt-secret"), "origin received refresh_token");
 
-        let logout_out: String = eval(
-            &h,
-            r#"
-            local r = LLM:logout("openai")
-            return mare.json.encode(r)
-            "#,
-        )
-        .await;
-        assert!(logout_out.contains("redirect") || logout_out.contains("openai"), "{logout_out}");
+        let logout_raw: String = eval(&h, r#"return mare.json.encode(LLM:logout("openai"))"#).await;
+        let logout_out: Value = serde_json::from_str(&logout_raw).expect("valid json from LLM:logout");
+        let warnings = logout_out["warnings"].as_array().expect("warnings array");
+        assert!(
+            warnings.iter().any(|w| w.as_str().is_some_and(|s| s.contains("redirect"))),
+            "expected revoke redirect warning in {logout_out}"
+        );
         let revoke_req = server
             .requests()
             .into_iter()

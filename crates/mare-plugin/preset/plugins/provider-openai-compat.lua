@@ -1196,6 +1196,12 @@ return {
 					map = string.lower(name) == "cerebras" and cerebras_overflow_map or nil,
 				},
 				stream = stream,
+				catalog_target = ep.list_models ~= false and function()
+					return {
+						url = mare.http.build_url(llm:base_url(name, ep.base_url) .. "/models"),
+						headers = { cfg = cfg.headers, ep = ep.headers },
+					}
+				end or nil,
 				-- model catalogue (SPEC §4): GET {base}/models, cached on disk and refreshed in the
 				-- background by the llm plugin; `list_models = false` turns it off for an endpoint
 				list_models = ep.list_models ~= false and function()
@@ -1223,12 +1229,15 @@ return {
 					if not resp.ok then
 						error(("GET /models: HTTP %s"):format(tostring(resp.status)))
 					end
-					local j = resp:json() or {}
+					local items = require("mare_lib").decode_models_envelope(
+						resp:text(),
+						"data",
+						"id",
+						("%s GET /models"):format(name)
+					)
 					local out = {}
-					for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
-						if type(m) == "table" and type(m.id) == "string" then
-							out[#out + 1] = M.listed_model(m)
-						end
+					for _, m in ipairs(items) do
+						out[#out + 1] = M.listed_model(m)
 					end
 					return out
 				end or nil,

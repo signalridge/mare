@@ -254,6 +254,63 @@ return function(D)
 		}
 	end
 
+	--- Internal unmasked credential fingerprint for cache isolation (never exposes secrets).
+	function D.credential_scope(name)
+		local p = providers[name]
+		local auth = read_auth() or {}
+		local parts = {}
+		local ok_key = p and p.oauth_key
+		local o = ok_key and auth[ok_key]
+		if type(o) == "table" and (o.access or o.refresh) then
+			parts[#parts + 1] = mare.crypto.sha256(mare.json.encode_strict({
+				source = "oauth:" .. ok_key,
+				account_id = o.account_id,
+				email = o.email,
+				refresh = o.refresh,
+				access = o.access,
+			}))
+		end
+		local k = provider_cfg(name).api_key
+		if type(k) == "table" and k.cmd then
+			local resolved = llm.api_key(llm, nil, name, known_envs[name])
+			if type(resolved) == "string" and resolved ~= "" then
+				parts[#parts + 1] =
+					mare.crypto.sha256(mare.json.encode_strict({ source = "cmd", cmd = k.cmd, key = resolved }))
+			else
+				parts[#parts + 1] = mare.crypto.sha256(mare.json.encode_strict({ source = "cmd", cmd = k.cmd }))
+			end
+		elseif is_env_name(k) then
+			local v = mare.env(k)
+			if v and v ~= "" then
+				parts[#parts + 1] = mare.crypto.sha256("env_cfg:" .. k .. ":" .. v)
+			end
+		elseif type(k) == "string" and k ~= "" then
+			parts[#parts + 1] = mare.crypto.sha256("init:" .. k)
+		end
+		for _, key in ipairs(auth_keys(name)) do
+			local a = auth[key]
+			if key ~= ok_key and type(a) == "table" and (a.key or a.access or a.refresh) then
+				parts[#parts + 1] = mare.crypto.sha256(mare.json.encode_strict({
+					source = "auth:" .. key,
+					key = a.key,
+					email = a.email,
+					refresh = a.refresh,
+					access = a.access,
+				}))
+			end
+		end
+		for _, e in ipairs(known_envs[name] or {}) do
+			local v = mare.env(e)
+			if v and v ~= "" then
+				parts[#parts + 1] = mare.crypto.sha256("env:" .. e .. ":" .. v)
+			end
+		end
+		if #parts == 0 then
+			return nil
+		end
+		return mare.crypto.sha256(table.concat(parts, "|"))
+	end
+
 	local function how_to_login(name)
 		local hint = provider_cfg(name).login_hint
 		if type(hint) == "string" and hint ~= "" then

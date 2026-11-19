@@ -28,7 +28,9 @@ return function(D)
 	--- (/login) → the provider's default environment variables (lowest)
 	local known_envs = {} -- provider -> its default env names (mare doctor's source listing)
 	function llm.api_key(_, _, name, envs)
-		known_envs[name] = known_envs[name] or envs or {}
+		if envs then
+			known_envs[name] = known_envs[name] or envs
+		end
 		local k = provider_cfg(name).api_key
 		if type(k) == "table" and k.cmd then
 			-- key helper (apiKeyHelper; Codex login/src/auth/external_bearer.rs:28-70): one run at

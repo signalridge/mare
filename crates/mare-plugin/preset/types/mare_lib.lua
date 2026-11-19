@@ -346,4 +346,11 @@ function M.resolve_project_dir(entry) end
 ---@type table<string, table>
 M.APPLY_PATCH_MODEL_DEFAULTS = {}
 
+---@param raw string
+---@param field string
+---@param id_field string
+---@param label string
+---@return table[], table[]
+function M.decode_models_envelope(raw, field, id_field, label) end
+
 return M

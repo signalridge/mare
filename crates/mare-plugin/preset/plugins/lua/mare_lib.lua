@@ -1480,4 +1480,59 @@ M.APPLY_PATCH_MODEL_DEFAULTS = {
 	["*codex*"] = { edit_tool = "apply_patch", gpt_rules = true },
 }
 
+local function is_json_array(t)
+	if type(t) ~= "table" then
+		return false
+	end
+	if mare.json and type(mare.json.is_array) == "function" then
+		return mare.json.is_array(t)
+	end
+	local n = #t
+	local count = 0
+	for k in pairs(t) do
+		if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
+			return false
+		end
+		count = count + 1
+	end
+	return count == n
+end
+
+local function has_error_field(t)
+	local err = type(t) == "table" and t.error or nil
+	local json_null = mare and mare.json and mare.json.null
+	return err ~= nil and err ~= json_null and err ~= false
+end
+
+--- Decode and validate a provider model-listing JSON envelope (`{ [field] = [ { [id_field] = "..." }, ... ] }`).
+--- Throws on malformed JSON, error payloads, non-array lists, or invalid items so callers keep the cache.
+function M.decode_models_envelope(raw, field, id_field, label)
+	local ok, lossless = pcall(mare.json.decode_lossless, raw)
+	if
+		not ok
+		or type(lossless) ~= "table"
+		or is_json_array(lossless)
+		or has_error_field(lossless)
+		or not is_json_array(lossless[field])
+	then
+		error(("%s: invalid response"):format(label), 0)
+	end
+	for _, m in ipairs(lossless[field]) do
+		if
+			type(m) ~= "table"
+			or is_json_array(m)
+			or has_error_field(m)
+			or type(m[id_field]) ~= "string"
+			or m[id_field] == ""
+		then
+			error(("%s: invalid response"):format(label), 0)
+		end
+	end
+	local j = mare.json.decode(raw)
+	if type(j) ~= "table" or type(j[field]) ~= "table" then
+		error(("%s: invalid response"):format(label), 0)
+	end
+	return j[field], lossless[field]
+end
+
 return M

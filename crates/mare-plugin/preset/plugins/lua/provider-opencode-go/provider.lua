@@ -170,6 +170,11 @@ return function(D)
 		login = function(lio)
 			llm:login_api_key(NAME, "opencode Go API key", lio)
 		end,
+		catalog_target = function()
+			return {
+				url = mare.http.build_url(responses_base(routes().responses or {}) .. "/models"),
+			}
+		end,
 		list_models = function()
 			local key = api_key()
 			if not key then
@@ -185,12 +190,11 @@ return function(D)
 			if not resp.ok then
 				error(("%s GET /models: HTTP %s"):format(NAME, tostring(resp.status)))
 			end
-			local j = resp:json() or {}
+			local items =
+				require("mare_lib").decode_models_envelope(resp:text(), "data", "id", ("%s GET /models"):format(NAME))
 			local out = {}
-			for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
-				if type(m) == "table" and type(m.id) == "string" then
-					out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
-				end
+			for _, m in ipairs(items) do
+				out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
 			end
 			return out
 		end,

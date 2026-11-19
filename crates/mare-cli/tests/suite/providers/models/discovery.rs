@@ -86,7 +86,11 @@ async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() 
         )
         .await;
         assert_eq!(ctx_listed, 65536);
-        assert_eq!((ctx_static, name_static.as_str()), (128000, "DeepSeek V3.2"), "the static entry wins");
+        assert_eq!(
+            (ctx_static, name_static.as_str()),
+            (1, "DeepSeek V3.2"),
+            "server context_window overrides unmeasured static entry"
+        );
         let req = server.requests().into_iter().find(|r| r.path.starts_with("/compat/models")).unwrap();
         assert_eq!(req.header("authorization"), Some("Bearer test-deepseek"));
         let cache = std::fs::read_to_string(dir.join("deepseek.json")).unwrap();

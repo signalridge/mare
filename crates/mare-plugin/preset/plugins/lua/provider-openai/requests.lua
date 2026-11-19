@@ -77,12 +77,73 @@ return function(D)
 		return out
 	end
 
-	--- GET {codex_base_url}/codex/models?client_version=... with ChatGPT OAuth (Codex models_endpoint.rs)
-	local function list_models_codex()
+	local function codex_request_snapshot(access_token, account_id)
 		local base, berr = codex_models.valid_base(cfg.codex_base_url)
 		if not base then
-			error(berr, 0)
+			return nil, berr
 		end
+		local headers = {
+			["chatgpt-account-id"] = account_id or "",
+			["openai-beta"] = "responses=experimental",
+			["originator"] = cfg.originator,
+			["accept"] = "application/json",
+		}
+		local auto_auth = (type(access_token) == "string" and access_token ~= "") and ("Bearer " .. access_token) or nil
+		if auto_auth then
+			headers["authorization"] = auto_auth
+		end
+		for k, v in pairs(cfg.headers or {}) do
+			if v ~= nil and string.lower(tostring(k)) == "authorization" then
+				for existing in pairs(headers) do
+					if string.lower(tostring(existing)) == "authorization" then
+						headers[existing] = nil
+					end
+				end
+			end
+			headers[k] = v
+		end
+		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
+		local wire = { provider = "openai", url = url, headers = headers }
+		wire = ctx.bus:waterfall("provider/request", wire) or wire
+		if auto_auth and type(wire) == "table" and type(wire.headers) == "table" then
+			for k, v in pairs(wire.headers) do
+				if k ~= "authorization" and v ~= nil and string.lower(tostring(k)) == "authorization" then
+					if wire.headers["authorization"] == auto_auth then
+						wire.headers["authorization"] = nil
+					end
+					break
+				end
+			end
+		end
+		return wire, nil, url, auto_auth
+	end
+
+	local function codex_auth_scope(o)
+		local id = type(o) == "table" and (o.account_id or o.email or o.refresh or o.access) or ""
+		return "chatgpt:" .. mare.crypto.sha256(tostring(id))
+	end
+
+	local function codex_target_from_wire(wire, auto_auth)
+		if not wire then
+			return { mode = "chatgpt", url = cfg.codex_base_url }
+		end
+		local header_digests = {}
+		for k, v in pairs(wire.headers or {}) do
+			local lk = string.lower(tostring(k))
+			if v ~= nil and (lk ~= "authorization" or tostring(v) ~= auto_auth) then
+				header_digests[lk] = mare.crypto.sha256(tostring(v))
+			end
+		end
+		return {
+			mode = "chatgpt",
+			url_digest = wire.url and mare.crypto.sha256(tostring(wire.url)) or nil,
+			headers = next(header_digests) and header_digests or nil,
+			proxy = wire.proxy,
+		}
+	end
+
+	--- GET {codex_base_url}/codex/models?client_version=... with ChatGPT OAuth (Codex models_endpoint.rs)
+	local function list_models_codex()
 		local pc = llm:provider_config("openai") or {}
 		local ok_auth, a = pcall(fresh_oauth, false, nil, {
 			proxy = pc.proxy,
@@ -94,20 +155,11 @@ return function(D)
 		if not a or type(a.access) ~= "string" or a.access == "" then
 			return nil
 		end
-		local headers = {
-			["authorization"] = "Bearer " .. a.access,
-			["chatgpt-account-id"] = a.account_id or "",
-			["openai-beta"] = "responses=experimental",
-			["originator"] = cfg.originator,
-			["accept"] = "application/json",
-		}
-		for k, v in pairs(cfg.headers or {}) do
-			headers[k] = v
+		local wire, berr, base_url, auto_auth = codex_request_snapshot(a.access, a.account_id)
+		if not wire then
+			error(berr, 0)
 		end
-		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
-		local expected_origin = codex_models.origin(url)
-		local wire = { provider = "openai", url = url, headers = headers }
-		wire = ctx.bus:waterfall("provider/request", wire) or wire
+		local expected_origin = codex_models.origin(base_url)
 		local ok_url, uerr = codex_models.valid_base(wire.url)
 		if not ok_url then
 			error(uerr, 0)
@@ -150,7 +202,10 @@ return function(D)
 				out[#out + 1] = entry
 			end
 		end
-		return out
+		return out, {
+			auth = codex_auth_scope(a),
+			target = codex_target_from_wire(wire, auto_auth),
+		}
 	end
 
 	local function use_oauth()
@@ -788,11 +843,20 @@ return function(D)
 			if use_oauth() then
 				return list_models_codex()
 			end
-			return list_models_at(
-				"openai",
-				llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1"),
-				api_key()
-			)
+			local base = llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1")
+			local key = api_key()
+			local list = list_models_at("openai", base, key)
+			if list == nil then
+				return nil
+			end
+			return list,
+				{
+					auth = (key and key ~= "") and ("api_key:" .. mare.crypto.sha256(key)) or nil,
+					target = {
+						mode = "api_key",
+						url = mare.http.build_url(base .. "/models"),
+					},
+				}
 		end,
 		default_model = "gpt-6.1-terra",
 		default_context = 400000,
@@ -835,6 +899,29 @@ return function(D)
 			end
 			return cred.kind == "oauth" and "chatgpt" or "api_key"
 		end,
+		catalog_target = function()
+			if use_oauth() then
+				local o = oauth()
+				local wire = codex_request_snapshot(nil, type(o) == "table" and o.account_id or nil)
+				return codex_target_from_wire(wire)
+			end
+			local url =
+				mare.http.build_url(llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1") .. "/models")
+			return {
+				mode = "api_key",
+				url = url,
+			}
+		end,
+		catalog_scope = function()
+			if use_oauth() then
+				return codex_auth_scope(oauth())
+			end
+			local key = api_key()
+			if key and key ~= "" then
+				return "api_key:" .. mare.crypto.sha256(key)
+			end
+			return nil
+		end,
 		route = "responses",
 		stream = stream,
 		errors = {
@@ -872,6 +959,7 @@ return function(D)
 				id = "gpt-6.1-terra",
 				name = "GPT-6.1 Terra",
 				context_window = 921000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -885,6 +973,7 @@ return function(D)
 				id = "gpt-6.1-sol",
 				name = "GPT-6.1 Sol",
 				context_window = 500000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -898,6 +987,7 @@ return function(D)
 				id = "gpt-6-luna",
 				name = "GPT-6 Luna",
 				context_window = 272000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -911,6 +1001,7 @@ return function(D)
 				id = "gpt-5.6-terra",
 				name = "GPT-5.6 Terra",
 				context_window = 400000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -924,6 +1015,7 @@ return function(D)
 				id = "gpt-5.6-sol",
 				name = "GPT-5.6 Sol",
 				context_window = 400000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -937,6 +1029,7 @@ return function(D)
 				id = "gpt-5.6-luna",
 				name = "GPT-5.6 Luna",
 				context_window = 400000,
+				context_window_measured = true,
 				max_output = 128000,
 				reasoning = true,
 				-- Codex models.json: summaries + verbosity supported, token-based output truncation
@@ -993,6 +1086,11 @@ return function(D)
 				stream = function(req, sink)
 					return stream_for(PROV, req, sink)
 				end,
+				catalog_target = pc.list_models ~= false and function()
+					return {
+						url = mare.http.build_url(llm:base_url(name, pc.base_url) .. "/models"),
+					}
+				end or nil,
 				list_models = pc.list_models ~= false and function()
 					return list_models_at(name, llm:base_url(name, pc.base_url), llm:api_key(name, envs))
 				end or nil,

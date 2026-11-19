@@ -8,7 +8,11 @@ function M.valid_base(raw)
 		return nil, "invalid codex_base_url"
 	end
 	local base = raw:gsub("/+$", "")
-	local scheme, authority = base:match("^(https?)://([^/]+)")
+	local ok, norm = pcall(mare.http.build_url, base)
+	if not ok or type(norm) ~= "string" then
+		return nil, "invalid codex_base_url"
+	end
+	local scheme, authority = norm:match("^(https?)://([^/?#]+)")
 	if not scheme or not authority or authority:find("@", 1, true) then
 		return nil, "invalid codex_base_url"
 	end
@@ -26,36 +30,29 @@ function M.origin(raw)
 	if type(raw) ~= "string" or raw == "" then
 		return nil
 	end
-	local scheme, authority = raw:match("^([Hh][Tt][Tt][Pp][Ss]?)://([^/?#]+)")
+	local ok, norm = pcall(mare.http.build_url, raw)
+	if not ok or type(norm) ~= "string" then
+		return nil
+	end
+	local scheme, authority = norm:match("^(https?)://([^/?#]+)")
 	if not scheme or not authority or authority:find("@", 1, true) then
 		return nil
 	end
-	scheme = scheme:lower()
 	local host, port_str
 	if authority:sub(1, 1) == "[" then
 		local bracketed, rest = authority:match("^(%[[^%]]+%])(.*)$")
-		if not bracketed then
+		if not bracketed or (rest ~= "" and not rest:match("^:%d+$")) then
 			return nil
 		end
-		host = bracketed:lower()
-		if rest ~= "" then
-			port_str = rest:match("^:(%d+)$")
-			if not port_str then
-				return nil
-			end
-		end
+		host = bracketed
+		port_str = rest:match("^:(%d+)$")
 	else
 		local h, rest = authority:match("^([^:]+)(.*)$")
-		if not h or h == "" then
+		if not h or h == "" or (rest ~= "" and not rest:match("^:%d+$")) then
 			return nil
 		end
-		host = h:lower()
-		if rest ~= "" then
-			port_str = rest:match("^:(%d+)$")
-			if not port_str then
-				return nil
-			end
-		end
+		host = h
+		port_str = rest:match("^:(%d+)$")
 	end
 	local port = port_str and tonumber(port_str) or (scheme == "https" and 443 or 80)
 	if not port or port < 1 or port > 65535 then
@@ -139,9 +136,21 @@ function M.entry(m)
 			and m.default_reasoning_level ~= ""
 			and (EFFORT_WIRE_TO_MARE[m.default_reasoning_level] or m.default_reasoning_level)
 		or nil
-	local reasoning = efforts ~= nil or default_effort ~= nil
-	if type(m.supported_reasoning_levels) == "table" and #m.supported_reasoning_levels == 0 then
+	local has_levels_table = type(m.supported_reasoning_levels) == "table"
+	local reasoning
+	if has_levels_table and #m.supported_reasoning_levels == 0 then
 		reasoning = false
+		default_effort = nil
+	elseif efforts ~= nil or default_effort ~= nil then
+		reasoning = true
+	end
+	local reasoning_summary
+	if reasoning == false or m.supports_reasoning_summary_parameter == false then
+		reasoning_summary = false
+	elseif m.supports_reasoning_summary_parameter == true then
+		reasoning_summary = true
+	elseif reasoning == true then
+		reasoning_summary = true
 	end
 	local input
 	if type(m.input_modalities) == "table" then
@@ -169,7 +178,7 @@ function M.entry(m)
 		context_window = tonumber(m.context_window),
 		max_output = tonumber(m.max_output),
 		reasoning = reasoning,
-		reasoning_summary = reasoning and m.supports_reasoning_summary_parameter ~= false or nil,
+		reasoning_summary = reasoning_summary,
 		verbosity = m.support_verbosity == true and type(m.default_verbosity) == "string" and m.default_verbosity
 			or nil,
 		truncation = trunc,
