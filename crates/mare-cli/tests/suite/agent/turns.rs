@@ -67,7 +67,7 @@ async fn readonly_calls_batch_and_turn_stopping_can_continue() {
 
 /// agent/turn-stopping carries the run's identity and cancellation (a Stop hook keys its state by
 /// `turn_id` and refuses to decide without `cancel`, so without them it kept every run going to the
-/// turn limit): the same `turn_id` as agent/turn-start, and the run's live token.
+/// turn limit): the same `turn_id` as step/started, and the run's live token.
 #[tokio::test]
 async fn turn_stopping_carries_the_runs_turn_id_and_cancel_token() {
     local(async {
@@ -77,7 +77,7 @@ async fn turn_stopping_carries_the_runs_turn_id_and_cancel_token() {
         exec(
             &h,
             r#"STARTED, STOPPING, CANCEL_TYPE, CANCELLED = nil, nil, nil, nil
-            C.cordis:on("agent/turn-start", function(ev) STARTED = ev.turn_id end)
+            C.cordis:on("step/started", function(ev) STARTED = ev.turn_id end)
             C.cordis:on("agent/turn-stopping", function(ev)
                 STOPPING = ev.turn_id
                 CANCEL_TYPE = ev.cancel and type(ev.cancel.is_cancelled) or "missing"
@@ -192,7 +192,7 @@ async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
         ]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
-        exec(&h, "COMPACT_ATTEMPTS = 0; C.cordis:on('compact/start', function() COMPACT_ATTEMPTS = COMPACT_ATTEMPTS + 1 end)").await;
+        exec(&h, "COMPACT_ATTEMPTS = 0; C.cordis:on('compact/started', function() COMPACT_ATTEMPTS = COMPACT_ATTEMPTS + 1 end)").await;
         let res = h.prompt("look", json!({})).await.unwrap();
         assert!(res["error"].as_str().unwrap_or("").contains("prompt is too long"), "{res}");
         assert_ne!(res["text"], "must not retry with a larger context");
@@ -215,7 +215,7 @@ async fn abort_mid_stream_ends_the_turn() {
         let script = json!([{ "text": "x".repeat(4000), "delay_ms": 10 }, { "text": "next" }]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
-        exec(&h, "STREAM_STARTED = false; C.cordis:on('agent/stream', function(e) if e.type == 'text_delta' then STREAM_STARTED = true end end)").await;
+        exec(&h, "STREAM_STARTED = false; C.cordis:on('item/delta', function(e) if e.kind == 'text' then STREAM_STARTED = true end end)").await;
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("long answer please", json!({})).await.unwrap() });
         wait_until(60, "stream to start", || {
@@ -463,9 +463,10 @@ async fn tool_error_is_reported_to_the_model() {
         let mut terminal = Vec::new();
         while let Ok(Some(rec)) = cursor.try_recv() {
             if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec
-                && ev.name == "agent/tool-result"
+                && ev.name == "item/completed"
+                && ev.payload["item"]["type"] == "tool_call"
             {
-                terminal.push(ev.payload);
+                terminal.push(ev.payload["item"].clone());
             }
         }
         assert_eq!(terminal.len(), 2, "{terminal:?}");
@@ -531,8 +532,9 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
                     RUNNING = RUNNING - 1
                     return "r" .. args.i
                 end })
-            C.cordis:on("agent/message", function(ev)
-                if ev.message.role == "tool_result" then ORDER[#ORDER + 1] = ev.message.content[1].text end
+            C.cordis:on("item/completed", function(ev)
+                local m = ev.item and ev.item.message
+                if m and m.role == "tool_result" then ORDER[#ORDER + 1] = m.content[1].text end
             end)"#,
         )
         .await;
@@ -577,9 +579,9 @@ async fn abort_mid_parallel_batch_answers_every_call_once_and_never_starts_the_q
                     mare.task.sleep(60000)
                     return "r" .. args.i
                 end })
-            C.cordis:on("agent/message", function(ev)
-                local m = ev.message
-                if m.role == "tool_result" then
+            C.cordis:on("item/completed", function(ev)
+                local m = ev.item and ev.item.message
+                if m and m.role == "tool_result" then
                     RESULTS[#RESULTS + 1] = m.tool_call_id .. "=" .. ((m.content[1] or {}).text or "")
                 end
             end)"#,
@@ -747,7 +749,7 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             local release_tx, release_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C.cordis:on("agent/turn-start", function() delivered = delivered + 1 end)
+            C.cordis:on("step/started", function() delivered = delivered + 1 end)
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
                     if m._queue_id then

@@ -177,7 +177,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let first: (String, bool) = eval(&h, "return mare._builds[1][1], mare._builds[1][2]").await;
                 assert_eq!(first, ("connecting".to_string(), false), "the first request went out without the tools");
                 // a turn is running when the connect finishes: its tools wait for the boundary
-                exec(&h, r#"C.cordis:get("bus"):emit("agent/turn-start", {})"#).await;
+                exec(&h, r#"C.cordis:get("bus"):emit("step/started", { turn_id = "t-1", step_id = "s-1", turn = 1 })"#).await;
                 std::fs::write(&release, "go").unwrap();
                 let during: bool = eval(
                     &h,
@@ -192,7 +192,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 assert!(!during, "tools wait for the turn boundary");
                 let after: bool = eval(
                     &h,
-                    r#"C.cordis:get("bus"):emit("agent/turn-end", {})
+                    r#"C.cordis:get("bus"):emit("step/completed", { turn_id = "t-1", step_id = "s-1", status = "completed" })
                        return T:get('mcp__fake__echo') ~= nil and C.cordis:get("mcp"):list_servers().data[1].state == "connected""#,
                 )
                 .await;
@@ -216,26 +216,8 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
 async fn mcp_http_servers_tools_are_registered_and_callable() {
     local(async {
         let env = TestEnv::new().await;
-        let port_file = env.home.path().join("port");
-        let headers_file = env.home.path().join("headers");
-        let mut child = std::process::Command::new(fake_mcp_bin())
-            .arg("http")
-            .arg(&headers_file)
-            .arg(&port_file)
-            .spawn()
-            .unwrap();
-        let t0 = std::time::Instant::now();
-        let port = loop {
-            if let Ok(p) = std::fs::read_to_string(&port_file)
-                && !p.is_empty()
-            {
-                break p;
-            }
-            assert!(t0.elapsed() < std::time::Duration::from_secs(10), "mock MCP server didn't start");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        let url = format!("http://127.0.0.1:{port}/mcp");
-        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": url, "headers": { "x-team": "blue" }, "tier": "direct" } } } } });
+        let mcp = FakeHttpMcp::spawn(env.home.path());
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": mcp.url(), "headers": { "x-team": "blue" }, "tier": "direct" } } } } });
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the HTTP MCP tool to be registered", || {
@@ -250,10 +232,10 @@ async fn mcp_http_servers_tools_are_registered_and_callable() {
         )
         .await;
         h.shutdown().await;
-        let _ = child.kill();
-        let _ = child.wait();
+        let headers = std::fs::read_to_string(mcp.headers_file()).unwrap();
+        mcp.shutdown();
         assert_eq!(out, "5");
-        assert!(std::fs::read_to_string(&headers_file).unwrap().lines().all(|l| l == "blue"), "configured headers on every request");
+        assert!(headers.lines().all(|l| l == "blue"), "configured headers on every request");
     })
     .await
 }

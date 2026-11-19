@@ -52,14 +52,14 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         &h,
         r#"
         TURN_STARTED = false
-        C.cordis:on('agent/turn-start', function() TURN_STARTED = true end, {prepend=true})
+        C.cordis:on('step/started', function() TURN_STARTED = true end, {prepend=true})
     "#,
     )
     .await;
     h.prompt("BEFORE", json!({})).await.unwrap();
     assert!(
         eval::<bool>(&h, "return TURN_STARTED").await,
-        "positive control: agent/turn-start must fire on a healthy turn"
+        "positive control: step/started must fire on a healthy turn"
     );
     let old_path: String = eval(&h, "return S:info().path").await;
     let old_before = std::fs::read(&old_path).unwrap();

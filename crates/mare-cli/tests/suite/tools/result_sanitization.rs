@@ -90,10 +90,11 @@ end }"#,
         let mut tool_result = None;
         while let Ok(Some(rec)) = cursor.try_recv() {
             if let mare_kernel::CursorRecord::Event { event, .. } = rec
-                && event.name == "agent/tool-result"
+                && event.name == "item/completed"
+                && event.payload["item"]["type"] == "tool_call"
             {
                 assert!(tool_result.is_none(), "expected one tool result");
-                tool_result = Some(event.payload);
+                tool_result = Some(event.payload["item"].clone());
             }
         }
         let tool_result = tool_result.expect("the faux turn must execute the tool");

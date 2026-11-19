@@ -7,9 +7,7 @@ use crate::common::*;
 use std::sync::Arc;
 
 async fn host(env: &TestEnv) -> Arc<mare_host::Host> {
-    let h = env.host().user_plugins().no_session().build().await;
-    expose(&h);
-    h
+    env.host().user_plugins().no_session().build_exposed().await
 }
 
 /// A native plugin that creates its mare.Service only after an await, inside `ctx:spawn`: the

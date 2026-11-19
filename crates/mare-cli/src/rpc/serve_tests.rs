@@ -2061,7 +2061,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "hooks": true } }),
+                json!({ "capabilities": { "tools": true, "callbacks": true } }),
             )
             .await;
             assert!(p_init["result"]["session"]["session_epoch"].as_str().is_some(), "{p_init}");
@@ -2073,7 +2073,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut s_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "hooks": true } }),
+                json!({ "capabilities": { "tools": true, "callbacks": true } }),
             )
             .await;
             assert!(s_init["result"].get("generation").is_none(), "{s_init}");
@@ -2106,9 +2106,15 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
 
             for (idx, (method, params)) in [
                 ("session.records", json!({ "kind": "probe", "session_id": "missing-session" })),
-                ("session.rename", json!({ "name": "nope", "session_id": "missing-session" })),
-                ("events.subscribe", json!({ "events": ["turn/*"], "scope": "session", "session_id": "missing-session" })),
-                ("commands.register", json!({ "name": "p4cmd", "scope": "session", "session_id": "missing-session" })),
+                ("session.update", json!({ "name": "nope", "session_id": "missing-session" })),
+                (
+                    "events.subscribe",
+                    json!({ "include": ["turn/*"], "scope": "session", "session_id": "missing-session" }),
+                ),
+                (
+                    "tools.register",
+                    json!({ "tools": [{ "name": "p4t", "description": "d", "parameters": { "type": "object", "properties": {} } }], "scope": "session", "session_id": "missing-session" }),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -2123,7 +2129,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 20,
                 "hooks.subscribe",
-                json!({ "hooks": [{ "event": "net/approval", "mode": "policy" }], "scope": "all" }),
+                json!({ "event": "net/approval", "callbacks": ["handle"], "scope": "all" }),
             )
             .await;
             assert!(p_all.get("result").is_some(), "primary scope=all must succeed: {p_all}");
@@ -2133,7 +2139,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 21,
                 "hooks.subscribe",
-                json!({ "hooks": [{ "event": "net/approval", "mode": "policy" }], "scope": "all", "session_id": sid }),
+                json!({ "event": "net/approval", "callbacks": ["handle"], "scope": "all", "session_id": sid }),
             )
             .await;
             assert!(p_all_with_sid.get("error").is_some(), "scope=all with session_id must fail: {p_all_with_sid}");
@@ -2153,7 +2159,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut s_cw,
                 23,
                 "events.subscribe",
-                json!({ "events": ["turn/*"], "scope": "all" }),
+                json!({ "include": ["turn/*"], "scope": "all" }),
             )
             .await;
             assert_eq!(s_all_denied["error"]["data"]["code"], "denied", "secondary scope=all must deny: {s_all_denied}");
@@ -2163,7 +2169,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut s_cw,
                 24,
                 "events.subscribe",
-                json!({ "events": ["turn/*"], "scope": "session", "session_id": sid }),
+                json!({ "include": ["turn/*"], "scope": "session", "session_id": sid }),
             )
             .await;
             assert!(s_sess_ok.get("result").is_some(), "secondary scope=session with valid sid must succeed: {s_sess_ok}");

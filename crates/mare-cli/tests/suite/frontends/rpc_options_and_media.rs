@@ -49,8 +49,8 @@ mare.config_sensitive("plugins.probe.private_value")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| panic!("unexpected callback"));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| panic!("unexpected callback"));
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(methods.contains(&"options.get") && methods.contains(&"config.describe"), "{init}");
@@ -79,7 +79,7 @@ mare.config_sensitive("plugins.probe.private_value")
 
     // 1. Empty keys ({} and {"keys": []}) redact every sensitive field while keeping normal shapes.
     for (label, params) in [("omitted keys", json!({})), ("empty keys list", json!({ "keys": [] }))] {
-        let res = rpc.call("options.get", params, |_| panic!("unexpected callback"));
+        let res = rpc.call_raw("options.get", params, |_| panic!("unexpected callback"));
         assert!(res.get("error").is_none(), "{label}: {res}");
         assert_no_leaks(label, &res);
         let r = &res["result"];
@@ -105,8 +105,8 @@ mare.config_sensitive("plugins.probe.private_value")
     }
 
     // 2. keys = ["providers", "plugins.probe"] must redact keys/headers/query/credentials/auth_tokens/sensitive subpaths.
-    let prov =
-        rpc.call("options.get", json!({ "keys": ["providers", "plugins.probe"] }), |_| panic!("unexpected callback"));
+    let prov = rpc
+        .call_raw("options.get", json!({ "keys": ["providers", "plugins.probe"] }), |_| panic!("unexpected callback"));
     assert_no_leaks("keys=[providers, plugins.probe]", &prov);
     assert_eq!(prov["result"]["providers"]["example"]["api_key"], "[REDACTED]");
     assert_eq!(prov["result"]["providers"]["example"]["headers"], "[REDACTED]");
@@ -117,7 +117,7 @@ mare.config_sensitive("plugins.probe.private_value")
     assert_eq!(prov["result"]["plugins.probe"]["nested"]["max_tokens"], 4096);
 
     // 3. Direct dotted paths (custom config_sensitive, options[path].sensitive, auth_tokens, and descendants).
-    let dotted = rpc.call(
+    let dotted = rpc.call_raw(
         "options.get",
         json!({
             "keys": [
@@ -148,7 +148,7 @@ mare.config_sensitive("plugins.probe.private_value")
     assert_eq!(dotted["result"]["plugins.probe.nested.max_tokens"], 4096);
 
     // 4. Describe mode on options.get: effective/default/source/description/redacted.
-    let desc = rpc.call(
+    let desc = rpc.call_raw(
         "options.get",
         json!({
             "keys": ["border", "flavor", "providers", "plugins.probe.private_value", "plugins.probe.public_value"],
@@ -183,10 +183,11 @@ mare.config_sensitive("plugins.probe.private_value")
     assert_eq!(dr["plugins.probe.public_value"]["redacted"], false);
 
     // 5. Dedicated config.describe returns options + warnings with the same redaction.
-    let cfg_desc =
-        rpc.call("config.describe", json!({ "keys": ["border", "providers", "plugins.probe.private_value"] }), |_| {
-            panic!("unexpected callback")
-        });
+    let cfg_desc = rpc.call_raw(
+        "config.describe",
+        json!({ "keys": ["border", "providers", "plugins.probe.private_value"] }),
+        |_| panic!("unexpected callback"),
+    );
     assert_no_leaks("config.describe", &cfg_desc);
     assert_eq!(cfg_desc["result"]["options"]["border"]["effective"], "single");
     assert_eq!(cfg_desc["result"]["options"]["providers"]["redacted"], true);
@@ -194,7 +195,7 @@ mare.config_sensitive("plugins.probe.private_value")
     let warnings = cfg_desc["result"]["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").contains("modle")), "{cfg_desc}");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -224,9 +225,9 @@ fn rpc_initialize_reports_no_media_capabilities() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
     let caps = &init["result"]["capabilities"];
     for field in ["video", "realtime", "media"] {
         assert!(caps.get(field).is_none(), "initialize capabilities must not include {field}: {init}");
@@ -241,12 +242,12 @@ fn rpc_initialize_reports_no_media_capabilities() {
         ("realtime.append", json!({ "sessionId": "rt-1", "text": "hi" })),
         ("realtime.stop", json!({ "sessionId": "rt-1" })),
     ] {
-        let res = rpc.call(method, params, |_| json!(null));
+        let res = rpc.call_raw(method, params, |_| json!(null));
         assert_eq!(res["error"]["code"], -32601, "{method}: {res}");
         assert_eq!(res["error"]["data"]["code"], "method_not_found", "{method}: {res}");
     }
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -266,9 +267,9 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     let cases = [
@@ -385,7 +386,7 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
 
     let mut failures = Vec::new();
     for (capability, entry, form, payload) in cases {
-        let res = rpc.call("prompt", payload, |_| json!(null));
+        let res = rpc.call_raw("prompt", payload, |_| json!(null));
         let msg = res["error"]["message"].as_str().unwrap_or("");
         let ok = res.get("result").is_none()
             && res["error"]["code"] == -32000
@@ -400,16 +401,16 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
     }
     assert!(failures.is_empty(), "refusal failures:\n{}", failures.join("\n"));
 
-    let msgs = rpc.call("session.messages", json!({}), |_| json!(null));
+    let msgs = rpc.call_raw("session.messages", json!({}), |_| json!(null));
     assert_eq!(
         msgs["result"]["messages"],
         json!([]),
         "refused media prompts must not queue or record messages: {msgs}"
     );
 
-    let ok = rpc.call("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
+    let ok = rpc.call_raw("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
     assert!(ok.get("error").is_none(), "{ok}");
     assert_eq!(ok["result"]["result"]["text"], "still alive", "{ok}");
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

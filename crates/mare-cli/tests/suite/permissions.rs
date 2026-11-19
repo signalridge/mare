@@ -18,13 +18,13 @@ mod subagents;
 
 /// a host with the permissions plugin enabled; `trusted` = project trust (SPEC §3.3)
 async fn host(env: &TestEnv, trusted: bool, opts: Value, args: Value) -> std::sync::Arc<mare_host::Host> {
-    let mut b = env
+    let h = env
         .host()
         .config(json!({ "plugins": { "permissions": merge_into(json!({ "enabled": true }), opts) } }))
-        .args(args);
-    b.opts.project_trusted = trusted;
-    let h = b.build().await;
-    expose(&h);
+        .args(args)
+        .project_trusted(trusted)
+        .build_exposed()
+        .await;
     global(&h, "P", h.service_table("permissions").unwrap());
     h
 }

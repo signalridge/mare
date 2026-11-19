@@ -54,6 +54,9 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 
     fn subscribe_refused(&self, event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
+        if conn.host.kernel.is_spi_event(event) {
+            return Some(format!("`{event}` is `expose = \"spi\"` and cannot be subscribed remotely"));
+        }
         if !conn.is_owner()
             && !conn.host.kernel.is_public_declared_event(event)
             && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host))

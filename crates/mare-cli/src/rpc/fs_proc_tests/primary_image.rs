@@ -33,12 +33,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task =
-                tokio::task::spawn_local(serve(host_no_perms.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_no_perms.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let no_perms = call_rpc(
                 &mut cw,
@@ -73,12 +68,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task =
-                tokio::task::spawn_local(serve(host_forbidden.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_forbidden.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let forbidden = call_rpc(
                 &mut cw,
@@ -120,11 +110,7 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_allow.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_allow.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let ok_res = call_rpc(
                 &mut cw,
@@ -223,11 +209,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_dummy.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_dummy.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let no_adj = call_rpc(
                 &mut cw,
@@ -261,11 +243,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_rel.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_rel.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let rel_ok = call_rpc(
                 &mut cw,
@@ -311,11 +289,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_verdict.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_verdict.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let blocked = call_rpc(
                 &mut cw,
@@ -388,11 +362,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 &host_grant,
                 r#"{ level = "workspace-write", deny_read = { "secret.png", "secret.txt" } }"#,
             );
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_grant.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_grant.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
             let missing_dotdot = call_rpc(
@@ -497,11 +467,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host_no_perms.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host_no_perms.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
             let rpc_no_perms = call_rpc(

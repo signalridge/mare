@@ -1367,7 +1367,7 @@ async fn handle(
                     return Err(invalid("session_epoch must not be empty".into()));
                 }
                 if ep.session_id.is_some() {
-                    resolve_session_target(conn, ep.session_id.as_deref(), Some(epoch)).await?;
+                    resolve_session_target(conn, ep.session_id.as_deref(), None).await?;
                 }
             }
             let res = handle_events_subscribe(conn, host, ep, activations)?;

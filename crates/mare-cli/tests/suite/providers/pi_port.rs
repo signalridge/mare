@@ -35,8 +35,10 @@ async fn run_wire(wire: Wire, steps: Vec<Step>, llm_cfg: Value, setup_lua: Optio
     exec(
         &h,
         r#"RETRY = {}
-           C.cordis:on("llm/retry", function(e)
-               RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) }
+           C.cordis:on("step/completed", function(e)
+               if e.will_retry and e.delay_ms ~= nil then
+                   RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) }
+               end
            end)"#,
     )
     .await;

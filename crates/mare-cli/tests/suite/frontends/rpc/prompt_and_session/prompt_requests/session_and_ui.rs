@@ -18,15 +18,15 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let refused = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(msg.starts_with("startup blocked:") && msg.contains("session.new"), "{refused}");
-    c.call("session.new", json!({}), |_| json!(null));
-    let ok = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    c.call_raw("session.new", json!({}), |_| json!(null));
+    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     assert!(ok["result"]["turnId"].is_string(), "{ok}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -131,23 +131,23 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
-    let new = c.call("session.new", json!({}), |_| json!(null));
+    let new = c.call_raw("session.new", json!({}), |_| json!(null));
     assert_eq!(new["result"]["id"], "stub-2", "{new}");
-    let list = c.call("session.list", json!({}), |_| json!(null));
+    let list = c.call_raw("session.list", json!({}), |_| json!(null));
     let ids: Vec<&str> =
         list["result"]["data"].as_array().into_iter().flatten().filter_map(|s| s["session_id"].as_str()).collect();
     assert_eq!(ids, ["stub-1", "stub-2"], "{list}");
-    let resumed = c.call("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
+    let resumed = c.call_raw("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
     assert_eq!(resumed["result"]["id"], "stub-1", "{resumed}");
-    let forked = c.call("session.fork", json!({}), |_| json!(null));
+    let forked = c.call_raw("session.fork", json!({}), |_| json!(null));
     assert_eq!(forked["result"]["id"], "fork-3", "{forked}");
-    let entries = c.call("session.entries", json!({}), |_| json!(null));
+    let entries = c.call_raw("session.entries", json!({}), |_| json!(null));
     assert_eq!(entries["result"]["leaf"], "e1", "{entries}");
     assert_eq!(entries["result"]["entries"][0]["from"], "fork-3", "{entries}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -175,10 +175,10 @@ fn rpc_select_forwards_string_and_list_bodies() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
     let mut bodies = Vec::new();
-    let r = c.call("commands.run", json!({"line": "/select-body"}), |m| {
+    let r = c.call_raw("commands.run", json!({"line": "/select-body"}), |m| {
         if m["method"] == "ui.select" {
             bodies.push(m["params"]["body"].clone());
             json!({"index": 0})
@@ -188,7 +188,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
     });
     assert!(r.get("error").is_none(), "{r}");
     assert_eq!(bodies, vec![json!(["line one", "line two"]), json!(["third", "fourth"])]);
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -204,10 +204,10 @@ fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let res = c.call("compact", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let res = c.call_raw("compact", json!({}), |_| json!(null));
     assert_eq!(res["result"], json!({ "ok": false }), "{res}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

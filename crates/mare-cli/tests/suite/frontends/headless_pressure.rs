@@ -42,20 +42,22 @@ impl Pressure {
                     "adopt_session", "session_revision", "check_session_revision",
                     "set_tool_states", "set_pending_request", "pending_request", "append",
                     "persist_error", "notify", "interrupted", "set_session_id", "set_queued",
+                    "baseline_cut",
                 }) do svc[m] = noop end
                 function svc:abort() return {ok=true,cancelled=mare.json.array()} end
                 function svc:busy() return false end
                 function svc:state() return { busy = false } end
-                function svc:prompt(text, opts)
+                function svc:prompt(_, text, opts)
                     opts = opts or {}
                     __PREPARE__
-                    ctx.bus:emit("agent/start", {turn_id=opts.turn_id or "pressure-turn",text=text})
-                    ctx.bus:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
-                    for i=1,__NOTICE_COUNT__ do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
+                    local turn_id = opts.turn_id or "pressure-turn"
+                    ctx.bus:emit("turn/started", {turn_id=turn_id,trigger="prompt",text=text})
+                    ctx.bus:emit("notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
+                    for i=1,__NOTICE_COUNT__ do ctx.bus:emit("notice", {level="info",text="pressure:" .. i}) end
                     mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
                     local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
-                    ctx.bus:emit("agent/message", {message=message})
-                    ctx.bus:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
+                    ctx.bus:emit("item/completed", {turn_id=turn_id,item_id="pressure-final",status="completed",item={id="pressure-final",type="assistant_message",message=message}})
+                    ctx.bus:emit("turn/completed", {turn_id=turn_id,status="completed",text="pressure-done",usage={},termination_reason="completed"})
                     return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
                 end
                 require("mare_lib").service(ctx, "agent", svc)
@@ -185,7 +187,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
             );
         }
         match record["type"].as_str().unwrap() {
-            "agent/notice" => {
+            "notice" => {
                 notices += 1;
                 if let Some(number) = record["data"]["text"].as_str().unwrap().strip_prefix("pressure:") {
                     let number: usize = number.parse().unwrap();
@@ -199,7 +201,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
                 skipped += record["data"]["count"].as_u64().unwrap() as usize;
                 dropped = Some(index);
             }
-            "agent/message" => {
+            "item/completed" if record["data"]["item"]["type"] == "assistant_message" => {
                 assert!(message.is_none());
                 message = Some(index);
             }
@@ -220,7 +222,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     assert!(dropped.unwrap() < message.unwrap(), "Dropped must precede the required message");
     assert_eq!(records.last().unwrap()["type"], "settled");
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
-    assert_eq!(records.iter().filter(|r| r["type"] == "agent/end").count(), 1);
+    assert_eq!(records.iter().filter(|r| r["type"] == "turn/completed").count(), 1);
     assert_eq!(records.iter().filter(|r| r["type"] == "settled").count(), 1);
 }
 

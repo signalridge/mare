@@ -12,10 +12,14 @@ fn write(path: &std::path::Path, text: &str) {
 }
 
 async fn host(env: &TestEnv, trust: &str, script: Value) -> std::sync::Arc<mare_host::Host> {
-    let mut b = env.host().faux(script).no_session().args(json!({ "no_session": true, "trust": trust }));
-    b.opts.project_trusted = trust == "trusted";
-    let h = b.build().await;
-    expose(&h);
+    let h = env
+        .host()
+        .faux(script)
+        .no_session()
+        .args(json!({ "no_session": true, "trust": trust }))
+        .project_trusted(trust == "trusted")
+        .build_exposed()
+        .await;
     global(&h, "X", h.service_table("context").unwrap());
     global(&h, "CMD", h.service_table("commands").unwrap());
     h

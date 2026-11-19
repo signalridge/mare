@@ -152,6 +152,9 @@ return {
 			return s
 		end
 		ctx:on("item/completed", function(ev)
+			if ev and ev.status == "failed" and not (ev.item and ev.item.entry_id) then
+				return
+			end
 			local m = ev and ev.item and ev.item.message
 			if not m or m.role ~= "assistant" or not m.usage then
 				return

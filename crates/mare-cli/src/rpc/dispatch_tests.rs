@@ -86,21 +86,14 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         .await
         .unwrap();
 
-        let (client, server) = tokio::io::duplex(65536);
-        let (sr, sw) = tokio::io::split(server);
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let server_task =
-            tokio::task::spawn_local(super::super::serve::serve(host.clone(), sr, sw, true, async move {
-                let _ = shutdown_rx.await;
-            }));
+        let (crate::rpc::rpc_harness::TestRpc { server: server_task, mut cr, mut cw, .. }, shutdown_tx) =
+            crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
 
         // Drive the client from a separate OS thread with bounded timeouts so a blocked
         // single-threaded server LocalSet fails promptly instead of hanging.
         let client_thread = std::thread::spawn(move || {
             let crt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             crt.block_on(async move {
-                let (cr, mut cw) = tokio::io::split(client);
-                let mut cr = tokio::io::BufReader::new(cr);
                 let mut line = String::new();
 
                 cw.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#)
@@ -204,8 +197,6 @@ fn rpc_prompt_cancelled_before_its_task_runs_releases_the_commit_listener() {
         return;
     }
 
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-
     let mare_home = std::path::PathBuf::from(std::env::var_os("MARE_HOME").expect("MARE_HOME must be set"));
     let ws = mare_home.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -228,33 +219,11 @@ fn rpc_prompt_cancelled_before_its_task_runs_releases_the_commit_listener() {
         .unwrap();
         let before = host.kernel.listener_count("agent/commit");
 
-        let (client, server) = tokio::io::duplex(65536);
-        let (sr, sw) = tokio::io::split(server);
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let server_task =
-            tokio::task::spawn_local(super::super::serve::serve(host.clone(), sr, sw, true, async move {
-                let _ = shutdown_rx.await;
-            }));
-        let (cr, mut cw) = tokio::io::split(client);
-        let mut cr = tokio::io::BufReader::new(cr);
-        let mut call = async |id: u64, line: &[u8]| -> J {
-            cw.write_all(line).await.unwrap();
-            cw.write_all(b"\n").await.unwrap();
-            cw.flush().await.unwrap();
-            loop {
-                let mut buf = String::new();
-                tokio::time::timeout(std::time::Duration::from_secs(10), cr.read_line(&mut buf))
-                    .await
-                    .expect("rpc response timeout")
-                    .unwrap();
-                let v: J = serde_json::from_str(&buf).unwrap();
-                if v["id"] == id {
-                    break v;
-                }
-            }
-        };
-        call(1, br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#).await;
-        let resp = call(2, br#"{"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"never runs"}}"#).await;
+        let (rpc, shutdown_tx) = crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
+        let mut rpc = rpc;
+        let init = rpc.call_id(1, "initialize", json!({"capabilities":{}})).await;
+        assert!(init.get("error").is_none(), "{init}");
+        let resp = rpc.call_id(2, "prompt", json!({"text":"never runs"})).await;
         assert_eq!(resp["error"]["message"], "connection closed", "{resp}");
         assert_eq!(
             host.kernel.listener_count("agent/commit"),
@@ -262,7 +231,7 @@ fn rpc_prompt_cancelled_before_its_task_runs_releases_the_commit_listener() {
             "the aborted prompt left its agent/commit listener behind"
         );
         assert!(!host.is_busy().await, "the aborted prompt must not have started a turn");
-        drop(call);
+        let server_task = rpc.disconnect();
         let _ = shutdown_tx.send(());
         server_task.await.unwrap();
         host.shutdown().await;

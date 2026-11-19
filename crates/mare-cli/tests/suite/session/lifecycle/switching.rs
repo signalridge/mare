@@ -17,7 +17,7 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
         exec(
             &h,
             r#"STREAM_STARTED = false
-            C.cordis:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+            C.cordis:on("item/delta", function(e) if e.kind == "text" then STREAM_STARTED = true end end)"#,
         )
         .await;
         let old = h.clone();
@@ -74,7 +74,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
             exec(
                 &h,
                 r#"STREAM_STARTED = false
-                C.cordis:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+                C.cordis:on("item/delta", function(e) if e.kind == "text" then STREAM_STARTED = true end end)"#,
             )
             .await;
             let running = h.clone();
@@ -109,7 +109,7 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
     .await
 }
 
-/// A turn is not settled until its agent/end listeners finish, even if agent.busy is false.
+/// A turn is not settled until its turn/completed listeners finish, even if agent.busy is false.
 #[tokio::test]
 async fn session_switch_waits_for_agent_end_listeners_to_finish() {
     local(async {
@@ -119,7 +119,7 @@ async fn session_switch_waits_for_agent_end_listeners_to_finish() {
         exec(
             &h,
             r#"ENDING = false
-            C.cordis:on("agent/end", function() ENDING = true; mare.task.sleep(300) end)"#,
+            C.cordis:on("turn/completed", function() ENDING = true; mare.task.sleep(300) end)"#,
         )
         .await;
         let running = h.clone();
@@ -217,7 +217,7 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
         .await;
         let (id, aborts, warnings): (String, i64, String) =
             eval(&h, "return S:info().id, ABORTS, table.concat(N, '\\n')").await;
-        assert_eq!(id, old_id, "a missing agent/end must never switch sessions");
+        assert_eq!(id, old_id, "a missing turn/completed must never switch sessions");
         assert_eq!(aborts, 1, "a repeated /new must not launch another cancellation");
         assert!(warnings.contains("already waiting") && warnings.contains("did not stop in time"), "{warnings}");
         h.shutdown().await;
@@ -242,7 +242,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             CM:run("/new")
             S:new()
             CHANGED_ID = S:info().id
-            C.cordis:get("bus"):emit("agent/end", {})"#,
+            C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" })"#,
         )
         .await;
         wait_until(5, "the session-change warning", || {

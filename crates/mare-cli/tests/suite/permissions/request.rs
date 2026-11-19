@@ -135,7 +135,7 @@ async fn turn_grants_expire_and_partial_subdirectories_never_grow_to_their_paren
             local remaining = request(mare.cwd .. "/out", function()
                 return { decision = "deny", reason = "parent is not approved" }
             end)
-            C.cordis:get("bus"):emit("agent/end", {})
+            C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" })
             local expired = request(mare.cwd .. "/out/sub", function()
                 return { decision = "deny", reason = "turn ended" }
             end)
@@ -705,7 +705,7 @@ async fn an_explicit_turn_scope_caps_legacy_session_decisions_and_command_caches
                 end })
             end
             local first = run()
-            C.cordis:get("bus"):emit("agent/end", {})
+            C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" })
             local second = run()
             return first.content == "ran" and second.refused == true and n == 2
         "#,
@@ -737,7 +737,7 @@ async fn explicit_session_scope_is_independent_of_the_legacy_command_cache_decis
                 end })
             end
             local first, second = run(), run()
-            C.cordis:get("bus"):emit("agent/end", {})
+            C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" })
             local third = run()
             C.cordis:get("permissions"):set("read-only")
             local fourth = run()
@@ -761,7 +761,7 @@ async fn a_permission_request_cannot_commit_after_its_originating_turn_ends() {
                 justification = "save", scope = "session",
                 approve = function() return { decision = "allow_session" } end,
                 on_state = function(_, state)
-                    if state == "started" then C.cordis:get("bus"):emit("agent/end", {}) end
+                    if state == "started" then C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" }) end
                     return true
                 end
             })

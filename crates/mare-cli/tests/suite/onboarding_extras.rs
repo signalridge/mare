@@ -476,14 +476,14 @@ async fn rpc_with_a_connected_ui_never_requests_extras_questions() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut rpc = TimedLineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::timed(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let mut requests = Vec::new();
-    let init = rpc.call("initialize", json!({"capabilities": {"ui": true}}), |m| {
+    let init = rpc.call_raw("initialize", json!({"capabilities": {"ui": true}}), |m| {
         requests.push(m["method"].as_str().unwrap_or_default().to_string());
         json!(null)
     });
     assert!(init.get("error").is_none(), "{init}");
-    let response = rpc.call("commands.run", json!({"line": "/help"}), |m| {
+    let response = rpc.call_raw("commands.run", json!({"line": "/help"}), |m| {
         requests.push(m["method"].as_str().unwrap_or_default().to_string());
         json!(null)
     });

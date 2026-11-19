@@ -126,6 +126,7 @@ pub(super) fn install(
                     Ok(Value::Table(t))
                 };
                 let event_name = format!("{kind}/approval");
+                let args = mare_kernel::strip_event_envelope(args);
                 let projected = match mare_kernel::project_event_args(&lua, &event_name, args) {
                     Ok(projected) => projected,
                     Err(e) => {

@@ -32,7 +32,7 @@ fn sse(start: Value, deltas: &[Value]) -> String {
         events.push(json!({ "type": "message_delta", "delta": stop, "usage": usage }));
     }
     events.push(json!({"type": "message_stop"}));
-    events.iter().map(|ev| format!("event: {}\ndata: {ev}\n\n", ev["type"].as_str().unwrap())).collect()
+    sse_events(&events)
 }
 
 /// Runs one turn; asserts cache_write, cache_write_1h and the cost (None = unknown).

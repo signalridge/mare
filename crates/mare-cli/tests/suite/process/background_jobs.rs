@@ -385,7 +385,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
         })
         .await;
         // what a delivered peer message looks like to listeners
-        exec(&h, r#"C.cordis:get("bus"):emit("agent/start", { text = "from a peer", source = "peer" })"#).await;
+        exec(&h, r#"C.cordis:get("bus"):emit("turn/started", { turn_id = "t-peer", trigger = "peer", text = "from a peer", source = "peer" })"#).await;
         exec(&h, r#"assert(J:start({ kind = "bash", description = "two", cmd = "true", background = true }))"#).await;
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert_eq!(eval::<i64>(&h, count).await, 1, "the limit still holds: no second wake-up");

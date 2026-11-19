@@ -54,6 +54,9 @@ mod packages;
 mod peer_client;
 mod providers;
 mod records;
+#[cfg(test)]
+#[path = "rpc_harness_tests.rs"]
+pub(in crate::rpc) mod rpc_harness;
 mod serve;
 mod services;
 mod tree_hooks;

@@ -49,23 +49,23 @@ end }"#,
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
     for line in ["/secret", "/lua mare.g.x = 1", "/secret-alias", "/secret-hop1", "/lua\t1"] {
-        let r = c.call("commands.run", json!({ "line": line }), |_| json!(null));
+        let r = c.call_raw("commands.run", json!({ "line": line }), |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "commands.local_only", "{line}: {r}");
         assert!(
             r["error"]["message"].as_str().unwrap_or("").contains("only available in the terminal UI"),
             "{line}: {r}"
         );
     }
-    let leading_ws = c.call("commands.run", json!({ "line": " /lua" }), |_| json!(null));
+    let leading_ws = c.call_raw("commands.run", json!({ "line": " /lua" }), |_| json!(null));
     assert_eq!(leading_ws["error"]["data"]["code"], "invalid_arguments", "{leading_ws}");
-    let upper = c.call("commands.run", json!({ "line": "/LUA" }), |_| json!(null));
+    let upper = c.call_raw("commands.run", json!({ "line": "/LUA" }), |_| json!(null));
     assert_eq!(upper["error"]["data"]["code"], "commands.unknown_command", "{upper}");
-    let check = c.call("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
+    let check = c.call_raw("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
     assert_eq!(check["error"]["data"]["code"], "unsupported", "capabilities.callbacks required: {check}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 

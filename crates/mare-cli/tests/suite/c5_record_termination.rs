@@ -195,10 +195,10 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     assert_eq!(prompt_res["result"]["result"]["termination_reason"], "completed", "{prompt_res}");
     let end = notifications
         .iter()
-        .find(|n| n["method"] == "event" && n["params"]["type"] == "agent/end")
-        .expect("missing agent/end notification");
+        .find(|n| n["method"] == "event" && n["params"]["type"] == "turn/completed")
+        .expect("missing turn/completed notification");
     assert_eq!(end["params"]["data"]["termination_reason"], "completed", "{end}");
-    mare_protocol::events::validate_builtin("agent/end", &end["params"]["data"]).unwrap();
+    mare_protocol::events::validate_builtin("turn/completed", &end["params"]["data"]).unwrap();
 
     request("shutdown", json!({}), &mut notifications);
     assert!(child.wait().unwrap().success());
@@ -221,14 +221,14 @@ async fn final_termination_reason_uses_structured_outcome() {
                 .build()
                 .await;
             expose(&h);
-            exec(&h, r#"C.cordis:on("agent/end", function(res) FINAL_END = res end)"#).await;
+            exec(&h, r#"C.cordis:on("turn/completed", function(res) FINAL_END = res end)"#).await;
             let res = h.prompt("hi", json!({})).await.unwrap();
             assert_eq!(res["termination_reason"], reason, "{res}");
             assert_eq!(res["error_kind"], kind, "{res}");
             let end_json: String = eval(&h, "return mare.json.encode(FINAL_END)").await;
             let end: Value = serde_json::from_str(&end_json).unwrap();
             assert_eq!(end["termination_reason"], reason, "{end}");
-            mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
+            mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
             h.shutdown().await;
         }
 
@@ -260,7 +260,7 @@ async fn final_termination_reason_uses_structured_outcome() {
             let prompt = tokio::task::spawn_local(async move { h_prompt.prompt("hi", json!({})).await.unwrap() });
             while let Some(rec) = cursor.recv().await {
                 if let mare_kernel::CursorRecord::Event { event: ev, .. } = rec
-                    && ev.name == "agent/turn-start"
+                    && ev.name == "step/started"
                 {
                     break;
                 }
@@ -306,7 +306,7 @@ fn headless_settled_carries_structured_termination_reason() {
         assert_eq!(out.status.code(), Some(expected_code), "{}", String::from_utf8_lossy(&out.stderr));
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        let end = lines.iter().find(|l| l["type"] == "agent/end").expect("missing agent/end");
+        let end = lines.iter().find(|l| l["type"] == "turn/completed").expect("missing turn/completed");
         assert_eq!(end["data"]["termination_reason"], expected_reason, "{end}");
         let settled = lines.last().expect("missing settled");
         assert_eq!(settled["type"], "settled");

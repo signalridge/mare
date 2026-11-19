@@ -363,22 +363,22 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
 }
 
 /// The session's slash commands belong to the `commands` follower: reloading `commands` withdraws
-/// the previous registrations and their `agent/end` listener instead of piling them up on the
+/// the previous registrations and their `turn/completed` listener instead of piling them up on the
 /// session plugin until it unloads (each /reload of `commands` used to leave one more).
 #[tokio::test]
 async fn reloading_commands_does_not_pile_up_the_session_command_listeners() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(serde_json::json!([])).build().await;
-        let before = h.kernel.listener_count("agent/end");
+        let before = h.kernel.listener_count("turn/completed");
         for _ in 0..3 {
             h.kernel.reload(Some("commands")).await.unwrap();
         }
-        let after = h.kernel.listener_count("agent/end");
+        let after = h.kernel.listener_count("turn/completed");
         expose(&h);
         let new_registered: bool = eval(&h, "return C.cordis:get('commands'):get('new') ~= nil").await;
         h.shutdown().await;
-        assert_eq!(after, before, "agent/end listeners grew across 3 reloads of commands");
+        assert_eq!(after, before, "turn/completed listeners grew across 3 reloads of commands");
         assert!(new_registered, "the session commands are registered again after the reloads");
     })
     .await

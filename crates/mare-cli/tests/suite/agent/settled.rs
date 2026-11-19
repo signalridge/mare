@@ -1,4 +1,4 @@
-//! `agent/settled`: published once per run after every `agent/end` listener has returned, with
+//! `agent/settled`: published once per run after every `turn/completed` listener has returned, with
 //! `busy` telling whether another run (or an outer end dispatch) is still in progress.
 //! Reference: pi `packages/agent/test/agent.test.ts:400` ("waitForIdle should wait for async
 //! subscribers") — idle is reported only after asynchronous end subscribers finish.
@@ -15,7 +15,7 @@ async fn settled_follows_yielding_end_listeners_once_per_run() {
         exec(
             &h,
             r#"ORDER = {}
-            C.cordis:on("agent/end", function(ev)
+            C.cordis:on("turn/completed", function(ev)
               mare.task.yield()
               ORDER[#ORDER + 1] = "end-listener:" .. tostring(ev.turn_id)
             end)
@@ -36,7 +36,7 @@ async fn settled_follows_yielding_end_listeners_once_per_run() {
                 names.push(ev.name);
             }
         }
-        let end = names.iter().position(|n| n == "agent/end").expect("agent/end");
+        let end = names.iter().position(|n| n == "turn/completed").expect("turn/completed");
         let settled: Vec<usize> =
             names.iter().enumerate().filter(|(_, n)| *n == "agent/settled").map(|(i, _)| i).collect();
         assert_eq!(settled.len(), 1, "{names:?}");
@@ -56,7 +56,7 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
             &h,
             r#"SETTLED = {}
             NESTED = false
-            C.cordis:on("agent/end", function()
+            C.cordis:on("turn/completed", function()
               if not NESTED then
                 NESTED = true
                 -- an end listener that runs a whole follow-up prompt before returning
@@ -71,7 +71,7 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
-        // inner run settles while the outer agent/end dispatch is still in progress: busy;
+        // inner run settles while the outer turn/completed dispatch is still in progress: busy;
         // the outer run settles last, idle.
         let settled: Vec<bool> = eval(&h, "return SETTLED").await;
         assert_eq!(settled, vec![true, false]);
@@ -127,19 +127,19 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
                 return { content = "deferred" }
               end,
             })
-            -- On the first run's end, start a follow-up run and hold it inside its agent/start, so
-            -- the agent is busy when the transition's own agent/end listener (lowest priority)
+            -- On the first run's end, start a follow-up run and hold it inside its turn/started, so
+            -- the agent is busy when the transition's own turn/completed listener (lowest priority)
             -- looks; the test releases it after the first run has returned.
             local started_tx, started_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             RELEASE = release_tx
-            C.cordis:on("agent/start", function(ev)
+            C.cordis:on("turn/started", function(ev)
               if ev.text == "follow" then
                 started_tx:send(true)
                 release_rx:recv()
               end
             end)
-            C.cordis:on("agent/end", function()
+            C.cordis:on("turn/completed", function()
               if not FOLLOWED then
                 FOLLOWED = true
                 mare.task.spawn(function() FOLLOW_RES = C.cordis:get("agent"):prompt("follow") end)

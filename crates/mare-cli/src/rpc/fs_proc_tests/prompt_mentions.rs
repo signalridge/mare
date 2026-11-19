@@ -44,11 +44,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
             let (_, session_epoch) = host.kernel.event_log().session_identity();
 
             // Peer connection cannot attach image paths on `prompt` or `prompt.try`
-            let (p_client, p_server) = tokio::io::duplex(65536);
-            let (psr, psw) = tokio::io::split(p_server);
-            let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
-            let (pcr, mut pcw) = tokio::io::split(p_client);
-            let mut pcr = BufReader::new(pcr);
+            let TestRpc { server: peer_task, cr: mut pcr, cw: mut pcw, .. } = TestRpc::connect_with_primary(host.clone(), false);
             let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
 
             let peer_prompt = call_rpc(
@@ -126,11 +122,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
             peer_task.await.unwrap();
 
             // Primary connection under sandbox policy is denied reading secret.png and outside_img
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
             let deny_secret = call_rpc(
@@ -243,11 +235,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             .await
             .unwrap();
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let peer_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, false, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let TestRpc { server: peer_task, mut cr, mut cw, .. } = TestRpc::connect_with_primary(host.clone(), false);
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
             // 1. session.transition is primary-only (`access = "primary"`): peer must be rejected
@@ -337,11 +325,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 })
                 .await
                 .unwrap();
-                let (gc, gs) = tokio::io::duplex(65536);
-                let (gsr, gsw) = tokio::io::split(gs);
-                let g_task = tokio::task::spawn_local(serve(gate_host.clone(), gsr, gsw, false, std::future::pending()));
-                let (gcr, mut gcw) = tokio::io::split(gc);
-                let mut gcr = BufReader::new(gcr);
+                let TestRpc { server: g_task, cr: mut gcr, cw: mut gcw, .. } = TestRpc::connect_with_primary(gate_host.clone(), false);
                 let _ = call_rpc(&mut gcw, &mut gcr, 0, "initialize", json!({"capabilities": {}})).await;
 
                 let fifo_open_path = fifo_path.clone();
@@ -404,11 +388,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 })
                 .await
                 .unwrap();
-                let (bc, bs) = tokio::io::duplex(65536);
-                let (bsr, bsw) = tokio::io::split(bs);
-                let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
-                let (bcr, mut bcw) = tokio::io::split(bc);
-                let mut bcr = BufReader::new(bcr);
+                let TestRpc { server: b_task, cr: mut bcr, cw: mut bcw, .. } = TestRpc::connect_with_primary(bare_host.clone(), false);
                 let _ = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
                 for (req_id, method, params) in [
                     (1, "subagent.spawn", json!({"prompt": "denied"})),

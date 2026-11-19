@@ -56,7 +56,7 @@ async fn durable_queue_rejects_unacknowledged_enqueue() {
         let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up('must reject') end); return ok,tostring(err),#A:queued().follow").await;
         assert!(!ok && error.contains("injected queue failure"),"{error}");
         assert_eq!(count,0);
-        exec(&h, "C.cordis:on('agent/start',function() REJECTED=A:prompt('busy reject') end)").await;
+        exec(&h, "C.cordis:on('turn/started',function() REJECTED=A:prompt('busy reject') end)").await;
         let _ = h.prompt("start",json!({})).await.unwrap();
         let (queued,error): (bool,String) = eval(&h,"return REJECTED.queued==true,tostring(REJECTED.error)").await;
         assert!(!queued && error.contains("injected queue failure"),"{error}");
@@ -233,8 +233,8 @@ async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers()
                 end
             end)
             local notifications=0
-            C.cordis:on('agent/queue',function() notifications=notifications+1; return true end)
-            C.cordis:on('agent/queue',function() notifications=notifications+1 end)
+            C.cordis:on('queue/changed',function() notifications=notifications+1; return true end)
+            C.cordis:on('queue/changed',function() notifications=notifications+1 end)
             local a=mare.task.spawn(function() done_tx:send(pcall(A.follow_up, A, 'A')) end)
             entered_rx:recv()
             local started_tx,started_rx=mare.task.channel()
@@ -462,7 +462,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 delivered = delivered + 1
             end)
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
@@ -537,7 +537,7 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local turns = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 turns = turns + 1
             end)
             C.cordis:on("agent/turn-stopping", function()
@@ -599,7 +599,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             local started_tx, started_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
             local delivered = 0
-            C.cordis:on("agent/turn-start", function()
+            C.cordis:on("step/started", function()
                 delivered = delivered + 1
             end)
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
@@ -773,14 +773,14 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
             local release_tx, release_rx = mare.task.channel()
             local gate = true
             local order = {}
-            C.cordis:on('agent/queue', function(ev)
+            C.cordis:on('queue/changed', function(ev)
                 if gate and #(ev.follow or {}) == 1 then
                     gate = false
                     entered_tx:send(true)
                     release_rx:recv()
                 end
             end)
-            C.cordis:on('agent/queue', function(ev)
+            C.cordis:on('queue/changed', function(ev)
                 order[#order + 1] = tostring(#(ev.follow or {}))
             end)
 

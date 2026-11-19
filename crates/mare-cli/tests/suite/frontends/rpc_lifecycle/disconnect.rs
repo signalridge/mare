@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn rpc_lost_output_aborts_an_active_primary_turn() {
-    use std::io::Write;
     use std::time::{Duration, Instant};
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
@@ -26,19 +25,18 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
-    let mut c = LineRpc::new(BufReader::new(output), &mut input);
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(output), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go"}));
     loop {
         let m = c.read();
-        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+        if m["method"] == "event" && m["params"]["type"] == "item/delta" {
             break;
         }
     }
-    drop(c); // close the actual read end while keeping stdin open
+    c.close_reader(); // close the actual read end while keeping stdin open
     let end = Instant::now() + Duration::from_secs(5);
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -51,7 +49,7 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let _ = input.flush();
+    drop(c);
     assert!(status.is_some(), "RPC process continued after output failed");
     assert!(!home.path().join("should-not-run").exists());
 }
@@ -74,21 +72,20 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
     c.request("prompt", json!({"text":"go", "wait": true}));
     loop {
         let message = c.read();
-        if message["method"] == "event" && message["params"]["type"] == "agent/start" {
+        if message["method"] == "event" && message["params"]["type"] == "turn/started" {
             break;
         }
     }
-    let LineRpc { r, w, .. } = c;
-    drop(w);
+    let mut r = c.into_reader().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut output = String::new();
-        let _ = BufReader::new(r).read_to_string(&mut output);
+        let _ = r.read_to_string(&mut output);
         let _ = tx.send(output);
     });
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -150,8 +147,8 @@ fn run_pre_start_rpc_eof_barrier(
     let mut child = cmd.spawn().unwrap();
     let mut stderr = child.stderr.take().unwrap();
 
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
     c.request(method, params);
 
     // Block until the spawned process actually enters the pre-start async boundary.
@@ -170,12 +167,11 @@ fn run_pre_start_rpc_eof_barrier(
         }
     };
 
-    let LineRpc { r, w, .. } = c;
-    drop(w);
+    let mut r = c.into_reader().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut output = String::new();
-        let _ = BufReader::new(r).read_to_string(&mut output);
+        let _ = r.read_to_string(&mut output);
         let _ = tx.send(output);
     });
 
@@ -250,7 +246,7 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
         json!({"text": "run tool", "wait": false}),
     );
     assert!(
-        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
+        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "turn/started"),
         "pre-start prompt must not start a turn after stdin EOF: {messages:?}"
     );
     assert!(!home.path().join("should-not-run").exists(), "tool side effect ran after stdin EOF");
@@ -288,7 +284,7 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
         json!({"line": "/sideeffect"}),
     );
     assert!(
-        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
+        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "turn/started"),
         "pre-start command must not start work after stdin EOF: {messages:?}"
     );
     assert!(!home.path().join("command-ran").exists(), "command side effect ran after stdin EOF");
@@ -310,18 +306,17 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go", "wait":true}));
     loop {
         let m = c.read();
-        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+        if m["method"] == "event" && m["params"]["type"] == "item/delta" {
             break;
         }
     }
-    let LineRpc { r, w, .. } = c;
-    drop(w);
+    c.close_stdin();
     // The initialize reply and first stream frame above establish that the connection
     // is running. Keep its output reader alive while awaiting input-EOF teardown.
     let end = Instant::now() + Duration::from_secs(5);
@@ -337,7 +332,7 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(completed, "stdin EOF must close the primary connection while stdout remains open");
-    drop(r);
+    drop(c);
 }
 
 #[test]
@@ -377,18 +372,17 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
         .spawn()
         .unwrap();
     let input = child.stdin.take().unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), input);
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), input);
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["item/delta"]}), |_| json!(null));
     c.request("commands.run", json!({"line":"/start-turn"}));
     loop {
         let m = c.read();
-        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+        if m["method"] == "event" && m["params"]["type"] == "item/delta" {
             break;
         }
     }
-    let LineRpc { r, w, .. } = c;
-    drop(r); // stdout has lost its reader; keep stdin writable
+    c.close_reader(); // stdout has lost its reader; keep stdin writable
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
         if child.try_wait().unwrap().is_some() {
@@ -401,7 +395,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    drop(w);
+    drop(c);
     assert!(completed, "the command-started turn survived output failure");
     assert!(!home.path().join("should-not-run").exists());
 }

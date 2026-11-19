@@ -411,12 +411,12 @@ async fn a_failing_hook_is_shown_under_each_prompt() {
     local(async {
         let mut t = Term::new(json!([{ "text": "one" }, { "text": "two" }]), 90, 30).await;
         expose(&t.vt.host);
-        exec(&t.vt.host, r#"C.cordis:on("agent/start", function() error("hook boom") end)"#).await;
+        exec(&t.vt.host, r#"C.cordis:on("turn/started", function() error("hook boom") end)"#).await;
         for prompt in ["first", "second"] {
             t.submit(prompt).await;
             t.idle().await;
         }
-        t.until("two inline lines", |s| s.matches("hook `agent/start` failed: ").count() == 2).await;
+        t.until("two inline lines", |s| s.matches("hook `turn/started` failed: ").count() == 2).await;
         let screen = t.screen();
         assert!(screen.contains("⎿  plugin `") && screen.contains("hook boom"), "{screen}");
         assert!(!screen.contains("see /plugins") && !screen.contains("traceback"), "no card, no traceback:\n{screen}");
@@ -438,26 +438,53 @@ async fn live_and_replayed_assistant_answers_display_sources_without_custom_rend
             { "url": "https://example.org/guide", "title": "Example Guide" }
         ]);
 
-        // 1. Live streaming path: text_delta chunks followed by agent/message with citations + agent/end.
-        t.vt.host.emit_json("agent/start", json!({})).await;
-        t.vt.host.emit_json("agent/stream", json!({ "type": "text_delta", "delta": "Answer " })).await;
-        t.vt.host.emit_json("agent/stream", json!({ "type": "text_delta", "delta": "with citation." })).await;
+        // 1. Live streaming path: item/delta text chunks followed by assistant_message item/completed + turn/completed.
+        t.vt.host.emit_json("turn/started", json!({ "turn_id": "t1", "trigger": "prompt" })).await;
         t.vt.host
             .emit_json(
-                "agent/message",
+                "item/started",
                 json!({
-                    "message": {
-                        "role": "assistant",
-                        "content": [{
-                            "type": "text",
-                            "text": "Answer with citation.",
-                            "citations": citations,
-                        }]
+                    "turn_id": "t1",
+                    "item_id": "m1",
+                    "item": { "id": "m1", "type": "assistant_message", "message": { "role": "assistant" } }
+                }),
+            )
+            .await;
+        t.vt.host
+            .emit_json(
+                "item/delta",
+                json!({ "turn_id": "t1", "item_id": "m1", "kind": "text", "delta": "Answer ", "offset": 0 }),
+            )
+            .await;
+        t.vt.host
+            .emit_json(
+                "item/delta",
+                json!({ "turn_id": "t1", "item_id": "m1", "kind": "text", "delta": "with citation.", "offset": 7 }),
+            )
+            .await;
+        t.vt.host
+            .emit_json(
+                "item/completed",
+                json!({
+                    "turn_id": "t1",
+                    "item_id": "m1",
+                    "status": "completed",
+                    "item": {
+                        "id": "m1",
+                        "type": "assistant_message",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{
+                                "type": "text",
+                                "text": "Answer with citation.",
+                                "citations": citations,
+                            }]
+                        }
                     }
                 }),
             )
             .await;
-        t.vt.host.emit_json("agent/end", json!({})).await;
+        t.vt.host.emit_json("turn/completed", json!({ "turn_id": "t1", "status": "completed" })).await;
 
         t.until("live sources list", |s| {
             s.contains("Answer with citation.")

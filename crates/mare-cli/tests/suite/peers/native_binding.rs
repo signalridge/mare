@@ -258,11 +258,11 @@ fn rpc_client_survives_switch_and_closes_with_rpc_connection() {
     let destination = sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap());
     std::fs::write(destination, entry.to_string()).unwrap();
     let Session { mut child, mut primary, _home, .. } = sender;
-    let opened = primary.call("peer.client_connect", json!({"target":"rpc-lifetime-receiver"}), |_| json!(null));
+    let opened = primary.call_raw("peer.client_connect", json!({"target":"rpc-lifetime-receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    let switched = primary.call("session.new", json!({}), |_| json!(null));
+    let switched = primary.call_raw("session.new", json!({}), |_| json!(null));
     assert!(switched["result"]["id"].is_string(), "{switched}");
-    let status = primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
+    let status = primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
     assert!(status["result"]["value"].is_object(), "{status}");
     assert!(closed_rx.try_recv().is_err(), "client closed during session switch");
     drop(primary);

@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 /// and preserve Lua table identity for unchanged `model` / `tools` declarations.
 pub struct ProjectedTable {
     fields: Vec<(&'static str, Value)>,
+    operation_fields: Vec<(&'static str, Value)>,
     model: Option<(Value, serde_json::Value)>,
     /// the `model` field lost function-valued parameter rules in the projection
     model_lossy: bool,
@@ -34,7 +35,7 @@ fn is_task_token(value: &Value) -> bool {
 
 fn is_runtime_field(key: &str, value: &Value) -> bool {
     match key {
-        "cancel" => is_task_token(value),
+        "cancel" | "run_cancel" => is_task_token(value),
         "_rebuild_tool_declarations" | "on_attempt" => matches!(value, Value::Function(_)),
         _ => false,
     }
@@ -42,7 +43,7 @@ fn is_runtime_field(key: &str, value: &Value) -> bool {
 
 fn collect_runtime_fields(table: &Table) -> mlua::Result<Vec<(&'static str, Value)>> {
     let mut fields = Vec::new();
-    for key in ["cancel", "_rebuild_tool_declarations", "on_attempt"] {
+    for key in ["cancel", "run_cancel", "_rebuild_tool_declarations", "on_attempt"] {
         let value: Value = table.raw_get(key)?;
         if is_runtime_field(key, &value) {
             fields.push((key, value));
@@ -333,6 +334,26 @@ pub(crate) fn project_value_for_strict_json(
             let fields = collect_runtime_fields(&table)?;
             let orig_model = table.raw_get::<Value>("model")?;
             let orig_tools = table.raw_get::<Value>("tools")?;
+            let (projected_operation, operation_fields) = match table.raw_get::<Value>("operation")? {
+                Value::Table(op_table) if op_table.metatable().is_none() => {
+                    let op_fields = collect_runtime_fields(&op_table)?;
+                    if op_fields.is_empty() {
+                        (None, Vec::new())
+                    } else {
+                        let proj_op = copy_table_with_overrides(lua, &op_table, None, |k, v| {
+                            if let Value::String(s) = k
+                                && let Ok(name) = s.to_str()
+                                && op_fields.iter().any(|(field, _)| *field == &*name)
+                            {
+                                return Ok(None);
+                            }
+                            Ok(Some(v))
+                        })?;
+                        (Some(proj_op), op_fields)
+                    }
+                }
+                _ => (None, Vec::new()),
+            };
             let projected_model = match &orig_model {
                 Value::Table(model_table) => project_model_table(lua, model_table)?,
                 _ => None,
@@ -356,7 +377,7 @@ pub(crate) fn project_value_for_strict_json(
                     whole = Some((Value::Table(table.clone()), json.clone()));
                 }
                 json
-            } else if fields.is_empty() && projected_model.is_none() {
+            } else if fields.is_empty() && projected_model.is_none() && projected_operation.is_none() {
                 strict_lua_to_json_bounded(lua, Value::Table(table), max_nodes)?
             } else {
                 let copy = lua.create_table()?;
@@ -372,6 +393,12 @@ pub(crate) fn project_value_for_strict_json(
                             && let Some(ref proj_model) = projected_model
                         {
                             copy.raw_set(k, proj_model.clone())?;
+                            continue;
+                        }
+                        if key == "operation"
+                            && let Some(ref proj_op) = projected_operation
+                        {
+                            copy.raw_set(k, proj_op.clone())?;
                             continue;
                         }
                     }
@@ -393,10 +420,15 @@ pub(crate) fn project_value_for_strict_json(
                     }
                 }
             }
-            let projected = if fields.is_empty() && model.is_none() && tools.is_empty() && whole.is_none() {
+            let projected = if fields.is_empty()
+                && operation_fields.is_empty()
+                && model.is_none()
+                && tools.is_empty()
+                && whole.is_none()
+            {
                 None
             } else {
-                Some(ProjectedTable { fields, model, model_lossy, whole, tools })
+                Some(ProjectedTable { fields, operation_fields, model, model_lossy, whole, tools })
             };
             Ok((json, projected))
         }
@@ -494,6 +526,18 @@ pub fn restore_event_result(
                 )));
             }
             ret_table.raw_set(*key, orig_val.clone())?;
+        }
+        if !pt.operation_fields.is_empty()
+            && let Value::Table(ret_op) = ret_table.raw_get::<Value>("operation")?
+        {
+            for (key, orig_val) in &pt.operation_fields {
+                if !matches!(ret_op.raw_get::<Value>(*key)?, Value::Nil) {
+                    return Err(mlua::Error::runtime(format!(
+                        "hook return value cannot overwrite runtime-only field `operation.{key}`"
+                    )));
+                }
+                ret_op.raw_set(*key, orig_val.clone())?;
+            }
         }
         if let Some((orig_model_val, orig_model_json)) = &pt.model {
             if returned.get("model").is_some_and(|model| json_equal(model, orig_model_json)) {
@@ -727,5 +771,40 @@ mod tests {
             let err = restore_event_result(&lua, &projected, &scalar).unwrap_err().to_string();
             assert!(err.contains("functions"), "{scalar}: {err}");
         }
+    }
+
+    #[test]
+    fn nested_operation_cancel_token_is_projected_and_restored() {
+        let lua = Lua::new();
+        let token = mare_shared::lua::Token(tokio_util::sync::CancellationToken::new());
+        let run_token = mare_shared::lua::Token(tokio_util::sync::CancellationToken::new());
+        let payload = lua.create_table().unwrap();
+        let operation = lua.create_table().unwrap();
+        operation.set("tool", "read").unwrap();
+        operation.set("cancel", lua.create_userdata(token).unwrap()).unwrap();
+        operation.set("run_cancel", lua.create_userdata(run_token).unwrap()).unwrap();
+        payload.set("result", lua.create_table().unwrap()).unwrap();
+        payload.set("operation", operation).unwrap();
+
+        let projected =
+            project_event_args(&lua, "tool/result", MultiValue::from_vec(vec![Value::Table(payload)])).unwrap();
+        assert_eq!(projected.json_args[0]["operation"]["tool"], "read");
+        assert!(projected.json_args[0]["operation"].get("cancel").is_none());
+        assert!(projected.json_args[0]["operation"].get("run_cancel").is_none());
+
+        let mut modified = projected.json_args[0].clone();
+        modified["operation"]["extra"] = serde_json::json!(true);
+        let Value::Table(restored) = restore_event_result(&lua, &projected, &modified).unwrap() else {
+            panic!("table");
+        };
+        let restored_op: Table = restored.get("operation").unwrap();
+        assert!(is_task_token(&restored_op.get::<Value>("cancel").unwrap()));
+        assert!(is_task_token(&restored_op.get::<Value>("run_cancel").unwrap()));
+        assert!(restored_op.get::<bool>("extra").unwrap());
+
+        let mut forged = projected.json_args[0].clone();
+        forged["operation"]["run_cancel"] = serde_json::json!("forged");
+        let err = restore_event_result(&lua, &projected, &forged).unwrap_err().to_string();
+        assert!(err.contains("operation.run_cancel"), "{err}");
     }
 }

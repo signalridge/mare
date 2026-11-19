@@ -46,10 +46,14 @@ return {
     ctx.tools:register("peek", { description = "read", parameters = obj(), side_effect = "read",
       readonly = true, execute = function() return "peeked" end })
     ctx.policy:voter("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
-    ctx:on("agent/tool-start", function(ev) if ev.call.name == "effect" then park("started") end end)
-    ctx:on("agent/message", function(ev)
-      local m = ev.message
-      if m.role == "tool_result" and m.tool_name == "effect" then park("result") end
+    ctx:on("item/started", function(ev)
+      local it = ev.item
+      if it and it.type == "tool_call" and it.name == "effect" then park("started") end
+    end)
+    ctx:on("item/completed", function(ev)
+      local it = ev.item
+      local m = it and it.message
+      if m and m.role == "tool_result" and m.tool_name == "effect" then park("result") end
     end)
   end,
 }

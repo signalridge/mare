@@ -12,7 +12,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         return {
             name = "unencodable",
             inject = { "bus" }, apply = function(ctx)
-                ctx:on("agent/start", function()
+                ctx:on("turn/started", function()
                     ctx.bus:emit("internal/unencodable", { bad = function() end })
                 end)
             end,
@@ -32,9 +32,9 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
     let mut dropped_count = 0u64;
     loop {
@@ -68,18 +68,18 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["agent/end"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["turn/completed"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
     let mut ended = false;
     loop {
         let line = c.read();
-        if line["method"] == "event" && line["params"]["type"] == "agent/end" {
+        if line["method"] == "event" && line["params"]["type"] == "turn/completed" {
             ended = true;
         }
         if line.get("id").and_then(Value::as_u64) == Some(prompt) {
-            assert!(ended, "response preceded the selected agent/end event: {line}");
+            assert!(ended, "response preceded the selected turn/completed event: {line}");
             assert!(line.get("result").is_some(), "{line}");
             break;
         }
@@ -96,7 +96,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     std::fs::write(
         plugins.join("bad_event.lua"),
         r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
-        ctx:on("request/prepare", function() ctx.bus:emit("agent/start", {text="missing turn id"}) end)
+        ctx:on("request/prepare", function() ctx.bus:emit("turn/started", {turn_id="bad-turn", text="missing trigger"}) end)
     end}"#,
     )
     .unwrap();
@@ -112,9 +112,9 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["agent/start"]}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include":["turn/started"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
     loop {
         let line = c.read();
@@ -142,11 +142,11 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let get = |rpc: &mut LineRpc<_, _>| {
-        let got = rpc.call(
+    let get = |rpc: &mut RpcClient| {
+        let got = rpc.call_raw(
             "options.get",
             json!({"keys": ["reduce_motion", "modle", "effort", "plugins.approvals.policy"]}),
             |_| panic!("unexpected callback"),
@@ -163,13 +163,13 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         // the apply is part of the write, so the call fails and the committed reduce_motion rolls back
         json!({"reduce_motion": true, "plugins.approvals.policy": {"mode": "granular"}}),
     ] {
-        let r = rpc.call("options.set", json!({ "values": values }), |_| panic!("unexpected callback"));
+        let r = rpc.call_raw("options.set", json!({ "values": values }), |_| panic!("unexpected callback"));
         assert!(r["error"].is_object(), "{values}: {r}");
         assert_eq!(get(&mut rpc), before, "{values}: nothing of a refused batch is committed");
     }
-    let unknown = rpc.call("options.set", json!({"values": {"modle": "x"}}), |_| panic!("unexpected callback"));
+    let unknown = rpc.call_raw("options.set", json!({"values": {"modle": "x"}}), |_| panic!("unexpected callback"));
     assert!(unknown["error"]["message"].as_str().unwrap_or_default().contains("did you mean `model`"), "{unknown}");
-    let ok = rpc.call("options.set", json!({"values": {"reduce_motion": true}}), |_| panic!("unexpected callback"));
+    let ok = rpc.call_raw("options.set", json!({"values": {"reduce_motion": true}}), |_| panic!("unexpected callback"));
     assert!(ok.get("error").is_none(), "{ok}");
     assert_eq!(get(&mut rpc)["reduce_motion"], true);
     for null_values in [
@@ -177,10 +177,10 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         json!({"plugins.approvals.policy": null}),
         json!({"plugins.approvals.policy": {"mode": null}}),
     ] {
-        let r = rpc.call("options.set", json!({ "values": null_values }), |_| panic!("unexpected callback"));
+        let r = rpc.call_raw("options.set", json!({ "values": null_values }), |_| panic!("unexpected callback"));
         assert!(r["error"].is_object(), "{null_values}: null must be rejected, not silently ignored: {r}");
     }
-    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
@@ -198,30 +198,37 @@ fn events_list_returns_the_registry() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let listed = rpc.call("events.list", json!({}), |_| panic!("unexpected callback"));
+    let listed = rpc.call_raw("events.list", json!({}), |_| panic!("unexpected callback"));
     assert!(listed.get("error").is_none(), "{listed}");
     let result: mare_protocol::EventsListResult =
         serde_json::from_value(listed["result"].clone()).expect("events.list decodes into EventsListResult");
     let expected: Vec<mare_protocol::EventInfo> = mare_protocol::event_registry::list_events();
-    assert_eq!(result.data, expected, "events.list must equal PROTOCOL_EVENTS");
+    assert!(
+        result.data.len() >= expected.len() && result.data[..expected.len()] == expected[..],
+        "events.list must start with PROTOCOL_EVENTS: left={:?} right={:?}",
+        result.data,
+        expected
+    );
 
     let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
     assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
     let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
-    let listed_names: Vec<&str> = result.data.iter().map(|entry| entry.name.as_str()).collect();
-    assert_eq!(schema["headless"]["publicEvents"], json!(listed_names));
+    let expected_names: Vec<&str> = expected.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(schema["headless"]["publicEvents"], json!(expected_names));
 
     for entry in &result.data {
         let encoded = serde_json::to_value(entry).unwrap();
         assert!(!encoded["data_schema"].to_string().contains("\"$ref\""), "{} data_schema has $ref", entry.name);
-        mare_protocol::validate_schema_at(&entry.data_schema, "#", &entry.example)
-            .unwrap_or_else(|e| panic!("{} example failed data_schema: {e}", entry.name));
+        if entry.public || !entry.example.is_null() {
+            mare_protocol::validate_schema_at(&entry.data_schema, "#", &entry.example)
+                .unwrap_or_else(|e| panic!("{} example failed data_schema: {e}", entry.name));
+        }
     }
 
-    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));

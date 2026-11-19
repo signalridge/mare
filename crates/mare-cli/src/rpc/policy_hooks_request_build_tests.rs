@@ -1,8 +1,8 @@
 //! `request/build` through RPC host hooks on the real agent path: primary and fallback requests,
 //! model descriptions with functional parameter rules, numeric re-encoding by the hook client,
 //! fail-closed conversion (checked waterfall), and the RPC event stream (`events.subscribe`).
-pub(super) use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 pub(super) use super::*;
+pub(super) use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send};
 
 pub(super) type Reader = BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>;
 pub(super) type Writer = tokio::io::WriteHalf<tokio::io::DuplexStream>;
@@ -40,11 +40,7 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
     })
     .await
     .unwrap();
-    let (client, server) = tokio::io::duplex(1 << 20);
-    let (sr, sw) = tokio::io::split(server);
-    let server = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-    let (cr, mut cw) = tokio::io::split(client);
-    let mut cr = BufReader::new(cr);
+    let TestRpc { server, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
     let mut call = async |id: i64, method: &str, params: serde_json::Value, cr: &mut Reader| {
         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
         loop {
@@ -334,11 +330,7 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             in_request.set("output_schema", compiled).unwrap();
             assert!(mare_shared::lua::strict_lua_to_json(lua, mlua::Value::Table(in_request)).is_err());
 
-            let (client, peer_server) = tokio::io::duplex(1 << 20);
-            let (sr, sw) = tokio::io::split(peer_server);
-            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
-            let (pr, mut pw) = tokio::io::split(client);
-            let mut pr = BufReader::new(pr);
+            let TestRpc { server: peer_task, cr: mut pr, cw: mut pw, .. } = TestRpc::connect_peer(host.clone(), None);
             rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             while rpc_read(&mut pr).await["id"] != 1 {}
             rpc_send(

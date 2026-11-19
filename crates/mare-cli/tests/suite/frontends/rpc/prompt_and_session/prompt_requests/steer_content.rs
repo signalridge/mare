@@ -2,11 +2,9 @@ use super::*;
 
 #[test]
 fn rpc_steer_and_follow_up_keep_images_and_content() {
-    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::rc::Rc;
     use std::sync::{Arc, Condvar, Mutex, mpsc};
     use std::time::Duration;
 
@@ -148,7 +146,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         ]),
         "{after_follow}"
     );
-    client.wait_event("agent/end");
+    client.wait_event("turn/completed");
     client.shutdown_and_wait();
     let _ = std::net::TcpStream::connect(("127.0.0.1", port))
         .and_then(|mut s| s.write_all(b"GET /__stop HTTP/1.1\r\nHost: localhost\r\n\r\n"));
@@ -162,22 +160,24 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut rpc = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &faux_env, &work);
-    let held_hook: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
-    let held_slot = Rc::clone(&held_hook);
+    let held_hook: std::sync::Arc<std::sync::Mutex<Option<Value>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let held_slot = std::sync::Arc::clone(&held_hook);
     rpc.on_method = Some(Box::new(move |_c, msg| {
         if msg["method"] == "callback.call"
             && msg["params"]["arguments"]["event"] == "request/ready"
-            && held_slot.borrow().is_none()
         {
-            *held_slot.borrow_mut() = Some(msg["id"].clone());
-            return true;
+            let mut slot = held_slot.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(msg["id"].clone());
+                return true;
+            }
         }
         false
     }));
     rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     assert_eq!(rpc.call("prompt", json!({ "text": "hold abort", "wait": false }))["started"], true);
-    while held_hook.borrow().is_none() {
+    while held_hook.lock().unwrap().is_none() {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
@@ -195,9 +195,9 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
     assert_eq!(cancelled[0]["images"][0]["data"], gif, "{aborted}");
     assert_eq!(cancelled[1]["images"][0]["data"], png, "{aborted}");
     assert_eq!(cancelled[1]["content"][1]["data"], png, "{aborted}");
-    let held_id = held_hook.borrow_mut().take().unwrap();
+    let held_id = held_hook.lock().unwrap().take().unwrap();
     rpc.send(json!({ "id": held_id, "result": { "value": { "decision": "deny", "reason": "aborted" } } }));
-    rpc.wait_event("agent/end");
+    rpc.wait_event("turn/completed");
     rpc.shutdown_and_wait();
 }
 

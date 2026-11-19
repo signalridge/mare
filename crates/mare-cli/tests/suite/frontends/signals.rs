@@ -331,7 +331,7 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
         plugins.join("fill-output.lua"),
         r#"return {
         name = "fill-output", apply = function(ctx)
-            ctx:on("agent/start", function()
+            ctx:on("turn/started", function()
                 -- Native fallback remains independent of the public-event async writer.
                 io.write(string.rep("blocked-output", 32768))
                 io.flush()
@@ -463,8 +463,9 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let ready = rpc.call("initialize", json!({"protocolVersion": mare_protocol::PROTOCOL_VERSION}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let ready =
+        rpc.call_raw("initialize", json!({"protocolVersion": mare_protocol::PROTOCOL_VERSION}), |_| json!(null));
     assert_eq!(ready["result"]["protocolVersion"], mare_protocol::PROTOCOL_VERSION, "{ready}");
     let signaled = Instant::now();
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
@@ -507,7 +508,7 @@ fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
     let entered_lit = serde_json::to_string(&entered.to_string_lossy().as_ref()).unwrap();
     let plugin = format!(
         "return {{ name='mark-first-stream', apply=function(ctx) local marked=false; \
-         ctx:on('agent/stream', function() if not marked then marked=true; \
+         ctx:on('item/delta', function() if not marked then marked=true; \
          local f=assert(io.open({entered_lit},'w')); f:write('entered'); f:close() \
          end end) end }}"
     );

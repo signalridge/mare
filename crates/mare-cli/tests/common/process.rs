@@ -130,15 +130,35 @@ impl Drop for AcceptBarrier {
     }
 }
 
-/// Whether a process with this pid runs (Unix: a zombie, killed but not yet reaped, counts as
-/// gone).
+/// Whether a process with this pid runs (Unix: a zombie or exiting process counts as gone).
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let exists = unsafe { libc::kill(pid as i32, 0) == 0 };
-        exists
-            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some((_, rest)) = stat.rsplit_once(')')
+                && let Some(state) = rest.trim_start().chars().next()
+            {
+                return !matches!(state, 'Z' | 'X' | 'x');
+            }
+            rc == 0
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Ok(out) = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output() {
+                if !out.status.success() {
+                    return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+                }
+                return !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z');
+            }
+            rc == 0
+        }
     }
     #[cfg(windows)]
     {
@@ -177,4 +197,86 @@ pub fn sandbox_helper_bin() -> &'static str {
 /// The scripted MCP servers (`tests/fake_mcp`): `scripted <config>`, `simple`, `tiered …`, `http …`.
 pub fn fake_mcp_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare-test-mcp")
+}
+
+struct KillChildOnDrop(Option<std::process::Child>);
+
+impl KillChildOnDrop {
+    fn kill_and_reap(&mut self) {
+        if let Some(mut child) = self.0.take()
+            && !matches!(child.try_wait(), Ok(Some(_)))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for KillChildOnDrop {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
+/// Owned `mare-test-mcp http` mock server; kills and reaps the child in [`Drop`] (even on panic).
+pub struct FakeHttpMcp {
+    child: KillChildOnDrop,
+    port: u16,
+    headers_file: std::path::PathBuf,
+}
+
+impl FakeHttpMcp {
+    /// Start `mare-test-mcp http` using unique state files under `dir` and wait until its port is ready.
+    pub fn spawn(dir: &std::path::Path) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port_file = dir.join(format!("fake-mcp-http-{id}.port"));
+        let headers_file = dir.join(format!("fake-mcp-http-{id}.headers"));
+        let _ = std::fs::remove_file(&port_file);
+        let _ = std::fs::remove_file(&headers_file);
+
+        let child = std::process::Command::new(fake_mcp_bin())
+            .arg("http")
+            .arg(&headers_file)
+            .arg(&port_file)
+            .spawn()
+            .expect("spawn mare-test-mcp http");
+        let mut child = KillChildOnDrop(Some(child));
+
+        let t0 = std::time::Instant::now();
+        let port = loop {
+            if let Ok(raw) = std::fs::read_to_string(&port_file)
+                && !raw.trim().is_empty()
+            {
+                break raw.trim().parse::<u16>().expect("fake-mcp http port must be u16");
+            }
+            if let Some(proc_child) = child.0.as_mut()
+                && let Ok(Some(status)) = proc_child.try_wait()
+            {
+                panic!("mare-test-mcp http exited before writing port: {status}");
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "mock MCP server didn't start");
+            // sleep-ok: polls mock HTTP MCP server port file until bound or deadline
+            std::thread::sleep(Duration::from_millis(50));
+        };
+
+        Self { child, port, headers_file }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    pub fn headers_file(&self) -> &std::path::Path {
+        &self.headers_file
+    }
+
+    /// Terminate and reap the mock server immediately (also performed automatically on drop).
+    pub fn shutdown(mut self) {
+        self.child.kill_and_reap();
+    }
 }

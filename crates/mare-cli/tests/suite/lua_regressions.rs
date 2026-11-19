@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::common::{LineRpc, mare_cmd};
+use crate::common::{RpcClient, mare_cmd};
 
 struct ChildGuard(Option<Child>);
 
@@ -81,16 +81,15 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let mut child = ChildGuard(Some(cmd.spawn().unwrap()));
     let inner = child.0.as_mut().unwrap();
     let stderr_rx = spawn_drain(inner.stderr.take().unwrap());
-    let mut rpc = LineRpc::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init.get("result").is_some(), "initialize failed: {init}");
 
-    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "shutdown failed: {shutdown}");
 
-    let LineRpc { r: stdout_reader, w: stdin_writer, .. } = rpc;
-    drop(stdin_writer);
+    let stdout_reader = rpc.into_reader().unwrap();
     let _stdout_rx = spawn_drain(stdout_reader);
 
     let status = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_secs(15));
@@ -145,8 +144,8 @@ return {
 	inject = { "agent", "tools" },
 	apply = function(ctx)
 		local tx, rx = mare.task.channel()
-		ctx:on("agent/message", function(ev)
-			local m = ev and ev.message
+		ctx:on("item/completed", function(ev)
+			local m = ev and ev.item and ev.item.message
 			local txt = m and m.content and m.content[1] and m.content[1].text
 			if type(txt) == "string" and txt:find("[subagent ", 1, true) then
 				tx:send(txt)

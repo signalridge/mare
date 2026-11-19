@@ -133,10 +133,15 @@ return function(D)
 		return out
 	end
 	local function project_lane(items, kind)
+		items = items or {}
 		if D.inputs and D.inputs.queue_view_items then
-			return D.inputs.queue_view_items(items, kind)
+			local deliveries = {}
+			for i = 1, #items do
+				deliveries[i] = kind
+			end
+			return mare.json.array(D.inputs.queue_view_items(items, deliveries))
 		end
-		return array_copy(items or {})
+		return array_copy(items)
 	end
 	local function enqueue_pub(queue_snapshot, messages, ids, action)
 		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages, ids = ids, action = action }

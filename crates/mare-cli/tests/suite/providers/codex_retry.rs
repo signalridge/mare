@@ -7,14 +7,9 @@
 use super::*;
 use crate::common::scripted::{Part, ScriptedModel, Step, Wire};
 
-/// SSE body of raw Responses events, each named after its `type`.
-fn sse(events: &[Value]) -> String {
-    events.iter().map(|e| format!("event: {}\ndata: {}\n\n", e["type"].as_str().unwrap(), e)).collect()
-}
-
 /// A `response.failed` stream with `error` (Codex `responses::sse_failed`).
 fn failed(error: Value) -> Step {
-    Step::Raw(Resp::sse(sse(&[
+    Step::Raw(Resp::sse(sse_events(&[
         json!({ "type": "response.created", "response": { "id": "resp_f", "status": "in_progress" } }),
         json!({ "type": "response.failed", "response": { "id": "resp_f", "status": "failed", "error": error } }),
     ])))
@@ -52,7 +47,7 @@ async fn run(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     exec(
         &h,
         r#"RETRY = {}
-           C.cordis:on("llm/retry", function(e) RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end)"#,
+           C.cordis:on("step/completed", function(e) if e.will_retry then RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end end)"#,
     )
     .await;
     let res = h.prompt("go", json!({})).await.unwrap();
@@ -221,9 +216,9 @@ async fn model_not_found_over_http_is_terminal() {
 
 #[tokio::test]
 async fn model_not_found_as_a_stream_error_event_is_terminal() {
-    local(model_not_found_is_terminal(Step::Raw(Resp::sse(sse(&[
-        json!({ "type": "error", "error": { "code": "model_not_found", "message": GONE } }),
-    ])))))
+    local(model_not_found_is_terminal(Step::Raw(Resp::sse(sse_events(&[json!({
+        "type": "error", "error": { "code": "model_not_found", "message": GONE }
+    })])))))
     .await
 }
 

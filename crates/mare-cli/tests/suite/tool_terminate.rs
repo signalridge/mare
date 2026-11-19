@@ -17,7 +17,7 @@ const TOOLS: &str = r#"
             execute = function() return { content = name, terminate = name == "finish" } end })
     end
     TURNS = 0
-    C.cordis:on("agent/turn-start", function() TURNS = TURNS + 1 end)
+    C.cordis:on("step/started", function() TURNS = TURNS + 1 end)
 "#;
 
 async fn turns(calls: serde_json::Value, extra: &str) -> i64 {

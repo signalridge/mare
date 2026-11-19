@@ -240,7 +240,7 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
             r#"
             local seen_type = ""
             local agent_err = ""
-            local off_err = C.cordis:on("agent/end", function(ev)
+            local off_err = C.cordis:on("turn/completed", function(ev)
                 if ev.error then agent_err = tostring(ev.error) end
             end)
             local off = C.cordis:on("input/submit", function(ev)

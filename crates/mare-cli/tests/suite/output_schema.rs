@@ -226,12 +226,12 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Invalid schema is rejected with INVALID_PARAMS (-32602).
-    let bad =
-        c.call("prompt", json!({ "text": "hi", "outputSchema": { "type": "nope" }, "wait": true }), |_| json!(null));
+    let bad = c
+        .call_raw("prompt", json!({ "text": "hi", "outputSchema": { "type": "nope" }, "wait": true }), |_| json!(null));
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
 
     // Schema with numbers that cannot be losslessly represented in Lua is rejected with INVALID_PARAMS (-32602)
@@ -241,22 +241,23 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
     )
     .unwrap();
     let imprecise =
-        c.call("prompt", json!({ "text": "hi", "outputSchema": imprecise_schema, "wait": true }), |_| json!(null));
+        c.call_raw("prompt", json!({ "text": "hi", "outputSchema": imprecise_schema, "wait": true }), |_| json!(null));
     assert_eq!(imprecise["error"]["code"], -32602, "{imprecise}");
     assert!(imprecise["error"]["message"].as_str().unwrap().contains("losslessly"), "{imprecise}");
 
     // Valid structured turn returns `result.structured`.
     let schema = sample_schema();
-    let ok =
-        c.call("prompt", json!({ "text": "hi", "outputSchema": schema, "requestId": "req-1", "wait": true }), |_| {
-            json!(null)
-        });
+    let ok = c.call_raw(
+        "prompt",
+        json!({ "text": "hi", "outputSchema": schema, "requestId": "req-1", "wait": true }),
+        |_| json!(null),
+    );
     let res = &ok["result"]["result"];
     assert!(res["error"].is_null(), "{ok}");
     assert_eq!(res["structured"], json!({ "answer": "ok", "count": 5 }), "{ok}");
 
     // Reusing `requestId` with a different `outputSchema` triggers `request_id_conflict`.
-    let conflict = c.call(
+    let conflict = c.call_raw(
         "prompt",
         json!({ "text": "hi", "outputSchema": { "type": "object" }, "requestId": "req-1", "wait": true }),
         |_| json!(null),
@@ -264,13 +265,13 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
     assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
 
     // Output violating schema fails with `error_kind == "invalid_output"`.
-    let failed = c.call("prompt", json!({ "text": "hi", "outputSchema": schema, "wait": true }), |_| json!(null));
+    let failed = c.call_raw("prompt", json!({ "text": "hi", "outputSchema": schema, "wait": true }), |_| json!(null));
     let fres = &failed["result"]["result"];
     assert_eq!(fres["error_kind"], "invalid_output", "{failed}");
     assert!(fres["structured"].is_null(), "{failed}");
     assert!(fres["error"].as_str().unwrap().contains("output schema validation failed"), "{failed}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -291,16 +292,18 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
         .spawn()
         .unwrap();
 
-    let mut c2 = LineRpc::new(BufReader::new(held.stdout.take().unwrap()), held.stdin.take().unwrap());
-    c2.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let first = c2.call("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
+    let mut c2 = RpcClient::new(BufReader::new(held.stdout.take().unwrap()), held.stdin.take().unwrap());
+    c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let first = c2.call_raw("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
     assert_eq!(first["result"]["started"], true, "{first}");
     let busy =
-        c2.call("prompt", json!({ "text": "second", "outputSchema": sample_schema(), "wait": false }), |_| json!(null));
+        c2.call_raw("prompt", json!({ "text": "second", "outputSchema": sample_schema(), "wait": false }), |_| {
+            json!(null)
+        });
     assert_eq!(busy["error"]["code"], -32602, "{busy}");
     assert!(busy["error"]["message"].as_str().unwrap().contains("busy"), "{busy}");
-    c2.call("abort", json!({}), |_| json!(null));
-    c2.call("shutdown", json!({}), |_| json!(null));
+    c2.call_raw("abort", json!({}), |_| json!(null));
+    c2.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = held.wait();
 }
 
@@ -559,34 +562,30 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
 
     // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task
     // and must be rejected because 1.0e-9223372036854775808 cannot be represented losslessly in Lua.
-    use std::io::Write as _;
     let raw_prompt = r#"{"jsonrpc":"2.0","id":9001,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-9223372036854775808,"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
-    writeln!(c.w, "{raw_prompt}").unwrap();
-    c.w.flush().unwrap();
-    let resp = c.wait(9001, |_| json!(null));
+    c.write_raw_line(raw_prompt);
+    let resp = c.wait_raw(9001, |_| json!(null));
     assert_eq!(resp["error"]["code"], -32602, "expected invalidParams rejection: {resp}");
 
     // Exponent beyond i128 bounds must also be rejected cleanly without panicking.
     let raw_huge_exp = r#"{"jsonrpc":"2.0","id":9002,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-999999999999999999999999999999999999999,"properties":{"x":{"type":"number"}}}}}"#;
-    writeln!(c.w, "{raw_huge_exp}").unwrap();
-    c.w.flush().unwrap();
-    let huge_resp = c.wait(9002, |_| json!(null));
+    c.write_raw_line(raw_huge_exp);
+    let huge_resp = c.wait_raw(9002, |_| json!(null));
     assert_eq!(huge_resp["error"]["code"], -32602, "expected invalidParams rejection: {huge_resp}");
 
     // Extreme negative exponent in services.register schema (exercises json_to_lua_lossless) must be rejected cleanly.
     let raw_svc = r#"{"jsonrpc":"2.0","id":9003,"method":"services.register","params":{"name":"ext","methods":{"ping":{"doc":"ping","parameters":{"type":"object","default":1.0e-9223372036854775808},"result":{"type":"object"}}}}}"#;
-    writeln!(c.w, "{raw_svc}").unwrap();
-    c.w.flush().unwrap();
-    let svc_resp = c.wait(9003, |_| json!(null));
+    c.write_raw_line(raw_svc);
+    let svc_resp = c.wait_raw(9003, |_| json!(null));
     assert!(svc_resp.get("error").is_some(), "expected lossless rejection: {svc_resp}");
 
     // Non-lossless integer in services.register is cleanly rejected with an RPC error.
-    let bad_svc = c.call(
+    let bad_svc = c.call_raw(
         "services.register",
         json!({
             "name": "badext",
@@ -605,13 +604,12 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     // Connection remains healthy after rejected extreme-exponent requests:
     // exact-representable numbers in outputSchema and services.register succeed.
     let ok_prompt = r#"{"jsonrpc":"2.0","id":9004,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":{"x":0.5},"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
-    writeln!(c.w, "{ok_prompt}").unwrap();
-    c.w.flush().unwrap();
-    let ok_resp = c.wait(9004, |_| json!(null));
+    c.write_raw_line(ok_prompt);
+    let ok_resp = c.wait_raw(9004, |_| json!(null));
     assert!(ok_resp.get("error").is_none(), "{ok_resp}");
     assert_eq!(ok_resp["result"]["result"]["structured"], json!({ "x": 0 }), "{ok_resp}");
 
-    let ok_svc = c.call(
+    let ok_svc = c.call_raw(
         "services.register",
         json!({
             "name": "okext",
@@ -627,9 +625,9 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     );
     assert!(ok_svc.get("error").is_none(), "{ok_svc}");
 
-    let list = c.call("services.list", json!({}), |_| json!(null));
+    let list = c.call_raw("services.list", json!({}), |_| json!(null));
     assert!(list.get("error").is_none(), "{list}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

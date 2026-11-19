@@ -76,8 +76,8 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     let cmd_id = c.request("commands.run", json!({"line": "/c9-select"}));
     let mut select_req_id = None;
@@ -201,7 +201,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         && p["align"] == "left"
         && p["text"].as_str().is_some_and(|t| t.contains("stat"))));
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -251,11 +251,11 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
+    let mut rpc = RpcClient::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
+    rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
     for (path, should_exist) in [("root-plain.txt", true), ("root-human.txt", true), ("child-human.txt", true)] {
         let mut approvals = 0;
-        let response = rpc.call("prompt", json!({"text":"write exact file","wait":true}), |request| {
+        let response = rpc.call_raw("prompt", json!({"text":"write exact file","wait":true}), |request| {
             assert_eq!(request["method"], "approval.request", "{request}");
             approvals += 1;
             json!({"decision":"allow"})
@@ -325,13 +325,13 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut nocap = LineRpc::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
-    nocap.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let nocap_res = nocap.call("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
+    let mut nocap = RpcClient::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
+    nocap.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let nocap_res = nocap.call_raw("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
         panic!("unexpected UI callback without capabilities.ui: {cb}")
     });
     assert!(nocap_res.get("error").is_none(), "{nocap_res}");
-    nocap.call("shutdown", json!({}), |_| json!(null));
+    nocap.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child_nocap.wait();
 
     // 2. With `capabilities.ui = true`, test `sel:close()` -> `ui.select.close` and Lua cancel -> `$/cancelRequest`.
@@ -344,8 +344,8 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
 
     let close_id = c.request("commands.run", json!({ "line": "/c9-close" }));
     let mut saw_close_note = false;
@@ -409,7 +409,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     assert!(saw_cancel_req, "cancelling ui.select must send $/cancelRequest");
     assert!(cancel_notes.iter().any(|p| p["text"] == "c9-cancel:ok"), "{cancel_notes:?}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -507,10 +507,10 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
-    let drive = |c: &mut TimedLineRpc<std::process::ChildStdin>,
+    let drive = |c: &mut RpcClient,
                  cmd: &str,
                  trigger_highlight: bool,
                  expect_close_note: bool,
@@ -528,7 +528,7 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
             || !saw_notify
         {
             let msg = c
-                .read_timeout(deadline)
+                .read_deadline(deadline)
                 .unwrap_or_else(|e| panic!("{cmd} stalled ({e}): close={saw_close_note} cancel={saw_cancel_req} notify={saw_notify} cmd={cmd_res:?}"));
             match msg.get("method").and_then(Value::as_str) {
                 Some("ui.select") if msg.get("id").is_some() => {
@@ -571,14 +571,14 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
     drive(&mut c, "/c9-cancel-token", true, false, "cancel-token:ok");
 
     // Dismissing ui.select / ui.input / ui.editor with null must yield (nil, "cancelled").
-    let dismiss_res = c.call("commands.run", json!({"line": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
+    let dismiss_res = c.call_raw("commands.run", json!({"line": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
         Some("ui.select") => json!({"index": null}),
         Some("ui.input" | "ui.editor") => json!({"text": null}),
         other => panic!("unexpected server call: {other:?}: {req}"),
     });
     assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -661,9 +661,9 @@ end }}"#
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {}}), |_| json!(null));
-    let res = c.call("commands.run", json!({"line": "/c9-probe-all"}), |req| {
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {}}), |_| json!(null));
+    let res = c.call_raw("commands.run", json!({"line": "/c9-probe-all"}), |req| {
         panic!("unexpected UI RPC request when capabilities.ui is false: {req}")
     });
     assert!(res.get("error").is_none(), "probe-all error: {res}");
@@ -678,13 +678,13 @@ end }}"#
         ("confirm", "ui.confirm"),
         ("questions", "ui.questions"),
     ] {
-        c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
         let cmd_id = c.request("commands.run", json!({"line": format!("/c9-withdraw {kind}")}));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // Wait for the server -> host UI request and withhold any reply; withdraw ui capability instead.
         let mut ui_req_id: Option<Value> = None;
         while ui_req_id.is_none() {
-            let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("waiting for {rpc_method} ({kind}): {e}"));
+            let msg = c.read_deadline(deadline).unwrap_or_else(|e| panic!("waiting for {rpc_method} ({kind}): {e}"));
             if msg.get("method").and_then(Value::as_str) == Some(rpc_method) && msg.get("id").is_some() {
                 ui_req_id = Some(msg["id"].clone());
             } else if msg.get("id") == Some(&json!(cmd_id)) {
@@ -696,8 +696,9 @@ end }}"#
         let mut saw_cmd = false;
         let mut saw_cancel = false;
         while !saw_init || !saw_cmd || !saw_cancel {
-            let msg =
-                c.read_timeout(deadline).unwrap_or_else(|e| panic!("{kind} hung after ui capability withdrawal ({e})"));
+            let msg = c
+                .read_deadline(deadline)
+                .unwrap_or_else(|e| panic!("{kind} hung after ui capability withdrawal ({e})"));
             if msg.get("method").and_then(Value::as_str) == Some("$/cancelRequest")
                 && Some(&msg["params"]["id"]) == ui_req_id.as_ref()
             {
@@ -712,7 +713,7 @@ end }}"#
         }
     }
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 
     // 3. Headless `-p` without any UI responder also returns `(nil, "unavailable")` for all 5 calls.
@@ -789,14 +790,14 @@ end }}"#
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     // 1. Host RPC error on confirm/questions must yield (nil, "unavailable").
     let err_cmd = c.request("commands.run", json!({"line": "/c9-error-prompts"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("c9-error-prompts stalled: {e}"));
+        let msg = c.read_deadline(deadline).unwrap_or_else(|e| panic!("c9-error-prompts stalled: {e}"));
         match msg.get("method").and_then(Value::as_str) {
             Some("ui.confirm" | "ui.questions") if msg.get("id").is_some() => {
                 c.send(json!({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "host failed"}}));
@@ -813,7 +814,7 @@ end }}"#
     let _disc_cmd = c.request("commands.run", json!({"line": "/c9-disconnect-select"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("waiting for ui.select: {e}"));
+        let msg = c.read_deadline(deadline).unwrap_or_else(|e| panic!("waiting for ui.select: {e}"));
         if msg.get("method").and_then(Value::as_str) == Some("ui.select") && msg.get("id").is_some() {
             break;
         }
@@ -907,18 +908,18 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
-    c.call("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
 
     #[cfg(unix)]
     let mut peer = {
         let sock = home.path().join(format!("state/peers/{}.sock", child.id()));
         let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
-        let mut p = TimedLineRpc::new(BufReader::new(stream.try_clone().unwrap()), stream);
+        let mut p = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
         // Even if peer requests `ui = true`, a peer connection never takes over UI or replies.
-        p.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
-        p.call("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
+        p.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+        p.call_raw("events.subscribe", json!({"include": ["interaction/*"]}), |_| json!(null));
         p
     };
 
@@ -927,7 +928,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
     let mut events = Vec::new();
     let mut cmd_done = false;
     while !cmd_done || events.len() < 8 {
-        let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("primary stalled ({e}): events={events:?}"));
+        let msg = c.read_deadline(deadline).unwrap_or_else(|e| panic!("primary stalled ({e}): events={events:?}"));
         match msg.get("method").and_then(Value::as_str) {
             Some("ui.select") if msg.get("id").is_some() => {
                 if msg["params"]["title"] == "IntPick" {
@@ -985,7 +986,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         let mut peer_events = Vec::new();
         while peer_events.len() < 8 {
             let msg = peer
-                .read_timeout(deadline)
+                .read_deadline(deadline)
                 .unwrap_or_else(|e| panic!("peer missed interaction events ({e}): {peer_events:?}"));
             if let Some(m) = msg.get("method").and_then(Value::as_str) {
                 assert_ne!(m, "ui.select", "peer must never receive ui.select request");
@@ -997,15 +998,15 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         assert_eq!(peer_events.len(), 8, "peer events: {peer_events:?}");
     }
 
-    let check = c.call("commands.run", json!({"line": "/c9-int-check-log"}), |_| json!(null));
+    let check = c.call_raw("commands.run", json!({"line": "/c9-int-check-log"}), |_| json!(null));
     assert!(check.get("error").is_none(), "lua observer log check failed: {check}");
 
     // Withdrawing `capabilities.ui` triggers the real `unavailable` path with a paired event.
-    c.call("initialize", json!({"capabilities": {"ui": false}}), |_| json!(null));
-    let nocap = c.call("commands.run", json!({"line": "/c9-int-nocap"}), |_| json!(null));
+    c.call_raw("initialize", json!({"capabilities": {"ui": false}}), |_| json!(null));
+    let nocap = c.call_raw("commands.run", json!({"line": "/c9-int-nocap"}), |_| json!(null));
     assert!(nocap.get("error").is_none(), "nocap unavailable check failed: {nocap}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -1044,10 +1045,10 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
-    let listed = c.call("events.list", json!({}), |_| json!(null));
+    let listed = c.call_raw("events.list", json!({}), |_| json!(null));
     let event_defs = listed["result"]["data"].as_array().expect("events.list data");
     for name in ["interaction/requested", "interaction/resolved", "ui/print", "ui/card"] {
         assert!(event_defs.iter().any(|e| e["name"] == name), "events.list missing {name}");
@@ -1056,7 +1057,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     assert_eq!(print_def["delivery"], "lossy");
     assert_eq!(print_def["ignorable"], true);
 
-    c.call("events.subscribe", json!({"include": ["ui/*"]}), |_| json!(null));
+    c.call_raw("events.subscribe", json!({"include": ["ui/*"]}), |_| json!(null));
     let cmd_id = c.request("commands.run", json!({"line": "/c9-emit-output"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut prints = Vec::new();
@@ -1064,7 +1065,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     let mut cmd_done = false;
     while !cmd_done || prints.len() < 2 || cards.len() < 2 {
         let msg =
-            c.read_timeout(deadline).unwrap_or_else(|e| panic!("timed out ({e}): prints={prints:?} cards={cards:?}"));
+            c.read_deadline(deadline).unwrap_or_else(|e| panic!("timed out ({e}): prints={prints:?} cards={cards:?}"));
         match msg.get("method").and_then(Value::as_str) {
             Some("event") => match msg["params"]["type"].as_str() {
                 Some("ui/print") => prints.push(msg["params"]["data"].clone()),
@@ -1091,13 +1092,13 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     let saved_card = cards.iter().find(|d| d["title"] == "Saved Card").expect("missing Saved Card event");
     assert_eq!(saved_card["persistent"], true, "{saved_card}");
 
-    let entries = c.call("session.entries", json!({}), |_| json!(null));
+    let entries = c.call_raw("session.entries", json!({}), |_| json!(null));
     let entries_str = entries["result"]["entries"].to_string();
     assert!(entries_str.contains("Saved Card"), "persistent card missing from session.entries: {entries_str}");
     assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.entries: {entries_str}");
     assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.entries: {entries_str}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 

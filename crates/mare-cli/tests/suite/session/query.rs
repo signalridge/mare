@@ -257,13 +257,13 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
 
     // 1. Title-only search + camelCase filters.
-    let titled = c.call(
+    let titled = c.call_raw(
         "session.search_sessions",
         json!({
             "titleQuery": "Beta Child",
@@ -280,7 +280,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
 
     // 2. Archived filter parity.
     let archived =
-        c.call("session.search_sessions", json!({ "query": "needle", "filters": { "archived": true } }), |_| {
+        c.call_raw("session.search_sessions", json!({ "query": "needle", "filters": { "archived": true } }), |_| {
             json!(null)
         });
     let arch_hits = archived["result"]["hits"].as_array().unwrap_or_else(|| panic!("{archived}"));
@@ -288,11 +288,11 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(arch_hits[0]["sessionId"], "rpc-archived");
 
     // 3. Invalid params (-32602) when session.search_events omits sessionId.
-    let missing_sid = c.call("session.search_events", json!({ "query": "needle" }), |_| json!(null));
+    let missing_sid = c.call_raw("session.search_events", json!({ "query": "needle" }), |_| json!(null));
     assert_eq!(missing_sid["error"]["code"], -32602, "{missing_sid}");
 
     // 4. Paginated event search with stable cursor and surface filter.
-    let page1 = c.call(
+    let page1 = c.call_raw(
         "session.search_events",
         json!({
             "sessionId": "rpc-child",
@@ -305,7 +305,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(p1_hits.len(), 20, "{page1}");
     let cursor = page1["result"]["cursor"].as_str().unwrap_or_else(|| panic!("{page1}")).to_string();
 
-    let page2 = c.call(
+    let page2 = c.call_raw(
         "session.search_events",
         json!({
             "sessionId": "rpc-child",
@@ -322,14 +322,14 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
 
     // 5. Large event (>64 KiB) fails inline and succeeds chunked.
     let large_search =
-        c.call("session.search_events", json!({ "sessionId": "rpc-child", "query": "oversize marker" }), |_| {
+        c.call_raw("session.search_events", json!({ "sessionId": "rpc-child", "query": "oversize marker" }), |_| {
             json!(null)
         });
     let large_eid = large_search["result"]["hits"][0]["eventId"].as_str().unwrap().to_string();
-    let too_large = c.call("session.read_event", json!({ "eventId": large_eid }), |_| json!(null));
+    let too_large = c.call_raw("session.read_event", json!({ "eventId": large_eid }), |_| json!(null));
     assert!(too_large["error"]["message"].as_str().unwrap_or("").contains("QUERY_EVENT_TOO_LARGE"), "{too_large}");
 
-    let chunk1 = c.call(
+    let chunk1 = c.call_raw(
         "session.read_event",
         json!({ "eventId": large_eid, "offset": 0, "maxBytes": 4096, "before": 1 }),
         |_| json!(null),
@@ -340,11 +340,11 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(chunk1["result"]["neighbors"].as_array().unwrap().len(), 1, "{chunk1}");
 
     // 6. Lineage & event trace RPCs.
-    let st = c.call("session.trace_session", json!({ "sessionId": "rpc-root" }), |_| json!(null));
+    let st = c.call_raw("session.trace_session", json!({ "sessionId": "rpc-root" }), |_| json!(null));
     assert_eq!(st["result"]["descendants"][0]["session"]["sessionId"], "rpc-child", "{st}");
     assert_eq!(st["result"]["complete"], true, "{st}");
 
-    let et = c.call("session.trace_event", json!({ "sessionId": "rpc-child", "seq": 2 }), |_| json!(null));
+    let et = c.call_raw("session.trace_event", json!({ "sessionId": "rpc-child", "seq": 2 }), |_| json!(null));
     assert_eq!(et["result"]["surface"], "shadowed", "{et}");
     assert_eq!(et["result"]["replacedBy"], 3, "{et}");
 
@@ -357,7 +357,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
         json!({"type":"message","id":"appended","timestamp":3200,"message":{"role":"user","content":"extra"}})
     )
     .unwrap();
-    let stale = c.call(
+    let stale = c.call_raw(
         "session.search_events",
         json!({
             "sessionId": "rpc-child",
@@ -370,10 +370,10 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert!(stale["error"]["message"].as_str().unwrap_or("").contains("stale history cursor"), "{stale}");
 
     // 8. Live session prompt opens tool journal; RPC history query must still succeed and see live session!
-    let prompted = c.call("prompt", json!({ "text": "live-rpc-prompt-marker", "wait": true }), |_| json!(null));
+    let prompted = c.call_raw("prompt", json!({ "text": "live-rpc-prompt-marker", "wait": true }), |_| json!(null));
     assert!(prompted.get("error").is_none(), "{prompted}");
 
-    let live_res = c.call(
+    let live_res = c.call_raw(
         "session.search_sessions",
         json!({
             "query": "live-rpc-reply-marker",
@@ -385,7 +385,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert_eq!(live_hits.len(), 1, "live RPC session should be searchable while journal is active: {live_res}");
     assert_eq!(live_hits[0]["availability"], "live");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -476,17 +476,17 @@ return {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    c.call("initialize", json!({}), |_| json!(null));
+    c.call_raw("initialize", json!({}), |_| json!(null));
 
-    let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     let names: Vec<&str> =
         providers["result"]["data"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert!(names.contains(&"persisted-sessions"), "{providers}");
     assert!(names.contains(&"live-sessions"), "{providers}");
 
-    let search = c.call(
+    let search = c.call_raw(
         "query.call",
         json!({ "operation": "session.search", "arguments": { "query": "query_service_needle" } }),
         |_| json!(null),
@@ -495,7 +495,7 @@ return {
     assert_eq!(search["result"]["coverage"]["persisted"], true, "{search}");
     assert_eq!(search["result"]["hits"][0]["session_id"], "q-one", "{search}");
 
-    let step_bound_persisted = c.call(
+    let step_bound_persisted = c.call_raw(
         "query.call",
         json!({
             "operation": "session.search",
@@ -509,35 +509,35 @@ return {
         "{step_bound_persisted}"
     );
 
-    let mut_err = c.call("query.call", json!({ "operation": "probe.mutate", "arguments": {} }), |_| json!(null));
+    let mut_err = c.call_raw("query.call", json!({ "operation": "probe.mutate", "arguments": {} }), |_| json!(null));
     assert!(mut_err["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{mut_err}");
 
     // a read-only query cannot release a provider registration (the release runs in the caller's
     // execution context, not the registrant's), a command can
-    let listed = |c: &mut LineRpc<_, _>, name: &str| {
-        let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let listed = |c: &mut RpcClient, name: &str| {
+        let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
         providers["result"]["data"].as_array().unwrap().iter().any(|p| p["name"] == name)
     };
-    let revoke = c.call("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
+    let revoke = c.call_raw("query.call", json!({ "operation": "probe.unregister", "arguments": {} }), |_| json!(null));
     assert!(revoke["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{revoke}");
     assert!(listed(&mut c, "probe-mut"), "a refused release keeps the provider");
     // nor register one
-    let late = c.call("query.call", json!({ "operation": "probe.register", "arguments": {} }), |_| json!(null));
+    let late = c.call_raw("query.call", json!({ "operation": "probe.register", "arguments": {} }), |_| json!(null));
     assert!(late["error"]["message"].as_str().unwrap_or("").contains("ephemeral-read-only"), "{late}");
     assert!(!listed(&mut c, "probe-late"), "a refused registration adds no provider");
 
-    let act = c.call("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
+    let act = c.call_raw("query.call", json!({ "operation": "probe.activity", "arguments": {} }), |_| json!(null));
     assert_eq!(act["result"]["version"], 1, "{act}");
     assert_eq!(act["result"]["busy"], false, "{act}");
     assert!(act["result"]["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{act}");
     assert_eq!(act["result"]["extra"]["probe"]["ok"], true, "{act}");
 
-    c.call("commands.run", json!({ "line": "/probe-release" }), |_| json!(null));
+    c.call_raw("commands.run", json!({ "line": "/probe-release" }), |_| json!(null));
     assert!(!listed(&mut c, "probe-mut"), "a command releases the provider");
-    c.call("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
+    c.call_raw("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
     assert!(listed(&mut c, "probe-late"), "a command registers a provider");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -561,34 +561,33 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let providers = c.call("query.providers", json!({}), |_| json!(null));
+    let providers = c.call_raw("query.providers", json!({}), |_| json!(null));
     assert!(providers["result"]["data"].is_array(), "query.providers must return {{data}}: {providers}");
 
     let bad_args =
-        c.call("query.call", json!({ "operation": "session.search", "arguments": {}, "extra": true }), |_| json!(null));
+        c.call_raw("query.call", json!({ "operation": "session.search", "arguments": {}, "extra": true }), |_| {
+            json!(null)
+        });
     assert_eq!(bad_args["error"]["data"]["code"], json!("invalid_arguments"), "{bad_args}");
 
-    let missing_op = c.call("query.call", json!({ "operation": "no.such.op", "arguments": {} }), |_| json!(null));
+    let missing_op = c.call_raw("query.call", json!({ "operation": "no.such.op", "arguments": {} }), |_| json!(null));
     assert_eq!(missing_op["error"]["data"]["code"], json!("unavailable"), "{missing_op}");
 
-    let stale_cursor = c.call(
+    let stale_cursor = c.call_raw(
         "query.call",
         json!({ "operation": "session.search", "arguments": { "query": "x", "cursor": "not-json" } }),
         |_| json!(null),
     );
     assert_eq!(stale_cursor["error"]["data"]["code"], json!("query.stale_cursor"), "{stale_cursor}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
-fn spawn_query_probe_rpc(
-    dir: &std::path::Path,
-    plugin_source: &str,
-) -> (std::process::Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+fn spawn_query_probe_rpc(dir: &std::path::Path, plugin_source: &str) -> (std::process::Child, RpcClient) {
     let home = dir.join("home");
     let work = dir.join("work");
     let plug = home.join("config/plugins/query-rpc-probe");
@@ -608,8 +607,8 @@ fn spawn_query_probe_rpc(
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     (child, c)
 }
 
@@ -659,18 +658,18 @@ return {
     );
 
     let cancel_req = c.request("query.call", json!({ "operation": "probe.wait_cancel", "arguments": {} }));
-    let start_cmd = c.call("commands.run", json!({ "line": "/probe-await-cancel-start" }), |_| json!(null));
+    let start_cmd = c.call_raw("commands.run", json!({ "line": "/probe-await-cancel-start" }), |_| json!(null));
     assert!(start_cmd.get("error").is_none(), "{start_cmd}");
     c.notify("$/cancelRequest", json!({ "id": cancel_req }));
-    let cancelled_reply = c.wait(cancel_req, |_| json!(null));
+    let cancelled_reply = c.wait_raw(cancel_req, |_| json!(null));
     assert_eq!(cancelled_reply["error"]["data"]["code"], json!("cancelled"), "{cancelled_reply}");
 
     let inspect =
-        c.call("query.call", json!({ "operation": "probe.inspect_cancel", "arguments": {} }), |_| json!(null));
+        c.call_raw("query.call", json!({ "operation": "probe.inspect_cancel", "arguments": {} }), |_| json!(null));
     assert_eq!(inspect["result"]["was_cancelled"], json!(true), "{inspect}");
     assert_eq!(inspect["result"]["active_cleared"], json!(true), "{inspect}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -724,17 +723,18 @@ return {
     );
 
     let replace_req = c.request("query.call", json!({ "operation": "probe.block_replace", "arguments": {} }));
-    let block_started = c.call("commands.run", json!({ "line": "/probe-await-block-start" }), |_| json!(null));
+    let block_started = c.call_raw("commands.run", json!({ "line": "/probe-await-block-start" }), |_| json!(null));
     assert!(block_started.get("error").is_none(), "{block_started}");
-    let dropped = c.call("commands.run", json!({ "line": "/probe-drop-and-unblock" }), |_| json!(null));
+    let dropped = c.call_raw("commands.run", json!({ "line": "/probe-drop-and-unblock" }), |_| json!(null));
     assert!(dropped.get("error").is_none(), "{dropped}");
-    let changed_reply = c.wait(replace_req, |_| json!(null));
+    let changed_reply = c.wait_raw(replace_req, |_| json!(null));
     assert_eq!(changed_reply["error"]["data"]["code"], json!("query.provider_changed"), "{changed_reply}");
 
-    let inspect = c.call("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
+    let inspect =
+        c.call_raw("query.call", json!({ "operation": "probe.inspect_drop", "arguments": {} }), |_| json!(null));
     assert_eq!(inspect["result"]["saw_drop_cancel"], json!(true), "{inspect}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -774,13 +774,13 @@ return {
         ("probe.write", json!({ "path": forbidden })),
         ("probe.network", json!({ "url": "http://127.0.0.1:9/no-network" })),
     ] {
-        let resp = c.call("query.call", json!({ "operation": operation, "arguments": arguments }), |_| json!(null));
+        let resp = c.call_raw("query.call", json!({ "operation": operation, "arguments": arguments }), |_| json!(null));
         assert_eq!(resp["error"]["data"]["code"], json!("denied"), "{operation}: {resp}");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(msg.contains("denied") && msg.contains("ephemeral-read-only"), "{operation}: {resp}");
     }
     assert!(!forbidden.exists(), "forbidden write must not create file");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

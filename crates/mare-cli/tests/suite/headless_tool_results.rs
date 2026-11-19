@@ -116,63 +116,38 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
         if name == "image_only_tool" { &expected_image_content } else { &expected_empty }
     };
 
-    let tool_msg_events: Vec<&Value> = events
-        .iter()
-        .filter(|e| e["type"] == "agent/message" && e["data"]["message"]["role"] == "tool_result")
-        .collect();
-    let msg_names: Vec<&str> =
-        tool_msg_events.iter().filter_map(|e| e["data"]["message"]["tool_name"].as_str()).collect();
-    assert_eq!(msg_names, expected_names, "{tool_msg_events:?}");
-    for ev in &tool_msg_events {
-        let name = ev["data"]["message"]["tool_name"].as_str().unwrap();
-        let content = &ev["data"]["message"]["content"];
-        assert!(content.is_array(), "agent/message: {ev}");
-        assert_eq!(content, expected_content(name), "agent/message: {ev}");
-    }
-
-    let tool_result_events: Vec<&Value> = events.iter().filter(|e| e["type"] == "agent/tool-result").collect();
-    let res_names: Vec<&str> = tool_result_events.iter().filter_map(|e| e["data"]["call"]["name"].as_str()).collect();
-    assert_eq!(res_names, expected_names, "{tool_result_events:?}");
-    for ev in &tool_result_events {
-        let name = ev["data"]["call"]["name"].as_str().unwrap();
-        assert_eq!(ev["data"]["result_status"], "success", "{ev}");
-        let content = &ev["data"]["message"]["content"];
-        assert!(content.is_array(), "agent/tool-result: {ev}");
-        assert_eq!(content, expected_content(name), "agent/tool-result: {ev}");
+    let tool_items: Vec<&Value> =
+        events.iter().filter(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call").collect();
+    let res_names: Vec<&str> = tool_items.iter().filter_map(|e| e["data"]["item"]["call"]["name"].as_str()).collect();
+    assert_eq!(res_names, expected_names, "{tool_items:?}");
+    for ev in &tool_items {
+        let item = &ev["data"]["item"];
+        let name = item["call"]["name"].as_str().unwrap();
+        assert_eq!(item["result_status"], "success", "{ev}");
+        let content = &item["message"]["content"];
+        assert!(content.is_array(), "item/completed tool_result: {ev}");
+        assert_eq!(content, expected_content(name), "item/completed tool_result: {ev}");
     }
 
     let empty_tool_end = events
         .iter()
-        .find(|e| e["type"] == "agent/tool-end" && e["data"]["call"]["name"] == "empty_table_tool")
-        .expect("agent/tool-end for empty_table_tool");
-    assert_eq!(empty_tool_end["data"]["result"]["content"], json!([]), "{empty_tool_end}");
+        .find(|e| {
+            e["type"] == "item/completed"
+                && e["data"]["item"]["type"] == "tool_call"
+                && e["data"]["item"]["call"]["name"] == "empty_table_tool"
+        })
+        .expect("item/completed for empty_table_tool");
+    assert_eq!(empty_tool_end["data"]["item"]["result"]["content"], json!([]), "{empty_tool_end}");
 
-    let turn_end = events.iter().find(|e| e["type"] == "agent/turn-end").expect("agent/turn-end");
-    let turn_results = turn_end["data"]["results"].as_array().expect("results array");
-    assert_eq!(turn_results.len(), 3, "{turn_end}");
-    for r in turn_results {
-        let name = r["tool_name"].as_str().unwrap();
-        assert_eq!(&r["content"], expected_content(name), "{r}");
-    }
-
-    let agent_end = events.iter().find(|e| e["type"] == "agent/end").expect("agent/end");
-    let end_tool_results: Vec<&Value> = agent_end["data"]["messages"]
-        .as_array()
-        .expect("messages array")
-        .iter()
-        .filter(|m| m["role"] == "tool_result")
-        .collect();
-    assert_eq!(end_tool_results.len(), 3, "{agent_end}");
-    for m in end_tool_results {
-        let name = m["tool_name"].as_str().unwrap();
-        assert_eq!(&m["content"], expected_content(name), "{m}");
-    }
+    assert!(events.iter().any(|e| e["type"] == "step/completed"), "{events:?}");
+    let agent_end = events.iter().find(|e| e["type"] == "turn/completed").expect("turn/completed");
+    assert_eq!(agent_end["data"]["status"], "completed", "{agent_end}");
 
     // Image-only result stays inside tool_result without a synthetic user message.
     let has_image_user_msg = events.iter().any(|e| {
-        e["type"] == "agent/message"
-            && e["data"]["message"]["role"] == "user"
-            && e["data"]["message"]["content"]
+        e["type"] == "item/completed"
+            && e["data"]["item"]["type"] == "user_message"
+            && e["data"]["item"]["message"]["content"]
                 .as_array()
                 .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image" && b["data"] == PNG_1X1_B64))
     });

@@ -12,22 +12,22 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
         sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),
     )
     .unwrap();
-    let listed = sender.primary.call("peer.client_list", json!({}), |_| json!(null));
+    let listed = sender.primary.call_raw("peer.client_list", json!({}), |_| json!(null));
     assert!(listed["result"]["value"].as_array().unwrap().iter().any(|entry| entry["pid"] == receiver.child.id()));
-    let opened = sender.primary.call("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
+    let opened = sender.primary.call_raw("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
     assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.child.id());
-    let switched = sender.primary.call("session.new", json!({}), |_| json!(null));
+    let switched = sender.primary.call_raw("session.new", json!({}), |_| json!(null));
     assert!(switched["result"]["id"].is_string(), "{switched}");
-    let still_open = sender.primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
+    let still_open = sender.primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
     assert!(still_open["result"]["value"].is_object(), "client must survive session switch: {still_open}");
     let mut unprivileged = sender.peer();
     assert_eq!(
-        err_code(&unprivileged.call("peer.client_connect", json!({"target":"receiver"}), |_| json!(null))),
+        err_code(&unprivileged.call_raw("peer.client_connect", json!({"target":"receiver"}), |_| json!(null))),
         METHOD_NOT_FOUND
     );
     for (index, expected) in [(0, "delivered"), (1, "rejected")] {
-        let sent = sender.primary.call(
+        let sent = sender.primary.call_raw(
             "peer.client_send",
             json!({"handle":handle,"text":"please keep this as data /quit"}),
             |_| json!(null),
@@ -43,13 +43,13 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
         receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":index}}));
         for _ in 0..2 {
             let received =
-                sender.primary.call("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
+                sender.primary.call_raw("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
             assert_eq!(received["result"]["value"]["status"], expected, "{received}");
         }
         if index == 0 {
-            let start = wait_event(&mut receiver.primary, "agent/start", "please keep this as data");
+            let start = wait_event(&mut receiver.primary, "turn/started", "please keep this as data");
             assert!(start.to_string().contains("cannot approve any action"));
-            wait_event(&mut receiver.primary, "agent/end", "");
+            wait_event(&mut receiver.primary, "turn/completed", "");
         }
     }
     let waiting = sender.primary.request("peer.client_wait_idle", json!({"handle":handle,"timeoutMs":false}));
@@ -61,9 +61,9 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
         }
     };
     assert_eq!(cancelled["result"]["error"]["code"], "cancelled", "{cancelled}");
-    let closed = sender.primary.call("peer.client_close", json!({"handle":handle}), |_| json!(null));
+    let closed = sender.primary.call_raw("peer.client_close", json!({"handle":handle}), |_| json!(null));
     assert_eq!(closed["result"]["value"]["closed"], true);
-    let stale = sender.primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
+    let stale = sender.primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
     assert_eq!(stale["result"]["error"]["code"], "invalid_handle");
     sender.shutdown();
     receiver.shutdown();
@@ -142,22 +142,28 @@ fn named_idle_subscriptions_are_owned_idempotent_and_retired_against_late_rearmi
     let mut first = s.peer();
     let mut second = s.peer();
     let subscribe = |id: &str| json!({"subscriptionId":id});
-    let opened = first.call("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
+    let opened = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
     assert_eq!(opened["result"]["active"], true, "{opened}");
-    let duplicate = first.call("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
+    let duplicate = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
     assert_eq!(duplicate["result"]["existing"], true);
-    assert_eq!(second.call("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"], false);
-    assert_eq!(first.call("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"], true);
-    assert_eq!(first.call("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"], false);
-    let late = first.call("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
+    assert_eq!(
+        second.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"],
+        false
+    );
+    assert_eq!(first.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"], true);
+    assert_eq!(
+        first.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"],
+        false
+    );
+    let late = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
     assert_eq!(late["result"]["active"], false, "retired id cannot be rearmed: {late}");
-    first.call("peer.idle_subscribe", subscribe("live"), |_| json!(null));
-    s.primary.call("prompt", json!({"text":"go","wait":true}), |_| json!(null));
+    first.call_raw("peer.idle_subscribe", subscribe("live"), |_| json!(null));
+    s.primary.call_raw("prompt", json!({"text":"go","wait":true}), |_| json!(null));
     let idle = next_idle(&mut first, None).unwrap();
     assert_eq!(idle["subscriptionId"], "live");
     let barrier = first.request("peer.info", json!({}));
     assert!(next_idle(&mut first, Some(barrier)).is_none(), "cancelled or duplicate id fired");
-    let terminal = first.call("peer.idle_subscribe", subscribe("live"), |_| json!(null));
+    let terminal = first.call_raw("peer.idle_subscribe", subscribe("live"), |_| json!(null));
     assert_eq!(terminal["result"]["active"], false);
     // current-or-next is atomic with registration, and current idle is a single event.
     let request = first.request("peer.idle_subscribe", json!({"subscriptionId":"current","currentOrNext":true}));
@@ -173,7 +179,7 @@ fn named_idle_subscriptions_are_owned_idempotent_and_retired_against_late_rearmi
         }
     }
     assert_eq!(event.unwrap()["subscriptionId"], "current");
-    let bad = first.call("peer.idle_subscribe", json!({"subscriptionId":"bad/id"}), |_| json!(null));
+    let bad = first.call_raw("peer.idle_subscribe", json!({"subscriptionId":"bad/id"}), |_| json!(null));
     assert_eq!(err_code(&bad), -32602);
     s.shutdown();
 }
@@ -183,14 +189,15 @@ fn named_idle_identity_limit_is_bounded_and_disconnect_releases_the_namespace() 
     let s = session(json!([]), "");
     let mut c = s.peer();
     for index in 0..128 {
-        let response = c.call("peer.idle_subscribe", json!({"subscriptionId":format!("sub-{index}")}), |_| json!(null));
+        let response =
+            c.call_raw("peer.idle_subscribe", json!({"subscriptionId":format!("sub-{index}")}), |_| json!(null));
         assert_eq!(response["result"]["active"], true, "{response}");
     }
-    let overflow = c.call("peer.idle_subscribe", json!({"subscriptionId":"overflow"}), |_| json!(null));
+    let overflow = c.call_raw("peer.idle_subscribe", json!({"subscriptionId":"overflow"}), |_| json!(null));
     assert_eq!(overflow["error"]["data"]["code"], "busy", "{overflow}");
     drop(c);
     let mut fresh = s.peer();
-    let response = fresh.call("peer.idle_subscribe", json!({"subscriptionId":"sub-0"}), |_| json!(null));
+    let response = fresh.call_raw("peer.idle_subscribe", json!({"subscriptionId":"sub-0"}), |_| json!(null));
     assert_eq!(response["result"]["existing"], false);
     assert_eq!(response["result"]["active"], true);
     s.shutdown();
@@ -262,7 +269,7 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     assert!(stdout.contains("print sender completed"), "{stdout}; {stderr}");
     let terminal: Value = serde_json::from_slice(&std::fs::read(report).expect("actual model tool result")).unwrap();
     assert_eq!(terminal["status"], "delivered");
-    let start = wait_event(&mut receiver.primary, "agent/start", "print tool reference");
+    let start = wait_event(&mut receiver.primary, "turn/started", "print tool reference");
     assert_eq!(start["source"], "peer");
     receiver.shutdown();
 }
@@ -286,7 +293,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
         let confirmation=std::thread::spawn(move || {
             let ask=loop {let message=receiver.primary.read();if message["method"]=="ui.select" {break message;}};
             receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-            let start=wait_event(&mut receiver.primary,"agent/start","child tool reference");
+            let start=wait_event(&mut receiver.primary,"turn/started","child tool reference");
             assert_eq!(start["source"],"peer");
             receiver
         });
@@ -315,10 +322,10 @@ fn queue_only_enqueues_without_waking_idle_receiver() {
         sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),
     )
     .unwrap();
-    let opened = sender.primary.call("peer.client_connect", json!({"target":"queue-receiver"}), |_| json!(null));
+    let opened = sender.primary.call_raw("peer.client_connect", json!({"target":"queue-receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
     assert!(opened["result"]["value"]["info"]["deliveryModes"].as_array().unwrap().iter().any(|m| m == "queue_only"));
-    let sent = sender.primary.call(
+    let sent = sender.primary.call_raw(
         "peer.client_send",
         json!({"handle":handle,"text":"stay queued until next turn","queueOnly":true}),
         |_| json!(null),
@@ -332,13 +339,14 @@ fn queue_only_enqueues_without_waking_idle_receiver() {
         }
     };
     receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-    let receipt = sender.primary.call("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
+    let receipt =
+        sender.primary.call_raw("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
     assert_eq!(receipt["result"]["value"]["status"], "delivered", "{receipt}");
-    let status = receiver.primary.call("status.get", json!({}), |_| json!(null));
+    let status = receiver.primary.call_raw("status.get", json!({}), |_| json!(null));
     assert_eq!(status["result"]["state"], "idle", "{status}");
-    let prompted = receiver.primary.call("prompt", json!({"text":"next turn","wait":true}), |_| json!(null));
+    let prompted = receiver.primary.call_raw("prompt", json!({"text":"next turn","wait":true}), |_| json!(null));
     assert!(prompted.get("error").is_none(), "{prompted}");
-    let messages = receiver.primary.call("session.messages", json!({}), |_| json!(null));
+    let messages = receiver.primary.call_raw("session.messages", json!({}), |_| json!(null));
     assert!(messages["result"]["messages"].to_string().contains("stay queued until next turn"), "{messages}");
     sender.shutdown();
     receiver.shutdown();

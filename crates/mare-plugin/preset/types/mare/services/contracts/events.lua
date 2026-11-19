@@ -98,7 +98,7 @@ return {
 			["result"] = {
 				doc = "Checked post-processing waterfall on tool display output before truncation.",
 				mode = "waterfall",
-				expose = "spi",
+				expose = "lua",
 				data = object({
 					result = open_object,
 					call = open_object,
@@ -168,7 +168,7 @@ return {
 			["build"] = {
 				doc = "Inspect or transform an outgoing model request before dispatch.",
 				mode = "waterfall",
-				expose = "spi",
+				expose = "lua",
 				data = open_object,
 				result = open_object,
 			},

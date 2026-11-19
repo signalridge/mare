@@ -27,7 +27,7 @@ pub(crate) struct Cli {
     /// Shorthand for --mode json
     #[arg(long, conflicts_with = "mode")]
     pub(crate) json: bool,
-    /// With --json: also emit the streaming deltas (`agent/stream`, `agent/tool-update`);
+    /// With --json: also emit the streaming deltas (`item/delta`);
     /// without it the stream is item level (starts, messages, tool calls, usage)
     #[arg(long)]
     pub(crate) stream_deltas: bool,

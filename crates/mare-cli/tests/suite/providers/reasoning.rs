@@ -311,21 +311,35 @@ async fn missing_input_price_for_1h_cache_write_uses_cache_write_fallback_or_unk
         let (cost_write_only, cost_text_after_unknown): (f64, String) = eval(
             &h,
             r#"
-            C.cordis:get("bus"):emit("agent/message", {
-                message = {
-                    role = "assistant",
-                    provider = "anthropic",
-                    model = "claude-write-only",
-                    usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+            C.cordis:get("bus"):emit("item/completed", {
+                turn_id = "turn-1",
+                item_id = "msg-1",
+                status = "completed",
+                item = {
+                    id = "msg-1",
+                    type = "assistant_message",
+                    message = {
+                        role = "assistant",
+                        provider = "anthropic",
+                        model = "claude-write-only",
+                        usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+                    }
                 }
             })
             local after_first = USAGE:totals().cost
-            C.cordis:get("bus"):emit("agent/message", {
-                message = {
-                    role = "assistant",
-                    provider = "anthropic",
-                    model = "claude-output-only",
-                    usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+            C.cordis:get("bus"):emit("item/completed", {
+                turn_id = "turn-1",
+                item_id = "msg-2",
+                status = "completed",
+                item = {
+                    id = "msg-2",
+                    type = "assistant_message",
+                    message = {
+                        role = "assistant",
+                        provider = "anthropic",
+                        model = "claude-output-only",
+                        usage = { input = 0, output = 0, cache_read = 0, cache_write = 1000000, cache_write_1h = 1000000 }
+                    }
                 }
             })
             return after_first, USAGE:cost_text()
@@ -342,7 +356,7 @@ async fn missing_input_price_for_1h_cache_write_uses_cache_write_fallback_or_unk
     .await
 }
 
-/// `agent/end.usage.cost` must combine provider-reported actual costs and catalog estimates across
+/// `turn/completed.usage.cost` must combine provider-reported actual costs and catalog estimates across
 /// turns (never publishing a partial subtotal when one turn lacks reported `usage.cost`).
 #[tokio::test]
 async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
@@ -391,7 +405,7 @@ async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
             &h,
             r#"
             local captured
-            C.cordis:on("agent/end", function(ev) captured = ev end)
+            C.cordis:on("turn/completed", function(ev) captured = ev end)
             AGENT:prompt(nil, "hi", {})
             return captured and captured.usage and captured.usage.cost or nil, USAGE:totals().cost
             "#,
@@ -401,7 +415,7 @@ async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
         assert!((usage_cost - 3.10).abs() < 1e-6, "expected usage service 3.10, got {usage_cost}");
         assert!(
             end_cost.is_some_and(|c| (c - 3.10).abs() < 1e-6),
-            "agent/end.usage.cost must equal 3.10 (not partial 0.10), got {end_cost:?}"
+            "turn/completed.usage.cost must equal 3.10 (not partial 0.10), got {end_cost:?}"
         );
         h.shutdown().await;
     })
@@ -773,7 +787,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             r#"
             LLM:set_model("cheap/cheap-1")
             local captured
-            C.cordis:on("agent/end", function(ev) captured = ev end)
+            C.cordis:on("turn/completed", function(ev) captured = ev end)
             AGENT:prompt(nil, "hi", {})
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil
@@ -788,7 +802,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             r#"
             LLM:set_model("openrouter/anthropic/claude-sonnet-5-5")
             local captured
-            C.cordis:on("agent/end", function(ev) captured = ev end)
+            C.cordis:on("turn/completed", function(ev) captured = ev end)
             local res = AGENT:prompt(nil, "hi", {})
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil,
@@ -803,7 +817,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             &h,
             r#"
             local captured
-            C.cordis:on("agent/end", function(ev) captured = ev end)
+            C.cordis:on("turn/completed", function(ev) captured = ev end)
             AGENT:prompt(nil, "hi", {})
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil

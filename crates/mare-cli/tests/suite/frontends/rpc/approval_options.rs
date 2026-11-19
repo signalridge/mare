@@ -80,11 +80,7 @@ return { name = "vault",
 }
 "#;
 
-fn spawn(
-    home: &std::path::Path,
-    init: &str,
-    session: bool,
-) -> (Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+fn spawn(home: &std::path::Path, init: &str, session: bool) -> (Child, RpcClient) {
     let plugins = home.join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(home.join("config/init.lua"), init).unwrap();
@@ -104,23 +100,23 @@ fn spawn(
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     (child, rpc)
 }
 
-fn set<R: std::io::BufRead, W: std::io::Write>(rpc: &mut LineRpc<R, W>, values: Value) -> Value {
-    rpc.call("options.set", json!({ "values": values }), |_| json!(null))
+fn set(rpc: &mut RpcClient, values: Value) -> Value {
+    rpc.call_raw("options.set", json!({ "values": values }), |_| json!(null))
 }
 
-fn get<R: std::io::BufRead, W: std::io::Write>(rpc: &mut LineRpc<R, W>, key: &str) -> Value {
-    let r = rpc.call("options.get", json!({ "keys": [key] }), |_| json!(null));
+fn get(rpc: &mut RpcClient, key: &str) -> Value {
+    let r = rpc.call_raw("options.get", json!({ "keys": [key] }), |_| json!(null));
     r["result"][key].clone()
 }
 
-fn finish<R: std::io::BufRead, W: std::io::Write>(mut child: Child, mut rpc: LineRpc<R, W>) {
-    rpc.call("shutdown", json!({}), |_| json!(null));
+fn finish(mut child: Child, mut rpc: RpcClient) {
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }
@@ -154,7 +150,7 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert_eq!(records(home.path()), before, "no policy record changed");
 
     // the live policy now differs from the config: `/approval` changes the session's only
-    rpc.call("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
+    rpc.call_raw("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     let batch = set(
         &mut rpc,
@@ -222,7 +218,7 @@ fn a_leaf_write_keeps_its_siblings_and_a_leaf_reads_the_live_policy() {
     );
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), true);
 
-    rpc.call("commands.run", json!({ "line": "/approval never" }), |_| json!(null));
+    rpc.call_raw("commands.run", json!({ "line": "/approval never" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), Value::Null, "not the stale config leaf");
     finish(child, rpc);
@@ -235,7 +231,7 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
     let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", true);
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     assert!(set(&mut rpc, json!({ "plugins.approvals.policy": "never" })).get("error").is_none());
-    let new = rpc.call("session.new", json!({}), |_| json!(null));
+    let new = rpc.call_raw("session.new", json!({}), |_| json!(null));
     assert!(new.get("error").is_none(), "{new}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
     finish(child, rpc);
@@ -252,7 +248,7 @@ fn g2_nothing_carries_a_credential_out_of_the_process() {
     let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n\
                 mare.plugin('vault', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
     let (child, mut rpc) = spawn(home.path(), init, false);
-    let sub = rpc.call("events.subscribe", json!({}), |_| json!(null));
+    let sub = rpc.call_raw("events.subscribe", json!({}), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
     let id = rpc.request("options.set", json!({ "values": { "plugins.vault.srv.gh.tier": "b" } }));
     let mut frames: Vec<Value> = vec![];
@@ -296,7 +292,7 @@ fn g2_nothing_carries_a_credential_out_of_the_process() {
 fn g4_config_describe_redacts_a_declared_sensitive_default() {
     let home = tempfile::tempdir().unwrap();
     let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", false);
-    let all = rpc.call("config.describe", json!({}), |_| json!(null));
+    let all = rpc.call_raw("config.describe", json!({}), |_| json!(null));
     let entry = &all["result"]["options"]["plugins.vault.classified"];
     assert_eq!((entry["sensitive"].clone(), entry["redacted"].clone()), (json!(true), json!(true)), "{entry}");
     assert!(!all.to_string().contains("classified-value"), "{entry}");
@@ -322,7 +318,7 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     let home = tempfile::tempdir().unwrap();
     let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n";
     let (child, mut rpc) = spawn(home.path(), init, false);
-    rpc.call("events.subscribe", json!({}), |_| json!(null));
+    rpc.call_raw("events.subscribe", json!({}), |_| json!(null));
     let id = rpc
         .request("options.set", json!({ "values": { "plugins.vault.srv": { "api.example.com": { "pin": "5678" } } } }));
     let mut frames: Vec<Value> = vec![];
@@ -337,7 +333,7 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
             break;
         }
     }
-    let got = rpc.call("options.get", json!({ "keys": ["plugins.vault.srv"] }), |_| json!(null));
+    let got = rpc.call_raw("options.get", json!({ "keys": ["plugins.vault.srv"] }), |_| json!(null));
     let out = serde_json::to_string(&frames).unwrap() + &got.to_string();
     assert!(!out.contains("5678"), "{out}");
     assert!(got.to_string().contains("[REDACTED]"), "{got}");

@@ -132,8 +132,10 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
                 CALLS = CALLS + 1
                 return { stop_reason = "error", error = "AUTH-FAIL-SENTINEL", error_kind = "auth" }
             end
-            C.cordis:on("compact/stalled", function() STALLED = true end)
-            C.cordis:on("compact/end", function(ev) LAST_ERROR = ev.error end)
+            C.cordis:on("compact/completed", function(ev)
+                if ev.stalled then STALLED = true end
+                LAST_ERROR = ev.error
+            end)
             A:set_messages({
                 { role = "user", content = { { type = "text", text = string.rep("first ", 1600) } } },
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
@@ -172,7 +174,7 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
-        exec(&h, r#"ATTEMPTS = 0 C.cordis:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)"#).await;
+        exec(&h, r#"ATTEMPTS = 0 C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then ATTEMPTS = ATTEMPTS + 1 end end)"#).await;
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
@@ -274,7 +276,7 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
                 end
                 return complete(self, req)
             end
-            C.cordis:on("compact/start", function() STARTS = STARTS + 1 end)
+            C.cordis:on("compact/stage", function(ev) if ev.stage == "local" and ev.phase == "candidate" then STARTS = STARTS + 1 end end)
             C.cordis:on("context/transform", function(data, ev)
                 local msgs = data.messages
                 if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end

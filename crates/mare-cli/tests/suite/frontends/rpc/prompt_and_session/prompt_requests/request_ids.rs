@@ -17,20 +17,20 @@ fn prompt_request_ids_are_idempotent() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let first = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let first = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
     let turn = first["result"]["turnId"].clone();
     assert!(turn.is_string(), "{first}");
-    let again = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    let again = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
     assert_eq!(again["result"]["turnId"], turn, "{again}");
     assert_eq!(again["result"]["duplicate"], true, "{again}");
-    let conflict = c.call("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
+    let conflict = c.call_raw("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
     assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
     // a new id starts a new turn
-    let other = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
+    let other = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
     assert_ne!(other["result"]["turnId"], turn, "{other}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -51,41 +51,44 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let info_a = c.call("session.new", json!({}), |_| json!(null));
+    let info_a = c.call_raw("session.new", json!({}), |_| json!(null));
     let sid_a = info_a["result"]["id"].as_str().unwrap().to_string();
 
-    let first_a = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    let first_a =
+        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
     let turn_a = first_a["result"]["turnId"].clone();
     assert!(turn_a.is_string(), "{first_a}");
     assert_ne!(first_a["result"]["duplicate"], true, "{first_a}");
 
     // Switch to session B and use the same requestId (scoped per session, so B runs a new turn).
-    let info_b = c.call("session.new", json!({}), |_| json!(null));
+    let info_b = c.call_raw("session.new", json!({}), |_| json!(null));
     let sid_b = info_b["result"]["id"].as_str().unwrap().to_string();
     assert_ne!(sid_b, sid_a);
 
-    let first_b = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    let first_b =
+        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
     let turn_b = first_b["result"]["turnId"].clone();
     assert!(turn_b.is_string(), "{first_b}");
     assert_ne!(turn_b, turn_a, "{first_b}");
     assert_ne!(first_b["result"]["duplicate"], true, "{first_b}");
 
     // Switch back to session A: retrying r-aba must return turn_a as a duplicate without running a 3rd turn.
-    let resumed_a = c.call("session.resume", json!({ "session": sid_a }), |_| json!(null));
+    let resumed_a = c.call_raw("session.resume", json!({ "session": sid_a }), |_| json!(null));
     assert_eq!(resumed_a["result"]["id"], sid_a, "{resumed_a}");
 
-    let replay_a = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    let replay_a =
+        c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
     assert_eq!(replay_a["result"]["turnId"], turn_a, "{replay_a}");
     assert_eq!(replay_a["result"]["duplicate"], true, "{replay_a}");
 
     let conflict_a =
-        c.call("prompt", json!({ "text": "changed A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+        c.call_raw("prompt", json!({ "text": "changed A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
     assert_eq!(conflict_a["error"]["data"]["code"], "request_id_conflict", "{conflict_a}");
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -107,21 +110,21 @@ fn oversized_prompt_request_id_is_rejected_before_execution() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let huge = "r".repeat(64 * 1024);
     for attempt in 0..2 {
-        let refused = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": huge }), |_| json!(null));
+        let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": huge }), |_| json!(null));
         assert_eq!(refused["error"]["code"], -32602, "attempt {attempt}: {refused}");
         assert!(refused["result"].is_null(), "attempt {attempt}: {refused}");
         let msg = refused["error"]["message"].as_str().unwrap_or_default();
         assert!(msg.contains("requestId"), "attempt {attempt}: {refused}");
     }
     // nothing ran: the first scripted answer is still unconsumed and no turn was recorded
-    let ok = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
+    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
     assert!(ok["result"]["turnId"].is_string(), "{ok}");
     assert!(ok["result"]["result"].to_string().contains("first-scripted-answer"), "{ok}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -142,20 +145,20 @@ fn empty_prompt_request_id_is_rejected_before_execution() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     for attempt in 0..2 {
-        let refused = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "" }), |_| json!(null));
+        let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "" }), |_| json!(null));
         assert_eq!(refused["error"]["code"], -32602, "attempt {attempt}: {refused}");
         assert!(refused["result"].is_null(), "attempt {attempt}: {refused}");
         let msg = refused["error"]["message"].as_str().unwrap_or_default();
         assert!(msg.contains("requestId"), "attempt {attempt}: {refused}");
     }
     // nothing ran: the first scripted answer is still unconsumed
-    let ok = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
+    let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
     assert!(ok["result"]["turnId"].is_string(), "{ok}");
     assert!(ok["result"]["result"].to_string().contains("first-scripted-answer"), "{ok}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -176,22 +179,22 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let info = c.call("session.new", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let info = c.call_raw("session.new", json!({}), |_| json!(null));
     let sid = info["result"]["id"].as_str().unwrap_or_else(|| panic!("{info}")).to_string();
-    let first = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
+    let first = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
     let turn = first["result"]["turnId"].clone();
     assert!(turn.is_string(), "{first}");
 
     // nothing is saved without a session file, so delete fails without deleting receipts
-    let del_target = c.call("session.delete", json!({ "session_id": sid }), |_| json!(null));
+    let del_target = c.call_raw("session.delete", json!({ "session_id": sid }), |_| json!(null));
     assert!(del_target.get("error").is_some(), "{del_target}");
 
-    let again = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
+    let again = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
     assert_eq!(again["result"]["turnId"], turn, "{again}");
     assert_eq!(again["result"]["duplicate"], true, "{again}");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -226,19 +229,19 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let s1 = c.call("session.new", json!({}), |_| json!(null));
+    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
     let s1_id = s1["result"]["id"].as_str().unwrap().to_string();
     assert!(
-        c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-s1" }), |_| json!(null))
+        c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-s1" }), |_| json!(null))
             .get("error")
             .is_none()
     );
-    let listed = c.call("session.list", json!({}), |_| json!(null));
+    let listed = c.call_raw("session.list", json!({}), |_| json!(null));
     assert!(!listed["result"]["data"].as_array().unwrap().is_empty(), "{listed}");
 
-    let s2 = c.call("session.new", json!({}), |_| json!(null));
+    let s2 = c.call_raw("session.new", json!({}), |_| json!(null));
     assert_ne!(s2["result"]["id"].as_str().unwrap(), s1_id);
 
     // Write a valid session file outside the sessions root after indexing so `resolve_any(path)`
@@ -259,10 +262,10 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
     )
     .unwrap();
 
-    let del = c.call("session.delete", json!({ "session_id": unindexed_path.to_string_lossy() }), |_| json!(null));
+    let del = c.call_raw("session.delete", json!({ "session_id": unindexed_path.to_string_lossy() }), |_| json!(null));
     assert_eq!(del["result"], json!({}), "{del}");
     assert!(!unindexed_path.exists(), "unindexed session file must be removed");
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
     assert_eq!(
         std::fs::read_to_string(&marker).unwrap_or_default(),

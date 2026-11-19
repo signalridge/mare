@@ -48,12 +48,12 @@ async fn tool_round_with_a_cut_answer_is_retried_saved_and_resumed(wire: Wire) {
             r#"
                 RETRIES = 0
                 PRE_RETRY_DELTAS = {}
-                C.cordis:on("agent/stream", function(e)
-                    if e.type == "text_delta" and RETRIES == 0 then
+                C.cordis:on("item/delta", function(e)
+                    if e.kind == "text" and RETRIES == 0 then
                         table.insert(PRE_RETRY_DELTAS, e.delta)
                     end
                 end)
-                C.cordis:on("llm/retry", function() RETRIES = RETRIES + 1 end)
+                C.cordis:on("step/completed", function(e) if e.will_retry then RETRIES = RETRIES + 1 end end)
             "#,
         )
         .await;

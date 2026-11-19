@@ -48,7 +48,7 @@ return {
     end
     ctx:on("theme/changed", snapshot)
     ctx:on("app/ready", snapshot)
-    ctx:on("agent/end", function() ended = ended + 1; snapshot() end)
+    ctx:on("turn/completed", function() ended = ended + 1; snapshot() end)
   end,
 }
 "##;

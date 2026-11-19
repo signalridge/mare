@@ -144,34 +144,34 @@ fn namespace_rpc_headless_and_restart_preserve_exact_json() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        rpc.call("initialize", json!({}), |_| json!(null));
+        let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        rpc.call_raw("initialize", json!({}), |_| json!(null));
         (child, rpc)
     };
     let (mut child, mut rpc) = launch();
     let value = json!({"n":null,"o":{},"a":[],"nested":[null,{},[]]});
-    let result = rpc.call(
+    let result = rpc.call_raw(
         "state.compare_exchange",
         json!({"namespace":"rpc.probe","expected_revision":0,"value":value}),
         |_| json!(null),
     );
     assert_eq!(result["result"]["status"], "ok", "{result}");
     assert_eq!(result["result"]["snapshot"]["value"], value);
-    let conflict = rpc.call(
+    let conflict = rpc.call_raw(
         "state.compare_exchange",
         json!({"namespace":"rpc.probe","expected_revision":0,"value":"wrong"}),
         |_| json!(null),
     );
     assert_eq!(conflict["result"]["status"], "conflict");
-    let invalid = rpc.call("state.snapshot", json!({"namespace":"../escape"}), |_| json!(null));
+    let invalid = rpc.call_raw("state.snapshot", json!({"namespace":"../escape"}), |_| json!(null));
     assert_eq!(invalid["result"]["error"]["code"], "invalid_namespace");
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
     let (mut child, mut rpc) = launch();
-    let restored = rpc.call("state.snapshot", json!({"namespace":"rpc.probe"}), |_| json!(null));
+    let restored = rpc.call_raw("state.snapshot", json!({"namespace":"rpc.probe"}), |_| json!(null));
     assert_eq!(restored["result"]["snapshot"]["value"], value);
     assert_eq!(restored["result"]["snapshot"]["revision"], 1);
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
     let output = mare_cmd()
         .args(["-p", "--json", "--no-session", "--model", "faux/echo", "--yolo", "Use namespace_probe then finish"])

@@ -95,10 +95,7 @@ pub(super) fn write_plugin(env: &crate::common::TestEnv, name: &str, src: &str) 
 
 /// A host with the user plugins and no session, whatever problems they cause (tests read them).
 pub(super) async fn host(env: &crate::common::TestEnv) -> std::sync::Arc<mare_host::Host> {
-    let b = env.host().user_plugins().no_session();
-    let h = mare_host::Host::new(b.opts).await.unwrap();
-    crate::common::expose(&h);
-    h
+    env.host().user_plugins().no_session().build_unchecked_exposed().await
 }
 
 fn kernel() -> Kernel {

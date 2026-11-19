@@ -8,8 +8,8 @@
 //! cancelled, and answering the original request must still run the command.
 
 use super::super::wait_probe::WAITS;
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc};
 
 #[tokio::test(start_paused = true)]
 async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_answered() {
@@ -32,16 +32,11 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             })
             .await
             .unwrap();
-            let (client, server) = tokio::io::duplex(1 << 20);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true},"callbackTimeoutMs":30}})).await;
-            while rpc_read(&mut cr).await["id"] != 1 {}
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            let mut rpc = TestRpc::connect(host.clone());
+            rpc.call_id(1, "initialize", json!({"capabilities":{"approvals":true},"callbackTimeoutMs":30})).await;
+            rpc.send(json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
             let ask = loop {
-                let m = rpc_read(&mut cr).await;
+                let m = rpc.read().await;
                 if m["method"] == "approval.request" {
                     break m;
                 }
@@ -65,9 +60,9 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             }
             let finished = WAITS.with_borrow(|w| w[approval].polls.iter().any(|(_, ready)| *ready));
             assert!(!finished, "the approval wait ended at callbackTimeoutMs (polled after the clock jump)");
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
+            rpc.send(json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
             let state = loop {
-                let m = rpc_read(&mut cr).await;
+                let m = rpc.read().await;
                 assert_ne!(m["method"], "$/cancelRequest", "the approval was cancelled at callbackTimeoutMs: {m}");
                 assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended: {m}");
                 if m["id"] == 99 {
@@ -79,15 +74,15 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             assert_eq!(state["result"]["turn_cancelled"], false, "{state}");
 
             // the original request is still live: answering it runs the command
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
+            rpc.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
             loop {
-                let m = rpc_read(&mut cr).await;
+                let m = rpc.read().await;
                 if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
                     break;
                 }
             }
             assert!(dir.path().join("approved-ran").exists(), "the late-but-valid approval did not run the command");
-            drop(cw);
+            let server_task = rpc.disconnect();
             server_task.abort();
             let _ = server_task.await;
             host.shutdown().await;

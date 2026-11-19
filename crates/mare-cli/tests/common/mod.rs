@@ -14,16 +14,15 @@ pub mod scripted;
 mod scripted_render;
 
 mod git;
-mod line_rpc;
 mod mock_server;
 mod plugins;
 mod process;
 
 pub use git::*;
-pub use line_rpc::*;
 pub use mock_server::*;
 pub use plugins::*;
 pub use process::*;
+pub use rpc::{RpcClient, RpcMessageBuffer};
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -247,9 +246,25 @@ impl HostBuilder {
         self.opts.no_user_plugins = false;
         self
     }
+    pub fn project_trusted(mut self, trusted: bool) -> Self {
+        self.opts.project_trusted = trusted;
+        self
+    }
     pub async fn build(self) -> Arc<Host> {
         let h = Host::new(self.opts).await.unwrap();
         assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+        h
+    }
+    /// Build a host with `S`, `A`, `T`, `C` globals exposed to Lua snippets.
+    pub async fn build_exposed(self) -> Arc<Host> {
+        let h = self.build().await;
+        expose(&h);
+        h
+    }
+    /// Build a host with `S`, `A`, `T`, `C` globals exposed without failing on plugin problems.
+    pub async fn build_unchecked_exposed(self) -> Arc<Host> {
+        let h = Host::new(self.opts).await.unwrap();
+        expose(&h);
         h
     }
 }
@@ -293,12 +308,13 @@ pub fn expose(h: &Host) {
 pub const WAIT_SECS: u64 = 60;
 
 /// Poll `f` every 20ms until it returns true (panics with `what` after `secs`).
+/// Uses tokio::time::Instant so callers can run under real time or `start_paused = true`.
 pub async fn wait_until<F, Fut>(secs: u64, what: &str, mut f: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let t0 = std::time::Instant::now();
+    let t0 = tokio::time::Instant::now();
     while !f().await {
         assert!(t0.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;

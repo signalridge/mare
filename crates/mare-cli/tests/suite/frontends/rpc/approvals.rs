@@ -60,7 +60,10 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         match rx.recv_timeout(remaining) {
             Ok(m) => {
                 assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled at callbackTimeoutMs");
-                assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+                assert!(
+                    !(m["method"] == "event" && m["params"]["type"] == "turn/completed"),
+                    "the turn ended before abort"
+                );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
             Err(err) => panic!("RPC stream closed while the approval was pending: {err:?}"),
@@ -70,7 +73,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     loop {
         let m = next("state.get response while the approval is pending", Duration::from_secs(10));
         assert_ne!(m["method"], "$/cancelRequest", "approval.request was cancelled before abort");
-        assert!(!(m["method"] == "event" && m["params"]["type"] == "agent/end"), "the turn ended before abort");
+        assert!(!(m["method"] == "event" && m["params"]["type"] == "turn/completed"), "the turn ended before abort");
         if m["id"] == 99 {
             assert!(m.get("error").is_none(), "{m}");
             assert_eq!(m["result"]["busy"], true, "the turn must still wait for the approval: {m}");
@@ -84,7 +87,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     let mut ended = false;
     while !(cancelled && aborted) {
         let m = next("$/cancelRequest and abort response", Duration::from_secs(10));
-        ended |= m["method"] == "event" && m["params"]["type"] == "agent/end";
+        ended |= m["method"] == "event" && m["params"]["type"] == "turn/completed";
         if m["method"] == "$/cancelRequest" {
             assert_eq!(m["params"]["id"], ask["id"]);
             cancelled = true;
@@ -95,8 +98,8 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     while !ended {
-        let m = next("agent/end after late approval response", Duration::from_secs(10));
-        ended = m["method"] == "event" && m["params"]["type"] == "agent/end";
+        let m = next("turn/completed after late approval response", Duration::from_secs(10));
+        ended = m["method"] == "event" && m["params"]["type"] == "turn/completed";
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":4, "method":"shutdown", "params":{}}));
     let _ = child.wait();
@@ -162,8 +165,8 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
     assert_eq!(cancel["params"]["id"], ask["id"]);
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     loop {
-        let m = next("agent/end after late approval response", Duration::from_secs(10));
-        if m["method"] == "event" && m["params"]["type"] == "agent/end" {
+        let m = next("turn/completed after late approval response", Duration::from_secs(10));
+        if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
             break;
         }
     }
@@ -207,18 +210,19 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init =
+        rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
     let options =
-        rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+        rpc.call_raw("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(options["result"]["plugins.approvals.policy"], "never", "{options}");
-    let first = rpc.call("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
+    let first = rpc.call_raw("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
     assert!(first.get("error").is_none(), "{first}");
     assert!(!home.path().join("blocked.txt").exists());
     // lazy audit 1208 #6 (Codex app-server/tests/suite/v2/config_rpc.rs:2489, several edits in one
     // batch): sibling leaves under one nested option all land, none overwrites the other
-    let nested = rpc.call(
+    let nested = rpc.call_raw(
         "options.set",
         json!({"values":{
             "plugins.approvals.policy.mode":"granular",
@@ -227,17 +231,19 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         |_| panic!("unexpected callback"),
     );
     assert!(nested.get("error").is_none(), "{nested}");
-    let got = rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
+    let got =
+        rpc.call_raw("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(
         got["result"]["plugins.approvals.policy"],
         json!({"mode":"granular","categories":{"tool":true,"network":false}}),
         "{got}"
     );
-    let set = rpc
-        .call("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| panic!("unexpected callback"));
+    let set = rpc.call_raw("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(set.get("error").is_none(), "{set}");
     let mut approvals = 0;
-    let second = rpc.call("prompt", json!({"text":"second","wait":true}), |request| {
+    let second = rpc.call_raw("prompt", json!({"text":"second","wait":true}), |request| {
         assert_eq!(request["method"], "approval.request", "{request}");
         approvals += 1;
         json!({"decision":"allow"})
@@ -273,19 +279,19 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init =
-        rpc.call("initialize", json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}), |_| {
+        rpc.call_raw("initialize", json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}), |_| {
             panic!("unexpected callback")
         });
     assert!(init.get("error").is_none(), "{init}");
-    let reg = rpc.call(
+    let reg = rpc.call_raw(
         "tools.register",
         json!({"tools": [{"name": "host_echo", "description": "echo", "parameters": {"type": "object"}}]}),
         |_| panic!("unexpected callback"),
     );
     assert!(reg.get("error").is_none(), "{reg}");
-    let sub = rpc.call("hooks.subscribe", json!({"event": "tool/before", "callbacks": ["handle"]}), |_| {
+    let sub = rpc.call_raw("hooks.subscribe", json!({"event": "tool/before", "callbacks": ["handle"]}), |_| {
         panic!("unexpected callback")
     });
     assert!(sub.get("error").is_none(), "{sub}");
@@ -300,8 +306,10 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         let m = rpc.read();
         if m.get("method").and_then(|v| v.as_str()) == Some("event") {
             let p = &m["params"];
-            if p.get("type").and_then(|v| v.as_str()) == Some("agent/tool-result") {
-                terminal_call_id = p["data"]["call"]["id"].as_str().map(str::to_string);
+            if p.get("type").and_then(|v| v.as_str()) == Some("item/completed")
+                && p["data"]["item"]["type"] == "tool_call"
+            {
+                terminal_call_id = p["data"]["item"]["call"]["id"].as_str().map(str::to_string);
             }
             continue;
         }
@@ -334,10 +342,10 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     }
     let approval_id = approval_call_id.expect("approval.request callId");
     let call_id = tool_call_id.expect("tool.call callId");
-    let event_id = terminal_call_id.expect("agent/tool-result call.id");
+    let event_id = terminal_call_id.expect("item/completed tool_call call.id");
     assert!(!call_id.is_empty());
     assert_eq!(approval_id, call_id, "approval.request and tool.call callId must match");
-    assert_eq!(event_id, call_id, "agent/tool-result call.id and tool.call callId must match");
+    assert_eq!(event_id, call_id, "item/completed tool_call call.id and tool.call callId must match");
     assert_eq!(tool_idempotency_key.as_deref(), Some(call_id.as_str()), "tool.call idempotencyKey must match callId");
     let expected_cwd = dunce::canonicalize(home.path()).unwrap_or_else(|_| home.path().to_path_buf());
     let actual_cwd = std::path::PathBuf::from(tool_cwd.expect("tool.call cwd"));
@@ -346,7 +354,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     let tid = tool_transport_id.expect("JSON-RPC request id on tool.call");
     assert_ne!(tid, json!(call_id), "JSON-RPC transport id should be distinct from callId");
     assert_ne!(call_id, "call-3");
-    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
@@ -423,7 +431,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
                     order.push("resolved");
                     resolved_data = Some(p["data"].clone());
                 }
-                Some("agent/end") => break,
+                Some("turn/completed") => break,
                 _ => {}
             }
         } else if m.get("method").and_then(|v| v.as_str()) == Some("approval.request") {

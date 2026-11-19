@@ -125,7 +125,7 @@ async fn tools_get_the_call_id_as_an_idempotency_key() {
     .await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn managed_tool_timeout_preserves_forced_cancellation() {
     local(async {
         let env = TestEnv::new().await;

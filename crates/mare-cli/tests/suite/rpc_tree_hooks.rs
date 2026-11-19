@@ -20,13 +20,13 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
-    let subscribe = |rpc: &mut LineRpc<_, _>, event: &str| {
-        rpc.call("hooks.subscribe", json!({ "event": event, "callbacks": ["handle"] }), |_| json!(null))
+    let subscribe = |rpc: &mut RpcClient, event: &str| {
+        rpc.call_raw("hooks.subscribe", json!({ "event": event, "callbacks": ["handle"] }), |_| json!(null))
     };
-    let missing = rpc.call("hooks.subscribe", json!({ "event": "status/changed" }), |_| json!(null));
+    let missing = rpc.call_raw("hooks.subscribe", json!({ "event": "status/changed" }), |_| json!(null));
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
     assert!(missing.to_string().contains("callback"), "{missing}");
     let status = subscribe(&mut rpc, "status/changed");
@@ -35,11 +35,11 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
     let unlisted = subscribe(&mut rpc, "custom/anything");
     assert_eq!(unlisted["error"]["code"], -32602, "{unlisted}");
     // a listed event in its mode: a registration on this connection's fiber, released via registrations.release
-    let ok = subscribe(&mut rpc, "agent/queue");
+    let ok = subscribe(&mut rpc, "queue/changed");
     let id = ok["result"]["registration_id"].as_str().unwrap_or_else(|| panic!("{ok}")).to_owned();
-    let gone = rpc.call("registrations.release", json!({ "registration_id": id }), |_| json!(null));
+    let gone = rpc.call_raw("registrations.release", json!({ "registration_id": id }), |_| json!(null));
     assert_eq!(gone["result"]["removed"], json!(true), "{gone}");
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -57,13 +57,13 @@ fn request_build_requires_an_explicit_waterfall_reply() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
+        let mut rpc = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let init = rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
-        let sub = rpc.call("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
+        let sub = rpc.call_raw("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
         assert!(sub["error"].is_null(), "{sub}");
         let mut called = false;
-        let prompt = rpc.call("prompt", json!({"text":"hello", "wait":true}), |call| {
+        let prompt = rpc.call_raw("prompt", json!({"text":"hello", "wait":true}), |call| {
             assert_eq!(call["method"], "callback.call", "{call}");
             assert_eq!(call["params"]["callback"], "handle", "{call}");
             assert_eq!(call["params"]["arguments"]["event"], "request/build", "{call}");
@@ -81,7 +81,7 @@ fn request_build_requires_an_explicit_waterfall_reply() {
         } else {
             assert!(prompt.to_string().contains("invalid_result"), "{prompt}");
         }
-        rpc.call("shutdown", json!({}), |_| json!(null));
+        rpc.call_raw("shutdown", json!({}), |_| json!(null));
         let _ = child.wait();
     }
 }

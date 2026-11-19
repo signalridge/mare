@@ -7,12 +7,8 @@
 use super::*;
 use crate::common::scripted::{Finish, Part, ScriptedModel, Step, Wire};
 
-fn sse(events: &[Value]) -> String {
-    events.iter().map(|e| format!("event: {}\ndata: {}\n\n", e["type"].as_str().unwrap(), e)).collect()
-}
-
 fn failed(error: Value) -> Step {
-    Step::Raw(Resp::sse(sse(&[
+    Step::Raw(Resp::sse(sse_events(&[
         json!({ "type": "response.created", "response": { "id": "resp_f", "status": "in_progress" } }),
         json!({ "type": "response.failed", "response": { "id": "resp_f", "status": "failed", "error": error } }),
     ])))
@@ -45,7 +41,7 @@ async fn run_responses(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     exec(
         &h,
         r#"RETRY = {}
-           C.cordis:on("llm/retry", function(e) RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end)"#,
+           C.cordis:on("step/completed", function(e) if e.will_retry then RETRY[#RETRY + 1] = { tostring(e.kind), math.floor(e.delay_ms or -1) } end end)"#,
     )
     .await;
     let res = h.prompt("go", json!({})).await.unwrap();
@@ -162,7 +158,7 @@ async fn incomplete_response_max_output_tokens_with_usage_is_terminal_length() {
 async fn incomplete_response_max_output_tokens_handles_null_and_malformed_usage() {
     local(async {
         for usage in [json!(null), json!({ "malformed": true })] {
-            let body = sse(&[
+            let body = sse_events(&[
                 json!({ "type": "response.created", "response": { "id": "resp-inc", "status": "in_progress" } }),
                 json!({
                     "type": "response.output_item.done",
@@ -201,7 +197,7 @@ async fn incomplete_response_max_output_tokens_handles_null_and_malformed_usage(
 #[tokio::test]
 async fn history_dedupes_streamed_deltas_and_final_message_across_turns() {
     local(async {
-        let sse_body = sse(&[
+        let sse_body = sse_events(&[
             json!({
                 "type": "response.output_item.added",
                 "output_index": 0,
@@ -260,7 +256,7 @@ async fn history_dedupes_streamed_deltas_and_final_message_across_turns() {
 #[tokio::test]
 async fn stream_error_event_server_error_retries_and_recovers() {
     local(async {
-        let err_event = Step::Raw(Resp::sse(sse(&[json!({
+        let err_event = Step::Raw(Resp::sse(sse_events(&[json!({
             "type": "error",
             "error": { "code": "server_error", "message": "temporary server error" }
         })])));

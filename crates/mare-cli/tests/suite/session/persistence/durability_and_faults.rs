@@ -121,8 +121,10 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
         exec(
             &h,
             r#"EMITTED_IDS = {}
-               C.cordis:on("agent/message", function(ev)
-                   EMITTED_IDS[#EMITTED_IDS + 1] = ev.entry_id
+               C.cordis:on("item/completed", function(ev)
+                   local item = ev and ev.item
+                   local id = item and (item.entry_id or item.result_entry_id) or nil
+                   if id then EMITTED_IDS[#EMITTED_IDS + 1] = id end
                end)"#,
         )
         .await;
@@ -449,7 +451,11 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
                 return orig_ts(...)
             end
             RESULTS = {}
-            C.cordis:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
+            C.cordis:on("item/completed", function(e)
+                if e and e.item and e.item.type == "tool_call" then
+                    RESULTS[#RESULTS + 1] = e.item
+                end
+            end)"#,
         )
         .await;
         let res = h.prompt("first", json!({})).await.unwrap();

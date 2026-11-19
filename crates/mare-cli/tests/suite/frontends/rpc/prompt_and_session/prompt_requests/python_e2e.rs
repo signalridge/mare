@@ -210,10 +210,17 @@ fn rpc_python_client_end_to_end() {
         .collect();
     assert_eq!(invalid_results.len(), malformed_count);
     assert!(invalid_results.iter().all(|m| m["is_error"] == true));
-    assert!(c.events.iter().any(|e| e["type"] == "agent/tool-end"), "no tool-end event");
-    let tool_results: Vec<&Value> =
-        c.events.iter().filter(|e| e["type"] == "agent/tool-result").map(|e| &e["data"]).collect();
-    assert!(!tool_results.is_empty(), "no agent/tool-result events");
+    assert!(
+        c.events.iter().any(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call"),
+        "no tool_call item/completed event"
+    );
+    let tool_results: Vec<&Value> = c
+        .events
+        .iter()
+        .filter(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call")
+        .map(|e| &e["data"]["item"])
+        .collect();
+    assert!(!tool_results.is_empty(), "no tool_call item/completed events");
     for tr in tool_results {
         assert!(tr["call"]["id"].as_str().is_some_and(|s| !s.is_empty()), "{tr}");
         assert!(tr["call"]["name"].as_str().is_some_and(|s| !s.is_empty()), "{tr}");
@@ -221,7 +228,8 @@ fn rpc_python_client_end_to_end() {
         assert!(tr["message"]["content"].is_array(), "{tr}");
         assert_eq!(tr["message"]["tool_call_id"], tr["call"]["id"], "{tr}");
     }
-    let tool_updates: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "agent/tool-update").collect();
+    let tool_updates: Vec<&Value> =
+        c.events.iter().filter(|e| e["type"] == "item/delta" && e["data"]["kind"] == "tool_output").collect();
     assert!(tool_updates.iter().any(|e| e["data"]["partial"]["output"] == "searching..."), "{tool_updates:?}");
     assert!(
         !tool_updates.iter().any(|e| {
@@ -231,7 +239,7 @@ fn rpc_python_client_end_to_end() {
         "{tool_updates:?}"
     );
     let turn = r["turnId"].clone();
-    assert!(c.events.iter().any(|e| e["turn_id"] == turn && e["type"] == "agent/start"));
+    assert!(c.events.iter().any(|e| e["turn_id"] == turn && e["type"] == "turn/started"));
     let eseq: Vec<u64> = c.events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(eseq.windows(2).all(|w| w[0] < w[1]), "{eseq:?}");
 
@@ -258,18 +266,25 @@ fn rpc_python_client_end_to_end() {
     let slow_call_id =
         c.tool_calls.iter().find(|t| t["name"] == "slow").unwrap()["callId"].as_str().unwrap().to_string();
     c.tool_update(&slow_call_id, json!({ "output": "working..." }));
-    let live_update = c.wait_event("agent/tool-update");
+    let live_update = loop {
+        let ev = c.wait_event("item/delta");
+        if ev["data"]["kind"] == "tool_output" {
+            break ev;
+        }
+    };
     assert_eq!(live_update["data"]["partial"]["output"], "working...", "{live_update}");
     let err = c.call_err("session.new", json!({}));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
     assert_eq!(c.call("abort", json!({}))["ok"], true);
     c.tool_update(&slow_call_id, json!({ "output": "late-after-cancel" }));
-    let end = c.wait_event("agent/end");
+    let end = c.wait_event("turn/completed");
     assert!(!end.to_string().contains("never reached"), "{end}");
     assert!(
-        !c.events
-            .iter()
-            .any(|e| { e["type"] == "agent/tool-update" && e["data"]["partial"]["output"] == "late-after-cancel" }),
+        !c.events.iter().any(|e| {
+            e["type"] == "item/delta"
+                && e["data"]["kind"] == "tool_output"
+                && e["data"]["partial"]["output"] == "late-after-cancel"
+        }),
         "{:?}",
         c.events
     );
@@ -521,7 +536,7 @@ fn rpc_python_client_end_to_end() {
                 body["input"].as_array().unwrap().iter().map(|i| i.to_string().matches(needle).count()).sum();
             assert_eq!(count, 1, "{body}");
         }
-        c.wait_event("agent/end");
+        c.wait_event("turn/completed");
         c.shutdown_and_wait();
         assert!(req_rx.try_recv().is_err(), "queued prompt caused duplicate provider requests");
 
@@ -610,40 +625,37 @@ fn rpc_python_client_end_to_end() {
             }
         };
 
-        let tool_msg_events: Vec<&Value> = c
+        let tool_result_events: Vec<&Value> = c
             .events
             .iter()
-            .filter(|e| e["type"] == "agent/message" && e["data"]["message"]["role"] == "tool_result")
+            .filter(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call")
             .collect();
         let names: Vec<&str> =
-            tool_msg_events.iter().map(|e| e["data"]["message"]["tool_name"].as_str().unwrap()).collect();
-        assert_eq!(names, vec!["empty_tool", "image_only_tool"]);
-        for ev in tool_msg_events {
-            let name = ev["data"]["message"]["tool_name"].as_str().unwrap();
-            assert_eq!(ev["data"]["message"]["content"], expected_content(name), "{ev}");
-        }
-        let tool_result_events: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "agent/tool-result").collect();
-        let names: Vec<&str> = tool_result_events.iter().map(|e| e["data"]["call"]["name"].as_str().unwrap()).collect();
+            tool_result_events.iter().map(|e| e["data"]["item"]["call"]["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["empty_tool", "image_only_tool"]);
         for ev in tool_result_events {
-            assert_eq!(ev["data"]["result_status"], "success", "{ev}");
-            let name = ev["data"]["call"]["name"].as_str().unwrap();
-            assert_eq!(ev["data"]["message"]["content"], expected_content(name), "{ev}");
+            assert_eq!(ev["data"]["item"]["result_status"], "success", "{ev}");
+            let name = ev["data"]["item"]["call"]["name"].as_str().unwrap();
+            assert_eq!(ev["data"]["item"]["message"]["content"], expected_content(name), "{ev}");
         }
         let empty_end = c
             .events
             .iter()
-            .find(|e| e["type"] == "agent/tool-end" && e["data"]["call"]["name"] == "empty_tool")
+            .find(|e| {
+                e["type"] == "item/completed"
+                    && e["data"]["item"]["type"] == "tool_call"
+                    && e["data"]["item"]["call"]["name"] == "empty_tool"
+            })
             .unwrap();
-        assert_eq!(empty_end["data"]["result"]["content"], json!([]), "{empty_end}");
+        assert_eq!(empty_end["data"]["item"]["result"]["content"], json!([]), "{empty_end}");
 
         let image_user_msgs: Vec<&Value> = c
             .events
             .iter()
             .filter(|e| {
-                e["type"] == "agent/message"
-                    && e["data"]["message"]["role"] == "user"
-                    && e["data"]["message"]["content"]
+                e["type"] == "item/completed"
+                    && e["data"]["item"]["type"] == "user_message"
+                    && e["data"]["item"]["message"]["content"]
                         .as_array()
                         .is_some_and(|arr| arr.iter().any(|b| b["type"] == "image" && b["data"] == png_b64))
             })
@@ -780,15 +792,15 @@ mare.config_sensitive("plugins.probe.private_value")
         c.on_tool = Some(Box::new(|_| Some(json!({ "content": "final answer", "terminate": true }))));
         c.call("prompt", json!({ "text": "go", "wait": true }));
         c.wait_status("idle");
-        let starts: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "agent/turn-start").collect();
+        let starts: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "step/started").collect();
         assert_eq!(starts.len(), 1, "{starts:?}");
         let texts: Vec<&Value> = c
             .events
             .iter()
             .filter(|e| {
-                e["type"] == "agent/message"
-                    && e["data"]["message"]["role"] == "assistant"
-                    && e["data"]["message"].to_string().contains("asked again")
+                e["type"] == "item/completed"
+                    && e["data"]["item"]["type"] == "assistant_message"
+                    && e["data"]["item"]["message"].to_string().contains("asked again")
             })
             .collect();
         assert!(texts.is_empty(), "{texts:?}");

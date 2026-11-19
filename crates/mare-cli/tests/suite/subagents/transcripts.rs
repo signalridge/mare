@@ -161,7 +161,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
               config_schema={gate_dir={type={"boolean","string"}, default=false, desc="where to signal"}},
               apply=function(ctx, cfg)
               if mare.mode ~= "child" or not cfg.gate_dir then return end
-              ctx:on("agent/end", function()
+              ctx:on("turn/completed", function()
                 assert(mare.fs.write(cfg.gate_dir .. "/slow-entered", "ready"))
                 for _=1,3000 do
                   if mare.fs.read(cfg.gate_dir .. "/slow-release") then
@@ -183,14 +183,14 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             &h,
             r#"
             local names, identities, ended = {}, {}, {}
-            C.cordis:on("agent/child-start", function(ev)
+            C.cordis:on("subagent/started", function(ev)
               identities[ev.id] = ev.child_session_id
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then names[ev.id] = head.meta.task end
               end
             end)
-            C.cordis:on("agent/child-end", function(ev)
+            C.cordis:on("subagent/completed", function(ev)
               assert(ev.child_session_id == identities[ev.id])
               if names[ev.id] == "slow" then
                 assert(mare.fs.read(CWD .. "/slow-released"), "slow finished without release")
@@ -203,7 +203,7 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             local a = mare.subagent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
               cwd=CWD, no_session=true, config={plugins={["child-finish-gate"]={gate_dir=CWD},
                 ["provider-faux"]={script_json='[{"text":"slow result"}]'}}}})
-            -- Observe that slow is held at its real agent/end before starting fast.
+            -- Observe that slow is held at its real turn/completed before starting fast.
             local entered = false
             for _=1,3000 do
               if mare.fs.read(CWD .. "/slow-entered") then entered = true break end
@@ -364,7 +364,7 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
             function ctx:on(n, f) C.cordis:on(n, f) end
             local store = require("agents.store")(ctx, ctx)
             local copied = false
-            C.cordis:on("agent/child-start", function(ev)
+            C.cordis:on("subagent/started", function(ev)
               for _, f in ipairs(S:children()) do
                 local head = mare.store.read(f.path)[1]
                 if head.id == ev.child_session_id then
@@ -416,8 +416,8 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                 &h,
                 r#"
                 TOOL_ACTIVE, TOOL_PATH, TOOL_DONE, START_PATH = false, nil, nil, nil
-                C.cordis:on("agent/tool-start", function(ev)
-                  if ev.call.name == "delegate_probe" then START_PATH = S:info().path end
+                C.cordis:on("item/started", function(ev)
+                  if ev.item and ev.item.type == "tool_call" and ev.item.name == "delegate_probe" then START_PATH = S:info().path end
                 end)
                 T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,
                   parameters={type="object", properties={}}, execute=function()
@@ -550,7 +550,7 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
             r#"
           return {name="bad-record", inject={"bus", "session"}, apply=function(ctx)
             if mare.mode == "child" then
-              ctx:on("agent/start", function()
+              ctx:on("turn/started", function()
                 local attempts = 0
                 local ev = setmetatable({}, {__index=function(_, k)
                   if k == "message" then

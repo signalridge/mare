@@ -652,7 +652,16 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                     "this connection no longer answers callback.call",
                 ));
             }
-            let session_id = CALL_SESSION.try_with(Clone::clone).ok().or_else(|| conn.session_id.borrow().clone());
+            let session_id = match CALL_SESSION.try_with(Clone::clone) {
+                Ok(id) => Some(id),
+                Err(_) => {
+                    let conn_session = conn.session_id.borrow().clone();
+                    match conn_session {
+                        Some(id) => Some(id),
+                        None => open_session(&conn).await.map(|(id, _)| id),
+                    }
+                }
+            };
             let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id,

@@ -163,28 +163,20 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         if let Some(pid) = sc
             .split("SLEEPPID=")
             .skip(1)
-            .find_map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i32>().ok())
+            .find_map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok())
         {
             break pid;
         }
         assert!(Instant::now() < end, "the command never started; screen:\n{}", screen(&p.text()));
         std::thread::sleep(Duration::from_millis(20));
     };
-    // SAFETY: probing a pid with signal 0 sends nothing. A killed process whose new parent
-    // doesn't reap it (a container's PID 1) stays a zombie that signal 0 still finds: not alive
-    let alive = |pid: i32| {
-        let exists = unsafe { libc::kill(pid, 0) } == 0;
-        exists
-            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
-    };
-    assert!(alive(pid));
+    assert!(pid_alive(pid));
     p.send(b"\x03");
     p.wait_text("the stopping hint", |s| s.contains("Ctrl+C again to force"));
-    assert!(alive(pid), "INT and TERM are ignored: still running");
+    assert!(pid_alive(pid), "INT and TERM are ignored: still running");
     let forced = Instant::now();
     p.send(b"\x03");
-    while alive(pid) {
+    while pid_alive(pid) {
         assert!(
             forced.elapsed() < Duration::from_secs(5),
             "the second Ctrl+C didn't SIGKILL the group; output tail: {:?}",

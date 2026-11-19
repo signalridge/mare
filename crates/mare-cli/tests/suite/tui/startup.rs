@@ -304,7 +304,7 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
             r#"
             END_ENTERED_TX, END_ENTERED_RX = mare.task.channel()
             END_RELEASE_TX, END_RELEASE_RX = mare.task.channel()
-            C.cordis:on("agent/end", function(res)
+            C.cordis:on("turn/completed", function(res)
                 if res.not_sent then
                     assert(END_ENTERED_TX:send(true))
                     assert(END_RELEASE_RX:recv())

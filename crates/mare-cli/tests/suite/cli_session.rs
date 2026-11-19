@@ -6,7 +6,7 @@ use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::common::{LineRpc, mare_cmd};
+use crate::common::{RpcClient, mare_cmd};
 
 struct Sessions {
     _root: tempfile::TempDir,
@@ -108,19 +108,19 @@ fn cli_session_list_json_matches_rpc_session_list() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({"capabilities": {}}), |_| Value::Null);
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({"capabilities": {}}), |_| Value::Null);
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
-    let result = rpc.call("session.list", json!({}), |_| Value::Null);
+    let result = rpc.call_raw("session.list", json!({}), |_| Value::Null);
     assert_eq!(Value::Array(cli), result["result"]["data"], "{result}");
 
-    let limited = rpc.call("session.list", json!({"limit": 1}), |_| Value::Null);
+    let limited = rpc.call_raw("session.list", json!({"limit": 1}), |_| Value::Null);
     assert_eq!(limited["result"]["data"].as_array().unwrap().len(), 1, "{limited}");
 
     s.ok(&s.work, &["session", "archive", &id]);
-    let active_after = rpc.call("session.list", json!({}), |_| Value::Null);
+    let active_after = rpc.call_raw("session.list", json!({}), |_| Value::Null);
     assert!(!active_after["result"]["data"].to_string().contains(&id), "{active_after}");
-    let archived = rpc.call("session.list", json!({"archived": true}), |_| Value::Null);
+    let archived = rpc.call_raw("session.list", json!({"archived": true}), |_| Value::Null);
     assert!(archived["result"]["data"].to_string().contains(&id), "{archived}");
     assert_eq!(Value::Array(s.list(&s.work, &["--archived"])), archived["result"]["data"], "{archived}");
 

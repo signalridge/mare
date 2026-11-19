@@ -62,6 +62,7 @@ local history = {
 local events = {}
 local msg = LLM:stream({
   model = m, system = "SYSTEM-PROMPT", messages = history, effort = "high",
+  turn_id = "turn-1", step_id = "step-1",
   tools = { { name = "read", description = "Read a file", parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } } } },
 }, function(ev) events[#events + 1] = ev.type end)
 msg.events = events

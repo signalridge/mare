@@ -278,16 +278,18 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
                     observed.after_during_stream = ev.after_entry_id
                 end
             end)
-            C.cordis:on("agent/message-start", function(ev)
-                if ev.message and ev.message.role == "assistant" and not observed.pre_id then
-                    observed.pre_id = ev.id
+            C.cordis:on("item/started", function(ev)
+                local item = ev and ev.item
+                if item and item.type == "assistant_message" and not observed.pre_id then
+                    local id = ev.item_id or item.id
+                    observed.pre_id = id
                     observed.leaf_during_stream = sess:leaf()
-                    observed.entry_id_during_stream = sess:entry_id(ev.message)
-                    local leaf_ok, leaf_err = pcall(sess.set_leaf, sess, ev.id)
+                    observed.entry_id_during_stream = sess:entry_id(item.message)
+                    local leaf_ok, leaf_err = pcall(sess.set_leaf, sess, id)
                     observed.set_leaf_pre_ok = leaf_ok == true
                     observed.set_leaf_pre_err = tostring(leaf_err)
                     for _, e in ipairs(sess:entries({ expand = false })) do
-                        assert(e.id ~= ev.id, "pre_id must not be in entries during stream")
+                        assert(e.id ~= id, "pre_id must not be in entries during stream")
                     end
                     if ui and ui.card then
                         assert(ui:card({
@@ -402,15 +404,19 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
 
             local start_ids = {}
             local asst_lifecycle = {}
-            C.cordis:on("agent/message-start", function(ev)
-                if ev.message and ev.message.role == "assistant" then
-                    start_ids[#start_ids + 1] = ev.id
-                    asst_lifecycle[#asst_lifecycle + 1] = "start:" .. tostring(ev.id)
+            C.cordis:on("item/started", function(ev)
+                local item = ev and ev.item
+                if item and item.type == "assistant_message" then
+                    local id = ev.item_id or item.id
+                    start_ids[#start_ids + 1] = id
+                    asst_lifecycle[#asst_lifecycle + 1] = "start:" .. tostring(id)
                 end
             end)
-            C.cordis:on("agent/message-end", function(ev)
-                if ev.message and ev.message.role == "assistant" then
-                    asst_lifecycle[#asst_lifecycle + 1] = "end:" .. tostring(ev.id)
+            C.cordis:on("item/completed", function(ev)
+                local item = ev and ev.item
+                if item and item.type == "assistant_message" then
+                    local id = ev.item_id or item.id
+                    asst_lifecycle[#asst_lifecycle + 1] = "end:" .. tostring(id)
                 end
             end)
 
@@ -453,7 +459,7 @@ async fn a_retry_resets_the_id_and_an_aborted_empty_message_leaves_no_hole() {
         assert_eq!(
             &lifecycle[..4],
             &[format!("start:{id1}"), format!("end:{id1}"), format!("start:{id2}"), format!("end:{id2}")],
-            "failed streaming attempt must close with agent/message-end before retry start: {lifecycle:?}"
+            "failed streaming attempt must close with item/completed before retry start: {lifecycle:?}"
         );
 
         let entries = mare_store::read_entries(std::path::Path::new(report["path"].as_str().unwrap())).unwrap();

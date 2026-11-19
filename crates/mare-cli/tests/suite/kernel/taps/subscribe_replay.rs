@@ -49,7 +49,7 @@ pub(super) fn read_raw_until_agent_end(
         assert!(n > 0, "EOF reading events");
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         if v.get("method").and_then(serde_json::Value::as_str) == Some("event") {
-            let done = v["params"]["type"] == "agent/end";
+            let done = v["params"]["type"] == "turn/completed";
             out.push((line, v));
             if done {
                 return out;
@@ -184,7 +184,7 @@ fn subscribe_with_last_seq_replays_the_missed_events_byte_for_byte_then_goes_liv
     );
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -220,7 +220,7 @@ fn last_seq_equal_to_the_tail_goes_live_without_replay() {
     assert_eq!(t2.first().unwrap().1["params"]["seq"].as_u64(), Some(tail_seq + 1));
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -305,7 +305,7 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
     assert!(snap3["params"]["seq"].as_u64().unwrap() > tail_seq, "{snap3}");
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[test]
@@ -329,12 +329,12 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     rpc.events.clear();
     let p1 = rpc.call("prompt", json!({ "text": "go 1", "wait": true }));
     assert!(p1.get("error").is_none(), "{p1}");
-    while !rpc.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
     assert!(
-        rpc.events.iter().any(|e| e["type"] == "agent/end" && e["session_id"] == s1_id),
+        rpc.events.iter().any(|e| e["type"] == "turn/completed" && e["session_id"] == s1_id),
         "default session.new must subscribe caller: {:?}",
         rpc.events
     );
@@ -381,12 +381,12 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     rpc.events.clear();
     let p3 = rpc.call("prompt", json!({ "text": "go 4", "wait": true }));
     assert!(p3.get("error").is_none(), "{p3}");
-    while !rpc.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
     assert!(
-        rpc.events.iter().any(|e| e["type"] == "agent/end" && e["session_id"] == f_id),
+        rpc.events.iter().any(|e| e["type"] == "turn/completed" && e["session_id"] == f_id),
         "default session.fork must subscribe caller: {:?}",
         rpc.events
     );
@@ -396,7 +396,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     let del_s1 = rpc.call("session.delete", json!({ "session_id": s1_id }));
     assert_eq!(del_s1, json!({}), "{del_s1}");
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 
     std::fs::write(&script, json!([{ "text": "resumed opt out" }]).to_string()).unwrap();
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
@@ -413,7 +413,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
         rpc2.events
     );
     let _ = rpc2.call("shutdown", json!({}));
-    let _ = rpc2.child.wait();
+    rpc2.wait_exit();
 }
 
 #[cfg(unix)]
@@ -431,13 +431,13 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
     assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
     let _t1 = read_raw_until_agent_end(&mut pr);
 
-    // Replace s1 cursor with narrow include=["agent/end"], switch host to s2, and subscribe to s2 too.
+    // Replace s1 cursor with narrow include=["turn/completed"], switch host to s2, and subscribe to s2 too.
     let (sub_s1_narrow, _) = peer_raw_call(
         &mut pr,
         &mut pw,
         3,
         "events.subscribe",
-        json!({ "session_id": s1_id, "include": ["agent/end"] }),
+        json!({ "session_id": s1_id, "include": ["turn/completed"] }),
     );
     assert!(sub_s1_narrow.get("error").is_none(), "{sub_s1_narrow}");
 
@@ -449,28 +449,32 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
         &mut pw,
         4,
         "events.subscribe",
-        json!({ "session_id": s2_id, "include": ["agent/start", "agent/end"] }),
+        json!({ "session_id": s2_id, "include": ["turn/started", "turn/completed"] }),
     );
     assert!(sub_s2.get("error").is_none(), "{sub_s2}");
 
     assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
     let t2 = read_raw_until_agent_end(&mut pr);
     let s2_types: Vec<&str> = t2.iter().map(|(_, v)| v["params"]["type"].as_str().unwrap()).collect();
-    assert_eq!(s2_types, vec!["agent/start", "agent/end"], "s2 must deliver exactly its cursor without duplicates");
+    assert_eq!(
+        s2_types,
+        vec!["turn/started", "turn/completed"],
+        "s2 must deliver exactly its cursor without duplicates"
+    );
     assert!(t2.iter().all(|(_, v)| v["params"]["session_id"] == s2_id));
 
-    // Switch back to s1 with `subscribe: false`: s1's own narrow `["agent/end"]` cursor must remain intact
+    // Switch back to s1 with `subscribe: false`: s1's own narrow `["turn/completed"]` cursor must remain intact
     // (unaffected by subscribing to s2) and emit only `agent/end` for turn 3.
     let res_s1 = rpc.call("session.resume", json!({ "session": s1_id, "subscribe": false }));
     assert!(res_s1.get("error").is_none(), "{res_s1}");
     assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
     let t3 = read_raw_until_agent_end(&mut pr);
     let s1_types: Vec<&str> = t3.iter().map(|(_, v)| v["params"]["type"].as_str().unwrap()).collect();
-    assert_eq!(s1_types, vec!["agent/end"], "s1 cursor must keep its own filter independently of s2");
+    assert_eq!(s1_types, vec!["turn/completed"], "s1 cursor must keep its own filter independently of s2");
     assert!(t3.iter().all(|(_, v)| v["params"]["session_id"] == s1_id));
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -510,7 +514,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let t2 = read_raw_until_agent_end(&mut pr);
     assert!(t2.iter().all(|(_, v)| v["params"]["session_id"] == s2_id), "{t2:?}");
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 
     // 2. Peer with `allow = { "events" }` receives initial stream passively, while `events.subscribe` is denied.
     let (_home2, mut rpc2, _s2, sock2) = spawn_peer_rpc_fixture_with_allow(&["passive"], r#"{ "events" }"#);
@@ -520,9 +524,9 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     assert!(sub_denied.get("error").is_some(), "allow = events must not grant events.subscribe: {sub_denied}");
     assert!(rpc2.call("prompt", json!({ "text": "passive", "wait": true })).get("error").is_none());
     let passive_ev = read_raw_until_agent_end(&mut p2_r);
-    assert!(passive_ev.iter().any(|(_, v)| v["params"]["type"] == "agent/end"), "{passive_ev:?}");
+    assert!(passive_ev.iter().any(|(_, v)| v["params"]["type"] == "turn/completed"), "{passive_ev:?}");
     let _ = rpc2.call("shutdown", json!({}));
-    let _ = rpc2.child.wait();
+    rpc2.wait_exit();
 
     // 3. Peer with no grants (`allow = {}`) cannot call `events.subscribe`.
     let (_home3, mut rpc3, _s3, sock3) = spawn_peer_rpc_fixture_with_allow(&[], r#"{}"#);
@@ -531,7 +535,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let (denied3, _) = peer_raw_call(&mut p3_r, &mut p3_w, 2, "events.subscribe", json!({}));
     assert!(denied3.get("error").is_some(), "ungranted peer must be rejected: {denied3}");
     let _ = rpc3.call("shutdown", json!({}));
-    let _ = rpc3.child.wait();
+    rpc3.wait_exit();
 
     // 4. First `filter_only` subscription on a connection without an existing cursor still updates
     //    `default_filter` for subsequent `session.new {}` switches (SF2).
@@ -544,20 +548,20 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let mut rpc4 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env4, home4.path());
     let _ = rpc4.call("initialize", json!({}));
     let _ = rpc4.call("session.new", json!({ "subscribe": false }));
-    let _ = rpc4.call("events.subscribe", json!({ "include": ["agent/end"] }));
+    let _ = rpc4.call("events.subscribe", json!({ "include": ["turn/completed"] }));
     let s_next = rpc4.call("session.new", json!({}));
     let s_next_id = s_next["id"].as_str().unwrap().to_string();
     rpc4.events.clear();
     assert!(rpc4.call("prompt", json!({ "text": "after-filter", "wait": true })).get("error").is_none());
-    while !rpc4.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc4.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc4.read();
         rpc4.dispatch(msg);
     }
     let next_types: Vec<&str> =
         rpc4.events.iter().filter(|e| e["session_id"] == s_next_id).filter_map(|e| e["type"].as_str()).collect();
-    assert_eq!(next_types, vec!["agent/end"], "initial filter_only must update default_filter: {next_types:?}");
+    assert_eq!(next_types, vec!["turn/completed"], "initial filter_only must update default_filter: {next_types:?}");
     let _ = rpc4.call("shutdown", json!({}));
-    let _ = rpc4.child.wait();
+    rpc4.wait_exit();
 }
 
 #[cfg(unix)]
@@ -585,7 +589,7 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
             inject = { "bus" },
             apply = function(ctx)
                 local count = 0
-                ctx:on("agent/start", function()
+                ctx:on("turn/started", function()
                     count = count + 1
                     ctx.bus:emit("myplugin/progress", { step = count })
                 end)
@@ -627,10 +631,10 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
             .is_none()
     );
 
-    let narrow = rpc.call("events.subscribe", json!({ "include": ["agent/*"] }));
+    let narrow = rpc.call("events.subscribe", json!({ "include": ["turn/*"] }));
     assert!(narrow.get("error").is_none(), "{narrow}");
     assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
-    while !rpc.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
@@ -641,10 +645,10 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
 
     // Widen filter via filter-only `events.subscribe`.
     rpc.events.clear();
-    let widen = rpc.call("events.subscribe", json!({ "include": ["myplugin/progress", "agent/end"] }));
+    let widen = rpc.call("events.subscribe", json!({ "include": ["myplugin/progress", "turn/completed"] }));
     assert!(widen.get("error").is_none(), "{widen}");
     assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
-    while !rpc.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc.events.iter().any(|e| e["type"] == "turn/completed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
@@ -724,7 +728,7 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
         if ev["method"] != "event" {
             continue;
         }
-        if ev["params"]["type"] == "agent/end" {
+        if ev["params"]["type"] == "turn/completed" {
             agent_ends += 1;
         }
         live_raw_all.push(line);
@@ -732,7 +736,7 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
     assert_eq!(mid_raw_all, live_raw_all, "mid-turn replay->live stream diverged from live peer");
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -819,7 +823,7 @@ fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
     assert_eq!(msg_texts, vec!["one", "one", "two", "two"], "cut entries must match pre-turn-3 prefix: {entries:?}");
 
     // Drain post-S turn-3 events until agent/end -> strictly contiguous starting at snap_seq + 1.
-    while !buffered.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "agent/end") {
+    while !buffered.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "turn/completed") {
         let mut l = String::new();
         assert!(rc_r.read_line(&mut l).unwrap() > 0);
         buffered.push(serde_json::from_str(&l).unwrap());
@@ -839,7 +843,7 @@ fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
     let _ = (live_t1, live_t2);
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -908,7 +912,7 @@ fn baseline_is_stale_after_an_epoch_change_or_idle_expiry() {
     assert_eq!(after_release["result"]["status"], "stale", "{after_release}");
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 #[cfg(unix)]
@@ -927,7 +931,7 @@ fn baseline_read_is_denied_to_ungranted_peer_and_isolated_between_granted_peers(
     assert!(denied.get("error").is_some(), "ungranted peer must be denied baseline.read: {denied}");
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 
     // Two granted peers cannot read each other's `baseline_id`.
     let (_home2, mut rpc2, s2_id, sock2) = spawn_peer_rpc_fixture(&["one"]);
@@ -947,5 +951,5 @@ fn baseline_read_is_denied_to_ungranted_peer_and_isolated_between_granted_peers(
     assert_eq!(stolen["result"]["status"], "stale", "other peer must see stale for foreign baseline_id: {stolen}");
     let _ = session_id;
     let _ = rpc2.call("shutdown", json!({}));
-    let _ = rpc2.child.wait();
+    rpc2.wait_exit();
 }

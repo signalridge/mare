@@ -174,10 +174,7 @@ fn rpc_sandbox_start_wait_list_cancel_and_reset() {
     let _ = child.wait();
 }
 
-fn spawn_rpc_with_args(
-    home: &std::path::Path,
-    extra_args: &[&str],
-) -> (std::process::Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
+fn spawn_rpc_with_args(home: &std::path::Path, extra_args: &[&str]) -> (std::process::Child, RpcClient) {
     let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--no-session", "--model", "faux/echo"]);
     cmd.args(extra_args);
@@ -189,7 +186,7 @@ fn spawn_rpc_with_args(
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     (child, rpc)
 }
 
@@ -198,13 +195,13 @@ fn rpc_sandbox_run_denies_nested_write_without_yolo_or_approvals() {
     let home = tempfile::tempdir().unwrap();
     let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &[]);
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }), |req| {
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |req| {
         panic!("unexpected server request without approvals capability: {req}");
     });
     assert!(init.get("error").is_none(), "{init}");
 
     let target = home.path().join("unapproved.txt");
-    let res = rpc.call(
+    let res = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-unapproved",
@@ -217,7 +214,7 @@ fn rpc_sandbox_run_denies_nested_write_without_yolo_or_approvals() {
     assert_eq!(res["result"]["is_error"], true, "expected nested write to be denied: {res}");
     assert!(!target.exists(), "unapproved nested write must not create {}", target.display());
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -226,14 +223,14 @@ fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     let home = tempfile::tempdir().unwrap();
     let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &[]);
 
-    let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
     });
     assert!(init.get("error").is_none(), "{init}");
 
     let target = home.path().join("default-perms.txt");
     let mut approval_tools = Vec::new();
-    let denied = rpc.call(
+    let denied = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-denied-default",
@@ -252,7 +249,7 @@ fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     assert!(!target.exists(), "denied nested write must not create {}", target.display());
 
     // Even if approved interactively, default read-only sandbox still blocks file writes.
-    let approved_ro = rpc.call(
+    let approved_ro = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-approved-readonly",
@@ -270,7 +267,7 @@ fn rpc_sandbox_run_nested_write_requests_approval_under_default_permissions() {
     assert_eq!(approval_tools, vec!["write", "write"]);
     assert!(!target.exists(), "read-only sandbox must not create {}", target.display());
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -280,14 +277,14 @@ fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     let (mut child, mut rpc) =
         spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
-    let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
     });
     assert!(init.get("error").is_none(), "{init}");
 
     let target = home.path().join("approved.txt");
     let mut approval_tools = Vec::new();
-    let denied = rpc.call(
+    let denied = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-denied",
@@ -307,7 +304,7 @@ fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     assert_eq!(approval_tools, vec!["_sandbox_script", "write"]);
     assert!(!target.exists(), "denied nested write must not create {}", target.display());
 
-    let approved = rpc.call(
+    let approved = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-approved",
@@ -325,7 +322,7 @@ fn rpc_sandbox_run_nested_write_obeys_rpc_approval_flow() {
     assert_eq!(approval_tools, vec!["_sandbox_script", "write", "_sandbox_script", "write"]);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved-content");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -385,12 +382,12 @@ mare.plugin("mcp", {{
     let (mut child, mut rpc) =
         spawn_rpc_with_args(home.path(), &["--permission", "auto", "--approval-policy", "untrusted"]);
 
-    let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "approvals": true } }), |req| {
         panic!("unexpected server request during initialize: {req}");
     });
     assert!(init.get("error").is_none(), "{init}");
 
-    let catalog = rpc.call("cells.catalog", json!({}), |req| {
+    let catalog = rpc.call_raw("cells.catalog", json!({}), |req| {
         panic!("unexpected approval request during cells.catalog: {req}");
     });
     let names: Vec<&str> =
@@ -401,7 +398,7 @@ mare.plugin("mcp", {{
     assert!(!names.contains(&"mcp__unapproved__echo"), "unapproved project server leaked: {names:?}");
     assert!(!unapproved_log.exists(), "unapproved project server must not start");
 
-    let filtered = rpc.call(
+    let filtered = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "filtered-caps",
@@ -417,7 +414,7 @@ mare.plugin("mcp", {{
     assert_eq!(filtered["result"]["result"], json!({ "blocked": true, "def": true, "unapproved": true }));
 
     let mut asked = Vec::new();
-    let denied = rpc.call(
+    let denied = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "mcp-denied",
@@ -441,7 +438,7 @@ mare.plugin("mcp", {{
         "denied MCP call must not reach server: {cm_lines}"
     );
 
-    let allowed = rpc.call(
+    let allowed = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "mcp-allowed",
@@ -460,7 +457,7 @@ mare.plugin("mcp", {{
     let cm_lines_after = std::fs::read_to_string(&cm_log).unwrap_or_default();
     assert_eq!(cm_lines_after.lines().filter(|l| *l == "tools/call").count(), 1);
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -495,10 +492,10 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
     let (mut child, mut rpc) = spawn_rpc_with_args(home.path(), &["--yolo"]);
     let mare_pid = child.id();
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
-    let seed = rpc.call(
+    let seed = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "seed",
@@ -514,25 +511,22 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
 
     // Normal Lua script error must retain the persistent worker and state.
     let script_err =
-        rpc.call("cells.start", json!({ "cell_id": "err", "code": "counter = 9; error('expected')" }), |_| json!(null));
+        rpc.call_raw("cells.start", json!({ "cell_id": "err", "code": "counter = 9; error('expected')" }), |_| json!(null));
     assert_eq!(script_err["result"]["is_error"], true, "{script_err}");
-    let after_err = rpc.call("cells.start", json!({ "cell_id": "after-err", "code": "return inc()" }), |_| json!(null));
+    let after_err = rpc.call_raw("cells.start", json!({ "cell_id": "after-err", "code": "return inc()" }), |_| json!(null));
     assert_eq!(after_err["result"]["result"], 10, "{after_err}");
     assert_eq!(retained_worker_pids(mare_pid), initial_pids, "normal Lua error should keep the same worker");
 
     // Worker hits instruction limit long before host's 60s timeout and sends Done{error}:
     // host must close/reap the persistent worker rather than leaving it alive.
     let limit_abort =
-        rpc.call("cells.start", json!({ "cell_id": "limit", "code": "while true do end" }), |_| json!(null));
+        rpc.call_raw("cells.start", json!({ "cell_id": "limit", "code": "while true do end" }), |_| json!(null));
     assert_eq!(limit_abort["result"]["is_error"], true, "{limit_abort}");
     for pid in &initial_pids {
-        assert!(
-            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
-            "aborted persistent worker pid {pid} survived limit abort"
-        );
+        assert!(!pid_alive(*pid), "aborted persistent worker pid {pid} survived limit abort");
     }
 
-    let after_limit = rpc.call(
+    let after_limit = rpc.call_raw(
         "cells.start",
         json!({ "cell_id": "after-limit", "code": "assert(counter == nil); return 'cleared'" }),
         |_| json!(null),
@@ -547,7 +541,7 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         "expected state_lost notice after worker close: {after_limit}"
     );
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 
     // Separate session without max_instructions override so timeout_ms=50 genuinely hits the 50ms timeout.
@@ -562,17 +556,17 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
     .unwrap();
     let (mut t_child, mut t_rpc) = spawn_rpc_with_args(timeout_home.path(), &["--yolo"]);
     let t_mare_pid = t_child.id();
-    let t_init = t_rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let t_init = t_rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(t_init.get("error").is_none(), "{t_init}");
     let t_seed =
-        t_rpc.call("cells.start", json!({ "cell_id": "t-seed", "code": "counter = 7; return counter" }), |_| {
+        t_rpc.call_raw("cells.start", json!({ "cell_id": "t-seed", "code": "counter = 7; return counter" }), |_| {
             json!(null)
         });
     assert_eq!(t_seed["result"]["result"], 7, "{t_seed}");
     let timeout_pids = retained_worker_pids(t_mare_pid);
     assert_eq!(timeout_pids.len(), 1, "expected 1 worker pid before timeout: {timeout_pids:?}");
     let timed_out =
-        t_rpc.call("cells.start", json!({ "cell_id": "timeout", "code": "sleep(500)", "timeout_ms": 50 }), |_| {
+        t_rpc.call_raw("cells.start", json!({ "cell_id": "timeout", "code": "sleep(500)", "timeout_ms": 50 }), |_| {
             json!(null)
         });
     assert_eq!(timed_out["result"]["is_error"], true, "{timed_out}");
@@ -581,12 +575,9 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         "expected time limit error: {timed_out}"
     );
     for pid in &timeout_pids {
-        assert!(
-            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
-            "timed-out persistent worker pid {pid} survived"
-        );
+        assert!(!pid_alive(*pid), "timed-out persistent worker pid {pid} survived");
     }
-    let after_timeout = t_rpc.call(
+    let after_timeout = t_rpc.call_raw(
         "cells.start",
         json!({ "cell_id": "after-timeout", "code": "assert(counter == nil); return 'cleared'" }),
         |_| json!(null),
@@ -600,7 +591,7 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
             .any(|b| b["text"].as_str().unwrap_or("").contains("environment was lost")),
         "expected state_lost notice after timeout: {after_timeout}"
     );
-    t_rpc.call("shutdown", json!({}), |_| json!(null));
+    t_rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(t_child.wait().unwrap().success());
 }
 
@@ -843,19 +834,19 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     // Zero dual paths: old sandbox.* RPC methods must return MethodNotFound (-32601).
     for old_method in ["sandbox.run", "sandbox.start", "sandbox.list"] {
-        let old = rpc.call(old_method, json!({}), |_| json!(null));
+        let old = rpc.call_raw(old_method, json!({}), |_| json!(null));
         assert_eq!(old["error"]["code"], -32601, "legacy {old_method} must be gone: {old}");
     }
 
     // Protected path (.mare) write via tools.write inside a cell must be denied.
-    let write_protected = rpc.call(
+    let write_protected = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "write-protected",
@@ -871,7 +862,7 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
 
     // deny-read file read via tools.read inside a cell must be denied and never leak secret text.
     let read_code = format!("return tools.read({{ path = {} }})", serde_json::to_string(&secret).unwrap());
-    let read_secret = rpc.call(
+    let read_secret = rpc.call_raw(
         "cells.start",
         json!({
             "cell_id": "read-deny",
@@ -885,7 +876,7 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
     assert_eq!(read_secret["result"]["is_error"], true, "deny-read path must be denied: {read_secret}");
     assert!(!read_secret.to_string().contains("TOP_SECRET_MARKER_B11"), "secret leaked through cell: {read_secret}");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
 
@@ -921,13 +912,13 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     // Warm a retained worker and spawn an active child process inside a running cell.
-    let warm = rpc.call(
+    let warm = rpc.call_raw(
         "cells.start",
         json!({ "cell_id": "warm", "code": "retained_x = 42; return retained_x", "state_owner": "w1", "yield_time_ms": 5000 }),
         |_| json!(null),
@@ -939,7 +930,7 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         "return tools.bash({{ command = {} }})",
         serde_json::to_string(&format!("echo $$ > {}; exec sleep 60", pid_file.display())).unwrap()
     );
-    let started = rpc.call(
+    let started = rpc.call_raw(
         "cells.start",
         json!({ "cell_id": "reload-proc", "code": code, "capabilities": ["bash"], "yield_time_ms": 400 }),
         |_| json!(null),
@@ -965,7 +956,7 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"sandbox\", { execution_mode = \"vm-script\", script_persistence = true })\n-- bumped\n",
     )
     .unwrap();
-    let reloaded = rpc.call("commands.run", json!({ "line": "/reload" }), |_| json!(null));
+    let reloaded = rpc.call_raw("commands.run", json!({ "line": "/reload" }), |_| json!(null));
     assert!(reloaded.get("error").is_none(), "{reloaded}");
 
     let deadline = std::time::Instant::now();
@@ -973,13 +964,13 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         assert!(deadline.elapsed() < std::time::Duration::from_secs(15), "child pid {child_pid} survived reload");
         std::thread::yield_now();
     }
-    let listed = rpc.call("cells.list", json!({}), |_| json!(null));
+    let listed = rpc.call_raw("cells.list", json!({}), |_| json!(null));
     assert_eq!(listed["result"]["data"], json!([]), "reload must clear active cells: {listed}");
 
     // RELOAD_EXEMPT check: cells.cancel returns cleanly without hanging after reload.
-    let cancel_res = rpc.call("cells.cancel", json!({ "cell_id": "reload-proc" }), |_| json!(null));
+    let cancel_res = rpc.call_raw("cells.cancel", json!({ "cell_id": "reload-proc" }), |_| json!(null));
     assert_eq!(cancel_res["error"]["data"]["code"], "cells.unknown_cell", "{cancel_res}");
 
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }

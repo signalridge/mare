@@ -316,21 +316,21 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        rpc.call("initialize", json!({}), |_| json!(null));
-        let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+        let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        rpc.call_raw("initialize", json!({}), |_| json!(null));
+        let seed = rpc.call_raw("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
         assert!(seed["error"].is_null(), "{seed}");
-        let before = rpc.call("session.messages", json!({}), |_| json!(null));
-        let options_before = rpc.call("options.get", json!({}), |_| json!(null));
+        let before = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+        let options_before = rpc.call_raw("options.get", json!({}), |_| json!(null));
         let effort = if options_before["result"]["effort"] == "high" { "low" } else { "high" };
         let values = if succeeds {
             json!({ "model": "faux/echo2" })
         } else {
             json!({ "model": "faux/echo2", "effort": effort })
         };
-        let switched = rpc.call("options.set", json!({ "values": values }), |_| json!(null));
+        let switched = rpc.call_raw("options.set", json!({ "values": values }), |_| json!(null));
         assert_eq!(switched["error"].is_null(), succeeds, "{switched}");
-        let current = rpc.call("options.get", json!({}), |_| json!(null));
+        let current = rpc.call_raw("options.get", json!({}), |_| json!(null));
         assert_eq!(current["result"]["model"], if succeeds { "faux/echo2" } else { "faux/echo" }, "{current}");
         if !succeeds {
             assert_eq!(
@@ -339,7 +339,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             );
         }
         assert_eq!(traced_models(home.path()), ["faux/echo", "faux/echo"]);
-        let after = rpc.call("session.messages", json!({}), |_| json!(null));
+        let after = rpc.call_raw("session.messages", json!({}), |_| json!(null));
         if succeeds {
             assert!(after.to_string().contains("RPC-SWITCH-SUMMARY"), "{after}");
             assert!(!after.to_string().contains(&"HISTORY ".repeat(100)), "{after}");
@@ -347,13 +347,13 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             assert!(switched["error"]["message"].as_str().unwrap().contains("rpc summary failed"), "{switched}");
             assert_eq!(after["result"], before["result"], "rejected switch changed the context");
         }
-        let next = rpc.call("prompt", json!({ "text": "continue", "wait": true }), |_| json!(null));
+        let next = rpc.call_raw("prompt", json!({ "text": "continue", "wait": true }), |_| json!(null));
         assert!(next["error"].is_null(), "{next}");
         assert_eq!(
             traced_models(home.path()),
             ["faux/echo", "faux/echo", if succeeds { "faux/echo2" } else { "faux/echo" }]
         );
-        rpc.call("shutdown", json!({}), |_| json!(null));
+        rpc.call_raw("shutdown", json!({}), |_| json!(null));
         assert!(child.wait().unwrap().success());
     }
 }
@@ -901,15 +901,15 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let seed = rpc.call_raw("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
     assert!(seed["error"].is_null(), "{seed}");
-    let switched = rpc.call("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
+    let switched = rpc.call_raw("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
     assert_eq!(switched["error"]["data"]["code"], "internal", "{switched}");
     assert!(!switched.to_string().contains("s3cret"), "{switched}");
-    let current = rpc.call("options.get", json!({}), |_| json!(null));
+    let current = rpc.call_raw("options.get", json!({}), |_| json!(null));
     assert_eq!(current["result"]["model"], "faux/echo", "{current}");
-    rpc.call("shutdown", json!({}), |_| json!(null));
+    rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }

@@ -79,7 +79,7 @@ async fn tui_transcript_keeps_artifact_image_and_bytes_across_cached_updates() {
                 end,
             })
             DONE_TX, DONE_RX = mare.task.channel()
-            C.cordis:on("agent/end", function() DONE_TX:send(true) end)
+            C.cordis:on("turn/completed", function() DONE_TX:send(true) end)
             "##,
         )
         .await;

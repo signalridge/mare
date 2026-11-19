@@ -9,7 +9,7 @@ return {
 	apply = function(ctx)
 		local turn_ended = false
 		local turn_tx, turn_rx = mare.task.channel()
-		ctx:on("agent/end", function()
+		ctx:on("turn/completed", function()
 			local p = mare.env("PRESENTATION_SESSION_REPORT")
 			if p then
 				mare.fs.write(p, mare.json.encode(ctx.session:info()))

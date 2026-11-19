@@ -178,9 +178,11 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                     r#"local m = LLM:resolve("deepseek/deepseek-reasoner")
                     RETRY_EVENTS = {}
                     ON_ATTEMPT_CALLS = 0
-                    C.cordis:on("llm/retry", function(ev) table.insert(RETRY_EVENTS, ev) end)
+                    C.cordis:on("step/completed", function(ev) if ev.will_retry then table.insert(RETRY_EVENTS, ev) end end)
                     return LLM:stream({
                         model = m,
+                        turn_id = "turn-1",
+                        step_id = "step-1",
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
                         on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
                     })"#,

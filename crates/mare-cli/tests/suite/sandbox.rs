@@ -32,7 +32,7 @@ async fn unix_toolchain_matrix() {
         let expected =
             std::env::var("MARE_TEST_EXPECT_BACKEND").expect("set MARE_TEST_EXPECT_BACKEND to the expected backend");
         let env = TestEnv::new().await;
-        let h = host(&env).await;
+        let h = env.host().no_session().build().await;
         let mech = mechanism(&h).await;
         assert_eq!(mech, expected, "matrix cell did not select its required backend");
         let (code, output, failed): (i64, String, Option<String>) = eval(

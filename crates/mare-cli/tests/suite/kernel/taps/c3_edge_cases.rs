@@ -34,13 +34,13 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     let live_t2 = read_raw_until_agent_end(&mut live_r);
     let expected_filtered: Vec<(String, u64)> = live_t2
         .iter()
-        .filter(|(_, v)| matches!(v["params"]["type"].as_str(), Some("agent/start" | "agent/end")))
+        .filter(|(_, v)| matches!(v["params"]["type"].as_str(), Some("turn/started" | "turn/completed")))
         .map(|(_, v)| (v["params"]["type"].as_str().unwrap().to_string(), v["params"]["seq"].as_u64().unwrap()))
         .collect();
     assert_eq!(expected_filtered.len(), 2);
     assert!(expected_filtered[1].1 > expected_filtered[0].1 + 1, "expected intermediate events between start and end");
 
-    // Reconnect and replay Turn 2 with `include: ["agent/start", "agent/end"]`.
+    // Reconnect and replay Turn 2 with `include: ["turn/started", "turn/completed"]`.
     let (mut p_r, mut p_w) = wait_for_peer_raw(&sock);
     assert!(peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (sub_reply, pre) = peer_raw_call(
@@ -52,7 +52,7 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
             "session_id": session_id,
             "session_epoch": epoch,
             "last_seq": seq_t1,
-            "include": ["agent/start", "agent/end"]
+            "include": ["turn/started", "turn/completed"]
         }),
     );
     assert!(pre.is_empty(), "replay subscribe must not pre-deliver notifications: {pre:?}");
@@ -70,7 +70,7 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
                 let ty = v["params"]["type"].as_str().unwrap().to_string();
                 let seq = v["params"]["seq"].as_u64().unwrap();
                 replayed.push((ty.clone(), seq));
-                if ty == "agent/end" {
+                if ty == "turn/completed" {
                     break;
                 }
             }
@@ -80,15 +80,20 @@ fn c3_filtered_replay_preserves_seq_gaps_without_spurious_loss_and_updates_filte
     assert_eq!(replayed, expected_filtered, "filtered replay must preserve exact seq gaps from live stream");
 
     // Narrow filter via filter-only `events.subscribe` and run Turn 3 -> only `agent/end` arrives.
-    let (narrow_ok, _) = peer_raw_call(&mut p_r, &mut p_w, 3, "events.subscribe", json!({ "include": ["agent/end"] }));
+    let (narrow_ok, _) =
+        peer_raw_call(&mut p_r, &mut p_w, 3, "events.subscribe", json!({ "include": ["turn/completed"] }));
     assert!(narrow_ok.get("error").is_none(), "{narrow_ok}");
     assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
     let t3 = read_raw_until_agent_end(&mut p_r);
     let t3_types: Vec<&str> = t3.iter().map(|(_, v)| v["params"]["type"].as_str().unwrap()).collect();
-    assert_eq!(t3_types, vec!["agent/end"], "narrowed live subscription must only deliver agent/end: {t3_types:?}");
+    assert_eq!(
+        t3_types,
+        vec!["turn/completed"],
+        "narrowed live subscription must only deliver agent/end: {t3_types:?}"
+    );
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 /// C3 acceptance (dsh `sdk-client.spec.ts:635,655`):
@@ -117,15 +122,15 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
             name = "c3-burst-probe",
             inject = { "bus" },
             apply = function(ctx)
-                ctx:on("agent/start", function(ev)
+                ctx:on("turn/started", function(ev)
                     if ev and ev.text == "burst-evict" then
                         for i = 1, 4200 do
-                            ctx.bus:emit("agent/notice", { level = "info", text = "n-" .. tostring(i) })
+                            ctx.bus:emit("notice", { level = "info", text = "n-" .. tostring(i) })
                         end
                     elseif ev and ev.text == "emit-oversized" then
-                        ctx.bus:emit("agent/notice", { level = "info", text = "ok-before" })
-                        ctx.bus:emit("agent/notice", { level = "info", text = string.rep("x", 1048576 + 100) })
-                        ctx.bus:emit("agent/notice", { level = "info", text = "ok-after" })
+                        ctx.bus:emit("notice", { level = "info", text = "ok-before" })
+                        ctx.bus:emit("notice", { level = "info", text = string.rep("x", 1048576 + 100) })
+                        ctx.bus:emit("notice", { level = "info", text = "ok-after" })
                     end
                 end)
             end,
@@ -152,7 +157,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     let init = rpc.call("initialize", json!({}));
     let session_id = init["session_id"].as_str().unwrap().to_string();
     // Prevent the 4200-entry kernel burst from overflowing the primary RPC stdout queue (`OUT_QUEUE = 4096`).
-    assert!(rpc.call("events.subscribe", json!({ "exclude": ["agent/notice"] })).get("error").is_none());
+    assert!(rpc.call("events.subscribe", json!({ "exclude": ["notice"] })).get("error").is_none());
     let sock = home.path().join("state/peers").join(format!("{}.sock", rpc.pid()));
 
     // Peer 1 observes initial turn and records `seq_t1` + `epoch`, then disconnects.
@@ -212,7 +217,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
                 dropped_count += msg["params"]["count"].as_u64().unwrap_or(0);
             }
             Some("event") => {
-                if msg["params"]["type"] == "agent/notice" {
+                if msg["params"]["type"] == "notice" {
                     let txt = msg["params"]["data"]["text"].as_str().unwrap_or("");
                     let seq = msg["params"]["seq"].as_u64().unwrap();
                     if txt == "ok-before" {
@@ -220,7 +225,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
                     } else if txt == "ok-after" {
                         seq_after = Some(seq);
                     }
-                } else if msg["params"]["type"] == "agent/end" {
+                } else if msg["params"]["type"] == "turn/completed" {
                     break;
                 }
             }
@@ -240,7 +245,7 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
     assert!(post.last().unwrap().1["params"]["seq"].as_u64().unwrap() > seq_after.unwrap());
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }
 
 /// C3 acceptance (Codex `thread_name_persistence.rs:25`):
@@ -274,7 +279,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     let sid = init1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
     assert!(rpc1.call("prompt", json!({ "text": "proc1", "wait": true })).get("error").is_none());
-    while !rpc1.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc1.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc1.read();
         rpc1.dispatch(m);
     }
@@ -282,7 +287,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     let seq_1 = rpc1.events.last().unwrap()["seq"].as_u64().unwrap();
     assert!(seq_1 >= 2, "expected multiple events in process 1: {seq_1}");
     let _ = rpc1.call("shutdown", json!({}));
-    let _ = rpc1.child.wait();
+    rpc1.wait_exit();
 
     // Process 2: resume the saved session from disk -> new `session_epoch`, `seq` restarts at 1.
     let mut rpc2 =
@@ -292,7 +297,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     assert_eq!(res["id"].as_str(), Some(sid.as_str()), "{res}");
     rpc2.events.clear();
     assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
-    while !rpc2.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc2.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc2.read();
         rpc2.dispatch(m);
     }
@@ -324,7 +329,7 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     assert_eq!(snap["params"]["session_epoch"], epoch_2, "{snap}");
 
     let _ = rpc2.call("shutdown", json!({}));
-    let _ = rpc2.child.wait();
+    rpc2.wait_exit();
 }
 
 /// Real bug caught during C3 acceptance (`EventLogState` resets `epoch_counter = 1` on every process
@@ -350,26 +355,26 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     let sid = s1["id"].as_str().unwrap().to_string();
     rpc1.events.clear();
     assert!(rpc1.call("prompt", json!({ "text": "proc1", "wait": true })).get("error").is_none());
-    while !rpc1.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc1.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc1.read();
         rpc1.dispatch(m);
     }
     let epoch_1 = rpc1.events.last().unwrap()["session_epoch"].as_str().unwrap().to_string();
     let _ = rpc1.call("shutdown", json!({}));
-    let _ = rpc1.child.wait();
+    rpc1.wait_exit();
 
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
     let _ = rpc2.call("initialize", json!({}));
     let _ = rpc2.call("session.resume", json!({ "session": sid }));
     rpc2.events.clear();
     assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
-    while !rpc2.events.iter().any(|e| e["type"] == "agent/end") {
+    while !rpc2.events.iter().any(|e| e["type"] == "turn/completed") {
         let m = rpc2.read();
         rpc2.dispatch(m);
     }
     let epoch_2 = rpc2.events.first().unwrap()["session_epoch"].as_str().unwrap().to_string();
     let _ = rpc2.call("shutdown", json!({}));
-    let _ = rpc2.child.wait();
+    rpc2.wait_exit();
 
     assert_ne!(epoch_2, epoch_1, "different OS processes must not collide on session_epoch");
 }
@@ -402,7 +407,8 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     assert_eq!(del_err["error"]["data"]["code"], "unknown_session", "deleted session subscribe must fail: {del_err}");
 
     // Protocol exposes no `events.emit` method to external callers.
-    let (emit_err, _) = peer_raw_call(&mut pr, &mut pw, 3, "events.emit", json!({ "type": "agent/end", "seq": 99999 }));
+    let (emit_err, _) =
+        peer_raw_call(&mut pr, &mut pw, 3, "events.emit", json!({ "type": "turn/completed", "seq": 99999 }));
     assert_eq!(emit_err["error"]["code"], -32601, "external events.emit must not exist: {emit_err}");
 
     // Subscribe to active `s2_id` while passing forged envelope-like fields; host ignores them and assigns real seq=1..
@@ -420,5 +426,5 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     );
 
     let _ = rpc.call("shutdown", json!({}));
-    let _ = rpc.child.wait();
+    rpc.wait_exit();
 }

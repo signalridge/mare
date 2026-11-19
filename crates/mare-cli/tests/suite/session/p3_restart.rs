@@ -74,13 +74,13 @@ return {{
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc1 = LineRpc::new(BufReader::new(child1.stdout.take().unwrap()), child1.stdin.take().unwrap());
-    rpc1.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut rpc1 = RpcClient::new(BufReader::new(child1.stdout.take().unwrap()), child1.stdin.take().unwrap());
+    rpc1.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let target_prompt = rpc1.call("prompt", json!({ "text": "TARGET-PROMPT", "wait": true }), |_| json!(null));
+    let target_prompt = rpc1.call_raw("prompt", json!({ "text": "TARGET-PROMPT", "wait": true }), |_| json!(null));
     assert!(target_prompt.get("error").is_none(), "{target_prompt}");
 
-    let list = rpc1.call("session.list", json!({}), |_| json!(null));
+    let list = rpc1.call_raw("session.list", json!({}), |_| json!(null));
     let target_entry = list["result"]["data"].as_array().and_then(|a| a.first()).expect("target session in list");
     let target_id = target_entry["session_id"]
         .as_str()
@@ -92,7 +92,7 @@ return {{
     let target_attachments = format!("{}.attachments", target_path.trim_end_matches(".jsonl"));
     assert!(!std::path::Path::new(&target_attachments).exists(), "target should start without attachments dir");
 
-    let new_res = rpc1.call("session.new", json!({}), |_| json!(null));
+    let new_res = rpc1.call_raw("session.new", json!({}), |_| json!(null));
     assert!(new_res.get("error").is_none(), "{new_res}");
     let old_id = new_res["result"]["id"].as_str().unwrap().to_string();
     let old_path = new_res["result"]["path"]
@@ -103,21 +103,21 @@ return {{
     assert_ne!(old_id, target_id);
     assert_ne!(old_path, target_path);
 
-    let old_prompt = rpc1.call("prompt", json!({ "text": "OLD-PROMPT", "wait": true }), |_| json!(null));
+    let old_prompt = rpc1.call_raw("prompt", json!({ "text": "OLD-PROMPT", "wait": true }), |_| json!(null));
     assert!(old_prompt.get("error").is_none(), "{old_prompt}");
 
-    let follow_res = rpc1.call("follow_up", json!({ "text": "QUEUED-INITIAL" }), |_| json!(null));
+    let follow_res = rpc1.call_raw("follow_up", json!({ "text": "QUEUED-INITIAL" }), |_| json!(null));
     assert!(follow_res.get("error").is_none(), "{follow_res}");
 
     let target_before = std::fs::read(&target_path).unwrap();
-    let switch_res = rpc1.call("session.resume", json!({ "session": target_path }), |_| json!(null));
+    let switch_res = rpc1.call_raw("session.resume", json!({ "session": target_path }), |_| json!(null));
     let switch_err = switch_res["error"]["message"].as_str().unwrap_or("");
     assert!(
         switch_err.contains("the active session changed") || switch_err.contains("agent context changed"),
         "expected switch prep failure after queue edit, got: {switch_res}"
     );
 
-    let state1 = rpc1.call("state.get", json!({}), |_| json!(null));
+    let state1 = rpc1.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state1["result"]["session_id"], old_id, "{state1}");
     assert_eq!(std::fs::read(&target_path).unwrap(), target_before, "target session file must remain unmodified");
     assert!(!std::path::Path::new(&target_attachments).exists(), "target attachments dir must not be created");
@@ -138,13 +138,13 @@ return {{
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc2 = LineRpc::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
-    rpc2.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let mut rpc2 = RpcClient::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
+    rpc2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let state2 = rpc2.call("state.get", json!({}), |_| json!(null));
+    let state2 = rpc2.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state2["result"]["session_id"], old_id, "{state2}");
 
-    let entries = rpc2.call("session.entries", json!({}), |_| json!(null));
+    let entries = rpc2.call_raw("session.entries", json!({}), |_| json!(null));
     let latest_queue = entries["result"]["entries"]
         .as_array()
         .unwrap()
@@ -166,10 +166,10 @@ return {{
     );
     assert_eq!(queued_item["image_markers"], json!([{ "text": "[Image #1]", "offset": 26 }]), "{latest_queue}");
 
-    let after_restart = rpc2.call("prompt", json!({ "text": "AFTER-RESTART", "wait": true }), |_| json!(null));
+    let after_restart = rpc2.call_raw("prompt", json!({ "text": "AFTER-RESTART", "wait": true }), |_| json!(null));
     assert!(after_restart.get("error").is_none(), "{after_restart}");
 
-    let messages = rpc2.call("session.messages", json!({}), |_| json!(null));
+    let messages = rpc2.call_raw("session.messages", json!({}), |_| json!(null));
     let user_messages: Vec<&Value> =
         messages["result"]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
     let user_texts: Vec<&str> = user_messages.iter().filter_map(|m| m["content"][0]["text"].as_str()).collect();
@@ -199,9 +199,9 @@ return {{
 
     assert_eq!(std::fs::read(&target_path).unwrap(), target_before, "target session file must remain unmodified");
     assert!(!std::path::Path::new(&target_attachments).exists(), "target attachments dir must remain absent");
-    let resume_target = rpc2.call("session.resume", json!({ "session": target_path }), |_| json!(null));
+    let resume_target = rpc2.call_raw("session.resume", json!({ "session": target_path }), |_| json!(null));
     assert!(resume_target.get("error").is_none(), "{resume_target}");
-    let target_messages = rpc2.call("session.messages", json!({}), |_| json!(null));
+    let target_messages = rpc2.call_raw("session.messages", json!({}), |_| json!(null));
     let target_user_messages: Vec<&Value> =
         target_messages["result"]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
     assert_eq!(target_user_messages.len(), 1, "{target_user_messages:?}");
@@ -211,7 +211,7 @@ return {{
         "{target_user_messages:?}"
     );
 
-    rpc2.call("shutdown", json!({}), |_| json!(null));
+    rpc2.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc2);
     let st2 = child2.wait().unwrap();
     assert!(st2.success(), "process 2 exited with {st2}");

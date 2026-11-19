@@ -36,20 +36,22 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().unwrap();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    c.call("events.subscribe", json!({ "include": ["agent/end", "agent/error", "agent/start"] }), |_| json!(null));
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "agent/error", "turn/started"] }), |_| {
+        json!(null)
+    });
 
-    let p1 = c.call("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
+    let p1 = c.call_raw("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
     wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
-    let p2 = c.call("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
+    let p2 = c.call_raw("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
     wait_end(&mut c, &mut child, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
-    c.call("shutdown", json!({}), |_| json!(null));
+    c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
 
@@ -129,8 +131,8 @@ fn kill_and_collect_diagnostics(child: &mut std::process::Child) -> String {
     format!("status={status}; stderr={stderr:?}")
 }
 
-fn wait_end<W: std::io::Write>(
-    c: &mut TimedLineRpc<W>,
+fn wait_end(
+    c: &mut RpcClient,
     child: &mut std::process::Child,
     expected: &str,
     timeout: std::time::Duration,
@@ -138,14 +140,14 @@ fn wait_end<W: std::io::Write>(
     let mut seen = Vec::new();
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        match c.read_timeout(deadline) {
+        match c.read_deadline(deadline) {
             Ok(m) => {
                 if m["method"] == "event" {
                     let ty = m["params"]["type"].as_str().unwrap_or("");
-                    if ty == "agent/end" && m["params"]["data"]["text"] == expected {
+                    if ty == "turn/completed" && m["params"]["data"]["text"] == expected {
                         if !m["params"]["data"]["error"].is_null() {
                             let diag = kill_and_collect_diagnostics(child);
-                            return Err(format!("unexpected agent/end error: {m}; {diag}"));
+                            return Err(format!("unexpected turn/completed error: {m}; {diag}"));
                         }
                         return Ok(());
                     }
@@ -154,7 +156,9 @@ fn wait_end<W: std::io::Write>(
             }
             Err(reason) => {
                 let diag = kill_and_collect_diagnostics(child);
-                return Err(format!("timed out waiting for agent/end `{expected}` ({reason}); {diag}; seen: {seen:?}"));
+                return Err(format!(
+                    "timed out waiting for turn/completed `{expected}` ({reason}); {diag}; seen: {seen:?}"
+                ));
             }
         }
     }
@@ -174,7 +178,7 @@ fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
         .spawn()
         .unwrap();
     let pid = child.id();
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
@@ -242,7 +246,7 @@ fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadl
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
-    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
@@ -364,31 +368,7 @@ fn read_stderr_bounded_caps_non_utf8_and_multibyte_boundaries_within_64_kib() {
 
 #[cfg(unix)]
 fn pid_stopped(pid: libc::pid_t) -> bool {
-    let rc = unsafe { libc::kill(pid, 0) };
-    if rc == -1 {
-        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some((_, rest)) = stat.rsplit_once(')')
-            && let Some(state) = rest.trim_start().chars().next()
-        {
-            return matches!(state, 'Z' | 'X' | 'x');
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        if let Ok(out) = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output() {
-            if !out.status.success() {
-                return unsafe { libc::kill(pid, 0) } == -1
-                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            }
-            return String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z');
-        }
-        false
-    }
+    !pid_alive(pid as u32)
 }
 
 #[cfg(unix)]

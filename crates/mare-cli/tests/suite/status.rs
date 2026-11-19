@@ -314,9 +314,9 @@ fn rpc_frontends_receive_status_changes_in_order() {
         let (kill, force) = if cfg!(windows) { ("taskkill", ["/F", "/PID"]) } else { ("kill", ["-9", "--"]) };
         let _ = std::process::Command::new(kill).args(force).arg(pid.to_string()).status();
     });
-    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init =
-        rpc.call("initialize", json!({ "protocolVersion": "2.0", "client": { "name": "test" } }), |_| json!(null));
+        rpc.call_raw("initialize", json!({ "protocolVersion": "2.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
     let id = rpc.request("prompt", json!({ "text": "go" }));
     let (mut states, mut seqs, mut done) = (vec![], vec![], false);

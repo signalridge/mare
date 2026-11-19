@@ -16,8 +16,11 @@ fn turn_denied(s: &mut Session) -> (Vec<Value>, Vec<Value>) {
             calls.push(m["params"]["arguments"].clone());
             let deny = json!({ "value": { "decision": "deny", "reason": "rpc voter says no" } });
             s.primary.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": deny }));
-        } else if m["method"] == "event" && m["params"]["type"] == "agent/tool-result" {
-            results.push(m["params"]["data"].clone());
+        } else if m["method"] == "event"
+            && m["params"]["type"] == "item/completed"
+            && m["params"]["data"]["item"]["type"] == "tool_call"
+        {
+            results.push(m["params"]["data"]["item"].clone());
         } else if m.get("method").is_some() && m.get("id").is_some() {
             s.primary.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": null }));
         } else if m["id"] == id {
@@ -44,12 +47,12 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     for point in ["fs/write-intent", "fs/edit-intent"] {
         let hooks = json!({ "event": point, "callbacks": ["handle"] });
-        let refused = peer.call("hooks.subscribe", hooks.clone(), |_| json!(null));
+        let refused = peer.call_raw("hooks.subscribe", hooks.clone(), |_| json!(null));
         assert_eq!(err_code(&refused), -32602, "a peer voting on {point}: {refused}");
-        let sub = s.primary.call("hooks.subscribe", hooks, |_| json!(null));
+        let sub = s.primary.call_raw("hooks.subscribe", hooks, |_| json!(null));
         assert!(sub["error"].is_null(), "{point}: {sub}");
     }
-    let sub = s.primary.call("events.subscribe", json!({ "include": ["agent/tool-result"] }), |_| json!(null));
+    let sub = s.primary.call_raw("events.subscribe", json!({ "include": ["item/completed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
 
     for (point, file, before) in [("fs/write-intent", "new.txt", None), ("fs/edit-intent", "e.txt", Some("a\n"))] {
@@ -62,7 +65,7 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
         assert_eq!(std::fs::read_to_string(work.join(file)).ok().as_deref(), before, "{point}: the file is unchanged");
     }
 
-    let r = s.primary.call("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
+    let r = s.primary.call_raw("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
     assert!(r["error"].is_null(), "{r}");
     let (calls, results) = turn_denied(&mut s);
     assert!(calls.is_empty(), "a revoked voter is still called: {calls:?}");

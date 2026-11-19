@@ -22,13 +22,13 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
             r#"
             GATE_TX, GATE_RX = mare.task.channel()
             ENTERED = false; ENDS = {}
-            C.cordis:on("agent/start", function()
+            C.cordis:on("turn/started", function()
                 if not ENTERED then
                     ENTERED = true
                     GATE_RX:recv()
                 end
             end)
-            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
             CALLER = mare.task.spawn(function() RES = A:prompt("first") end)
         "#,
         )
@@ -79,8 +79,8 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                     r###"
                 STARTS = {{}}; ENDS = {{}}; FAIL = {fail}; IN_SUMMARY = false
                 GATE_TX, GATE_RX = mare.task.channel()
-                C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-                C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+                C.cordis:on("turn/started", function(e) STARTS[#STARTS + 1] = e end)
+                C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
                 local calls = 0
                 L:provider("faux").stream = function(req, sink)
                     calls = calls + 1
@@ -137,7 +137,7 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
             })
             .await;
             assert!(
-                eval::<bool>(&h, "return STARTS[1].notification == true and ENDS[1].text == 'noted'").await,
+                eval::<bool>(&h, "return STARTS[1].trigger == 'notification' and ENDS[1].text == 'noted'").await,
                 "fail={fail}"
             );
             h.shutdown().await;
@@ -184,8 +184,8 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             STARTS = {}; ENDS = {}
-            C.cordis:on("agent/start", function(e) STARTS[#STARTS + 1] = e end)
-            C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            C.cordis:on("turn/started", function(e) STARTS[#STARTS + 1] = e end)
+            C.cordis:on("turn/completed", function(e) ENDS[#ENDS + 1] = e end)
             mare.g.fake_busy = true
             A:notify("background job finished", { wake = true })
             -- a run would start right away (asynchronously): give it the time to show
@@ -199,7 +199,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
             &h,
             r#"
             mare.g.fake_busy = false
-            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+            C.cordis:get("bus"):emit("compact/completed", { status = "completed", changed = true, reason = "manual", tokens_before = 10, tokens_after = 5 })
         "#,
         )
         .await;
@@ -209,7 +209,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         })
         .await;
         // a second, unrelated compaction signal must not start another run of the same notes
-        exec(&h, r#"C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 5, tokens_after = 5 })"#)
+        exec(&h, r#"C.cordis:get("bus"):emit("compact/completed", { status = "completed", changed = true, reason = "manual", tokens_before = 5, tokens_after = 5 })"#)
             .await;
         let (starts, text): (usize, String) = eval(&h, "return #STARTS, ENDS[1].text").await;
         assert_eq!((starts, text.as_str()), (1, "noted"));
@@ -262,10 +262,10 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         .unwrap();
     use super::agent_admission::{Inbox, KillOnDrop, TimedLines};
     let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
-    let mut rpc = LineRpc::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
     let mut child = KillOnDrop(Some(child));
     let mut inbox = Inbox::default();
-    let mut call = |rpc: &mut LineRpc<_, _>, method: &str, params: serde_json::Value| {
+    let mut call = |rpc: &mut RpcClient, method: &str, params: serde_json::Value| {
         let id = rpc.request(method, params);
         inbox.reply(&mut lines, id)
     };

@@ -1,5 +1,5 @@
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use crate::rpc::rpc_harness::{HOST_LOCK, TestRpc, rpc_read, rpc_send, test_host};
 
 /// Remote voters on decision points (A3: a remote participant in a policy decision point the
 /// policy service lists): without `capabilities.callbacks` nothing subscribes; a deny, `false`,
@@ -11,23 +11,8 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
             let events = ["tool/before", "tool/approval", "net/approval", "permission/verdict", "request/ready"];
             rpc_send(
                 &mut cw,
@@ -245,23 +230,8 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -417,23 +387,8 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,
@@ -610,23 +565,8 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session":true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let h = host.clone();
-            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            let host = test_host(dir.path()).await;
+            let TestRpc { server: server_task, mut cr, mut cw, .. } = TestRpc::connect(host.clone());
 
             rpc_send(
                 &mut cw,

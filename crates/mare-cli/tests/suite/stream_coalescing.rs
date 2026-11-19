@@ -15,8 +15,14 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
             r#"
             CLOCK, EVENTS = 100, {}
             mare.task.clock = function() return CLOCK end
-            C.cordis:on("agent/stream", function(e)
-                EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
+            C.cordis:on("item/delta", function(e)
+                local raw = e.kind == "event" and e.event or nil
+                EVENTS[#EVENTS + 1] = {
+                    kind = e.kind,
+                    etype = raw and raw.type or nil,
+                    id = e.call_id or (raw and raw.id) or nil,
+                    delta = raw and raw.delta or (e.kind ~= "event" and e.delta or nil),
+                }
             end)
             L:register_provider({ name = "p1-order", is_configured = function() return true end,
                 models = { { id = "m", context_window = 100000, max_output = 4096 } },
@@ -41,13 +47,13 @@ async fn stream_coalescing_keeps_event_order_and_event_driven_timing() {
         assert_eq!(
             events,
             json!([
-                {"type":"text_delta", "delta":"a"},
-                {"type":"text_delta", "delta":"bc"},
-                {"type":"tool_call_start", "id":"1"},
-                {"type":"tool_call_delta", "id":"1", "delta":"x"},
-                {"type":"tool_call_delta", "id":"2", "delta":"y"},
-                {"type":"other"},
-                {"type":"text_delta", "delta":"z"}
+                {"kind":"text", "delta":"a"},
+                {"kind":"text", "delta":"bc"},
+                {"kind":"event", "etype":"tool_call_start", "id":"1"},
+                {"kind":"tool_arguments", "id":"1", "delta":"x"},
+                {"kind":"tool_arguments", "id":"2", "delta":"y"},
+                {"kind":"event", "etype":"other"},
+                {"kind":"text", "delta":"z"}
             ])
         );
         h.shutdown().await;
@@ -67,9 +73,11 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
             r#"
             CLOCK, EVENTS, REENTERED = 100, {}, false
             mare.task.clock = function() return CLOCK end
-            C.cordis:on("agent/stream", function(e)
-                EVENTS[#EVENTS + 1] = {type=e.type, id=type(e.id)=="table" and "table" or e.id, delta=e.delta}
-                if e.type == "text_delta" and e.delta == "b" and not REENTERED then
+            C.cordis:on("item/delta", function(e)
+                local raw = e.kind == "event" and e.event or nil
+                local id = e.call_id or (raw and raw.id) or nil
+                EVENTS[#EVENTS + 1] = {kind=e.kind, etype=raw and raw.type or nil, id=type(id)=="table" and "table" or id, delta=e.delta}
+                if e.kind == "text" and e.delta == "b" and not REENTERED then
                     REENTERED = true
                     P1_SINK({type="thinking_delta", id="nested", delta="N"})
                 end
@@ -94,10 +102,10 @@ async fn stream_coalescing_preserves_reentrant_listener_and_string_ids() {
         assert_eq!(
             events,
             json!([
-                {"type":"text_delta", "delta":"a"},
-                {"type":"text_delta", "delta":"b"},
-                {"type":"thinking_delta", "id":"nested", "delta":"Nx"},
-                {"type":"other"}
+                {"kind":"text", "delta":"a"},
+                {"kind":"text", "delta":"b"},
+                {"kind":"thinking", "delta":"Nx"},
+                {"kind":"event", "etype":"other", "delta":""}
             ])
         );
         h.shutdown().await;
@@ -125,9 +133,10 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
               {value="changed", nested=true},
             }
             local active, target, feed
-            C.cordis:on("agent/stream", function(e)
-              EVENTS[#EVENTS + 1] = {type=e.type, id=e.id, delta=e.delta}
-              if e.type == "text_delta" and e.delta == "b" then
+            C.cordis:on("item/delta", function(e)
+              local raw = e.kind == "event" and e.event or nil
+              EVENTS[#EVENTS + 1] = {kind=e.kind, etype=raw and raw.type or nil, id=e.call_id, delta=e.delta}
+              if e.kind == "text" and e.delta == "b" then
                 target.id, target.delta = active.id, active.value
                 if active.nested then feed({type="thinking_delta", id="nested", delta="N"}) end
               end
@@ -154,23 +163,23 @@ async fn stream_listener_mutation_is_read_after_key_change_flush() {
         assert!(response["error"].is_null(), "{response}");
         let events: Value = serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(EVENTS)").await).unwrap();
         let mut expected = Vec::new();
-        for (typ, id, delta) in [
-            ("tool_call_delta", Some("new"), "changed"),
-            ("tool_call_delta", None, "changed"),
-            ("thinking_delta", Some("nested"), "Nchanged"),
-            ("thinking_delta", Some("nested"), "Nchanged"),
+        for (kind, id, delta) in [
+            ("tool_arguments", Some("new"), "changed"),
+            ("tool_arguments", None, "changed"),
+            ("thinking", None, "Nchanged"),
+            ("thinking", None, "Nchanged"),
         ] {
             expected.extend([
-                json!({"type":"text_delta", "delta":"a"}),
-                json!({"type":"text_delta", "delta":"b"}),
+                json!({"kind":"text", "delta":"a"}),
+                json!({"kind":"text", "delta":"b"}),
                 {
-                    let mut event = json!({"type":typ, "delta":delta});
+                    let mut event = json!({"kind":kind, "delta":delta});
                     if let Some(id) = id {
                         event["id"] = json!(id);
                     }
                     event
                 },
-                json!({"type":"other"}),
+                json!({"kind":"event", "etype":"other", "delta":""}),
             ]);
         }
         assert_eq!(events, json!(expected));

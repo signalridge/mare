@@ -136,8 +136,10 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             &h,
             r#"
             ENTRY_EVENTS = {}
-            C.cordis:on("session/entry", function(ev)
-                table.insert(ENTRY_EVENTS, ev.entry)
+            C.cordis:on("item/completed", function(ev)
+                if ev.item and ev.item.type == "custom" then
+                    table.insert(ENTRY_EVENTS, ev.item.entry)
+                end
             end)
             U:entry_renderer("milestone/v1", {
                 compact = function(entry)
@@ -385,13 +387,13 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": { "tools": true } }), |_| {
+        let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.1", "capabilities": { "tools": true } }), |_| {
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
-        let reg = rpc.call(
+        let reg = rpc.call_raw(
             "tools.register",
             json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
             |_| json!(null),
@@ -431,7 +433,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         };
         assert_eq!(prompt_resp["result"]["result"]["text"], "echo: rpc-steer-note", "{prompt_resp}");
 
-        let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+        let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         let _ = child.wait();
     })
     .await;

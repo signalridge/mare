@@ -35,10 +35,23 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(events.iter().all(|e| e["type"].is_string() && e.get("data").is_some()), "every event is {{type, data}}");
     let names: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("no {n} in {names:?}"));
-    let order =
-        ["session", "agent/start", "agent/turn-start", "agent/tool-start", "agent/tool-end", "agent/end", "settled"];
+    let order = ["session", "turn/started", "item/started", "turn/completed", "settled"];
     let idx: Vec<usize> = order.iter().map(|n| at(n)).collect();
     assert!(idx.windows(2).all(|w| w[0] < w[1]), "event order {order:?} at {idx:?}");
+    let step_idx = at("step/started");
+    let tool_started_idx = events
+        .iter()
+        .position(|e| e["type"] == "item/started" && e["data"]["item"]["type"] == "tool_call")
+        .unwrap_or_else(|| panic!("no tool_call item/started in {names:?}"));
+    let tool_completed_idx = events
+        .iter()
+        .position(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call")
+        .unwrap_or_else(|| panic!("no tool_call item/completed in {names:?}"));
+    assert!(
+        step_idx < tool_started_idx && tool_started_idx < tool_completed_idx && tool_completed_idx < idx[3],
+        "expected step/started ({step_idx}) < tool item/started ({tool_started_idx}) < tool item/completed ({tool_completed_idx}) < turn/completed ({})",
+        idx[3]
+    );
     // the contract: session record first, settled last, only public events in between
     assert_eq!(names.first(), Some(&"session"));
     assert_eq!(events[0]["data"]["protocol_version"], mare_protocol::PROTOCOL_VERSION);
@@ -46,7 +59,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
     let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "request/prepare"];
     assert!(!names.iter().any(|n| internal.contains(n)), "internal events leaked: {names:?}");
-    let end = &events[at("agent/end")]["data"];
+    let end = &events[at("turn/completed")]["data"];
     assert!(end["error"].is_null(), "{end}");
     let settled = &events[names.len() - 1]["data"];
     assert_eq!(settled["text"], "done", "{settled}");
@@ -88,10 +101,10 @@ fn headless_json_streams_deltas_only_when_asked() {
             .collect()
     };
     let items = run(&[]);
-    assert!(!items.iter().any(|n| n == "agent/stream"), "deltas in plain --json: {items:?}");
-    assert!(items.iter().any(|n| n == "agent/message") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
+    assert!(!items.iter().any(|n| n == "item/delta"), "deltas in plain --json: {items:?}");
+    assert!(items.iter().any(|n| n == "item/completed") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
     let deltas = run(&["--stream-deltas"]);
-    assert!(deltas.iter().any(|n| n == "agent/stream"), "--stream-deltas: {deltas:?}");
+    assert!(deltas.iter().any(|n| n == "item/delta"), "--stream-deltas: {deltas:?}");
 }
 
 #[test]
@@ -285,7 +298,7 @@ fn headless_invalid_builtin_event_reports_failure() {
     std::fs::write(
         plugins.join("bad_event.lua"),
         r#"return {name="bad_event", inject = { "bus" }, apply=function(ctx)
-        ctx:on("request/prepare", function() ctx.bus:emit("agent/start", {text="missing turn id"}) end)
+        ctx:on("request/prepare", function() ctx.bus:emit("turn/started", {turn_id="bad-turn", text="missing trigger"}) end)
     end}"#,
     )
     .unwrap();

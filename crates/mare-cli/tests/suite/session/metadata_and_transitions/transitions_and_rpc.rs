@@ -363,8 +363,8 @@ fn rpc_session_metadata_and_transition_parity() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
         "session.list",
@@ -379,35 +379,35 @@ fn rpc_session_metadata_and_transition_parity() {
         assert!(methods.iter().any(|v| v == m), "missing {m} in capabilities");
     }
 
-    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["id"].as_str().unwrap().to_string();
-    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
-    let ren = rpc.call("session.update", json!({ "session_id": s1_id, "name": "rpc-renamed" }), |_| json!(null));
+    let ren = rpc.call_raw("session.update", json!({ "session_id": s1_id, "name": "rpc-renamed" }), |_| json!(null));
     assert_eq!(ren["result"]["name"], "rpc-renamed", "{ren}");
     assert_eq!(ren["result"]["session_id"], s1_id, "{ren}");
 
-    let lbl = rpc.call("session.label_item", json!({ "session_id": s1_id, "label": "tag-1" }), |_| json!(null));
+    let lbl = rpc.call_raw("session.label_item", json!({ "session_id": s1_id, "label": "tag-1" }), |_| json!(null));
     assert_eq!(lbl["result"]["label"], "tag-1", "{lbl}");
     assert!(lbl["result"]["item_id"].is_string(), "{lbl}");
 
-    let rew = rpc.call("session.rewind", json!({ "beforeEntry": Value::Null }), |_| json!(null));
+    let rew = rpc.call_raw("session.rewind", json!({ "beforeEntry": Value::Null }), |_| json!(null));
     assert!(rew.get("error").is_none(), "{rew}");
     assert!(rew["result"]["leaf"].is_null(), "{rew}");
 
-    let _s2 = rpc.call("session.new", json!({}), |_| json!(null));
-    let arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    let _s2 = rpc.call_raw("session.new", json!({}), |_| json!(null));
+    let arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
 
-    let unarch = rpc.call("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
+    let unarch = rpc.call_raw("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(unarch["result"], json!({}), "{unarch}");
 
-    let del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    let del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(del["result"], json!({}), "{del}");
 
-    let cur = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
-    let tr = rpc.call(
+    let cur = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
+    let tr = rpc.call_raw(
         "session.transition",
         json!({
             "spec": {
@@ -421,7 +421,7 @@ fn rpc_session_metadata_and_transition_parity() {
     assert_eq!(tr["result"]["status"], "applied", "{tr}");
     assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
 
-    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
@@ -451,29 +451,29 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({}), |_| json!(null));
-    let _ = rpc.call("session.new", json!({}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("session.new", json!({}), |_| json!(null));
 
-    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    let entries1 = rpc.call("session.entries", json!({}), |_| json!(null));
+    let entries1 = rpc.call_raw("session.entries", json!({}), |_| json!(null));
     let target_leaf = entries1["result"]["leaf"]
         .as_str()
         .unwrap_or_else(|| panic!("expected leaf in session.entries: {entries1}"))
         .to_owned();
 
-    let p2 = rpc.call("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
+    let p2 = rpc.call_raw("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
 
-    let rew = rpc.call("session.rewind", json!({ "beforeEntry": target_leaf, "summarize": true }), |_| json!(null));
+    let rew = rpc.call_raw("session.rewind", json!({ "beforeEntry": target_leaf, "summarize": true }), |_| json!(null));
     assert!(rew.get("error").is_some(), "expected RPC error when summarize failed, got: {rew}");
     let msg = rew["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("provider down"), "expected summarize failure reason in message: {rew}");
     assert_eq!(rew["error"]["data"]["data"]["rewound"], true, "{rew}");
     assert_eq!(rew["error"]["data"]["data"]["leaf"], target_leaf, "{rew}");
 
-    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
@@ -502,22 +502,22 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
 
-    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
-    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
+    let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
     // Switch explicitly and verify archiving an inactive session + transition with records work cleanly.
-    let s2 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
-    let arch = rpc.call("session.archive", json!({ "session_id": s1["id"] }), |_| json!(null));
+    let s2 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
+    let arch = rpc.call_raw("session.archive", json!({ "session_id": s1["id"] }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "session.archive failed: {arch}");
 
     // Transitioning with records and initial input switches via session.new, writes records,
     // and runs the initial turn. It must not cancel itself on session/changed.
     let cur = s2;
-    let tr = rpc.call(
+    let tr = rpc.call_raw(
         "session.transition",
         json!({
             "spec": {
@@ -533,7 +533,7 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
     assert_eq!(tr["result"]["status"], "applied", "{tr}");
     assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
 
-    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
@@ -554,12 +554,12 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for removed in ["session.rename", "session.label"] {
         assert!(!caps.iter().any(|m| m == removed), "legacy {removed} still advertised");
-        let err = rpc.call(removed, json!({}), |_| json!(null));
+        let err = rpc.call_raw(removed, json!({}), |_| json!(null));
         assert_eq!(err["error"]["code"], -32601, "legacy {removed} must be -32601: {err}");
     }
     for spi in [
@@ -571,7 +571,7 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         "session.prepare_children",
     ] {
         assert!(!caps.iter().any(|m| m == spi), "SPI {spi} must not be advertised over RPC");
-        let err = rpc.call(spi, json!({}), |_| json!(null));
+        let err = rpc.call_raw(spi, json!({}), |_| json!(null));
         assert_eq!(err["error"]["code"], -32601, "SPI {spi} must not be exposed over RPC: {err}");
     }
     for present in [
@@ -585,12 +585,12 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities");
     }
 
-    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["id"].as_str().unwrap().to_string();
-    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
+    assert!(rpc.call_raw("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
 
     // session.update validates session_id, expected_revision, and returns Session.
-    let updated = rpc.call(
+    let updated = rpc.call_raw(
         "session.update",
         json!({ "session_id": s1_id, "name": "renamed-v1", "expected_revision": 0 }),
         |_| json!(null),
@@ -600,21 +600,21 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     assert_eq!(updated["result"]["name"], "renamed-v1", "{updated}");
     assert_eq!(updated["result"]["loaded"], true, "{updated}");
     let stale_rev =
-        rpc.call("session.update", json!({ "session_id": s1_id, "name": "stale", "expected_revision": 0 }), |_| {
+        rpc.call_raw("session.update", json!({ "session_id": s1_id, "name": "stale", "expected_revision": 0 }), |_| {
             json!(null)
         });
     assert_eq!(stale_rev["error"]["data"]["code"], "session.revision_conflict", "{stale_rev}");
     let bad_sess =
-        rpc.call("session.update", json!({ "session_id": "nonexistent-session", "name": "nope" }), |_| json!(null));
+        rpc.call_raw("session.update", json!({ "session_id": "nonexistent-session", "name": "nope" }), |_| json!(null));
     assert_eq!(bad_sess["error"]["data"]["code"], "unknown_session", "{bad_sess}");
 
     // session.label_item sets and clears labels on current leaf or item_id.
-    let lbl = rpc.call("session.label_item", json!({ "session_id": s1_id, "label": "pin-1" }), |_| json!(null));
+    let lbl = rpc.call_raw("session.label_item", json!({ "session_id": s1_id, "label": "pin-1" }), |_| json!(null));
     assert!(lbl.get("error").is_none(), "{lbl}");
     let item_id = lbl["result"]["item_id"].as_str().unwrap().to_string();
     assert_eq!(lbl["result"]["label"], "pin-1", "{lbl}");
     let cleared =
-        rpc.call("session.label_item", json!({ "session_id": s1_id, "item_id": item_id, "label": "" }), |_| {
+        rpc.call_raw("session.label_item", json!({ "session_id": s1_id, "item_id": item_id, "label": "" }), |_| {
             json!(null)
         });
     assert!(cleared.get("error").is_none(), "{cleared}");
@@ -622,29 +622,31 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     assert!(cleared["result"].get("label").is_none(), "cleared label should be omitted: {cleared}");
 
     // session.archive/delete refuse the currently open session rather than implicitly switching.
-    let arch_cur = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    let arch_cur = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(arch_cur["error"]["data"]["code"], "session.active_session", "{arch_cur}");
-    let del_cur = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    let del_cur = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(del_cur["error"]["data"]["code"], "session.active_session", "{del_cur}");
 
     // Switch to a second session explicitly, then list/archive/unarchive/delete s1 via {session_id} -> {}.
-    let s2 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s2 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
     let s2_id = s2["id"].as_str().unwrap().to_string();
-    assert!(rpc.call("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
+    assert!(rpc.call_raw("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
 
-    let listed = rpc.call("session.list", json!({}), |_| json!(null));
+    let listed = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let data = listed["result"]["data"].as_array().expect("session.list must return { data }");
     assert_eq!(data.len(), 2, "{listed}");
     let s1_row = data.iter().find(|r| r["session_id"] == s1_id).unwrap();
     assert_eq!(s1_row["name"], "renamed-v1", "session.list must reflect session.update name: {listed}");
     let s1_path = s1_row["path"].as_str().unwrap().to_string();
 
-    let cwd_filtered = rpc.call("session.list", json!({ "cwd": work.to_string_lossy() }), |_| json!(null));
+    let cwd_filtered = rpc.call_raw("session.list", json!({ "cwd": work.to_string_lossy() }), |_| json!(null));
     assert_eq!(cwd_filtered["result"]["data"].as_array().unwrap().len(), 2, "{cwd_filtered}");
     let other_cwd_filtered =
-        rpc.call("session.list", json!({ "cwd": home.path().join("absent-dir").to_string_lossy() }), |_| json!(null));
+        rpc.call_raw("session.list", json!({ "cwd": home.path().join("absent-dir").to_string_lossy() }), |_| {
+            json!(null)
+        });
     assert_eq!(other_cwd_filtered["result"]["data"].as_array().unwrap().len(), 0, "{other_cwd_filtered}");
-    let parent_filtered = rpc.call("session.list", json!({ "parent_session_id": s1_id }), |_| json!(null));
+    let parent_filtered = rpc.call_raw("session.list", json!({ "parent_session_id": s1_id }), |_| json!(null));
     assert_eq!(parent_filtered["result"]["data"].as_array().unwrap().len(), 0, "{parent_filtered}");
 
     // Another process holding the lock on s1 causes session.archive/delete to return `"busy"`.
@@ -658,40 +660,40 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         .spawn()
         .unwrap();
     let mut lock_rpc =
-        LineRpc::new(BufReader::new(lock_child.stdout.take().unwrap()), lock_child.stdin.take().unwrap());
-    assert!(lock_rpc.call("initialize", json!({}), |_| json!(null)).get("error").is_none());
-    let locked_arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+        RpcClient::new(BufReader::new(lock_child.stdout.take().unwrap()), lock_child.stdin.take().unwrap());
+    assert!(lock_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    let locked_arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(locked_arch["error"]["data"]["code"], "busy", "{locked_arch}");
-    let locked_del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    let locked_del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(locked_del["error"]["data"]["code"], "busy", "{locked_del}");
-    let _ = lock_rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = lock_rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(lock_rpc);
     assert!(lock_child.wait().unwrap().success());
 
-    let loaded_only = rpc.call("session.list", json!({ "loaded": true }), |_| json!(null));
+    let loaded_only = rpc.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
     let loaded_rows = loaded_only["result"]["data"].as_array().unwrap();
     assert_eq!(loaded_rows.len(), 1, "{loaded_only}");
     assert_eq!(loaded_rows[0]["session_id"], s2_id, "{loaded_only}");
 
-    let bad_limit = rpc.call("session.list", json!({ "limit": 0 }), |_| json!(null));
+    let bad_limit = rpc.call_raw("session.list", json!({ "limit": 0 }), |_| json!(null));
     assert_eq!(bad_limit["error"]["data"]["code"], "invalid_arguments", "{bad_limit}");
 
-    let arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    let arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
     // Active session stayed s2 (no implicit switch).
-    let still_loaded = rpc.call("session.list", json!({ "loaded": true }), |_| json!(null));
+    let still_loaded = rpc.call_raw("session.list", json!({ "loaded": true }), |_| json!(null));
     assert_eq!(still_loaded["result"]["data"][0]["session_id"], s2_id, "{still_loaded}");
 
-    let unarch = rpc.call("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
+    let unarch = rpc.call_raw("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(unarch["result"], json!({}), "{unarch}");
 
-    let del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    let del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(del["result"], json!({}), "{del}");
-    let after_del = rpc.call("session.list", json!({}), |_| json!(null));
+    let after_del = rpc.call_raw("session.list", json!({}), |_| json!(null));
     let after_rows = after_del["result"]["data"].as_array().unwrap();
     assert!(after_rows.iter().all(|r| r["session_id"] != s1_id), "{after_del}");
 
-    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }

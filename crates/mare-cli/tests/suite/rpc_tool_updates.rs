@@ -1,12 +1,12 @@
 //! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `agent/tool-update`).
 
 use std::io::BufReader;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, Stdio};
 
 use crate::common::*;
 use serde_json::{Value, json};
 
-type Rpc = LineRpc<BufReader<ChildStdout>, ChildStdin>;
+type Rpc = RpcClient;
 
 struct RpcProc {
     child: Child,
@@ -30,7 +30,7 @@ fn spawn_rpc(script: Value) -> RpcProc {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     RpcProc { child, rpc, _home: home }
 }
 
@@ -65,13 +65,13 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
         { "tool_calls": [{ "name": "stream_tool", "arguments": { "q": "1" } }] },
         { "text": "done" }
     ]));
-    let init = p.rpc.call(
+    let init = p.rpc.call_raw(
         "initialize",
         json!({ "protocolVersion": "2.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
         |_| json!(null),
     );
     assert!(init.get("error").is_none(), "{init}");
-    let reg = p.rpc.call(
+    let reg = p.rpc.call_raw(
         "tools.register",
         json!({
             "tools": [{
@@ -84,20 +84,32 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     );
     assert!(reg.get("error").is_none(), "{reg}");
 
-    let prompt_reply = p.rpc.call("prompt", json!({ "text": "go", "wait": false }), |_| json!(null));
+    let prompt_reply = p.rpc.call_raw("prompt", json!({ "text": "go", "wait": false }), |_| json!(null));
     assert_eq!(prompt_reply["result"]["started"], true, "{prompt_reply}");
 
     let mut events = Vec::new();
     let call_msg = read_until_method(&mut p.rpc, "tool.call", &mut events);
     let call_id = call_msg["params"]["callId"].as_str().unwrap().to_owned();
 
-    // 1. Live in-flight update arrives as `agent/tool-update` before the tool finishes.
+    // 1. Live in-flight update arrives as `item/delta` (`kind = "tool_output"`) before the tool finishes.
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "chunk 1", "step": 1 } }));
-    let first_update = read_until_event(&mut p.rpc, "agent/tool-update", &mut events);
+    let first_update = loop {
+        let msg = p.rpc.read();
+        if msg["method"] == "event" {
+            let params = msg["params"].clone();
+            events.push(params.clone());
+            if params["type"] == "item/delta" && params["data"]["kind"] == "tool_output" {
+                break params;
+            }
+        }
+    };
     assert_eq!(first_update["data"]["partial"]["output"], "chunk 1", "{first_update}");
     assert_eq!(first_update["data"]["partial"]["step"], 1, "{first_update}");
-    assert_eq!(first_update["data"]["call"]["name"], "stream_tool", "{first_update}");
-    assert!(!events.iter().any(|e| e["type"] == "agent/tool-end"), "{events:?}");
+    assert_eq!(first_update["data"]["call_id"], call_id, "{first_update}");
+    assert!(
+        !events.iter().any(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call"),
+        "{events:?}"
+    );
 
     // 2. Unknown callId and malformed payloads are dropped without emitting events.
     p.rpc.notify("tool.update", json!({ "callId": "unknown-call-id", "partial": { "output": "ghost" } }));
@@ -109,11 +121,11 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     p.rpc.send(json!({ "jsonrpc": "2.0", "id": call_msg["id"], "result": { "content": "finished" } }));
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "late-after-result" } }));
 
-    let _end = read_until_event(&mut p.rpc, "agent/end", &mut events);
+    let _end = read_until_event(&mut p.rpc, "turn/completed", &mut events);
 
     // 4. Late update after full completion is also dropped.
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "late-after-end" } }));
-    let _ = p.rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = p.rpc.call_raw("shutdown", json!({}), |_| json!(null));
     // Drain remaining events until stdout closes.
     for msg in p.rpc.into_messages() {
         if msg["method"] == "event" {
@@ -122,13 +134,16 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     }
     assert!(p.child.wait().unwrap().success());
 
-    let tool_updates: Vec<_> = events.iter().filter(|e| e["type"] == "agent/tool-update").collect();
+    let tool_updates: Vec<_> =
+        events.iter().filter(|e| e["type"] == "item/delta" && e["data"]["kind"] == "tool_output").collect();
     let outputs: Vec<_> = tool_updates.iter().map(|e| e["data"]["partial"]["output"].as_str().unwrap()).collect();
     assert_eq!(outputs, vec!["chunk 1", "chunk 2"], "{tool_updates:?}");
 
-    let last_update_pos = events.iter().rposition(|e| e["type"] == "agent/tool-update").unwrap();
-    let tool_end_pos = events.iter().position(|e| e["type"] == "agent/tool-end").unwrap();
-    assert!(last_update_pos < tool_end_pos, "tool-update must precede tool-end: {events:?}");
+    let last_update_pos =
+        events.iter().rposition(|e| e["type"] == "item/delta" && e["data"]["kind"] == "tool_output").unwrap();
+    let tool_end_pos =
+        events.iter().position(|e| e["type"] == "item/completed" && e["data"]["item"]["type"] == "tool_call").unwrap();
+    assert!(last_update_pos < tool_end_pos, "tool_output delta must precede tool_call item/completed: {events:?}");
 }
 
 #[test]
@@ -138,12 +153,12 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
         { "tool_calls": [{ "name": "slow_tool", "arguments": {} }] },
         { "text": "after revoke" }
     ]));
-    p.rpc.call(
+    p.rpc.call_raw(
         "initialize",
         json!({ "protocolVersion": "2.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
         |_| json!(null),
     );
-    p.rpc.call(
+    p.rpc.call_raw(
         "tools.register",
         json!({
             "tools": [{
@@ -156,13 +171,22 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     );
 
     // Part A: cancellation via `abort` drops all subsequent `tool.update` notifications.
-    p.rpc.call("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
+    p.rpc.call_raw("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
     let mut events = Vec::new();
     let call_msg = read_until_method(&mut p.rpc, "tool.call", &mut events);
     let call_id = call_msg["params"]["callId"].as_str().unwrap().to_owned();
 
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "before-abort" } }));
-    let live = read_until_event(&mut p.rpc, "agent/tool-update", &mut events);
+    let live = loop {
+        let msg = p.rpc.read();
+        if msg["method"] == "event" {
+            let params = msg["params"].clone();
+            events.push(params.clone());
+            if params["type"] == "item/delta" && params["data"]["kind"] == "tool_output" {
+                break params;
+            }
+        }
+    };
     assert_eq!(live["data"]["partial"]["output"], "before-abort", "{live}");
 
     let abort_id = p.rpc.request("abort", json!({}));
@@ -170,7 +194,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     loop {
         let msg = p.rpc.read();
         if msg["method"] == "event" {
-            if msg["params"]["type"] == "agent/end" {
+            if msg["params"]["type"] == "turn/completed" {
                 saw_end = true;
             }
             events.push(msg["params"].clone());
@@ -181,11 +205,11 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     }
     p.rpc.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "after-abort" } }));
     if !saw_end {
-        read_until_event(&mut p.rpc, "agent/end", &mut events);
+        read_until_event(&mut p.rpc, "turn/completed", &mut events);
     }
 
     // Part B: withdrawing `capabilities.tools` via re-initialize drops updates for in-flight calls.
-    p.rpc.call("prompt", json!({ "text": "second", "wait": false }), |_| json!(null));
+    p.rpc.call_raw("prompt", json!({ "text": "second", "wait": false }), |_| json!(null));
     let call2 = read_until_method(&mut p.rpc, "tool.call", &mut events);
     let call2_id = call2["params"]["callId"].as_str().unwrap().to_owned();
     let reinit_id = p.rpc.request("initialize", json!({ "capabilities": { "tools": false } }));
@@ -200,9 +224,9 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     }
     p.rpc.notify("tool.update", json!({ "callId": call2_id, "partial": { "output": "after-revoke" } }));
     p.rpc.send(json!({ "jsonrpc": "2.0", "id": call2["id"], "result": { "content": "ok" } }));
-    read_until_event(&mut p.rpc, "agent/end", &mut events);
+    read_until_event(&mut p.rpc, "turn/completed", &mut events);
 
-    let _ = p.rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = p.rpc.call_raw("shutdown", json!({}), |_| json!(null));
     for msg in p.rpc.into_messages() {
         if msg["method"] == "event" {
             events.push(msg["params"].clone());
@@ -212,7 +236,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
 
     let outputs: Vec<_> = events
         .iter()
-        .filter(|e| e["type"] == "agent/tool-update")
+        .filter(|e| e["type"] == "item/delta" && e["data"]["kind"] == "tool_output")
         .map(|e| e["data"]["partial"]["output"].as_str().unwrap())
         .collect();
     assert_eq!(outputs, vec!["before-abort"], "{events:?}");

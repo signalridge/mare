@@ -1,18 +1,5 @@
 use super::*;
 
-fn chunks_to_sse(chunks_txt: &str) -> String {
-    let mut sse = String::new();
-    for line in chunks_txt.lines() {
-        let line = line.trim();
-        if !line.is_empty() {
-            sse.push_str("data: ");
-            sse.push_str(line);
-            sse.push_str("\n\n");
-        }
-    }
-    sse
-}
-
 /// Ref: magpie `internal/gateway/testdata/grok_reasoning_then_call.sse` (`grok-4.6-build` real recording).
 #[tokio::test]
 async fn magpie_grok_reasoning_then_call_fixture() {
@@ -56,9 +43,9 @@ async fn vercel_ai_anthropic_edge_fixtures() {
         server.route(
             "/anthropic",
             vec![
-                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/duplicate-message-start.chunks.txt"))),
-                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/spliced-message-start.chunks.txt"))),
-                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/anthropic-tool-no-args.chunks.txt"))),
+                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/duplicate-message-start.chunks.txt"), false)),
+                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/spliced-message-start.chunks.txt"), false)),
+                Resp::sse(chunks_to_sse(&third_party_fixture("vercel-ai/anthropic-tool-no-args.chunks.txt"), false)),
             ],
         );
         let h = provider_host(&mut env, &server, json!({})).await;

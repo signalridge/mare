@@ -6,22 +6,6 @@
 
 use super::*;
 
-fn chunks_to_sse(raw: &str, with_done: bool) -> String {
-    let mut out = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            out.push_str("data: ");
-            out.push_str(trimmed);
-            out.push_str("\n\n");
-        }
-    }
-    if with_done {
-        out.push_str("data: [DONE]\n\n");
-    }
-    out
-}
-
 /// Ref: `vercel/ai` `packages/anthropic/src/__fixtures__/anthropic-refusal.chunks.txt` and
 /// `packages/anthropic/src/__fixtures__/anthropic-fallback.chunks.txt`.
 #[tokio::test]

@@ -41,11 +41,15 @@ async fn refused_tool_still_reports_a_model_visible_terminal_result() {
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         let events = drain_cursor_no_loss(&mut cursor);
-        let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
-        assert_eq!(item.payload["result_status"], "denied");
-        assert_eq!(item.payload["execution_status"], "unknown");
-        assert_eq!(item.payload["call"]["id"], item.payload["message"]["tool_call_id"]);
-        assert!(!events.iter().any(|e| e.name == "agent/tool-end"));
+        let item_ev =
+            events.iter().find(|e| e.name == "item/completed" && e.payload["item"]["type"] == "tool_call").unwrap();
+        let item = &item_ev.payload["item"];
+        assert_eq!(item["result_status"], "denied");
+        assert_eq!(item["execution_status"], "unknown");
+        assert_eq!(item["call"]["id"], item["message"]["tool_call_id"]);
+        assert!(!events.iter().any(|e| e.name == "item/started"
+            && e.payload["item"]["type"] == "tool_call"
+            && e.payload["item"]["status"] == "running"));
         assert!(!eval::<bool>(&h, "return RAN").await);
         assert!(res["error"].is_null(), "{res}");
         h.shutdown().await;
@@ -79,9 +83,11 @@ async fn cancelled_tool_result_does_not_claim_execution_state() {
         let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         let events = drain_cursor_no_loss(&mut cursor);
-        let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
-        assert_eq!(item.payload["result_status"], "cancelled");
-        assert_eq!(item.payload["execution_status"], "unknown");
+        let item_ev =
+            events.iter().find(|e| e.name == "item/completed" && e.payload["item"]["type"] == "tool_call").unwrap();
+        let item = &item_ev.payload["item"];
+        assert_eq!(item["result_status"], "cancelled");
+        assert_eq!(item["execution_status"], "unknown");
         h.shutdown().await;
     })
     .await;
@@ -106,24 +112,19 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
         for ev in drain_cursor_no_loss(&mut cursor) {
             mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
-            if ev.name == "agent/tool-result" {
-                crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.payload);
+            if ev.name == "item/completed" && ev.payload["item"]["type"] == "tool_call" {
+                crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.payload["item"]);
             }
             names.push(ev.name);
         }
         for name in [
-            "agent/start",
-            "agent/turn-start",
-            "agent/stream",
-            "agent/message-start",
-            "agent/message-update",
-            "agent/message",
-            "agent/message-end",
-            "agent/tool-start",
-            "agent/tool-end",
-            "agent/tool-result",
-            "agent/turn-end",
-            "agent/end",
+            "turn/started",
+            "step/started",
+            "item/started",
+            "item/delta",
+            "item/completed",
+            "step/completed",
+            "turn/completed",
             "usage/changed",
         ] {
             assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
@@ -150,23 +151,21 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
             &h,
             r#"
             MSG_SEQ = {}
-            C.cordis:on("agent/message-start", function(ev)
-                MSG_SEQ[#MSG_SEQ + 1] = { kind = "start", role = ev.message and ev.message.role }
+            C.cordis:on("item/started", function(ev)
+                MSG_SEQ[#MSG_SEQ + 1] = { kind = "start", item_type = ev.item and ev.item.type }
             end)
-            C.cordis:on("agent/message-update", function(ev)
-                MSG_SEQ[#MSG_SEQ + 1] = { kind = "update", role = ev.message and ev.message.role, etype = ev.event and ev.event.type }
+            C.cordis:on("item/delta", function(ev)
+                MSG_SEQ[#MSG_SEQ + 1] = { kind = "delta", delta_kind = ev.kind }
             end)
-            C.cordis:on("agent/message", function(ev)
-                MSG_SEQ[#MSG_SEQ + 1] = { kind = "message", role = ev.message and ev.message.role }
-            end)
-            C.cordis:on("agent/message-end", function(ev)
-                MSG_SEQ[#MSG_SEQ + 1] = { kind = "end", role = ev.message and ev.message.role }
+            C.cordis:on("item/completed", function(ev)
+                MSG_SEQ[#MSG_SEQ + 1] = { kind = "completed", item_type = ev.item and ev.item.type }
             end)
             C.cordis:get("policy"):voter("tool/before", function() return "allow" end)
             "#,
         )
         .await;
-        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+        let mut cursor =
+            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
 
@@ -176,49 +175,48 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
         }
 
-        // Verify message lifecycle ordering on tapped public stream:
-        // start -> (updates for streaming assistant) -> message -> end, balanced starts and ends.
-        let msg_events: Vec<_> = tapped
+        // Verify item lifecycle ordering on tapped public stream:
+        // item/started -> (item/delta for streaming assistant) -> item/completed, balanced per item_id.
+        let item_events: Vec<_> = tapped
             .iter()
-            .filter(|e| matches!(e.name.as_str(), "agent/message-start" | "agent/message-update" | "agent/message" | "agent/message-end"))
+            .filter(|e| matches!(e.name.as_str(), "item/started" | "item/delta" | "item/completed"))
             .collect();
-        let starts = msg_events.iter().filter(|e| e.name == "agent/message-start").count();
-        let ends = msg_events.iter().filter(|e| e.name == "agent/message-end").count();
-        let updates = msg_events.iter().filter(|e| e.name == "agent/message-update").count();
-        assert!(starts >= 4, "expected user + assistant(tool) + tool_result + assistant(text) starts: {msg_events:?}");
-        assert_eq!(starts, ends, "message-start and message-end must balance: {msg_events:?}");
-        assert!(updates >= 1, "expected at least one agent/message-update during stream: {msg_events:?}");
-        let mut depth = 0i32;
-        for ev in &msg_events {
+        let starts = item_events.iter().filter(|e| e.name == "item/started").count();
+        let ends = item_events.iter().filter(|e| e.name == "item/completed").count();
+        let deltas = item_events.iter().filter(|e| e.name == "item/delta").count();
+        assert!(starts >= 4, "expected user + assistant(tool) + tool_call + assistant(text) starts: {item_events:?}");
+        assert_eq!(starts, ends, "item/started and item/completed must balance: {item_events:?}");
+        assert!(deltas >= 1, "expected at least one item/delta during stream: {item_events:?}");
+        let mut active = std::collections::HashSet::new();
+        for ev in &item_events {
+            let item_id = ev.payload["item_id"].as_str().expect("item_id").to_string();
             match ev.name.as_str() {
-                "agent/message-start" => {
-                    assert_eq!(depth, 0, "nested message-start before previous message-end: {msg_events:?}");
-                    depth += 1;
+                "item/started" => {
+                    assert!(active.insert(item_id), "duplicate item/started: {item_events:?}");
                 }
-                "agent/message-update" | "agent/message" => {
-                    assert_eq!(depth, 1, "{} outside active message lifecycle: {msg_events:?}", ev.name);
+                "item/delta" => {
+                    assert!(active.contains(&item_id), "item/delta outside active item lifecycle: {item_events:?}");
                 }
-                "agent/message-end" => {
-                    assert_eq!(depth, 1, "message-end without active message-start: {msg_events:?}");
-                    depth -= 1;
+                "item/completed" => {
+                    assert!(active.remove(&item_id), "item/completed without active item/started: {item_events:?}");
                 }
                 _ => {}
             }
         }
-        assert_eq!(depth, 0);
+        assert!(active.is_empty(), "unclosed items: {active:?}");
 
-        // Lua listeners saw the same message lifecycle.
+        // Lua listeners saw the same item lifecycle.
         let lua_msg_count: usize = eval(&h, "return #MSG_SEQ").await;
-        assert!(lua_msg_count >= starts * 3);
+        assert!(lua_msg_count >= starts * 2 + deltas);
 
         // Listener calls are observable through mare.profile (CK-E A replaces per-call hook/*):
-        // the policy listener (tool/before) and the message listeners were each timed.
+        // the policy listener (tool/before) and the item listeners were each timed.
         let timed: Vec<(String, i64, f64)> = eval::<Vec<mlua::Table>>(&h, "return mare.profile.callback_timings()")
             .await
             .into_iter()
             .map(|r| (r.get("event").unwrap(), r.get("count").unwrap(), r.get("max_ms").unwrap()))
             .collect();
-        for event in ["tool/before", "agent/message-start", "agent/message-end"] {
+        for event in ["tool/before", "item/started", "item/completed"] {
             assert!(
                 timed.iter().any(|(e, n, ms)| e == event && *n >= 1 && *ms >= 0.0),
                 "no timing for {event} listeners: {timed:?}"
@@ -341,10 +339,12 @@ async fn exception_fallback_has_an_empty_messages_array() {
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
         let result = h.prompt("go", json!({"messages": 42})).await.unwrap();
         assert!(result["error"].is_string(), "{result}");
-        let end = drain_cursor_no_loss(&mut cursor).into_iter().rfind(|ev| ev.name == "agent/end").map(|ev| ev.payload);
-        let end = end.expect("missing agent/end");
-        assert_eq!(end["messages"], json!([]), "{end}");
-        mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
+        assert_eq!(result["messages"], json!([]), "{result}");
+        let end =
+            drain_cursor_no_loss(&mut cursor).into_iter().rfind(|ev| ev.name == "turn/completed").map(|ev| ev.payload);
+        let end = end.expect("missing turn/completed");
+        assert_eq!(end["status"], "failed", "{end}");
+        mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
         h.shutdown().await;
     })
     .await;
@@ -380,9 +380,9 @@ async fn agent_start_projects_registered_secrets_inside_images() {
             .unwrap();
         assert!(res["error"].is_null(), "{res}");
         let start =
-            drain_cursor_no_loss(&mut cursor).into_iter().find(|ev| ev.name == "agent/start").map(|ev| ev.payload);
-        let start = start.expect("missing agent/start");
-        mare_protocol::events::validate_builtin("agent/start", &start).unwrap();
+            drain_cursor_no_loss(&mut cursor).into_iter().find(|ev| ev.name == "turn/started").map(|ev| ev.payload);
+        let start = start.expect("missing turn/started");
+        mare_protocol::events::validate_builtin("turn/started", &start).unwrap();
         let serialized = start.to_string();
         assert!(!serialized.contains("IMG_SECRET_DATA_99"), "image data secret leaked: {serialized}");
         assert!(!serialized.contains("IMG_SECRET_MIME_99"), "image mime secret leaked: {serialized}");
@@ -403,15 +403,15 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let events = drain_cursor_no_loss(&mut cursor);
-        let start = events.iter().find(|ev| ev.name == "agent/start").map(|ev| ev.payload.clone());
-        let end = events.iter().find(|ev| ev.name == "agent/end").map(|ev| ev.payload.clone());
-        let start = start.expect("missing agent/start");
-        let end = end.expect("missing agent/end");
-        mare_protocol::events::validate_builtin("agent/start", &start).unwrap();
-        mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
+        let start = events.iter().find(|ev| ev.name == "turn/started").map(|ev| ev.payload.clone());
+        let end = events.iter().find(|ev| ev.name == "turn/completed").map(|ev| ev.payload.clone());
+        let start = start.expect("missing turn/started");
+        let end = end.expect("missing turn/completed");
+        mare_protocol::events::validate_builtin("turn/started", &start).unwrap();
+        mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
         assert!(res["turn_id"].as_str().is_some(), "missing turn_id in prompt result: {res}");
-        assert_eq!(start["turn_id"], res["turn_id"], "agent/start turn_id must match prompt result: {start}");
-        assert_eq!(end["turn_id"], res["turn_id"], "agent/end turn_id must match prompt result: {end}");
+        assert_eq!(start["turn_id"], res["turn_id"], "turn/started turn_id must match prompt result: {start}");
+        assert_eq!(end["turn_id"], res["turn_id"], "turn/completed turn_id must match prompt result: {end}");
         h.shutdown().await;
     })
     .await;

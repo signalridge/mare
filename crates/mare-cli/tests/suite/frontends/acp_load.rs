@@ -27,27 +27,27 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
         &[],
         &[],
     );
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true, "{init}");
 
-    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
-    let set_effort = rpc.call(
+    let set_effort = rpc.call_raw(
         "session/set_config_option",
         json!({ "sessionId": sid, "configId": "reasoning_effort", "value": "high" }),
         |_| json!(null),
     );
     assert!(set_effort["result"]["configOptions"].is_array(), "{set_effort}");
 
-    let p1 = rpc.call(
+    let p1 = rpc.call_raw(
         "session/prompt",
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "read note" }] }),
         |_| json!(null),
     );
     assert_eq!(p1["result"]["stopReason"], "end_turn", "{p1}");
 
-    let p2 = rpc.call(
+    let p2 = rpc.call_raw(
         "session/prompt",
         json!({
             "sessionId": sid,
@@ -61,7 +61,7 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
     );
     assert_eq!(p2["result"]["stopReason"], "end_turn", "{p2}");
 
-    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
     drop(rpc);
     let _ = child.kill();
@@ -69,8 +69,8 @@ fn acp_load_session_advertises_capability_replays_history_and_continues() {
 
     // Restart a fresh ACP process against the same MARE_HOME and load the persisted session.
     let mut child2 = acp_in_home(home.path(), json!([{ "text": "continued after load" }]), &[], &[]);
-    let mut rpc2 = LineRpc::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
-    let init2 = rpc2.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let mut rpc2 = RpcClient::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
+    let init2 = rpc2.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init2["result"]["agentCapabilities"]["loadSession"], true, "{init2}");
 
     let load_id = rpc2.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
@@ -142,10 +142,10 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     let other_cwd = dunce::canonicalize(other_work.path()).unwrap();
 
     let mut child = acp_in_home(home.path(), json!([{ "text": "turn 1" }]), &[], &[]);
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
-    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
     let p1_id =
         rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }));
@@ -167,7 +167,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     assert!(missing_updates.is_empty(), "{missing_updates:?}");
 
     // Close and try loading with mismatched cwd -> fails without updates.
-    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
     let id_cwd = rpc.request("session/load", json!({ "sessionId": sid, "cwd": other_cwd, "mcpServers": [] }));
     let (cwd_err, cwd_updates) = read_until(&mut rpc, id_cwd, Some(&sid));
@@ -175,7 +175,7 @@ fn acp_load_session_rejects_invalid_targets_without_replaying_updates() {
     assert!(cwd_updates.is_empty(), "{cwd_updates:?}");
 
     // `session/resume` and `session/load` reject non-empty `additionalDirectories` without replaying updates.
-    let bad_resume_dirs = rpc.call(
+    let bad_resume_dirs = rpc.call_raw(
         "session/resume",
         json!({ "sessionId": sid, "cwd": cwd, "additionalDirectories": [other_cwd], "mcpServers": [] }),
         |_| json!(null),
@@ -226,16 +226,16 @@ fn acp_session_list_paginates_with_cursor() {
     }
 
     let mut child = acp_in_home(home.path(), json!([]), &[], &[]);
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
-    let page1 = rpc.call("session/list", json!({ "cwd": cwd }), |_| json!(null));
+    let page1 = rpc.call_raw("session/list", json!({ "cwd": cwd }), |_| json!(null));
     let items1 = page1["result"]["sessions"].as_array().unwrap_or_else(|| panic!("{page1}"));
     assert_eq!(items1.len(), 100, "{page1}");
     let cursor = page1["result"]["nextCursor"].as_str().unwrap_or_else(|| panic!("{page1}"));
     assert_eq!(cursor, "100", "{page1}");
 
-    let page2 = rpc.call("session/list", json!({ "cwd": cwd, "cursor": cursor }), |_| json!(null));
+    let page2 = rpc.call_raw("session/list", json!({ "cwd": cwd, "cursor": cursor }), |_| json!(null));
     let items2 = page2["result"]["sessions"].as_array().unwrap_or_else(|| panic!("{page2}"));
     assert_eq!(items2.len(), 5, "{page2}");
     assert!(page2["result"].get("nextCursor").is_none_or(Value::is_null), "{page2}");

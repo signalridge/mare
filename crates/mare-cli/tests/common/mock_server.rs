@@ -295,6 +295,28 @@ async fn finish(mut sock: tokio::net::TcpStream, reset: bool) {
     }
 }
 
+/// SSE body of raw JSON events, each named after its `type`.
+pub fn sse_events(events: &[Value]) -> String {
+    events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect()
+}
+
+/// Format newline-delimited JSON chunk lines into `data: ...` SSE frames.
+pub fn chunks_to_sse(raw: &str, with_done: bool) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            out.push_str("data: ");
+            out.push_str(trimmed);
+            out.push_str("\n\n");
+        }
+    }
+    if with_done {
+        out.push_str("data: [DONE]\n\n");
+    }
+    out
+}
+
 /// Path helper for tests that build paths under the workspace.
 pub fn p(base: &Path, rel: &str) -> String {
     base.join(rel).to_string_lossy().to_string()
