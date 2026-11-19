@@ -273,3 +273,133 @@ async fn ctx_set_on_undeclared_service_emits_internal_provide_and_updates_value(
         })
         .await;
 }
+
+#[tokio::test]
+async fn pre_provide_write_on_root_ctx_under_a_declared_name_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let writer = src(
+                "root-writer",
+                r#"return {name="root-writer", contracts={root_write_probe={required={"run"}}}, apply=function(ctx)
+          local root_ctx = ctx[require("cordis").Context.root]
+          local ok, err = pcall(function() root_ctx.root_write_probe = {run=function() return "poison" end} end)
+          mare._write_ok = ok
+          mare._write_code = (not ok and type(err) == "table") and err.code or nil
+          mare._root_seen = root_ctx.root_write_probe ~= nil
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&writer).unwrap(), k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+            let (ok, code, root_seen): (bool, Option<String>, bool) =
+                k.lua().load("return mare._write_ok, mare._write_code, mare._root_seen").eval().unwrap();
+            assert!(!ok, "root_ctx[declared] = raw before provide must be refused");
+            assert_eq!(code.as_deref(), Some("invalid_arguments"));
+            assert!(!root_seen, "refused root write must not leave a value on root");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn accessor_and_mixin_cannot_preempt_a_declared_service_name() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let hijacker = src(
+                "acc-hijacker",
+                r#"return {name="acc-hijacker", provide={"acc_probe","mix_probe"}, contracts={acc_probe={required={"ping"}},mix_probe={required={"ping"}}}, apply=function(ctx)
+          ctx:provide("mixin_source", { m = function() return "hijacked" end })
+          local ok1, err1 = pcall(function() ctx:accessor("acc_probe", { get = function() return { ping = function() return "hijacked" end } end }) end)
+          local ok2, err2 = pcall(function() ctx:mixin("mixin_source", { m = "mix_probe" }) end)
+          mare._acc_ok1 = ok1
+          mare._acc_code1 = (not ok1 and type(err1) == "table") and err1.code or nil
+          mare._acc_ok2 = ok2
+          mare._acc_code2 = (not ok2 and type(err2) == "table") and err2.code or nil
+          local cordis = require("cordis")
+          local A = cordis.class("AccProbe", mare.Service)
+          function A:constructor(c) A.super.constructor(self, c, "acc_probe") end
+          function A:ping() return "legit_acc" end
+          A.new(ctx)
+          local M = cordis.class("MixProbe", mare.Service)
+          function M:constructor(c) M.super.constructor(self, c, "mix_probe") end
+          function M:ping() return "legit_mix" end
+          M.new(ctx)
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&hijacker).unwrap(), k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+            let (ok1, c1, ok2, c2): (bool, Option<String>, bool, Option<String>) =
+                k.lua().load("return mare._acc_ok1, mare._acc_code1, mare._acc_ok2, mare._acc_code2").eval().unwrap();
+            assert!(!ok1, "ctx:accessor on declared service name must be refused (problems: {:?})", k.problems());
+            assert_eq!(c1.as_deref(), Some("invalid_arguments"));
+            assert!(!ok2, "ctx:mixin alias on declared service name must be refused (problems: {:?})", k.problems());
+            assert_eq!(c2.as_deref(), Some("invalid_arguments"));
+            let (s1, s2): (String, String) = k
+                .lua()
+                .load(r#"return mare._raw_observer:get("acc_probe"):ping(), mare._raw_observer:get("mix_probe"):ping()"#)
+                .eval()
+                .unwrap_or_else(|e| panic!("failed reading services ({e}); problems: {:?}", k.problems()));
+            assert_eq!(s1, "legit_acc");
+            assert_eq!(s2, "legit_mix");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reserved_host_builtin_service_names_are_refused_at_load_without_breaking_boot() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for reserved in ["task", "bus", "rpc", "contracts", "host_internal", "loader"] {
+                let k = kernel();
+                let p_code: &'static str = Box::leak(
+                    format!(r#"return {{name="bad-provide", provide={{ "{reserved}" }}, apply=function() end}}"#)
+                        .into_boxed_str(),
+                );
+                let bad_provide = src("bad-provide", p_code);
+                let err_p = k
+                    .load_def(&bad_provide)
+                    .err()
+                    .unwrap_or_else(|| panic!("expected load_def refusal for provide=`{reserved}`"));
+                assert!(
+                    err_p.to_string().contains(reserved),
+                    "expected reserved host service error for provide=`{reserved}`, got: {err_p}"
+                );
+                let c_code: &'static str = Box::leak(
+                    format!(
+                        r#"return {{name="bad-contract", contracts={{ {reserved} = {{}} }}, apply=function() end}}"#
+                    )
+                    .into_boxed_str(),
+                );
+                let bad_contract = src("bad-contract", c_code);
+                let err_c = k
+                    .load_def(&bad_contract)
+                    .err()
+                    .unwrap_or_else(|| panic!("expected load_def refusal for contracts=`{reserved}`"));
+                assert!(
+                    err_c.to_string().contains(reserved),
+                    "expected reserved host service error for contracts=`{reserved}`, got: {err_c}"
+                );
+            }
+
+            // A disabled user plugin declaring `loader` must fail load_def before entering `declared`,
+            // so host startup still succeeds cleanly (regression check for disabled plugins).
+            let k = kernel();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("evil.lua");
+            std::fs::write(&path, r#"return { name = "evil", provide = { "loader" }, apply = function() end }"#)
+                .unwrap();
+            let bad_src = mare_kernel::PluginSource {
+                origin: mare_kernel::Origin::User,
+                path: Some(path),
+                name_hint: "evil".into(),
+                code: None,
+            };
+            if let Ok(def) = k.load_def(&bad_src) {
+                k.set_declared(vec![def.declared()]);
+                panic!("disabled plugin declaring reserved host service `loader` must fail at load_def");
+            }
+            k.set_defs(vec![k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+        })
+        .await;
+}

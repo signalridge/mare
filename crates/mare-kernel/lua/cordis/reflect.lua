@@ -109,6 +109,21 @@ local locate = M.locate
 local resolved = setmetatable({}, { __mode = "k" })
 local WEAK_VALUES = { __mode = "v" }
 
+local function emitInternalProvide(ctx, name, value)
+  local target = ctx
+  while proto.isProxy(target) do
+    target = proto.proxyTarget(target)
+  end
+  if not has(target, "events") then
+    return
+  end
+  local events = get(target, "events", ctx)
+  local hooks = events and events._hooks["internal/provide"]
+  if hooks and #hooks > 0 then
+    events:emit(ctx, "internal/provide", name, value)
+  end
+end
+
 M.handler = {
   get = function(target, prop, ctx)
     -- P6: a remembered read first (only a non-special property is ever remembered)
@@ -194,6 +209,7 @@ M.handler = {
     local def = target.reflect.props[prop]
     if not def then
       if not ctx.fiber.runtime then
+        emitInternalProvide(ctx, prop, value)
         return set(target, prop, value, ctx)
       end
       error(enhanceAccessError(err), 0)
@@ -266,13 +282,6 @@ function ReflectService:_getImpl(name, strict)
   return impl
 end
 
-local function emitInternalProvide(ctx, name, value)
-  local hooks = ctx.events._hooks["internal/provide"]
-  if hooks and #hooks > 0 then
-    ctx.events:emit(ctx, "internal/provide", name, value)
-  end
-end
-
 function ReflectService:set(name, value)
   local key = self.ctx[S.isolate][name]
   local impl = key and self.store[key]
@@ -284,9 +293,6 @@ function ReflectService:set(name, value)
   end
   emitInternalProvide(self.ctx, name, value)
   impl.value = value
-  if self.ctx.fiber.state == state().ACTIVE then
-    self:notify({ name })
-  end
   return true
 end
 
@@ -411,6 +417,7 @@ end
 function ReflectService:accessor(name, options)
   local this = self
   return self.ctx.fiber:effect(function()
+    emitInternalProvide(this.ctx, name, options)
     if this.props[name] then
       error(errors.Error.new(string.format('property "%s" is already declared as %s', name, this.props[name].type)), 0)
     end

@@ -109,6 +109,11 @@ fn parse_flags(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_share
     }
 }
 
+/// Host built-in services registered via `cordis.Service` before user plugins load
+/// (`mare_kernel/boot.lua`): never admitted through `mare.Service`, so a plugin declaring them
+/// would trigger contract-admission refusal during host boot.
+const HOST_BUILTIN_SERVICES: &[&str] = &["task", "bus", "rpc", "contracts", "host_internal", "loader"];
+
 /// The fields a definition has: what the loader, the rows and config_load read (`mare.PluginDef` in
 /// preset/types/mare/services/ctx.lua), plus `M`, the module table a built-in exposes so an
 /// override reaches its internals (SPEC §3.5).
@@ -247,6 +252,9 @@ impl Kernel {
             value => crate::dispatch::services::parse_contracts(&self.0.lua, value)?,
         };
         for (service, contract) in &contracts {
+            if HOST_BUILTIN_SERVICES.contains(&service.as_str()) {
+                anyhow::bail!("plugin `{name}` cannot declare reserved host service `{service}` in `contracts`");
+            }
             if self.st().contracts.contains_key(service) {
                 anyhow::bail!("plugin `{name}` cannot redeclare the built-in service contract `{service}`");
             }
@@ -255,6 +263,11 @@ impl Kernel {
             }
         }
         let provide = list("provide")?;
+        for service in &provide {
+            if HOST_BUILTIN_SERVICES.contains(&service.as_str()) {
+                anyhow::bail!("plugin `{name}` cannot provide reserved host service `{service}`");
+            }
+        }
         let flags = parse_flags(&name, table.get::<Value>("flags")?)?;
         let tags = list("tags")?;
         let wires = list("wires")?;

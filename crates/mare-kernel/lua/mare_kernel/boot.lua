@@ -134,7 +134,7 @@ return function(prims)
 	-- CK-2: host plugins, outside the plugin tree
 	local calls = require("mare_kernel.calls")
 	local proto = require("cordis.proto")
-	root:on("internal/provide", function(ctx, name, value)
+	root:on("internal/provide", function(_, name, value)
 		if type(name) ~= "string" then
 			return
 		end
@@ -279,7 +279,6 @@ return function(prims)
 	-- `booted.unsettled()` lists, by plugin name, what has not finished unloading, for Rust to
 	-- report as unconfirmed when its deadline passes. A fiber leaves its runtime's list when its
 	-- disposal starts, so `close()` takes a snapshot of every fiber first.
-	local calls = require("mare_kernel.calls")
 	local function nameOf(fiber)
 		return calls.plugin_of(fiber, root.fiber)
 	end
