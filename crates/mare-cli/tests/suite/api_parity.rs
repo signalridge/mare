@@ -1517,3 +1517,543 @@ async fn proc_contract_is_full_and_lua_only() {
     })
     .await;
 }
+
+fn walk_schema_properties(schema: &Value, f: &mut impl FnMut(&str, &Value)) {
+    let Some(obj) = schema.as_object() else { return };
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (name, prop_schema) in props {
+            f(name, prop_schema);
+            walk_schema_properties(prop_schema, f);
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        walk_schema_properties(items, f);
+    }
+    if let Some(addl) = obj.get("additionalProperties") {
+        walk_schema_properties(addl, f);
+    }
+    for key in ["oneOf", "anyOf", "allOf"] {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for item in arr {
+                walk_schema_properties(item, f);
+            }
+        }
+    }
+}
+
+fn is_schema_type(schema: &Value, expected: &str) -> bool {
+    match schema.get("type") {
+        Some(Value::String(s)) => s == expected,
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected)),
+        _ => false,
+    }
+}
+
+fn check_exempt_set(kind: &str, observed: BTreeSet<String>, exempt: &[&str], problems: &mut Vec<String>) {
+    let exempt_set: BTreeSet<String> = exempt.iter().map(|s| (*s).to_owned()).collect();
+    for item in observed.difference(&exempt_set) {
+        problems.push(format!("[{kind}] unexempted violation: `{item}`"));
+    }
+    for stale in exempt_set.difference(&observed) {
+        problems.push(format!("[{kind}] stale exemption (violation already removed): `{stale}`"));
+    }
+}
+
+/// V-batch invariants (`handoff/api-unification.md` §4 & SPEC §5.8.1):
+/// Every legacy exemption list is strictly shrink-only — removing a violation requires
+/// removing its exemption in the same change, and no new violation can enter.
+#[test]
+fn contract_vocabulary_and_shape_invariants() {
+    use mare_kernel::contracts::Scope;
+
+    const BANNED_BOOL_RESULT_PROPS: &[&str] = &["ok", "cancelled", "killed", "delivered", "removed", "stopped"];
+    const WORK_STATUS_VOCAB: &[&str] = &["running", "completed", "failed", "cancelled", "interrupted"];
+    const BANNED_METHOD_NAMES: &[&str] = &[
+        "spawn",
+        "open",
+        "kill",
+        "abort",
+        "abort_turn",
+        "halt",
+        "remove",
+        "queue_remove",
+        "remove_owned",
+        "forget",
+        "terminate",
+        "override",
+        "markdown_document",
+        "markdown_snapshot",
+        "markdown_cancel",
+        "markdown_forget",
+        "open_transcript",
+    ];
+    // Verbs permitted on remote methods (`api-unification.md` §2.3 + current domain operations).
+    const ALLOWED_REMOTE_VERBS: &[&str] = &[
+        "list",
+        "get",
+        "search",
+        "read",
+        "create",
+        "load",
+        "start",
+        "wait",
+        "update",
+        "set",
+        "cancel",
+        "close",
+        "delete",
+        "install",
+        "uninstall",
+        "register",
+        "watch",
+        "subscribe",
+        "reset",
+        "status",
+        "catalog",
+        "background",
+        "send",
+        "signal",
+        "resize",
+        "steer",
+        "save",
+        "write",
+        "stat",
+        "append",
+        "login",
+        "logout",
+        "connect",
+        "reconnect",
+        "list_servers",
+        "list_tools",
+        "list_resources",
+        "list_prompts",
+        "read_resource",
+        "get_prompt",
+        "list_models",
+        "list_providers",
+        "get_model",
+        "set_model",
+        "set_effort",
+        "list_types",
+        "list_backends",
+        "list_markdown_presenters",
+        "transform_markdown",
+        "select",
+        "preview",
+        "cancel_preview",
+        "fetch",
+        "archive",
+        "unarchive",
+        "label_item",
+        "providers",
+        "call",
+        "queue_list",
+        "queue_clear",
+    ];
+    const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
+
+    // --- Shrink-only exemption lists (cleared per migrated domain) ---
+    const EXEMPT_BOOL_RESULT: &[&str] = &[
+        "cells.cancel",
+        "cells.start",
+        "cells.wait",
+        "jobs.kill",
+        "message.append",
+        "subagent.cancel",
+        "subagent.steer",
+        "terminal.close",
+        "terminal.resize",
+        "terminal.signal",
+    ];
+    const EXEMPT_NEXT_CURSOR: &[&str] = &[
+        "agent.queue_list",
+        "fs.list",
+        "jobs.list",
+        "llm.list_models",
+        "llm.list_providers",
+        "mcp.list_prompts",
+        "mcp.list_resources",
+        "mcp.list_servers",
+        "mcp.list_tools",
+        "message.list_types",
+        "query.providers",
+        "session.list",
+        "spill.list_backends",
+        "spill.read",
+        "terminal.list",
+        "terminal.read",
+        "terminal.send",
+        "theme.list",
+        "ui.list_markdown_presenters",
+        "web.list_providers",
+    ];
+    const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
+    const EXEMPT_ID_OR_HANDLE: &[&str] = &[
+        "agent.queue_clear",
+        "agent.queue_list",
+        "agent.queue_remove",
+        "jobs.background",
+        "jobs.kill",
+        "jobs.list",
+        "jobs.read",
+        "llm.get_model",
+        "llm.list_models",
+        "llm.set_model",
+        "spill.read",
+        "spill.remove",
+        "spill.save",
+        "status.get",
+        "theme.override",
+        "ui.markdown_cancel",
+        "ui.markdown_document",
+        "ui.markdown_forget",
+        "ui.markdown_snapshot",
+        "web.list_providers",
+    ];
+    const EXEMPT_NON_STRING_CURSOR: &[&str] =
+        &["spill.read", "terminal.list", "terminal.open", "terminal.read", "terminal.send"];
+    const EXEMPT_METHOD_VERB: &[&str] = &[
+        "agent.abort",
+        "agent.abort_turn",
+        "agent.halt",
+        "agent.queue_remove",
+        "jobs.kill",
+        "pkg.remove",
+        "session.open_transcript",
+        "spill.remove",
+        "spill.remove_owned",
+        "subagent.spawn",
+        "terminal.open",
+        "theme.override",
+        "ui.markdown_cancel",
+        "ui.markdown_document",
+        "ui.markdown_forget",
+        "ui.markdown_snapshot",
+    ];
+    const EXEMPT_STATUS_ENUM: &[&str] = &[
+        "cells.start",
+        "cells.wait",
+        "jobs.list",
+        "message.append",
+        "session.list",
+        "session.update",
+        "terminal.list",
+        "terminal.open",
+        "terminal.read",
+        "terminal.send",
+    ];
+    const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["cells.busy", "proc.busy", "proc.invalid_arguments"];
+    const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
+    const EXEMPT_SESSION_SCOPE: &[&str] = &[
+        "cells.cancel",
+        "cells.catalog",
+        "cells.list",
+        "cells.reset",
+        "cells.start",
+        "cells.status",
+        "cells.wait",
+        "jobs.background",
+        "jobs.kill",
+        "jobs.list",
+        "jobs.read",
+        "subagent.cancel",
+        "subagent.get",
+        "subagent.list",
+        "subagent.spawn",
+        "subagent.steer",
+        "subagent.wait",
+        "terminal.close",
+        "terminal.list",
+        "terminal.open",
+        "terminal.read",
+        "terminal.resize",
+        "terminal.send",
+        "terminal.signal",
+    ];
+    const EXEMPT_LOCAL_ACCESS: &[&str] = &[
+        "agent.abort",
+        "agent.abort_turn",
+        "agent.activity",
+        "agent.adopt_session",
+        "agent.append",
+        "agent.busy",
+        "agent.check_session_revision",
+        "agent.continue",
+        "agent.edit_queued",
+        "agent.follow_up",
+        "agent.halt",
+        "agent.interrupted",
+        "agent.messages",
+        "agent.move_queued",
+        "agent.notify",
+        "agent.pending_request",
+        "agent.persist_error",
+        "agent.prepare_commit",
+        "agent.prompt",
+        "agent.queue_custom",
+        "agent.queued",
+        "agent.register_activity",
+        "agent.session_revision",
+        "agent.set_messages",
+        "agent.set_pending_request",
+        "agent.set_queued",
+        "agent.set_session_id",
+        "agent.set_tool_states",
+        "agent.state",
+        "agent.step_participant",
+        "agent.step_preview",
+        "agent.step_state",
+        "agent.steer",
+        "agent.try_prompt",
+        "llm.active_scope",
+        "llm.alias_target",
+        "llm.auth_status",
+        "llm.base_url",
+        "llm.capabilities",
+        "llm.clamp_effort",
+        "llm.classify",
+        "llm.current",
+        "llm.describe_wire",
+        "llm.effort",
+        "llm.effort_options",
+        "llm.efforts",
+        "llm.explain_lines",
+        "llm.explain_params",
+        "llm.fingerprint",
+        "llm.global_effort",
+        "llm.has_api_key",
+        "llm.has_auth",
+        "llm.has_credentials",
+        "llm.logged_in",
+        "llm.model_default",
+        "llm.models",
+        "llm.no_browser",
+        "llm.param_list",
+        "llm.params_log",
+        "llm.providers",
+        "llm.raw_effort",
+        "llm.ready",
+        "llm.recent",
+        "llm.resolve",
+        "llm.restore_snapshot",
+        "llm.route_of",
+        "llm.scoped_effort",
+        "llm.side_requests_pending",
+        "llm.status_lines",
+        "llm.supports_remote_compact",
+        "llm.text_of",
+        "llm.wire_owner",
+        "mcp.catalog",
+        "message.get_type",
+        "query.register",
+        "query.supports",
+        "session.append_compaction",
+        "session.append_prune",
+        "session.available",
+        "session.child",
+        "session.children",
+        "session.claim_operation",
+        "session.commit",
+        "session.commit_step",
+        "session.entries",
+        "session.entry_id",
+        "session.file_changes",
+        "session.fork",
+        "session.hold",
+        "session.id_of",
+        "session.info",
+        "session.leaf",
+        "session.live_snapshot",
+        "session.load",
+        "session.new",
+        "session.open_transcript",
+        "session.path_to",
+        "session.persist_message",
+        "session.prepare_children",
+        "session.record_request",
+        "session.record_request_aborted",
+        "session.record_request_end",
+        "session.record_tool_state",
+        "session.records",
+        "session.release_operation",
+        "session.rewind",
+        "session.rewind_conversation",
+        "session.set_default_sandbox_mode",
+        "session.set_leaf",
+        "session.set_name",
+        "session.set_sandbox_mode",
+        "session.short_id",
+        "session.switching",
+        "session.tool_state",
+        "spill.read_bytes",
+        "spill.read_owned",
+        "spill.register",
+        "spill.remove_owned",
+        "spill.save_bytes",
+        "spill.save_owned",
+        "theme.inspect",
+        "ui.entry_renderer",
+        "ui.keymap",
+        "ui.markdown_transform",
+        "ui.render_text",
+        "ui.transcript_title",
+        "ui.width",
+        "usage.cost_text",
+        "usage.quota_lines",
+        "usage.rate_limits",
+        "web.register_fetch",
+        "web.register_search",
+    ];
+
+    let mut obs_bool_result = BTreeSet::new();
+    let mut obs_next_cursor = BTreeSet::new();
+    let mut obs_list_data = BTreeSet::new();
+    let mut obs_id_handle = BTreeSet::new();
+    let mut obs_non_str_cursor = BTreeSet::new();
+    let mut obs_verb = BTreeSet::new();
+    let mut obs_status_enum = BTreeSet::new();
+    let mut obs_core_err = BTreeSet::new();
+    let mut obs_remote_opt = BTreeSet::new();
+    let mut obs_session_scope = BTreeSet::new();
+    let mut obs_local_access = BTreeSet::new();
+    let mut obs_confined = BTreeSet::new();
+
+    for (service, contract) in contracts() {
+        for err_name in contract.errors.keys() {
+            if mare_shared::errors::is_core(err_name) {
+                obs_core_err.insert(format!("{service}.{err_name}"));
+            }
+        }
+        for (method, spec) in &contract.methods {
+            let fq = format!("{service}.{method}");
+
+            if spec.confined {
+                obs_confined.insert(fq.clone());
+            }
+            if !spec.remote() && spec.access_declared {
+                obs_local_access.insert(fq.clone());
+            }
+            if spec.remote() && spec.optional {
+                obs_remote_opt.insert(fq.clone());
+            }
+
+            // Rule 1: forbidden boolean result fields
+            let mut has_bad_bool = false;
+            walk_schema_properties(&spec.result, &mut |prop, prop_schema| {
+                if BANNED_BOOL_RESULT_PROPS.contains(&prop) && is_schema_type(prop_schema, "boolean") {
+                    has_bad_bool = true;
+                }
+            });
+            if has_bad_bool {
+                obs_bool_result.insert(fq.clone());
+            }
+
+            // Rule 2: pagination next_cursor iff cursor+limit; list*/search* must have array data
+            if spec.remote() || spec.typed {
+                let result_props = spec.result.get("properties").and_then(Value::as_object);
+                let params_props = spec.params.get("properties").and_then(Value::as_object);
+                let has_next_cursor = result_props.is_some_and(|p| p.contains_key("next_cursor"));
+                let has_cursor_and_limit =
+                    params_props.is_some_and(|p| p.contains_key("cursor") && p.contains_key("limit"));
+                if has_next_cursor != has_cursor_and_limit {
+                    obs_next_cursor.insert(fq.clone());
+                }
+                if method == "list" || method.starts_with("list_") || method.starts_with("search") {
+                    let has_data_arr =
+                        result_props.and_then(|p| p.get("data")).is_some_and(|d| is_schema_type(d, "array"));
+                    if !has_data_arr {
+                        obs_list_data.insert(fq.clone());
+                    }
+                }
+            }
+
+            // Rule 3: no `id` or `handle` property; `cursor`/`next_cursor` must be string
+            let mut has_id_handle = false;
+            let mut has_non_str_cursor = false;
+            for root in [&spec.params, &spec.result] {
+                walk_schema_properties(root, &mut |prop, prop_schema| {
+                    if matches!(prop, "id" | "handle") {
+                        has_id_handle = true;
+                    }
+                    if matches!(prop, "cursor" | "next_cursor") && !is_schema_type(prop_schema, "string") {
+                        has_non_str_cursor = true;
+                    }
+                });
+            }
+            if has_id_handle {
+                obs_id_handle.insert(fq.clone());
+            }
+            if has_non_str_cursor {
+                obs_non_str_cursor.insert(fq.clone());
+            }
+
+            // Rule 4: verbs and status enums
+            let proc_exception = service == "proc" && matches!(method.as_str(), "spawn" | "kill");
+            if !proc_exception {
+                if BANNED_METHOD_NAMES.contains(&method.as_str()) {
+                    obs_verb.insert(fq.clone());
+                } else if spec.remote()
+                    && !ALLOWED_REMOTE_VERBS.contains(&method.as_str())
+                    && !method.split('_').next().is_some_and(|v| ALLOWED_REMOTE_VERBS.contains(&v))
+                {
+                    obs_verb.insert(fq.clone());
+                }
+            }
+            let mut bad_status = false;
+            for root in [&spec.params, &spec.result] {
+                walk_schema_properties(root, &mut |prop, prop_schema| {
+                    if prop == "status"
+                        && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
+                        && vals.iter().any(|v| !v.as_str().is_some_and(|s| WORK_STATUS_VOCAB.contains(&s)))
+                    {
+                        bad_status = true;
+                    }
+                });
+            }
+            if bad_status {
+                obs_status_enum.insert(fq.clone());
+            }
+
+            // Rule 7: session-scoped remote methods must declare `scope = "session"`
+            let must_be_session = spec.remote()
+                && (matches!(service.as_str(), "agent" | "cells" | "jobs" | "terminal" | "subagent")
+                    || (service == "spill" && matches!(method.as_str(), "save" | "read" | "delete" | "remove"))
+                    || (service == "message" && method == "append")
+                    || (service == "usage" && method == "get")
+                    || (service == "compact" && method == "run")
+                    || (service == "llm" && matches!(method.as_str(), "get_model" | "set_model" | "set_effort"))
+                    || (service == "ui"
+                        && matches!(
+                            method.as_str(),
+                            "markdown_document"
+                                | "markdown_snapshot"
+                                | "markdown_cancel"
+                                | "markdown_forget"
+                                | "render_markdown"
+                                | "get_markdown"
+                                | "cancel_markdown"
+                                | "delete_markdown"
+                        ))
+                    || (service == "session" && matches!(method.as_str(), "update" | "label_item")));
+            if must_be_session && spec.scope != Scope::Session {
+                obs_session_scope.insert(fq);
+            }
+        }
+    }
+
+    let mut problems = vec![];
+    check_exempt_set("bool-result", obs_bool_result, EXEMPT_BOOL_RESULT, &mut problems);
+    check_exempt_set("next-cursor", obs_next_cursor, EXEMPT_NEXT_CURSOR, &mut problems);
+    check_exempt_set("list-data", obs_list_data, EXEMPT_LIST_DATA, &mut problems);
+    check_exempt_set("id-or-handle", obs_id_handle, EXEMPT_ID_OR_HANDLE, &mut problems);
+    check_exempt_set("non-string-cursor", obs_non_str_cursor, EXEMPT_NON_STRING_CURSOR, &mut problems);
+    check_exempt_set("method-verb", obs_verb, EXEMPT_METHOD_VERB, &mut problems);
+    check_exempt_set("status-enum", obs_status_enum, EXEMPT_STATUS_ENUM, &mut problems);
+    check_exempt_set("core-error-collision", obs_core_err, EXEMPT_CORE_ERROR_COLLISION, &mut problems);
+    check_exempt_set("remote-optional", obs_remote_opt, EXEMPT_REMOTE_OPTIONAL, &mut problems);
+    check_exempt_set("session-scope", obs_session_scope, EXEMPT_SESSION_SCOPE, &mut problems);
+    check_exempt_set("local-access", obs_local_access, EXEMPT_LOCAL_ACCESS, &mut problems);
+    check_exempt_set("confined-snapshot", obs_confined, EXPECTED_CONFINED, &mut problems);
+
+    assert!(problems.is_empty(), "API vocabulary/shape assertion failures:\n{}", problems.join("\n"));
+}

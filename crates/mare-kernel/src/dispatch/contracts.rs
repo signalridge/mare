@@ -46,6 +46,9 @@ pub struct MethodSpec {
     pub doc: String,
     pub expose: Expose,
     pub access: Access,
+    /// True when the contract table explicitly specified `access = ...` (used to enforce
+    /// SPEC §5.8.1: non-remote methods must not declare `access`).
+    pub access_declared: bool,
     pub scope: Scope,
     /// JSON Schema of the arguments object (object root).
     pub params: Json,
@@ -404,6 +407,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         },
         Expose::Lua,
     )?;
+    let access_declared = table.contains_key("access")?;
     let access = keyword(
         service,
         method,
@@ -572,6 +576,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         doc,
         expose,
         access,
+        access_declared,
         scope,
         params,
         order,
