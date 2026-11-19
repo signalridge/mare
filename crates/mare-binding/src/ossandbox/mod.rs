@@ -143,7 +143,7 @@ pub struct Policy {
     pub root: PathBuf,
     /// extra writable directories as validated (canonical, absolute, physical)
     pub extra: Vec<PathBuf>,
-    /// whether the workspace root is part of the writable set (legacy `write = {...}` replaces it)
+    /// whether the workspace root is part of the writable set (`write = {...}` replaces it)
     pub root_writable: bool,
     /// Exclude environment/platform temporary areas from workspace-write defaults (Codex).
     pub exclude_tmpdir_env_var: bool,

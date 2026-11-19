@@ -35,13 +35,13 @@ impl Policy {
                 _ => Err(rt_err(format!("sandbox.{name}: expected boolean"))),
             }
         };
-        // legacy `write = {...}` replaces the workspace root as the root set; `writable` adds to it
-        let legacy: Option<Vec<String>> = match t {
+        // `write = {...}` replaces the workspace root as the root set; `writable` adds to it
+        let replaced: Option<Vec<String>> = match t {
             Some(t) => t.get("write")?,
             None => None,
         };
         let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| mare_shared::paths::expand(p)).collect();
-        extra_raw.extend(legacy.iter().flatten().map(|p| expand(p, cwd)));
+        extra_raw.extend(replaced.iter().flatten().map(|p| expand(p, cwd)));
         let extra = dedup(extra_raw.iter().map(|p| validate_root(p)).collect::<Result<Vec<_>, _>>().map_err(rt_err)?);
         // a missing field is the strictest value (SPEC §5.9 part one): no `network` = blocked,
         // at every level — "not written" never means "open"
@@ -58,7 +58,7 @@ impl Policy {
             level,
             root: resolve(cwd),
             extra,
-            root_writable: legacy.is_none(),
+            root_writable: replaced.is_none(),
             exclude_tmpdir_env_var: exclude("exclude_tmpdir_env_var")?,
             exclude_slash_tmp: exclude("exclude_slash_tmp")?,
             writable: vec![],
