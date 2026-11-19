@@ -116,7 +116,7 @@ pub(super) async fn options_set(
     conn: &Rc<Conn>,
     values: serde_json::Map<String, J>,
 ) -> std::result::Result<(), proto::RpcError> {
-    let refuse = |code: i64, message: String| proto::RpcError { code, message, data: None };
+    let refuse = |code: proto::ErrorCode, message: String| proto::RpcError::core(code, message);
     let host = &conn.host;
     // An option backed by a contract operation is that operation: the same authorization. By
     // design (协调 2026-11-16, b12 #1) `model` and `effort` are not gated by `peer = true`: a peer
@@ -124,7 +124,7 @@ pub(super) async fn options_set(
     for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
         if values.contains_key(key) && !super::services::permits(conn, "llm", operation) {
             return Err(refuse(
-                codes::INVALID_PARAMS,
+                proto::ErrorCode::InvalidArguments,
                 format!("option `{key}` needs `llm.{operation}` on this connection"),
             ));
         }
@@ -147,12 +147,12 @@ pub(super) async fn options_set(
             )
             .set_name("=rpc/options.set peer")
             .into_function()
-            .map_err(|e| refuse(codes::INTERNAL_ERROR, e.to_string()))?;
+            .map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
         for k in values.keys().filter(|k| !matches!(k.as_str(), "model" | "effort")) {
-            let ok: bool = grantable.call(k.as_str()).map_err(|e| refuse(codes::INTERNAL_ERROR, e.to_string()))?;
+            let ok: bool = grantable.call(k.as_str()).map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
             if !ok {
                 return Err(refuse(
-                    codes::INVALID_PARAMS,
+                    proto::ErrorCode::InvalidArguments,
                     format!("option `{k}` is not granted to peers; only the primary connection may modify it"),
                 ));
             }
@@ -161,7 +161,7 @@ pub(super) async fn options_set(
     let internal = super::failure;
     // validation problems and an owner's refusal may quote values: redacted before they leave
     // (batch 7 §1.7)
-    let invalid = |m: String| refuse(codes::INVALID_PARAMS, mare_shared::redact::redact_str(&m));
+    let invalid = |m: String| refuse(proto::ErrorCode::InvalidArguments, mare_shared::redact::redact_str(&m));
     if values.contains_key("approval_constraints") {
         return Err(invalid("approval_constraints is read-only".into()));
     }
@@ -292,7 +292,7 @@ pub(super) async fn options_set(
         for undo in done.into_iter().rev() {
             let restored = match undo {
                 Undo::Service(service, method, old) => {
-                    service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!(e.message))
+                    service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!("{}", e.message()))
                 }
                 Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
             };

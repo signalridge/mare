@@ -927,18 +927,18 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 1 | 必需检查缺工具或执行失败时验收失败，没有跳过；平台不适用项写明原因。只跑部分步骤的结果不能是 PASS | `required tools`、`acceptance selftests`（缺工具、检查失败、部分运行三条反证） | 全部 | 已落地 |
 | 2 | 生成文件最新：配置选项逐字节（`gen_options.py --check`），语义一致另由测试负责；参考文档用本次验收自己构建的二进制检查 | `generated options`、`generated docs current`，各带过期反证 | linux、macos | 已落地 |
 | 3 | 验收运行完整测试集，任何失败即失败；重试后才通过的测试算失败 | `nextest`（`gate` profile） | 全部 | 已落地 |
-| 4 | 已知失败只登记在 `.config/known-failures.toml`（完整测试身份、平台、失败现象、台账 ID、不超过 14 天的期限），只用于分诊报告，不改变验收结论；条目过期、匹配不到或匹配多个时验收失败，现象变化单独列出 | `baseline triage` | 全部 | 执行待落地 |
+| 4 | 已知失败只登记在 `.config/known-failures.toml`（完整测试身份、平台、失败现象、台账 ID、不超过 14 天的期限），只用于分诊报告，不改变验收结论；条目过期、匹配不到或匹配多个时验收失败，现象变化单独列出 | `baseline triage` | 全部 | 已落地 |
 | 5 | 产品代码里的测试钩子只在 debug 构建生效，登记在接缝清单；faux provider 只在 debug 构建或 `faux` feature 下打包 | `seam inventory` | linux、macos | 已落地 |
 | 6 | 标准 release 构建下全部测试目标可编译；清单内接缝在正式二进制里不起作用、在 debug 构建里能触发；默认 release 不含 faux。编译覆盖不等于这些测试已运行，被排除的测试模块在报告中列出 | `release tests compile`、`release seams inert`、`release faux absent`、`debug seams active`（`just accept --release`） | 全部 | 已落地 |
 | 7 | 发布只在同一提交的验收作业实际成功后进行 | `release.yml` 的门作业 | — | 已落地 |
 | 8 | 文件超过第 2.1 节的行数时只提醒、不失败（测试、生成文件、数据表不计）；报告列出新增超线与明显增长的文件 | `file size`（提醒） | linux、macos | 已落地 |
 | 9 | 测试等待用实际条件、事件或有上限的轮询；测试代码新增固定 sleep 必须写明理由（`sleep-ok`） | `new sleeps` | linux、macos | 已落地 |
 | 10 | 测试回收自己创建的进程；仍握着测试输出句柄的残留子进程使测试失败。不宣称覆盖所有孤儿进程 | `nextest`（`leak-timeout`）、`temporary-file cleanup` | 全部 | 已落地 |
-| 11 | 驱动 mare 进程的测试（PTY、RPC）用 Rust 写在测试二进制里，共用 `tests/common` 的一个 PTY 驱动和一个 RPC 会话；仓库里的 Python 文件逐个登记在 `.config/python-files.toml`（类别、行数上限；待迁文件带台账 ID），未登记、超上限、登记后已删除即失败。eval 任务的共用验证辅助文件不提交副本 | `python inventory` | linux、macos | 执行待落地 |
-| 12 | 内置插件的 Lua spec 放在 `preset/tests/<目录>/*_spec.lua`，每个目录在 Rust 测试里有一条入口：目录里发现的每个 spec 文件都执行，一个文件失败不影响其余文件执行，全部失败一并报告并带 spec 文件名与行号；空目录、没有入口的目录、没有任何用例的 spec 文件都是失败。spec 里不提供跳过或待定用例。spec 只用公开接口 | `nextest`（`lua_specs` 测试组）、`lua spec inventory` | 全部 | 执行待落地 |
+| 11 | 驱动 mare 进程的测试（PTY、RPC）用 Rust 写在测试二进制里，共用 `tests/common` 的一个 PTY 驱动和一个 RPC 会话；仓库里的 Python 文件逐个登记在 `.config/python-files.toml`（类别、行数上限；待迁文件带台账 ID），未登记、超上限、登记后已删除即失败。eval 任务的共用验证辅助文件不提交副本 | `python inventory` | linux、macos | 已落地 |
+| 12 | 内置插件的 Lua spec 放在 `preset/tests/<目录>/*_spec.lua`，每个目录在 Rust 测试里有一条入口：目录里发现的每个 spec 文件都执行，一个文件失败不影响其余文件执行，全部失败一并报告并带 spec 文件名与行号；空目录、没有入口的目录、没有任何用例的 spec 文件都是失败。spec 里不提供跳过或待定用例。spec 只用公开接口 | `nextest`（`lua_specs` 测试组）、`lua spec inventory` | 全部 | 已落地 |
 | 13 | 界面快照：U 系列新增或改动的可见部件，每个结构状态一张部件级快照；每个改动到的交互界面一张整屏快照。结构状态指会改变布局、内容结构或样式决策的有限几类情形（如空与非空、选中与未选中、出错、溢出折叠），不对文本内容、光标位置、宽度和选项数量做组合。默认主题、宽 80；部件有窄宽度分支的加一张宽 40，有字形或颜色分支的加 ASCII 与无色各一张。相同输入、主题、尺寸和终端能力下输出确有平台差异时才另存 Windows 版本。验收不接受待确认的快照文件；改动报告列出变化的快照。行为断言独立保留，不以快照代替 | `nextest`（`INSTA_UPDATE=no`）、`pending snapshots` | 全部 | 执行待落地 |
-| 14 | 覆盖率按文件设底线（参照 dsh `test:coverage`：`packages/*/*/src` 每个文件 100%，`AGENTS.md:88`）：核心 crate 与内置发行版 Lua 每个源文件登记一条行覆盖率底线（`.config/coverage-floors.toml`），低于底线失败；新文件默认底线取当时全仓中位数，底线只升不降，逐步提到 dsh 的水平，不一步要求 100% | `coverage floors` | linux | 执行待落地 |
-| 15 | 回放测试三层（参照 dsh `test:snapshot` / `test:snapshot:record` / `test:e2e`，`AGENTS.md:89-92`）：① 无密钥回放——录制的真实 provider 会话（各协议、思考块与签名、中文与跨字节边界文本、超长工具输出、怪数字）经无界面完整一轮回放，断言输出、会话保存与恢复，日常验收必跑；② 有密钥时重录（用 opencode Go，`just record`：经 HTTP 录制器 `MARE_RECORD_CASSETTE` 录成 cassette，回放通过才替换），素材进仓库；③ 真实接口测试，无密钥自动跳过、不算失败 | `replay corpus`（①）；`record`、`live` 手动 | 全部（①） | 执行待落地 |
+| 14 | 覆盖率按文件设底线（参照 dsh `test:coverage`：`packages/*/*/src` 每个文件 100%，`AGENTS.md:88`）：核心 crate 与内置发行版 Lua 每个源文件登记一条行覆盖率底线（`.config/coverage-floors.toml`），低于底线失败；新文件默认底线取当时全仓中位数，底线只升不降，逐步提到 dsh 的水平，不一步要求 100% | `coverage floors` | linux | 已落地 |
+| 15 | 回放测试三层（参照 dsh `test:snapshot` / `test:snapshot:record` / `test:e2e`，`AGENTS.md:89-92`）：① 无密钥回放——录制的真实 provider 会话（各协议、思考块与签名、中文与跨字节边界文本、超长工具输出、怪数字）经无界面完整一轮回放，断言输出、会话保存与恢复，日常验收必跑；② 有密钥时重录（用 opencode Go，`just record`：经 HTTP 录制器 `MARE_RECORD_CASSETTE` 录成 cassette，回放通过才替换），素材进仓库；③ 真实接口测试，无密钥自动跳过、不算失败 | `replay corpus`（①）；`record`、`live` 手动 | 全部（①） | 已落地 |
 | 16 | 证据按改动类型（参照 dsh `AGENTS.md:118`）：行为改动配聚焦的行为测试；界面改动配第 13 条快照；provider 或协议改动配第 15 条回放加一次真实接口测试；会话记录或持久化格式改动配全类型往返测试（写→读→相等，含生成式边界数据）；全局特性开关改动跑完整测试集加回放。提交说明写明所给证据 | `commit evidence`（核对提交说明；2026-11-16 起先只提醒、不使验收失败，判定稳定后改为阻断） | — | 已落地 |
 
 约定：

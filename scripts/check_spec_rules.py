@@ -161,6 +161,59 @@ def check_spec_rules(
             continue
 
         for step_name in step_names:
+            if step_name == "lua spec inventory":
+                lua_specs = root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs"
+                if not lua_specs.is_file() or "fn lua_spec_inventory(" not in lua_specs.read_text(
+                    encoding="utf-8"
+                ):
+                    errors.append(
+                        f"§3.7.1 #{rid}: 'lua_spec_inventory' test not found in crates/mare-cli/tests/suite/lua_specs.rs"
+                    )
+                    continue
+                if "nextest" not in accept_steps:
+                    errors.append(
+                        f"§3.7.1 #{rid}: 'nextest' step required for {step_name!r} not found in {accept_rel}"
+                    )
+                elif table_results is not None and platform_applies(row["platform"], platform):
+                    res = table_results.get("nextest")
+                    if res != "pass":
+                        errors.append(
+                            f"§3.7.1 #{rid}: step 'nextest' (for {step_name!r}) on {platform} has result {res!r} (expected 'pass')"
+                        )
+                continue
+
+            if step_name == "replay corpus":
+                replay_mod = root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs"
+                if not replay_mod.is_file() or "fn replay_corpus_" not in replay_mod.read_text(
+                    encoding="utf-8"
+                ):
+                    errors.append(
+                        f"§3.7.1 #{rid}: replay corpus tests not found in crates/mare-cli/tests/suite/replay_corpus/mod.rs"
+                    )
+                    continue
+                if "nextest" not in accept_steps:
+                    errors.append(
+                        f"§3.7.1 #{rid}: 'nextest' step required for {step_name!r} not found in {accept_rel}"
+                    )
+                elif table_results is not None and platform_applies(row["platform"], platform):
+                    res = table_results.get("nextest")
+                    if res != "pass":
+                        errors.append(
+                            f"§3.7.1 #{rid}: step 'nextest' (for {step_name!r}) on {platform} has result {res!r} (expected 'pass')"
+                        )
+                continue
+
+            if step_name in ("record", "live") and f"`{step_name}`" in means and "手动" in means:
+                justfile = root / "justfile"
+                if not justfile.is_file() or not re.search(
+                    rf"(?m)^{re.escape(step_name)}\b[^:]*:",
+                    justfile.read_text(encoding="utf-8"),
+                ):
+                    errors.append(
+                        f"§3.7.1 #{rid}: manual recipe `{step_name}` not found in justfile"
+                    )
+                continue
+
             if step_name not in accept_steps:
                 errors.append(
                     f"§3.7.1 #{rid}: step {step_name!r} not found as `step \"{step_name}\"` in {accept_rel}"
@@ -331,6 +384,43 @@ class SpecRulesSelfTests(unittest.TestCase):
             )
             errs = check_spec_rules(root, table_path=table, platform="linux", mode="release")
             self.assertTrue(any("debug seams active" in e for e in errs), errs)
+
+    def test_lua_spec_inventory_requires_test_fn_and_nextest_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 12 | Lua spec | `nextest`（`lua_specs` 测试组）、`lua spec inventory` | 全部 | 已落地 |",
+                'step "nextest" true\n',
+                "| nextest | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("lua_spec_inventory" in e for e in errs), errs)
+
+            lua_specs = root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs"
+            lua_specs.parent.mkdir(parents=True, exist_ok=True)
+            lua_specs.write_text("#[test]\nfn lua_spec_inventory() {}\n", encoding="utf-8")
+            self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
+
+    def test_replay_corpus_and_manual_recipes_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 15 | 回放 | `replay corpus`（①）；`record`、`live` 手动 | 全部（①） | 已落地 |",
+                'step "nextest" true\n',
+                "| nextest | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("replay corpus tests" in e for e in errs), errs)
+            self.assertTrue(any("manual recipe `record`" in e for e in errs), errs)
+            self.assertTrue(any("manual recipe `live`" in e for e in errs), errs)
+
+            replay_mod = root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs"
+            replay_mod.parent.mkdir(parents=True, exist_ok=True)
+            replay_mod.write_text("#[tokio::test]\nasync fn replay_corpus_demo() {}\n", encoding="utf-8")
+            (root / "justfile").write_text("record:\n\ttrue\nlive *args:\n\ttrue\n", encoding="utf-8")
+            self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
 
     def test_repo_real_spec_rules_pass(self):
         repo_root = pathlib.Path(__file__).resolve().parent.parent

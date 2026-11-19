@@ -416,7 +416,7 @@ async fn serve_inner<R, W>(
                 Line::TooLong => {
                     conn.send(&Message::error(
                         None,
-                        codes::INVALID_REQUEST,
+                        proto::ErrorCode::InvalidRequest,
                         format!("request line longer than {} MiB", max_line / (1024 * 1024)),
                     ));
                     continue;
@@ -461,25 +461,29 @@ async fn serve_inner<R, W>(
         // carries no request of its own, so its error is not tied to its id.
         if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(&line) {
             // the whole line, first: `[` or `[1,` is a parse error, not a wrong type
-            conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
+            conn.send(&Message::error(None, proto::ErrorCode::ParseError, format!("parse error: {e}")));
             continue;
         }
         let members = match serde_json::from_str::<envelope::Members>(&line) {
             Ok(members) => members,
             Err(e) => {
-                conn.send(&Message::error(None, codes::INVALID_REQUEST, format!("invalid request: {e}")));
+                conn.send(&Message::error(None, proto::ErrorCode::InvalidRequest, format!("invalid request: {e}")));
                 continue;
             }
         };
         let request_id = members.request_id();
         if members.single("jsonrpc").and_then(J::as_str) != Some(proto::JSONRPC) {
-            conn.send(&Message::error(request_id, codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
+            conn.send(&Message::error(request_id, proto::ErrorCode::InvalidRequest, "jsonrpc must be \"2.0\""));
             continue;
         }
         let msg: Message = match serde_json::from_str(&line) {
             Ok(m) => m,
             Err(e) => {
-                conn.send(&Message::error(request_id, codes::INVALID_REQUEST, format!("invalid request: {e}")));
+                conn.send(&Message::error(
+                    request_id,
+                    proto::ErrorCode::InvalidRequest,
+                    format!("invalid request: {e}"),
+                ));
                 continue;
             }
         };
@@ -497,18 +501,17 @@ async fn serve_inner<R, W>(
                     let _ = request.reply.send(match (msg.result, msg.error) {
                         (Some(result), None) => Ok(result),
                         (None, Some(error)) => Err(error),
-                        _ => Err(proto::RpcError {
-                            code: codes::INVALID_REQUEST,
-                            message: "callback reply requires exactly one of result or error".into(),
-                            data: None,
-                        }),
+                        _ => Err(proto::RpcError::core(
+                            proto::ErrorCode::Internal,
+                            "callback reply requires exactly one of result or error",
+                        )),
                     });
                 }
             }
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
                 if conn.shutdown_requested.get() && method != methods::SHUTDOWN {
-                    conn.send(&Message::error(Some(id), codes::INVALID_REQUEST, "server is shutting down"));
+                    conn.send(&Message::error(Some(id), proto::ErrorCode::InvalidRequest, "server is shutting down"));
                     continue;
                 }
                 if conn.inflight.get() >= MAX_INFLIGHT {
@@ -522,7 +525,11 @@ async fn serve_inner<R, W>(
                     continue;
                 }
                 if conn.requests.borrow().contains_key(&id) {
-                    conn.send(&Message::error(Some(id), codes::INVALID_REQUEST, "duplicate in-flight request ID"));
+                    conn.send(&Message::error(
+                        Some(id),
+                        proto::ErrorCode::InvalidRequest,
+                        "duplicate in-flight request ID",
+                    ));
                     continue;
                 }
                 let cancel = conn.conn_cancel.child_token();
@@ -590,7 +597,7 @@ async fn serve_inner<R, W>(
                 }
             }
             (None, None) => {
-                conn.send(&Message::error(None, codes::INVALID_REQUEST, "neither a request nor a response"));
+                conn.send(&Message::error(None, proto::ErrorCode::InvalidRequest, "neither a request nor a response"));
             }
         }
         if conn.shutdown.get() {

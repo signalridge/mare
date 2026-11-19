@@ -1,7 +1,7 @@
 //! RPC handlers for `flags.*` (extension CLI flags).
 
 use mare_host::Host;
-use mare_protocol::{self as proto, codes};
+use mare_protocol as proto;
 use serde_json::Value as J;
 
 use super::params_req;
@@ -23,8 +23,9 @@ pub(super) fn flags_list(host: &Host) -> J {
     serde_json::to_value(proto::FlagsListResult { flags }).unwrap_or(J::Null)
 }
 
-pub(super) fn flags_get(host: &Host, p: &Option<J>) -> Result<J, (i64, String)> {
-    let args: proto::FlagsGetParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) fn flags_get(host: &Host, p: &Option<J>) -> Result<J, proto::RpcError> {
+    let args: proto::FlagsGetParams =
+        params_req(p).map_err(|e| proto::RpcError::core(proto::ErrorCode::InvalidArguments, e))?;
     let store = host.flags();
     let registered = store.specs().iter().any(|s| s.name == args.name);
     let value = store.get(&args.name).map(|v| v.to_json());

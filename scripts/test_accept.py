@@ -72,6 +72,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         "check_seams.py",
                         "check_file_size.py",
                         "check_spec_rules.py",
+                        "check_m8_concurrency.py",
                     ):
                         (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
                     commands = root / "bin"
@@ -190,6 +191,9 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("commit evidence", result.stdout)
                         self.assertIn("ui ratchet selftest", result.stdout)
                         self.assertIn("ui ratchet lint", result.stdout)
+                        self.assertIn("m8 concurrency selftest", result.stdout)
+                        self.assertIn("m8 concurrency", result.stdout)
+                        self.assertIn("pending snapshots", result.stdout)
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         self.assertIn("(standard):", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
@@ -209,6 +213,10 @@ class AcceptanceTempTests(unittest.TestCase):
                             "scripts/check_ui_ratchet.py --self-test", invocations
                         )
                         self.assertIn("scripts/check_ui_ratchet.py", invocations)
+                        self.assertIn(
+                            "scripts/check_m8_concurrency.py --self-test", invocations
+                        )
+                        self.assertIn("scripts/check_m8_concurrency.py", invocations)
                         if WINDOWS:
                             self.assertNotIn(
                                 "scripts/check_core_literals.py --self-test", invocations
@@ -916,7 +924,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn("| coverage floors | FAIL |", result.stdout)
             self.assertIn(": FAIL", result.stdout)
 
-    def test_advisory_ui_ratchet_failure_warns_without_failing_acceptance(self):
+    def test_ui_ratchet_failure_blocks_acceptance(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             scripts = root / "scripts"
@@ -992,10 +1000,11 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 text=True,
                 timeout=10,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("WARNING: advisory step 'ui ratchet lint' failed", result.stderr)
-            self.assertIn("| ui ratchet lint | warn |", result.stdout)
-            self.assertIn(": PASS", result.stdout)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("WARNING: advisory step 'ui ratchet lint' failed", result.stderr)
+            self.assertIn("| ui ratchet lint | FAIL |", result.stdout)
+            self.assertNotIn("| ui ratchet lint | warn |", result.stdout)
+            self.assertIn(": FAIL", result.stdout)
 
     def _setup_sleep_gate_repo(self, root: Path, *, include_justfile: bool = False):
         scripts = root / "scripts"
@@ -1023,6 +1032,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "check_core_literals.py",
             "check_persist.py",
             "check_ui_ratchet.py",
+            "check_m8_concurrency.py",
             "gen_options.py",
             "gen_docs.py",
             "check_coverage_floors.py",
@@ -1430,7 +1440,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 # baseline triage is not under test here (test_release_mode… runs the real one)
                 (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
-                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py"):
+                for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_m8_concurrency.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
                 pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
                 pty_test.parent.mkdir(parents=True)
@@ -1563,6 +1573,21 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             encoding="utf-8",
         )
         shutil.copyfile(repo_root / "SPEC.md", root / "SPEC.md")
+        shutil.copyfile(repo_root / "justfile", root / "justfile")
+        lua_specs_dst = root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs"
+        lua_specs_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(
+            repo_root / "crates" / "mare-cli" / "tests" / "suite" / "lua_specs.rs",
+            lua_specs_dst,
+        )
+        replay_dst = (
+            root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs"
+        )
+        replay_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(
+            repo_root / "crates" / "mare-cli" / "tests" / "suite" / "replay_corpus" / "mod.rs",
+            replay_dst,
+        )
         (root / ".github" / "workflows").mkdir(parents=True)
         shutil.copyfile(
             repo_root / ".github" / "workflows" / "release.yml",
@@ -1586,7 +1611,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
-            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -2734,6 +2759,116 @@ if "--rpc" in sys.argv:
             self.assertTrue(colliding_dir.exists(), "pre-existing colliding directory was deleted")
             self.assertTrue(sentinel.exists(), "sentinel file inside pre-existing colliding directory was deleted")
             self.assertEqual(sentinel.read_text(), "do-not-delete\n")
+
+
+class M8AndSnapshotGateTests(unittest.TestCase):
+    def _setup_minimal_repo(self, root: Path, *, py_script: str = "#!/bin/sh\nexit 0\n"):
+        scripts = root / "scripts"
+        scripts.mkdir()
+        shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+        commands = root / "bin"
+        commands.mkdir()
+        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+            cmd = commands / name
+            cmd.write_text("#!/bin/sh\nexit 0\n")
+            cmd.chmod(0o755)
+        cargo = commands / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "nextest" ]; then\n'
+            '  printf "INSTA=%s MARE=%s\\n" "${INSTA_UPDATE:-}" "${MARE_UPDATE_SNAPSHOTS:-}" >> "$COMMAND_LOG"\n'
+            "fi\n"
+            "exit 0\n"
+        )
+        cargo.chmod(0o755)
+        py_cmd = commands / "python3"
+        py_cmd.write_text(py_script)
+        py_cmd.chmod(0o755)
+        env = dict(
+            os.environ,
+            HOME=shell_path(root / "home"),
+            PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+            CARGO_TARGET_DIR=shell_path(root / "target"),
+            MBX_DISABLE="1",
+            MARE_ACCEPT_MIN_FREE_GB="0",
+            COMMAND_LOG=shell_path(root / "commands"),
+        )
+        return env
+
+    def test_nextest_exports_insta_update_no_even_when_outer_always(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_minimal_repo(root)
+            env["INSTA_UPDATE"] = "always"
+            env["MARE_UPDATE_SNAPSHOTS"] = "always"
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--allow-no-git", "--steps", "nextest"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            invocations = (root / "commands").read_text().splitlines()
+            self.assertIn("INSTA=no MARE=no", invocations)
+
+    def test_pending_snapshots_blocks_stray_snap_new(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_minimal_repo(root)
+            clean = subprocess.run(
+                ["sh", "scripts/accept.sh", "--allow-no-git", "--steps", "pending snapshots"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            self.assertIn("| pending snapshots | pass |", clean.stdout)
+
+            pending_file = root / "crates" / "mare-cli" / "tests" / "suite" / "snapshots" / "demo.snap.new"
+            pending_file.parent.mkdir(parents=True)
+            pending_file.write_text("pending\n")
+            dirty = subprocess.run(
+                ["sh", "scripts/accept.sh", "--allow-no-git", "--steps", "pending snapshots"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(dirty.returncode, 0, dirty.stdout + dirty.stderr)
+            self.assertIn("pending snapshot files (*.snap.new)", dirty.stdout + dirty.stderr)
+            self.assertIn("| pending snapshots | FAIL |", dirty.stdout)
+
+    def test_m8_concurrency_failure_blocks_acceptance(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_minimal_repo(
+                root,
+                py_script=(
+                    "#!/bin/sh\n"
+                    'case "$*" in *"scripts/check_m8_concurrency.py"*) '
+                    'echo "mock m8 concurrency violation" >&2; exit 1;; esac\n'
+                    "exit 0\n"
+                ),
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--allow-no-git", "--steps", "m8 concurrency"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("| m8 concurrency | FAIL |", result.stdout)
 
 
 if __name__ == "__main__":

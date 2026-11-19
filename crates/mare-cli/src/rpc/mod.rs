@@ -33,7 +33,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, oneshot};
 
 use mare_host::Host;
-use mare_protocol::{self as proto, Message, RequestId, codes, methods};
+#[cfg(test)]
+use mare_protocol::codes;
+use mare_protocol::{self as proto, Message, RequestId, methods};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
@@ -391,10 +393,7 @@ impl Conn {
                 proj.project_json(result);
             }
             if let Some(err) = &mut copy.error {
-                err.message = proj.project_str(&err.message);
-                if let Some(data) = &mut err.data {
-                    proj.project_json(data);
-                }
+                err.project_with(|s| proj.project_str(s), |data| proj.project_json(data));
             }
             projected = copy;
             &projected
@@ -455,10 +454,7 @@ impl Conn {
 
     /// Cancel pending callbacks matching a method, refusing their results and notifying the host.
     fn cancel_pending(&self, method: Option<&str>, reason: &str) {
-        self.cancel_pending_with(
-            method,
-            proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None },
-        );
+        self.cancel_pending_with(method, proto::RpcError::core(proto::ErrorCode::Internal, reason));
     }
 
     fn cancel_pending_with(&self, method: Option<&str>, error: proto::RpcError) {
@@ -548,16 +544,16 @@ impl Conn {
                 } else if let Some(code) = error.error_code().map(str::to_owned) {
                     // a coded error from the remote implementation: checked against the
                     // contract like any provider error (a code it does not declare is `internal`)
-                    let data = error.data.as_ref().and_then(|data| data.get("data")).cloned();
+                    let data = error.data().and_then(|data| data.get("data")).cloned();
                     Err(mare_kernel::ServiceCallError::Coded(mare_kernel::ErrorValue {
                         code,
-                        message: mare_shared::errors::bounded(&error.message),
+                        message: mare_shared::errors::bounded(error.message()),
                         data,
                     }))
                 } else {
                     // no structured code: an unexpected failure of the remote implementation,
                     // bounded and logged like any other `internal`
-                    Err(mare_kernel::internal_error(&format!("remote implementation of {method}"), &error.message))
+                    Err(mare_kernel::internal_error(&format!("remote implementation of {method}"), error.message()))
                 }
             }
             Some(Err(_)) => Err(mare_kernel::ServiceCallError::CallbackDisconnected),
@@ -620,7 +616,7 @@ pub(crate) fn failure(error: anyhow::Error) -> proto::RpcError {
             return proto::RpcError::coded(coded.code, coded.message.clone());
         }
     }
-    proto::RpcError { code: codes::INTERNAL_ERROR, message: error.to_string(), data: None }
+    proto::RpcError::core(proto::ErrorCode::Internal, error.to_string())
 }
 
 async fn call_service_inner(host: &Host, service: &str, method: &str, args: Vec<J>, check_tuple: bool) -> Result<J> {
@@ -694,11 +690,7 @@ pub(crate) async fn call_service_scoped(
     .await
     {
         Ok(res) => res.map_err(failure),
-        Err(_) => Err(proto::RpcError {
-            code: codes::CANCELLED,
-            message: format!("`{service}.{method}` cancelled"),
-            data: Some(json!({ "code": "cancelled" })),
-        }),
+        Err(_) => Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled"))),
     }
 }
 
@@ -713,11 +705,7 @@ pub(crate) async fn call_service_committing(
     args: Vec<J>,
 ) -> Result<J, proto::RpcError> {
     if request_cancel().is_cancelled() {
-        return Err(proto::RpcError {
-            code: codes::CANCELLED,
-            message: format!("`{service}.{method}` cancelled"),
-            data: Some(json!({ "code": "cancelled" })),
-        });
+        return Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled")));
     }
     call_service(host, service, method, args).await.map_err(failure)
 }

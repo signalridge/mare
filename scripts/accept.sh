@@ -433,6 +433,7 @@ evidence_range=$(resolve_evidence_range) || evidence_rc=$?
 if [ "$evidence_rc" -eq 0 ]; then
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py --range "$evidence_range"
 elif [ "$evidence_rc" -eq 1 ]; then
+	# Stays advisory until integration commits on main satisfy --rev HEAD (SPEC §3.7.1 row 16).
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py
 else
 	# shellcheck disable=SC2016
@@ -442,12 +443,14 @@ step "exec ctx ratchet selftest" python3 scripts/check_exec_ctx_ratchet.py --sel
 step "exec ctx ratchet" python3 scripts/check_exec_ctx_ratchet.py
 step "persist lint selftest" python3 scripts/check_persist.py --self-test
 step "persist lint" python3 scripts/check_persist.py
-advisory_step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
+step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
-	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
+	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
 else
-	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
 fi
+step "m8 concurrency selftest" python3 scripts/check_m8_concurrency.py --self-test
+step "m8 concurrency" python3 scripts/check_m8_concurrency.py
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 	na "PTY cleanup selftests" "Unix PTY only"
@@ -485,6 +488,20 @@ else
 	export MARE_TEST_EXPECT_BACKEND
 	sandbox_line="expected $MARE_TEST_EXPECT_BACKEND"
 fi
+# Invoked through step below.
+# shellcheck disable=SC2329
+check_pending_snapshots() {
+	pending=$(find . -path './target' -prune -o -path './.git' -prune -o -name '*.snap.new' -print 2>/dev/null || true)
+	if [ -n "$pending" ]; then
+		echo "accept: pending snapshot files (*.snap.new) left in tree:" >&2
+		printf '%s\n' "$pending" >&2
+		return 1
+	fi
+}
+
+INSTA_UPDATE=no
+MARE_UPDATE_SNAPSHOTS=no
+export INSTA_UPDATE MARE_UPDATE_SNAPSHOTS
 step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate --config-file "$gate_config"
 nextest_run_id=
 if should_run "nextest"; then
@@ -493,6 +510,7 @@ if should_run "nextest"; then
 	# (another run sharing the target directory, or one left over)
 	nextest_run_id=$(grep -o 'Nextest run ID [0-9a-f-]*' "$work/last" | head -n 1 | sed 's/^Nextest run ID //')
 fi
+step "pending snapshots" check_pending_snapshots
 # Known-baseline triage (SPEC 3.7.1 row 4, .config/known-failures.toml): sorts this run's failures
 # into new / known / known-but-changed in a report section; it never turns a failure into a pass.
 # The step itself fails on stale entries (expired, matching nothing, matching more than one test).
@@ -670,20 +688,20 @@ fi
 
 step "temporary-file cleanup" check_tmp_leaks
 
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "python inventory" "linux/macos only" ;;
+	*)
+		step "python inventory selftest" python3 scripts/check_python.py --self-test
+		step "python inventory" python3 scripts/check_python.py
+		;;
+esac
+
 case "$spec_platform" in
 	linux|macos)
 		step "spec rules" sh -c 'python3 scripts/check_spec_rules.py --self-test && python3 scripts/check_spec_rules.py --table "'"$table"'" --platform "'"$spec_platform"'" --mode "'"$accept_mode"'"'
 		;;
 	*)
 		na "spec rules" "linux/macos only"
-		;;
-esac
-
-case "$(uname -s)" in
-	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "python inventory" "linux/macos only" ;;
-	*)
-		step "python inventory selftest" python3 scripts/check_python.py --self-test
-		step "python inventory" python3 scripts/check_python.py
 		;;
 esac
 

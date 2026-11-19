@@ -5,7 +5,7 @@
 [[file]]
 path = "scripts/check_commit_evidence.py"
 category = "check"
-max_lines = 1957
+max_lines = 2316
 
 [[file]]
 path = "scripts/check_core_literals.py"
@@ -15,7 +15,7 @@ max_lines = 291
 [[file]]
 path = "scripts/check_coverage_floors.py"
 category = "check"
-max_lines = 1043
+max_lines = 1982
 
 [[file]]
 path = "scripts/check_exec_ctx_ratchet.py"
@@ -25,7 +25,7 @@ max_lines = 100
 [[file]]
 path = "scripts/check_file_size.py"
 category = "check"
-max_lines = 421
+max_lines = 441
 
 [[file]]
 path = "scripts/check_lua_public_api.py"
@@ -33,14 +33,19 @@ category = "check"
 max_lines = 210
 
 [[file]]
+path = "scripts/check_m8_concurrency.py"
+category = "check"
+max_lines = 298
+
+[[file]]
 path = "scripts/check_new_sleeps.py"
 category = "check"
-max_lines = 1016
+max_lines = 1157
 
 [[file]]
 path = "scripts/check_persist.py"
 category = "check"
-max_lines = 290
+max_lines = 347
 
 [[file]]
 path = "scripts/check_python.py"
@@ -55,17 +60,17 @@ max_lines = 246
 [[file]]
 path = "scripts/check_seams.py"
 category = "check"
-max_lines = 1437
+max_lines = 1717
 
 [[file]]
 path = "scripts/check_spec_rules.py"
 category = "check"
-max_lines = 267
+max_lines = 467
 
 [[file]]
 path = "scripts/check_ui_ratchet.py"
 category = "check"
-max_lines = 1460
+max_lines = 1619
 
 [[file]]
 path = "scripts/lua_api_legacy.py"
@@ -95,12 +100,17 @@ max_lines = 307
 [[file]]
 path = "scripts/test_accept.py"
 category = "check"
-max_lines = 1766
+max_lines = 2875
 
 [[file]]
 path = "scripts/test_gen_docs.py"
 category = "check"
-max_lines = 63
+max_lines = 103
+
+[[file]]
+path = "scripts/triage.py"
+category = "check"
+max_lines = 358
 
 [[file]]
 path = "scripts/bench.py"
@@ -120,24 +130,6 @@ max_lines = 291
 # --- Migrating to Rust (M11-LANG) ---
 
 [[file]]
-path = "crates/mare-cli/tests/pty_terminal.py"
-category = "migrating"
-max_lines = 429
-id = "L4"
-
-[[file]]
-path = "crates/mare-cli/tests/pty_cleanup.py"
-category = "migrating"
-max_lines = 97
-id = "L4"
-
-[[file]]
-path = "crates/mare-cli/tests/test_pty_cleanup.py"
-category = "migrating"
-max_lines = 105
-id = "L4"
-
-[[file]]
 path = "scripts/gen_options.py"
 category = "migrating"
 max_lines = 136
@@ -146,50 +138,8 @@ id = "L6"
 [[file]]
 path = "scripts/gen_docs.py"
 category = "migrating"
-max_lines = 702
+max_lines = 868
 id = "L7"
-
-[[file]]
-path = "crates/mare-cli/tests/rpc_client.py"
-category = "migrating"
-max_lines = 778
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/services_rpc.py"
-category = "migrating"
-max_lines = 279
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/errors_rpc.py"
-category = "migrating"
-max_lines = 361
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/contracts_rpc.py"
-category = "migrating"
-max_lines = 176
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/themes_rpc.py"
-category = "migrating"
-max_lines = 132
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/presentation_client.py"
-category = "migrating"
-max_lines = 268
-id = "L8"
-
-[[file]]
-path = "crates/mare-cli/tests/output_bytes_client.py"
-category = "migrating"
-max_lines = 101
-id = "L8"
 
 # --- Evals (Harbor + container verifiers) ---
 

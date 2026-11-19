@@ -159,12 +159,8 @@ fn roundtrip<T: serde::de::DeserializeOwned + Serialize>(raw: J) -> Result<J> {
     Ok(serde_json::to_value(typed)?)
 }
 
-fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
-    proto::RpcError { code, message: message.into(), data: None }
-}
-
 pub(super) async fn query(host: &Host, method: &str, p: &Option<J>) -> std::result::Result<J, proto::RpcError> {
-    let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
+    let invalid = |e: String| proto::RpcError::core(proto::ErrorCode::InvalidArguments, e);
     let internal = super::failure;
     match method {
         methods::SESSION_SEARCH_SESSIONS => {
@@ -213,6 +209,6 @@ pub(super) async fn query(host: &Host, method: &str, p: &Option<J>) -> std::resu
             let raw = run_store(host, "trace_event", lua_args).await.map_err(internal)?;
             roundtrip::<proto::HistoryEventTrace>(raw).map_err(internal)
         }
-        _ => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown history method `{method}`"))),
+        _ => Err(proto::RpcError::core(proto::ErrorCode::MethodNotFound, format!("unknown history method `{method}`"))),
     }
 }

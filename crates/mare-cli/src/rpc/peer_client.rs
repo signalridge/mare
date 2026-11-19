@@ -2,8 +2,8 @@
 use super::*;
 use mare_binding::peer_client::{ClientError, PeerClient, Target, WaitOptions};
 
-fn invalid(message: String) -> (i64, String) {
-    (codes::INVALID_PARAMS, message)
+fn invalid(message: String) -> proto::RpcError {
+    proto::RpcError::core(proto::ErrorCode::InvalidArguments, message)
 }
 
 fn options(timeout: Option<proto::PeerTimeout>) -> std::result::Result<WaitOptions, ClientError> {
@@ -29,7 +29,11 @@ fn authorize(conn: &Conn, client: &PeerClient) -> std::result::Result<(), Client
         .map_err(|e| ClientError::new("permission_denied", e.to_string()))
 }
 
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> std::result::Result<J, (i64, String)> {
+pub(super) async fn handle(
+    conn: &Rc<Conn>,
+    method: &str,
+    params: &Option<J>,
+) -> std::result::Result<J, proto::RpcError> {
     let result: std::result::Result<J, ClientError> = match method {
         methods::PEER_CLIENT_LIST => {
             let _: proto::EmptyParams = params_req(params).map_err(invalid)?;

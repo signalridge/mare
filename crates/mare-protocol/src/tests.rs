@@ -144,7 +144,7 @@ fn schema_omits_realtime_and_media_capabilities_while_keeping_attachment_kinds()
 
 #[test]
 fn error_responses_always_carry_an_id() {
-    let parse = serde_json::to_value(Message::error(None, codes::PARSE_ERROR, "bad")).unwrap();
+    let parse = serde_json::to_value(Message::error(None, ErrorCode::ParseError, "bad")).unwrap();
     assert!(parse.as_object().unwrap().get("id").is_some_and(serde_json::Value::is_null), "{parse}");
     let notification = serde_json::to_value(Message::notification("event", serde_json::json!({}))).unwrap();
     assert!(notification.get("id").is_none(), "{notification}");
@@ -160,26 +160,28 @@ fn envelope_schema_pins_the_version_and_requires_an_id_on_errors() {
 }
 
 /// Every error sent carries `data.code`, and its number follows from that code (SPEC 5.8.1):
-/// a call site that gave only a number gets the code it stands for; its other `data` fields
-/// move under `data.data`.
+/// a call site that gave only a number (deserialized from wire JSON) gets the code it stands for;
+/// its other `data` fields move under `data.data`.
 #[test]
 fn every_sent_error_has_a_vocabulary_code() {
     let sent = |error: RpcError| {
         serde_json::to_value(Message::rpc_error(Some(RequestId::Number(1)), error)).unwrap()["error"].clone()
     };
-    let plain = sent(RpcError { code: codes::INVALID_PARAMS, message: "bad".into(), data: None });
+    let wire_plain: RpcError =
+        serde_json::from_value(serde_json::json!({ "code": codes::INVALID_PARAMS, "message": "bad" })).unwrap();
+    let plain = sent(wire_plain);
     assert_eq!(plain, serde_json::json!({ "code": -32602, "message": "bad", "data": { "code": "invalid_arguments" } }));
-    let extra = sent(RpcError {
-        code: codes::INTERNAL_ERROR,
-        message: "x".into(),
-        data: Some(serde_json::json!({ "path": "/p" })),
-    });
+    let wire_extra: RpcError = serde_json::from_value(
+        serde_json::json!({ "code": codes::INTERNAL_ERROR, "message": "x", "data": { "path": "/p" } }),
+    )
+    .unwrap();
+    let extra = sent(wire_extra);
     // internal: a fixed message, none of the original's data
     assert_eq!(
         extra,
         serde_json::json!({ "code": -32603, "message": "internal error (details are in the log)", "data": { "code": "internal" } })
     );
-    let safe = sent(RpcError::coded("internal", "theme.get failed (details are in the log)"));
+    let safe = sent(RpcError::core(ErrorCode::Internal, "theme.get failed (details are in the log)"));
     assert_eq!(safe["message"], "theme.get failed (details are in the log)");
     let coded = sent(RpcError::coded("busy", "full").with_data(serde_json::json!([1])));
     assert_eq!(
@@ -195,6 +197,42 @@ fn every_sent_error_has_a_vocabulary_code() {
         (serde_json::json!(-32603), serde_json::json!("internal"))
     );
     assert_eq!(sent(RpcError::coded("Theme.NotFound", "x"))["data"]["code"], "internal");
+}
+
+/// M8 exhaustive core error-code table and schema.json snapshot check (SPEC §3.7 M8 / §5.8.1).
+#[test]
+fn error_code_exhaustive_table_and_schema_snapshot() {
+    let live = crate::schema();
+    let disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json")).unwrap())
+            .unwrap();
+    let live_errors = live["errors"].as_object().expect("schema.errors object");
+    let disk_errors = disk["errors"].as_object().expect("schema.json errors object");
+    assert_eq!(live_errors, disk_errors, "on-disk schema.json errors table drifted from live schema()");
+
+    let enum_schema = schema::s::<ErrorCode>();
+    let schema_enum: Vec<String> = enum_schema["enum"]
+        .as_array()
+        .expect("ErrorCode JSON Schema must emit enum")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let expected_codes: Vec<String> = ErrorCode::ALL.iter().map(|c| c.as_str().to_string()).collect();
+    assert_eq!(schema_enum, expected_codes, "ErrorCode JSON Schema enum drifted from ErrorCode::ALL");
+    assert_eq!(live_errors.len(), ErrorCode::ALL.len(), "schema errors count mismatch");
+
+    for &variant in ErrorCode::ALL {
+        let code = variant.as_str();
+        let entry = live_errors.get(code).unwrap_or_else(|| panic!("missing {code} in schema errors"));
+        assert_eq!(entry["number"].as_i64(), Some(variant.rpc_number()), "{code} number mismatch");
+        assert_eq!(entry["meaning"].as_str(), Some(variant.meaning()), "{code} meaning mismatch");
+        assert_eq!(serde_json::to_value(variant).unwrap(), serde_json::json!(code));
+        assert_eq!(serde_json::from_value::<ErrorCode>(serde_json::json!(code)).unwrap(), variant);
+
+        let normalized = RpcError::core(variant, "details (details are in the log)").normalized();
+        assert_eq!(normalized.code(), variant.rpc_number());
+        assert_eq!(normalized.error_code(), Some(code));
+    }
 }
 
 #[test]

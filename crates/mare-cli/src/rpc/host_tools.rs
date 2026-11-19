@@ -227,18 +227,21 @@ fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {
 pub(super) async fn register_tools_batch(
     conn: &Rc<Conn>,
     tools: Vec<proto::ToolSpec>,
-) -> Result<Vec<String>, (i64, String)> {
+) -> Result<Vec<String>, proto::RpcError> {
     let mut seen = std::collections::HashSet::with_capacity(tools.len());
     for t in &tools {
         if t.name.trim().is_empty() {
-            return Err((codes::INVALID_PARAMS, "tool name cannot be empty".into()));
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "tool name cannot be empty"));
         }
         if !seen.insert(t.name.as_str()) {
-            return Err((codes::INVALID_PARAMS, format!("duplicate tool `{}` in tools.register batch", t.name)));
+            return Err(proto::RpcError::core(
+                proto::ErrorCode::InvalidArguments,
+                format!("duplicate tool `{}` in tools.register batch", t.name),
+            ));
         }
     }
     if conn.host.service_table("tools").is_none() {
-        return Err((codes::INTERNAL_ERROR, "tools service not available".into()));
+        return Err(proto::RpcError::core(proto::ErrorCode::Internal, "tools service not available"));
     }
     let mut registered: Vec<(String, Function)> = Vec::with_capacity(tools.len());
     for t in tools {
@@ -248,7 +251,7 @@ pub(super) async fn register_tools_batch(
                 for (_, remove) in registered.into_iter().rev() {
                     let _ = remove.call_async::<()>(()).await;
                 }
-                return Err((codes::INVALID_PARAMS, err.to_string()));
+                return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, err.to_string()));
             }
         }
     }
@@ -262,14 +265,17 @@ pub(super) async fn register_tools_batch(
 }
 
 /// Unregister connection-owned host tools by registration ID.
-pub(super) async fn unregister_tools(conn: &Rc<Conn>, ids: Vec<String>) -> Result<Vec<String>, (i64, String)> {
+pub(super) async fn unregister_tools(conn: &Rc<Conn>, ids: Vec<String>) -> Result<Vec<String>, proto::RpcError> {
     let entries: Vec<(String, Function)> = {
         let mut map = conn.tool_registrations.borrow_mut();
         ids.into_iter().filter_map(|id| map.remove(&id).map(|remove| (id, remove))).collect()
     };
     let mut removed = Vec::with_capacity(entries.len());
     for (id, remove) in entries {
-        remove.call_async::<()>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+        remove
+            .call_async::<()>(())
+            .await
+            .map_err(|e| proto::RpcError::core(proto::ErrorCode::Internal, e.to_string()))?;
         removed.push(id);
     }
     Ok(removed)

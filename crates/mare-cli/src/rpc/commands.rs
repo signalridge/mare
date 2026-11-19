@@ -25,16 +25,18 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
     }
 }
 
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, (i64, String)> {
-    let invalid = |message: String| (codes::INVALID_PARAMS, message);
+pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
+    let invalid = |message: String| proto::RpcError::core(proto::ErrorCode::InvalidArguments, message);
     match method {
         methods::COMMANDS_LIST => {
             let _: proto::EmptyParams = super::params(params).map_err(invalid)?;
-            list(conn).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))
+            list(conn).await.map_err(|e| proto::RpcError::core(proto::ErrorCode::Internal, e.to_string()))
         }
         methods::COMMANDS_REGISTER => {
             let def: proto::CommandRegisterParams = params_req(params).map_err(invalid)?;
-            register(conn, def).await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))
+            register(conn, def)
+                .await
+                .map_err(|e| proto::RpcError::core(proto::ErrorCode::InvalidArguments, e.to_string()))
         }
         methods::COMMANDS_UNREGISTER => {
             let req: proto::CommandUnregisterParams = params_req(params).map_err(invalid)?;
@@ -45,14 +47,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                 // itself answers nothing)
                 mare_kernel::release_disposer(conn.host.lua(), registration.remove)
                     .await
-                    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+                    .map_err(|e| proto::RpcError::core(proto::ErrorCode::Internal, e.to_string()))?;
                 true
             } else {
                 false
             };
             Ok(json!({ "removed": removed }))
         }
-        _ => Err((codes::METHOD_NOT_FOUND, "unknown command operation".into())),
+        _ => Err(proto::RpcError::core(proto::ErrorCode::MethodNotFound, "unknown command operation")),
     }
 }
 

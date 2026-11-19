@@ -177,15 +177,15 @@ fn present_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Op
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RpcError {
-    pub code: i64,
-    pub message: String,
+    code: i64,
+    message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
+    data: Option<Value>,
 }
 
 /// JSON-RPC error numbers (SPEC 5.8.1): the standard five, `-32800` for cancellation and
 /// `-32000` for everything else. What an error is says `error.data.code`, from
-/// [`ErrorCode`](errors::CORE); `error.data.data` holds the code's additional data.
+/// [`ErrorCode`]; `error.data.data` holds the code's additional data.
 pub mod codes {
     pub const PARSE_ERROR: i64 = -32700;
     pub const INVALID_REQUEST: i64 = -32600;
@@ -201,8 +201,16 @@ pub mod errors {
     pub use mare_shared::errors::*;
 }
 
+/// Exhaustive core error code enum (`ErrorCode`).
+pub use mare_shared::errors::CoreErrorCode as ErrorCode;
+
 impl RpcError {
-    /// An error with a vocabulary code: its JSON-RPC number follows from the code.
+    /// Construct an error directly from a core [`ErrorCode`]: its JSON-RPC number follows from the code.
+    pub fn core(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::coded(code.as_str(), message)
+    }
+
+    /// An error with a vocabulary code (`CORE` or `<service>.<name>`): its JSON-RPC number follows from the code.
     pub fn coded(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: errors::rpc_number(code),
@@ -210,6 +218,34 @@ impl RpcError {
             data: Some(serde_json::json!({ "code": code })),
         }
     }
+
+    /// The JSON-RPC numeric code derived from this error's code.
+    pub fn code(&self) -> i64 {
+        self.code
+    }
+
+    /// The human-readable error message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Raw JSON `error.data` payload, if present.
+    pub fn data(&self) -> Option<&Value> {
+        self.data.as_ref()
+    }
+
+    /// Redact secrets in the error message and `data` payload at outbound wire boundaries.
+    pub fn project_with(
+        &mut self,
+        mut project_str: impl FnMut(&str) -> String,
+        mut project_val: impl FnMut(&mut Value),
+    ) {
+        self.message = project_str(&self.message);
+        if let Some(data) = &mut self.data {
+            project_val(data);
+        }
+    }
+
     /// The same error carrying the code's additional data (`error.data.data`).
     pub fn with_data(mut self, data: Value) -> Self {
         if let Some(Value::Object(object)) = &mut self.data {
@@ -303,8 +339,9 @@ impl Message {
     pub fn response(id: RequestId, result: Value) -> Self {
         Self { jsonrpc: JSONRPC.into(), id: Some(id), method: None, params: None, result: Some(result), error: None }
     }
-    pub fn error(id: Option<RequestId>, code: i64, message: impl Into<String>) -> Self {
-        Self::rpc_error(id, RpcError { code, message: message.into(), data: None })
+    /// Construct a JSON-RPC error response from a vocabulary [`ErrorCode`] (M8).
+    pub fn error(id: Option<RequestId>, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::rpc_error(id, RpcError::core(code, message))
     }
     pub fn rpc_error(id: Option<RequestId>, error: RpcError) -> Self {
         Self { jsonrpc: JSONRPC.into(), id, method: None, params: None, result: None, error: Some(error.normalized()) }
