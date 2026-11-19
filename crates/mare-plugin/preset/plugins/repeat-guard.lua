@@ -97,11 +97,16 @@ return {
 		local function reset()
 			chain = nil
 		end
-		ctx:on("agent/start", reset)
-		ctx:on("agent/steer", reset)
+		ctx:on("turn/started", reset)
+		ctx:on("queue/changed", function(ev)
+			if ev and ev.action == "enqueued" then
+				reset()
+			end
+		end)
 
-		ctx:on("agent/tool-end", function(ev)
-			local call = ev and ev.call
+		ctx:on("item/completed", function(ev)
+			local item = ev and ev.item
+			local call = item and item.type == "tool_call" and (item.call or item)
 			if not call or type(call.name) ~= "string" or not tracked(call.name) then
 				return
 			end

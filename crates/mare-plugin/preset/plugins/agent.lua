@@ -1,14 +1,15 @@
 -- agent: the agent loop. Builds requests, calls the model, dispatches tool calls, handles the
 -- steer queue (inject while running) and follow-up queue (run after the current prompt), abort.
 --
--- Events (emit): agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
---   agent/message {message}, agent/stream {event}, agent/turn-start {turn},
---   agent/tool-start {call, info}, agent/tool-update {call, partial?}, agent/tool-end {call, result},
---   agent/turn-end {message, results, usage?},
---   agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}, agent/error {error},
---   agent/request-error {error, kind} (dsh), agent/notice {level, text}
---   agent/steer {text} (the user interjected while the agent was busy)
---   agent/queue {steer, follow} (queued inputs changed; the session persists them, dsh inbox)
+-- Events (emit): turn/started {turn_id, trigger, input_item_ids?, text?, source?},
+--   step/started {turn_id, step_id, turn, model?, attempt?},
+--   step/completed {turn_id, step_id, status, stop_reason?, usage?, error?, kind?, will_retry?, attempt?, delay_ms?, reset?},
+--   item/started {turn_id?, item_id, step_id?, item},
+--   item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?},
+--   item/completed {turn_id?, item_id, status, item?, item_omitted?},
+--   queue/changed {items, steer?, follow?, action?},
+--   turn/completed {turn_id, status, termination_reason?, text?, structured?, usage?, error?, error_kind?, not_sent?},
+--   notice {level, text, message?}
 -- Hooks: waterfall input/transform(msg), context/transform(messages), request/build(req),
 --   tool/after(result, call); tool/rewrite, policy tool/before and tool/approval run inside
 --   the host's tools:execute entry (tools plugin), which this loop calls

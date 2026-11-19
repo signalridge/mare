@@ -104,8 +104,10 @@ return function(D)
 					local ms = math.max(0, math.min(a.timeout_ms or cfg.wait_timeout_ms, cfg.max_wait_ms))
 					-- the user interjecting ends the wait early (the job keeps running)
 					local tok = t.cancel and t.cancel:child() or mare.task.token()
-					local off = ctx:on("agent/steer", function()
-						tok:cancel()
+					local off = ctx:on("queue/changed", function(ev)
+						if ev and ev.action == "enqueued" then
+							tok:cancel()
+						end
 					end)
 					if re then
 						-- Cursor's Await / Claude Code's Monitor: poll the unread output (a
@@ -230,8 +232,10 @@ return function(D)
 				local ms = math.max(0, math.min(wait_n or default_wait, 30000))
 				if ms > 0 and j.status == "running" then
 					local tok = t.cancel and t.cancel:child() or mare.task.token()
-					local off = ctx:on("agent/steer", function()
-						tok:cancel()
+					local off = ctx:on("queue/changed", function(ev)
+						if ev and ev.action == "enqueued" then
+							tok:cancel()
+						end
 					end)
 					pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
 					off()

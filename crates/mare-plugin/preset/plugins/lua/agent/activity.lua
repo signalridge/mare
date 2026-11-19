@@ -31,8 +31,8 @@ return function(D)
 		streaming, running = {}, {}
 		turn_item_seq, emitted_msg, emitted_tools = 0, nil, {}
 	end
-	ctx:on("agent/start", settle_run)
-	ctx:on("agent/end", settle_run)
+	ctx:on("turn/started", settle_run)
+	ctx:on("turn/completed", settle_run)
 	ctx:on("agent/messages-replaced", clear)
 	local providers = {}
 	local M = {}
@@ -100,67 +100,75 @@ return function(D)
 	function M.settled()
 		streaming = {}
 	end
-	ctx:on("agent/turn-start", function()
+	ctx:on("step/started", function()
 		turn_item_seq = 0
 		emitted_msg = nil
 	end)
-	ctx:on("agent/message-start", function(ev)
-		turn_item_seq = turn_item_seq + 1
-		local base_id = A.turn_id or "turn"
-		emitted_msg = {
-			item_id = base_id .. ":msg:" .. tostring(turn_item_seq),
-			item = copy(ev and ev.message or { role = "assistant" }),
-			content = {},
-		}
-	end)
-	ctx:on("agent/stream", function(ev)
-		if not emitted_msg or type(ev) ~= "table" then
+	ctx:on("item/started", function(ev)
+		local item = ev and ev.item
+		if not item then
 			return
 		end
-		if ev.type == "text_delta" or ev.type == "thinking_delta" then
-			local kind = ev.type == "text_delta" and "text" or "thinking"
+		if item.type == "assistant_message" then
+			turn_item_seq = turn_item_seq + 1
+			local base_id = A.turn_id or "turn"
+			emitted_msg = {
+				item_id = ev.item_id or item.id or (base_id .. ":msg:" .. tostring(turn_item_seq)),
+				item = copy(item.message and { role = item.message.role or "assistant" } or item),
+				content = {},
+			}
+		elseif item.type == "tool_call" then
+			local call = item.call or { id = item.call_id, name = item.name, arguments = item.arguments }
+			if call and call.id then
+				running[call.id] = { call = copy(call), output_tail = "" }
+				emitted_tools[call.id] = {
+					item_id = ev.item_id or call.id,
+					item = { type = "tool_call", call = copy(call), info = copy(item.info) },
+					content = {},
+				}
+			end
+		end
+	end)
+	ctx:on("item/delta", function(ev)
+		if not ev then
+			return
+		end
+		if (ev.kind == "text" or ev.kind == "thinking") and emitted_msg then
 			local blocks = emitted_msg.content
 			local last = blocks[#blocks]
-			if not last or last.kind ~= kind then
-				last = { kind = kind, text = "", offset = 0 }
+			if not last or last.kind ~= ev.kind then
+				last = { kind = ev.kind, text = "", offset = 0 }
 				blocks[#blocks + 1] = last
 			end
 			last.text = last.text .. (ev.delta or "")
 			last.offset = #last.text
-		elseif ev.type == "tool_call_start" then
-			local blocks = emitted_msg.content
-			blocks[#blocks + 1] = {
-				kind = "tool_call",
-				id = ev.id,
-				name = ev.name,
-				text = "",
-				offset = 0,
-			}
-		elseif ev.type == "tool_call_delta" then
+			return
+		elseif ev.kind == "tool_arguments" and emitted_msg then
+			local cid = ev.call_id
+			local found
 			for _, b in ipairs(emitted_msg.content) do
-				if b.kind == "tool_call" and b.id == ev.id then
-					b.text = b.text .. (ev.delta or "")
-					b.offset = #b.text
+				if b.kind == "tool_call" and b.id == cid then
+					found = b
 					break
 				end
 			end
+			if not found and cid then
+				found = { kind = "tool_call", id = cid, text = "", offset = 0 }
+				emitted_msg.content[#emitted_msg.content + 1] = found
+			end
+			if found then
+				found.text = found.text .. (ev.delta or "")
+				found.offset = #found.text
+			end
+			return
 		end
-	end)
-	ctx:on("agent/message-end", function()
-		emitted_msg = nil
-	end)
-	ctx:on("agent/tool-start", function(ev)
-		running[ev.call.id] = { call = copy(ev.call), output_tail = "" }
-		emitted_tools[ev.call.id] = {
-			item_id = ev.call.id,
-			item = { type = "tool_call", call = copy(ev.call), info = copy(ev.info) },
-			content = {},
-		}
-	end)
-	ctx:on("agent/tool-update", function(ev)
-		local row = running[ev.call.id]
+		if ev.kind ~= "tool_output" then
+			return
+		end
+		local cid = ev.call_id or ev.item_id
+		local row = cid and running[cid]
 		if row then
-			local text = ev.partial and (ev.partial.content or ev.partial.output)
+			local text = ev.partial and (ev.partial.content or ev.partial.output) or ev.delta
 			if type(text) == "table" then
 				local parts = {}
 				for _, b in ipairs(text) do
@@ -171,10 +179,12 @@ return function(D)
 				text = table.concat(parts, "\n")
 			end
 			if type(text) == "string" then
-				local tail = mare.text.cut(text, 16384, { keep = "tail", unit = "bytes" })
+				local source = (ev.partial and (ev.partial.content or ev.partial.output)) and text
+					or (row.output_tail .. text)
+				local tail = mare.text.cut(source, 16384, { keep = "tail", unit = "bytes" })
 				tail = mare.text.truncate(tail, { max_lines = 199, max_bytes = 1e9, keep = "tail" })
 				row.output_tail = mare.text.cut(tail, 16384, { keep = "tail", unit = "bytes" })
-				local tool_item = emitted_tools[ev.call.id]
+				local tool_item = cid and emitted_tools[cid]
 				if tool_item then
 					tool_item.content = {
 						{ kind = "tool_output", text = row.output_tail, offset = #row.output_tail },
@@ -183,9 +193,20 @@ return function(D)
 			end
 		end
 	end)
-	ctx:on("agent/tool-end", function(ev)
-		running[ev.call.id] = nil
-		emitted_tools[ev.call.id] = nil
+	ctx:on("item/completed", function(ev)
+		local item = ev and ev.item
+		if not item then
+			return
+		end
+		if item.type == "assistant_message" then
+			emitted_msg = nil
+		elseif item.type == "tool_call" then
+			local cid = (item.call and item.call.id) or item.call_id or item.id or ev.item_id
+			if cid then
+				running[cid] = nil
+				emitted_tools[cid] = nil
+			end
+		end
 	end)
 	function M.baseline_items(include_text)
 		local out = {}

@@ -6,9 +6,9 @@
 
 プロトコルバージョン: **2.3**
 
-## agent
+## turn
 
-### `agent/start`
+### `turn/started`
 
 Agent turn started.
 
@@ -19,23 +19,23 @@ Agent turn started.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `turn_id` | `string` | はい |  |
+| `trigger` | `string` | はい |  |
+| `input_item_ids` | `string[] \| null` |  |  |
 | `text` | `string \| null` |  |  |
 | `source` | `string \| null` |  |  |
-| `continue` | `boolean \| null` |  |  |
-| `notification` | `boolean \| null` |  |  |
 
 **例**
 
 ```json
 {
   "turn_id": "t-1",
-  "text": "hi"
+  "trigger": "prompt"
 }
 ```
 
-### `agent/turn-start`
+### `turn/completed`
 
-Model turn step started within a run.
+Agent turn completed after run-end durability confirmation.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -43,303 +43,31 @@ Model turn step started within a run.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `turn` | `integer ≥ 0` | はい |  |
-
-**例**
-
-```json
-{
-  "turn": 1
-}
-```
-
-### `agent/stream`
-
-Raw provider stream delta.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | はい | いいえ | `continue` |
-
-オープンな JSON ペイロード（フィールドはプロバイダー／拡張により定義）。
-
-**例**
-
-```json
-{
-  "type": "text_delta",
-  "delta": "hi"
-}
-```
-
-### `agent/message-start`
-
-Assistant or tool message started.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `message` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/message-update`
-
-Incremental update to an in-flight message.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | はい | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `message` | `object \| null` |  |  |
-| `event` | `StreamPayload` | はい |  |
-
-**例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  },
-  "event": {
-    "type": "text_delta",
-    "delta": "hi"
-  }
-}
-```
-
-### `agent/message`
-
-Complete message emitted to the conversation.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `message` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/message-end`
-
-Assistant or tool message completed.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `message` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/tool-start`
-
-Tool invocation started.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `call` | `object` | はい |  |
-| `info` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "info": {}
-}
-```
-
-### `agent/tool-update`
-
-Incremental tool execution output.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `lossy` | はい | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `call` | `object` | はい |  |
-| `partial` | `any` |  |  |
-
-**例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "partial": {
-    "text": "x"
-  }
-}
-```
-
-### `agent/tool-end`
-
-Tool invocation finished executing.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `call` | `object` | はい |  |
-| `result` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "result": {
-    "content": []
-  }
-}
-```
-
-### `agent/tool-result`
-
-Final persisted tool result with outcome and status.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `call` | `ToolResultCall` | はい |  |
-| `message` | `ToolResultMessage` | はい |  |
-| `result_status` | `ResultStatus` | はい |  |
-| `execution_status` | `ExecutionStatus` | はい |  |
-
-**例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "message": {
-    "role": "tool_result",
-    "tool_call_id": "c-1",
-    "tool_name": "read",
-    "content": [],
-    "is_error": false
-  },
-  "result_status": "success",
-  "execution_status": "unknown"
-}
-```
-
-### `agent/turn-end`
-
-Model turn step completed with assistant message, tool results, and usage.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `message` | `object` | はい |  |
-| `results` | `any[]` | はい |  |
-| `usage` | `any` |  |  |
-
-**例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  },
-  "results": [],
-  "usage": {
-    "input": 1
-  }
-}
-```
-
-### `agent/end`
-
-Agent turn completed with final text, messages, usage, and termination reason.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `text` | `string` | はい |  |
-| `messages` | `any[]` | はい |  |
-| `usage` | `object` | はい |  |
+| `turn_id` | `string` | はい |  |
+| `status` | `TurnStatus` | はい |  |
+| `termination_reason` | `AgentTerminationReason \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `structured` | `any` |  |  |
+| `usage` | `object \| null` |  |  |
 | `error` | `string \| null` |  |  |
 | `error_kind` | `string \| null` |  |  |
-| `termination_reason` | `AgentTerminationReason` | はい |  |
 | `not_sent` | `boolean \| null` |  |  |
-| `turn_id` | `string \| null` |  |  |
 
 **例**
 
 ```json
 {
-  "text": "done",
-  "messages": [],
-  "usage": {},
-  "termination_reason": "completed"
+  "turn_id": "t-1",
+  "status": "completed",
+  "usage": {}
 }
 ```
 
-### `agent/error`
+## step
 
-Fatal agent loop error.
+### `step/started`
+
+Model step started within a turn.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -347,19 +75,26 @@ Fatal agent loop error.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `error` | `string` | はい |  |
+| `turn_id` | `string` | はい |  |
+| `step_id` | `string` | はい |  |
+| `turn` | `integer \| null` |  |  |
+| `model` | `any` |  |  |
+| `attempt` | `integer \| null` |  |  |
 
 **例**
 
 ```json
 {
-  "error": "boom"
+  "turn_id": "t-1",
+  "step_id": "s-1",
+  "turn": 1,
+  "attempt": 0
 }
 ```
 
-### `agent/request-error`
+### `step/completed`
 
-Model request error emitted before retry or failure.
+Model step finished (completed, failed, or retrying).
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -367,21 +102,174 @@ Model request error emitted before retry or failure.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `step_id` | `string` | はい |  |
+| `status` | `StepStatus` | はい |  |
+| `stop_reason` | `string \| null` |  |  |
+| `usage` | `any` |  |  |
 | `error` | `string \| null` |  |  |
 | `kind` | `string \| null` |  |  |
+| `will_retry` | `boolean \| null` |  |  |
+| `attempt` | `integer \| null` |  |  |
+| `delay_ms` | `number \| null` |  |  |
+| `reset` | `boolean \| null` |  |  |
 
 **例**
 
 ```json
 {
-  "error": "bad",
-  "kind": "provider"
+  "turn_id": "t-1",
+  "step_id": "s-1",
+  "status": "completed",
+  "will_retry": false
 }
 ```
 
-### `agent/notice`
+## item
 
-Informational or warning notice from the agent.
+### `item/started`
+
+Semantic item (message, tool call, custom record, or compaction) started.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | はい |  |
+| `step_id` | `string \| null` |  |  |
+| `item` | `Item` | はい |  |
+
+**例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "it-1",
+  "item": {
+    "type": "assistant_message",
+    "id": "it-1"
+  }
+}
+```
+
+### `item/delta`
+
+Append-only incremental delta for an in-flight item.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | はい | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string` | はい |  |
+| `item_id` | `string` | はい |  |
+| `kind` | `ItemDeltaKind` | はい |  |
+| `delta` | `string` | はい |  |
+| `offset` | `integer ≥ 0` | はい |  |
+| `call_id` | `string \| null` |  |  |
+| `partial` | `any` |  |  |
+| `event` | `any` |  |  |
+
+**例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "it-1",
+  "kind": "text",
+  "delta": "hi",
+  "offset": 0
+}
+```
+
+### `item/completed`
+
+Authoritative completed item (or item_omitted when oversized).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | はい |  |
+| `status` | `ItemStatus` | はい |  |
+| `item` | `Item \| null` |  |  |
+| `item_omitted` | `boolean \| null` |  |  |
+
+**例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "c-1",
+  "status": "completed",
+  "item": {
+    "type": "tool_call",
+    "id": "c-1",
+    "call_id": "c-1",
+    "name": "read",
+    "status": "completed",
+    "call": {
+      "id": "c-1",
+      "name": "read"
+    },
+    "message": {
+      "role": "tool_result",
+      "tool_call_id": "c-1",
+      "tool_name": "read",
+      "content": [],
+      "is_error": false
+    },
+    "result_status": "success",
+    "execution_status": "unknown"
+  }
+}
+```
+
+## queue
+
+### `queue/changed`
+
+Agent steer/follow-up queue snapshot changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `items` | `QueueItem[]` | はい |  |
+| `steer` | `any[] \| null` |  |  |
+| `follow` | `any[] \| null` |  |  |
+| `action` | `string \| null` |  |  |
+
+**例**
+
+```json
+{
+  "items": [
+    {
+      "id": "q-1",
+      "lane": "steer",
+      "text": "stop"
+    }
+  ],
+  "steer": [],
+  "follow": []
+}
+```
+
+## notice
+
+### `notice`
+
+Informational or warning notice from the agent or host.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -391,6 +279,7 @@ Informational or warning notice from the agent.
 |---|---|---|---|
 | `level` | `string` | はい |  |
 | `text` | `string` | はい |  |
+| `message` | `string \| null` |  |  |
 
 **例**
 
@@ -401,27 +290,9 @@ Informational or warning notice from the agent.
 }
 ```
 
-### `agent/steer`
+## subagent
 
-Steering message injected into the running turn.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `text` | `string` | はい |  |
-
-**例**
-
-```json
-{
-  "text": "stop"
-}
-```
-
-### `agent/child-start`
+### `subagent/started`
 
 Subagent run started.
 
@@ -438,6 +309,7 @@ Subagent run started.
 | `run_id` | `string \| null` |  |  |
 | `seq` | `integer \| null` |  |  |
 | `task` | `string \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
 | `parent_session` | `string \| null` |  |  |
 | `parent_generation` | `string \| null` |  |  |
 | `child_session_id` | `string \| null` |  |  |
@@ -446,11 +318,13 @@ Subagent run started.
 
 ```json
 {
-  "id": 1
+  "id": 1,
+  "child_session_id": "child-1",
+  "parent_session_id": "parent-1"
 }
 ```
 
-### `agent/child-end`
+### `subagent/completed`
 
 Subagent run completed.
 
@@ -464,10 +338,10 @@ Subagent run completed.
 | `agent_id` | `string \| null` |  |  |
 | `name` | `string \| null` |  |  |
 | `label` | `string \| null` |  |  |
-| `ok` | `boolean` | はい |  |
-| `status` | `string \| null` |  |  |
+| `status` | `string` | はい |  |
 | `run_id` | `string \| null` |  |  |
 | `seq` | `integer \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
 | `parent_session` | `string \| null` |  |  |
 | `parent_generation` | `string \| null` |  |  |
 | `child_session_id` | `string \| null` |  |  |
@@ -480,7 +354,9 @@ Subagent run completed.
 ```json
 {
   "id": 1,
-  "ok": true
+  "status": "completed",
+  "child_session_id": "child-1",
+  "parent_session_id": "parent-1"
 }
 ```
 
@@ -597,113 +473,15 @@ Automated approval reviewer outcome.
 }
 ```
 
-## llm
-
-### `llm/retry`
-
-Model request retry scheduled after a transient failure.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `attempt` | `integer ≥ 0` | はい |  |
-| `delay_ms` | `number` | はい |  |
-| `error` | `string` | はい |  |
-| `kind` | `string \| null` |  |  |
-| `reset` | `boolean` | はい |  |
-
-**例**
-
-```json
-{
-  "attempt": 1,
-  "delay_ms": 100.0,
-  "error": "rate",
-  "reset": false
-}
-```
-
 ## compact
-
-### `compact/start`
-
-Context compaction started.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `messages` | `integer ≥ 0` | はい |  |
-
-**例**
-
-```json
-{
-  "messages": 4
-}
-```
-
-### `compact/pruned`
-
-Messages pruned during compaction.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `count` | `integer ≥ 0` | はい |  |
-| `tokens_before` | `number` | はい |  |
-| `tokens_after` | `number` | はい |  |
-
-**例**
-
-```json
-{
-  "count": 2,
-  "tokens_before": 100.0,
-  "tokens_after": 50.0
-}
-```
-
-### `compact/offloaded`
-
-Large payloads offloaded to artifacts during compaction.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `count` | `integer ≥ 0` | はい |  |
-| `tokens_before` | `number` | はい |  |
-| `tokens_after` | `number` | はい |  |
-| `reason` | `string \| null` |  |  |
-
-**例**
-
-```json
-{
-  "count": 1,
-  "tokens_before": 100.0,
-  "tokens_after": 80.0
-}
-```
 
 ### `compact/stage`
 
-Compaction pipeline stage transition.
+Best-effort compaction pipeline stage diagnostic.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
+| `emit` | `lossy` | はい | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -722,97 +500,6 @@ Compaction pipeline stage transition.
   "stage": "prune",
   "phase": "before",
   "tokens": 100.0
-}
-```
-
-### `compact/end`
-
-Context compaction finished.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `tokens_before` | `number` | はい |  |
-| `tokens_after` | `number` | はい |  |
-| `changed` | `boolean` | はい |  |
-| `summary` | `any` |  |  |
-| `split` | `any` |  |  |
-| `mid_turn` | `boolean \| null` |  |  |
-| `error` | `string \| null` |  |  |
-| `cancelled` | `boolean \| null` |  |  |
-
-**例**
-
-```json
-{
-  "tokens_before": 100.0,
-  "tokens_after": 60.0,
-  "changed": true
-}
-```
-
-### `compact/after`
-
-Post-compaction summary and accounting.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `reason` | `string` | はい |  |
-| `ok` | `boolean` | はい |  |
-| `tokens_before` | `number` | はい |  |
-| `tokens_after` | `number` | はい |  |
-| `error` | `string \| null` |  |  |
-| `cancelled` | `boolean \| null` |  |  |
-
-**例**
-
-```json
-{
-  "reason": "auto",
-  "ok": true,
-  "tokens_before": 100.0,
-  "tokens_after": 60.0
-}
-```
-
-### `compact/stalled`
-
-Compaction failed to reduce context below threshold.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `tokens` | `number` | はい |  |
-| `threshold` | `number` | はい |  |
-| `window` | `number` | はい |  |
-| `compactions` | `integer ≥ 0` | はい |  |
-| `overhead` | `number` | はい |  |
-| `summary` | `number` | はい |  |
-| `kept` | `number` | はい |  |
-| `message` | `string` | はい |  |
-
-**例**
-
-```json
-{
-  "tokens": 100.0,
-  "threshold": 90.0,
-  "window": 128.0,
-  "compactions": 3,
-  "overhead": 10.0,
-  "summary": 20.0,
-  "kept": 70.0,
-  "message": "stalled"
 }
 ```
 
@@ -917,29 +604,6 @@ Active session created, resumed, or forked.
   "id": "s-1",
   "path": null,
   "reason": "start"
-}
-```
-
-### `session/entry`
-
-Session journal entry appended.
-
-| モード | 配信 | 無視可能 | 保持 | エラー時 |
-|---|---|---|---|---|
-| `emit` | `required` | いいえ | いいえ | `continue` |
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `entry` | `object` | はい |  |
-
-**例**
-
-```json
-{
-  "entry": {
-    "type": "custom",
-    "kind": "note"
-  }
 }
 ```
 

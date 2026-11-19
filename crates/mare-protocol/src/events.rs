@@ -18,25 +18,96 @@ macro_rules! payload {
     };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AgentStart {
-    pub turn_id: String,
+pub struct TurnStarted {
+    pub turn_id: NonEmptyString,
+    pub trigger: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_item_ids: Option<Vec<NonEmptyString>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    #[serde(rename = "continue")]
-    pub continuing: Option<bool>,
-    pub notification: Option<bool>,
     #[serde(flatten)]
     pub extra: Extra,
 }
-payload!(TurnStart { turn: u64 });
-payload!(MessageStart { message: Object });
-payload!(MessageUpdate { message: Option<Object>, event: StreamPayload });
-payload!(Message { message: Object });
-payload!(MessageEnd { message: Object });
-payload!(ToolStart { call: Object, info: Object });
-payload!(ToolUpdate { call: Object, partial: Option<Value> });
-payload!(ToolEnd { call: Object, result: Object });
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TurnCompleted {
+    pub turn_id: NonEmptyString,
+    pub status: TurnStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination_reason: Option<crate::AgentTerminationReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Object>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StepStarted {
+    pub turn_id: NonEmptyString,
+    pub step_id: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StepCompleted {
+    pub turn_id: NonEmptyString,
+    pub step_id: NonEmptyString,
+    pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub will_retry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
 /// Non-empty string required on core protocol fields.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
@@ -171,22 +242,229 @@ pub enum ResultStatus {
 pub enum ExecutionStatus {
     Unknown,
 }
-payload!(TurnEnd { message: Object, results: Vec<Value>, usage: Option<Value> });
-payload!(AgentEnd {
-    text: String,
-    messages: Vec<Value>,
-    usage: Object,
-    error: Option<String>,
-    error_kind: Option<String>,
-    termination_reason: crate::AgentTerminationReason,
-    not_sent: Option<bool>,
-    turn_id: Option<String>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Denied,
+    Cancelled,
+    PersistFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemDeltaKind {
+    Text,
+    Thinking,
+    ToolArguments,
+    ToolOutput,
+    Event,
+}
+
+/// Discriminated item payload shared across `item/started` and `item/completed`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Item {
+    UserMessage {
+        id: NonEmptyString,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Object>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<Value>,
+        #[serde(flatten)]
+        extra: Extra,
+    },
+    AssistantMessage {
+        id: NonEmptyString,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Object>,
+        #[serde(flatten)]
+        extra: Extra,
+    },
+    ToolCall {
+        id: NonEmptyString,
+        call_id: NonEmptyString,
+        name: NonEmptyString,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<Value>,
+        status: ItemStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<ToolResultCall>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Box<ToolResultMessage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_status: Option<ResultStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_status: Option<ExecutionStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info: Option<Object>,
+        #[serde(flatten)]
+        extra: Extra,
+    },
+    Custom {
+        id: NonEmptyString,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Object>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<Object>,
+        #[serde(flatten)]
+        extra: Extra,
+    },
+    Compaction {
+        id: NonEmptyString,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_before: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_after: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pruned_count: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offloaded_count: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stalled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cancelled: Option<bool>,
+        #[serde(flatten)]
+        extra: Extra,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ItemStarted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<NonEmptyString>,
+    pub item_id: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<NonEmptyString>,
+    pub item: Item,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ItemDelta {
+    pub turn_id: NonEmptyString,
+    pub item_id: NonEmptyString,
+    pub kind: ItemDeltaKind,
+    pub delta: String,
+    pub offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ItemCompleted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<NonEmptyString>,
+    pub item_id: NonEmptyString,
+    pub status: ItemStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_omitted: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl<'de> Deserialize<'de> for ItemCompleted {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            turn_id: Option<NonEmptyString>,
+            item_id: NonEmptyString,
+            status: ItemStatus,
+            item: Option<Item>,
+            item_omitted: Option<bool>,
+            #[serde(flatten)]
+            extra: Extra,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        if raw.item.is_none() && raw.item_omitted != Some(true) {
+            return Err(serde::de::Error::custom("item/completed requires `item` unless `item_omitted` is true"));
+        }
+        if let Some(Item::ToolCall { call_id, call, message, .. }) = &raw.item {
+            if let Some(call) = call
+                && &call.id != call_id
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "item/completed tool_call call.id ({:?}) must match call_id ({:?})",
+                    call.id.as_str(),
+                    call_id.as_str(),
+                )));
+            }
+            if let Some(msg) = message
+                && &msg.tool_call_id != call_id
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "item/completed tool_call message.tool_call_id ({:?}) must match call_id ({:?})",
+                    msg.tool_call_id.as_str(),
+                    call_id.as_str(),
+                )));
+            }
+        }
+        Ok(Self {
+            turn_id: raw.turn_id,
+            item_id: raw.item_id,
+            status: raw.status,
+            item: raw.item,
+            item_omitted: raw.item_omitted,
+            extra: raw.extra,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueLane {
+    Steer,
+    Follow,
+}
+payload!(QueueItem { id: Option<String>, lane: QueueLane, text: Option<String> });
+payload!(QueueChanged {
+    items: Vec<QueueItem>,
+    steer: Option<Vec<Value>>,
+    follow: Option<Vec<Value>>,
+    action: Option<String>,
 });
-payload!(AgentError { error: String });
-payload!(RequestError { error: Option<String>, kind: Option<String> });
-payload!(Notice { level: String, text: String });
-payload!(Steer { text: String });
-payload!(AgentChildStart {
+payload!(Notice { level: String, text: String, message: Option<String> });
+payload!(SubagentStarted {
     id: u64,
     agent_id: Option<String>,
     name: Option<String>,
@@ -194,19 +472,20 @@ payload!(AgentChildStart {
     run_id: Option<String>,
     seq: Option<u64>,
     task: Option<String>,
+    parent_session_id: Option<String>,
     parent_session: Option<String>,
     parent_generation: Option<String>,
     child_session_id: Option<String>
 });
-payload!(AgentChildEnd {
+payload!(SubagentCompleted {
     id: u64,
     agent_id: Option<String>,
     name: Option<String>,
     label: Option<String>,
-    ok: bool,
-    status: Option<String>,
+    status: String,
     run_id: Option<String>,
     seq: Option<u64>,
+    parent_session_id: Option<String>,
     parent_session: Option<String>,
     parent_generation: Option<String>,
     child_session_id: Option<String>,
@@ -278,23 +557,7 @@ pub struct ApprovalResolved {
     pub call_id: Option<String>,
     pub result: ApprovalResult,
 }
-payload!(Retry { attempt: u64, delay_ms: f64, error: String, kind: Option<String>, reset: bool });
-payload!(CompactStart { messages: u64 });
-payload!(CompactPruned { count: u64, tokens_before: f64, tokens_after: f64 });
-payload!(CompactOffloaded { count: u64, tokens_before: f64, tokens_after: f64, reason: Option<String> });
 payload!(CompactStage { stage: String, phase: String, tokens: Option<f64>, changed: Option<bool>, tokens_before: Option<f64>, tokens_after: Option<f64>, reason: Option<String> });
-payload!(CompactEnd { tokens_before: f64, tokens_after: f64, changed: bool, summary: Option<Value>, split: Option<Value>, mid_turn: Option<bool>, error: Option<String>, cancelled: Option<bool> });
-payload!(CompactAfter { reason: String, ok: bool, tokens_before: f64, tokens_after: f64, error: Option<String>, cancelled: Option<bool> });
-payload!(CompactStalled {
-    tokens: f64,
-    threshold: f64,
-    window: f64,
-    compactions: u64,
-    overhead: f64,
-    summary: f64,
-    kept: f64,
-    message: String
-});
 payload!(JobsChanged { job: Object });
 payload!(StatusChanged { state: String, message: String, session: Object, seq: u64 });
 payload!(ApprovalChanged { policy: Value, revision: u64 });
@@ -306,7 +569,6 @@ pub struct ApprovalReviewResult {
 }
 payload!(PermissionChanged { preset: Option<String>, label: Option<String>, partial: Option<bool> });
 payload!(SessionChanged { id: String, path: Option<String>, reason: String });
-payload!(SessionEntry { entry: Object });
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ModelChanged {
     pub provider: String,
@@ -685,20 +947,56 @@ mod tests {
 
     #[test]
     fn builtins_validate_and_preserve_unknown_fields() {
-        let input = json!({"type":"agent/message", "data":{"message":{"role":"assistant"}, "future":{"x":1}}});
+        let input = json!({
+            "type": "item/completed",
+            "data": {
+                "turn_id": "t-1",
+                "item_id": "m-1",
+                "status": "completed",
+                "item": { "type": "assistant_message", "id": "m-1", "message": { "role": "assistant" } },
+                "future": { "x": 1 }
+            }
+        });
         let parsed: BuiltinEvent = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), input);
-        assert!(validate_builtin("agent/message", &json!({"message": "not an object"})).is_err());
-        assert!(validate_builtin("agent/tool-end", &json!({"call": {}})).is_err());
+        assert!(validate_builtin("item/completed", &json!({"item_id": "m-1", "status": "completed"})).is_err());
+        assert!(
+            validate_builtin("item/completed", &json!({"item_id": "m-1", "status": "completed", "item_omitted": true}))
+                .is_ok()
+        );
         assert!(validate_builtin("plugin/future", &json!({"anything": [1, 2]})).is_ok());
-        assert!(validate_builtin("agent/stream", &json!({"type":"text_delta", "delta":12})).is_err());
-        assert!(validate_builtin("agent/stream", &json!({"type":"plugin_variant", "extra":12})).is_ok());
+        assert!(
+            validate_builtin(
+                "item/delta",
+                &json!({"turn_id": "t-1", "item_id": "m-1", "kind": "text", "delta": 12, "offset": 0})
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn tool_result_enforces_nested_contract_and_id_correspondence() {
         for (label, payload) in valid_tool_result_cases() {
-            validate_builtin("agent/tool-result", &payload).unwrap_or_else(|e| panic!("{label} must validate: {e}"));
+            validate_builtin(
+                "item/completed",
+                &json!({
+                    "turn_id": "t-1",
+                    "item_id": "call_1",
+                    "status": "completed",
+                    "item": {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "call_id": "call_1",
+                        "name": "read",
+                        "status": "completed",
+                        "call": payload["call"],
+                        "message": payload["message"],
+                        "result_status": payload["result_status"],
+                        "execution_status": payload["execution_status"],
+                    }
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{label} must validate: {e}"));
             let parsed: ToolResult =
                 serde_json::from_value(payload.clone()).unwrap_or_else(|e| panic!("{label} must deserialize: {e}"));
             assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{label}");
@@ -707,7 +1005,26 @@ mod tests {
 
         for (label, payload, _) in invalid_tool_result_cases() {
             assert!(
-                validate_builtin("agent/tool-result", &payload).is_err(),
+                validate_builtin(
+                    "item/completed",
+                    &json!({
+                        "turn_id": "t-1",
+                        "item_id": "call_1",
+                        "status": "failed",
+                        "item": {
+                            "type": "tool_call",
+                            "id": "call_1",
+                            "call_id": "call_1",
+                            "name": "read",
+                            "status": "failed",
+                            "call": payload["call"],
+                            "message": payload["message"],
+                            "result_status": payload["result_status"],
+                            "execution_status": payload["execution_status"],
+                        }
+                    })
+                )
+                .is_err(),
                 "{label} must be rejected by validate_builtin"
             );
             assert!(
@@ -732,13 +1049,15 @@ mod tests {
         // Key negative contracts: missing required fields or wrong types must be rejected.
         for (name, bad) in [
             ("model/changed", json!({"provider": "openai", "id": "gpt-5"})),
-            ("agent/turn-end", json!({"message": {"role": "assistant"}})),
-            ("agent/end", json!({"messages": [], "error": null})),
+            ("turn/started", json!({"turn_id": "", "trigger": "prompt"})),
+            ("turn/completed", json!({"turn_id": "t-1", "status": "unknown"})),
+            ("step/started", json!({"turn_id": "t-1", "step_id": ""})),
+            ("step/completed", json!({"turn_id": "t-1", "step_id": "s-1"})),
             ("session/changed", json!({"id": "s-1"})),
-            ("agent/start", json!({"text": "hi"})),
-            ("agent/message-start", json!({"message": "not-an-object"})),
-            ("agent/message-update", json!({"event": {"type": "text_delta", "delta": 12}})),
-            ("agent/message-end", json!({})),
+            ("item/started", json!({"item_id": "m-1", "item": "not-an-object"})),
+            ("item/delta", json!({"turn_id": "t-1", "item_id": "m-1", "kind": "text", "delta": 12, "offset": 0})),
+            ("item/completed", json!({})),
+            ("queue/changed", json!({})),
         ] {
             assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }

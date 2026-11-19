@@ -617,7 +617,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
                     &json!({ "level": "info", "text": format!("notice-{i}") }),
                 )
                 .unwrap();
-                let _ = host.kernel.emit("agent/notice", mlua::MultiValue::from_vec(vec![payload])).await;
+                let _ = host.kernel.emit("notice", mlua::MultiValue::from_vec(vec![payload])).await;
             }
 
             // Send shutdown; flush_events() must drain all prior notices before replying.
@@ -635,8 +635,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
                     break;
                 }
                 let msg: J = serde_json::from_str(&line).unwrap();
-                if msg.get("method").and_then(J::as_str) == Some("event") && msg["params"]["type"] == "agent/notice"
-                {
+                if msg.get("method").and_then(J::as_str) == Some("event") && msg["params"]["type"] == "notice" {
                     assert!(replies.is_empty(), "notice arrived after shutdown reply: {msg}");
                     notices.push(msg["params"]["data"]["text"].as_str().unwrap().to_string());
                 } else if msg.get("id").and_then(J::as_i64) == Some(2) {
@@ -1332,7 +1331,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
                 }
             })
             .unwrap();
-        host.kernel.host_on(&ctx, owner, "agent/start", turn_gate, mare_kernel::HostOn::default()).unwrap();
+        host.kernel.host_on(&ctx, owner, "turn/started", turn_gate, mare_kernel::HostOn::default()).unwrap();
 
         let entered_c = pre_commit_entered.clone();
         let release_c = pre_commit_release.clone();
@@ -1387,7 +1386,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
                 }
             })
             .unwrap();
-        host.kernel.host_on(&ctx, owner, "agent/queue", on_queue, mare_kernel::HostOn::default()).unwrap();
+        host.kernel.host_on(&ctx, owner, "queue/changed", on_queue, mare_kernel::HostOn::default()).unwrap();
     }
 
     GatedHost {

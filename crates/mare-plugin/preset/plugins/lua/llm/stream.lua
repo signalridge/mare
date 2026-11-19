@@ -355,13 +355,26 @@ return function(D)
 					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
 				end
 			end
-			ctx.bus:emit("llm/retry", {
-				attempt = next_attempt_num,
-				delay_ms = delay_ms,
-				error = err_text(err_res),
-				kind = kind,
-				reset = reset,
-			})
+			if req.turn_id and req.step_id then
+				ctx.bus:emit("step/completed", {
+					turn_id = req.turn_id,
+					step_id = req.step_id,
+					status = "failed",
+					error = err_text(err_res),
+					kind = kind,
+					will_retry = true,
+					attempt = next_attempt_num,
+					delay_ms = delay_ms,
+					reset = reset,
+				})
+				ctx.bus:emit("step/started", {
+					turn_id = req.turn_id,
+					step_id = req.step_id,
+					turn = req.turn,
+					model = req.model,
+					attempt = next_attempt_num,
+				})
+			end
 			return nil
 		end
 		local function attempts()

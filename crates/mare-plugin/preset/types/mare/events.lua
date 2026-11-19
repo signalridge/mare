@@ -20,28 +20,24 @@
 -- frontend stream; there is no separate local channel (§14.12 ②).
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
--- session/entry {entry = {type = "custom", kind, data, timestamp}},
 -- session/new {id, path}, session/loaded, session/changed {id, path?, reason =
 --   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
--- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
--- agent/turn-start {turn, step_id, turn_id} (before context/transform and request/build),
+-- turn/started {turn_id, trigger, input_item_ids?, text?, source?},
+-- step/started {turn_id, step_id, turn, model?, attempt?} (before context/transform and request/build),
 -- agent/step-ready (policy {id, step, cancel, turn_id}: a deny stops the run before the request),
 -- agent/step-committed {id, step, turn_id} (after a step's participant state was committed),
--- agent/turn-end {message, results, usage?}, agent/stream (chunked),
--- agent/message-start {message}, agent/message-update {message?, event},
--- agent/message {message}, agent/message-end {message},
--- agent/tool-start {call = {id, name, arguments, ...}, info}, agent/tool-update {call, partial?},
--- agent/tool-end {call, result},
--- agent/tool-result {call = {id, name, ...}, message = {role = "tool_result", tool_call_id,
---   content = table[], ...}, result_status = "success"|"error"|"denied"|"cancelled"|"persist-failed",
---   execution_status = "unknown"} (`call.id` is non-empty and equals `message.tool_call_id`),
--- agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}, agent/error {error},
--- agent/settled {turn_id, busy} (after every agent/end listener of that run returned; busy = another
---   run or an outer agent/end dispatch is still in progress),
--- agent/request-error {error?, kind?}, agent/notice {level, text}, agent/steer {text},
+-- step/completed {turn_id, step_id, status, stop_reason?, usage?, error?, kind?, will_retry?, attempt?, delay_ms?, reset?},
+-- item/started {turn_id?, item_id, step_id?, item},
+-- item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?},
+-- item/completed {turn_id?, item_id, status, item?, item_omitted?},
+-- queue/changed {items, steer?, follow?, action?},
+-- turn/completed {turn_id, status = "completed"|"cancelled"|"failed", termination_reason?, text?, structured?, usage?, error?, error_kind?, not_sent?},
+-- agent/settled {turn_id, busy} (after every turn/completed listener of that run returned; busy = another
+--   run or an outer turn/completed dispatch is still in progress),
+-- notice {level, text, message?},
 -- agent/request-resumed {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
 -- agent/turn-stopping (bail {message, turn, turn_id, cancel}: return a message to keep the loop going;
---   `cancel` is the run's token, `turn_id` the run's id as in agent/turn-start),
+--   `cancel` is the run's token, `turn_id` the run's id as in step/started),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
@@ -61,8 +57,8 @@
 --   Return {choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?} — no choice =
 --   dismissed (a declined request); nil = pass. Nobody answering, an error or any other answer is
 --   `unavailable` (denied). The agent-approvals plugin draws it; a higher priority replaces it),
--- agent/child-start / agent/child-end {id, agent_id, name?, label?, ok?, status?, run_id?,
---   seq?, task?, child_session_id?, parent_session?, parent_generation?, text?, error?, usage?}:
+-- subagent/started / subagent/completed {id, agent_id, name?, label?, status?, run_id?,
+--   seq?, task?, child_session_id?, parent_session_id?, parent_session?, parent_generation?, text?, error?, usage?}:
 --   the host-generated child session identity and terminal outcome, where recorded;
 -- agent/child-approval {origin, request_id, ...}, approval/requested|resolved {approval_id, ..., result: {child_approval_id, ...}}:
 --   request_id pairs the open child approval with its completion independently of model call ids;
@@ -113,13 +109,10 @@
 --   extra {flavor, background}),
 -- compact/before (bail {reason, tokens, threshold}: false cancels, any other value = handled
 --   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
---   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after, reason?},
+--   tokens_after},
 --   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
---   substitute), compact/approaching {tokens, threshold}, compact/start {messages}, compact/end {summary?,
---   tokens_before, tokens_after, error?, changed, split?, mid_turn? (mid-turn: the whole turn was
---   summarized and the summary is the last message, Codex), cancelled?}, compact/after {reason, ok,
---   error?, cancelled?, tokens_before, tokens_after}, compact/stalled {tokens, threshold, window, compactions, overhead, summary,
---   kept, message} (the thrash guard ended the run: auto compaction can't free room), ui/resize,
+--   substitute), compact/approaching {tokens, threshold}, compact/started {reason, messages?},
+--   compact/completed {reason, changed, stalled?, pruned_count?, offloaded_count?, summary?, tokens_before, tokens_after, error?, split?, mid_turn?, cancelled?}, ui/resize,
 -- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
 --   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
 --   decide this folder's project trust for the session; the first listener that decides owns it

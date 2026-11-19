@@ -21,7 +21,7 @@ pub use crate::event_registry::PUBLIC_EVENTS;
 /// through the `hooks` contract's `handle` callback (`callback.call`). Security decisions are not
 /// events: they are the `policy` service's voters. One source for the RPC and Lua faces.
 pub const REMOTE_HOOKS: &[(&str, &str)] = &[
-    ("agent/queue", "emit"),
+    ("queue/changed", "emit"),
     ("status/changed", "emit"),
     ("request/prepare", "serial"),
     ("request/build", "waterfall"),
@@ -183,8 +183,9 @@ mod tests {
     #[test]
     fn public_events_are_extendable() {
         let extra = vec!["myplugin/done".to_string(), "workflow/*".to_string()];
-        assert!(super::is_public_with("agent/end", &extra));
-        assert!(super::is_public("compact/stalled"));
+        assert!(super::is_public_with("turn/completed", &extra));
+        assert!(super::is_public("compact/stage"));
+        assert!(!super::is_public("compact/stalled"));
         assert!(super::is_public_with("myplugin/done", &extra));
         assert!(super::is_public_with("workflow/phase", &extra));
         assert!(!super::is_public_with("kernel/reloaded", &extra));

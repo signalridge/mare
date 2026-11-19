@@ -274,7 +274,7 @@ return function(D)
 			end
 		end
 		st.local_candidates = (st.local_candidates or 0) + 1
-		ctx.bus:emit("compact/start", { messages = cut - 1 })
+		ctx.bus:emit("compact/stage", { stage = "local", phase = "candidate", messages = cut - 1 })
 		local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
 		local instruction = SYSTEM
 			.. "\n\n"

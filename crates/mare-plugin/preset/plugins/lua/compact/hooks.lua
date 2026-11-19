@@ -154,8 +154,8 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 			reset_compaction_guard()
 		end
 	end)
-	ctx:on("compact/after", function(ev)
-		if ev.reason ~= "auto" and ev.ok then
+	ctx:on("compact/completed", function(ev)
+		if ev.reason ~= "auto" and ev.status == "completed" then
 			reset_compaction_guard()
 			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
 		end
@@ -163,12 +163,12 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 end
 
 local function setup_ui_and_command(ctx, S, metrics, compact)
-	ctx:on("compact/start", function()
+	ctx:on("compact/started", function()
 		if mare.ui.connected() then
 			mare.ui.working("Compacting conversation")
 		end
 	end)
-	ctx:on("compact/end", function(ev)
+	ctx:on("compact/completed", function(ev)
 		if not mare.ui.connected() then
 			return
 		end

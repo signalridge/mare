@@ -151,9 +151,9 @@ return {
 			end
 			return s
 		end
-		ctx:on("agent/message", function(ev)
-			local m = ev.message
-			if m.role ~= "assistant" or not m.usage then
+		ctx:on("item/completed", function(ev)
+			local m = ev and ev.item and ev.item.message
+			if not m or m.role ~= "assistant" or not m.usage then
 				return
 			end
 			local u = m.usage

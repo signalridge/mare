@@ -307,19 +307,25 @@ return {
 		-------------------------------------------------------------------------
 		-- inputs
 		-------------------------------------------------------------------------
-		ctx:on("agent/start", function()
+		ctx:on("turn/started", function()
 			turn, tool = true, nil
 			publish()
 		end)
-		ctx:on("agent/tool-start", function(ev)
-			tool = summarize(ev and ev.call)
-			publish()
+		ctx:on("item/started", function(ev)
+			local item = type(ev) == "table" and ev.item
+			if item and item.type == "tool_call" then
+				tool = summarize(item.call or item)
+				publish()
+			end
 		end)
-		ctx:on("agent/tool-end", function()
-			tool = nil
-			publish()
+		ctx:on("item/completed", function(ev)
+			local item = type(ev) == "table" and ev.item
+			if item and item.type == "tool_call" then
+				tool = nil
+				publish()
+			end
 		end)
-		ctx:on("agent/end", function()
+		ctx:on("turn/completed", function()
 			turn, tool = false, nil
 			publish()
 		end)
@@ -369,13 +375,13 @@ return {
 				end
 			end, "status peer publication")
 		end
-		ctx:on("agent/child-start", function(ev)
+		ctx:on("subagent/started", function(ev)
 			if type(ev) == "table" and ev.id then
 				children[ev.id] = ev.label or false
 				publish()
 			end
 		end)
-		ctx:on("agent/child-end", function(ev)
+		ctx:on("subagent/completed", function(ev)
 			if type(ev) == "table" and ev.id then
 				children[ev.id] = nil
 				publish()

@@ -6,9 +6,9 @@
 
 协议版本: **2.3**
 
-## agent
+## turn
 
-### `agent/start`
+### `turn/started`
 
 Agent turn started.
 
@@ -19,23 +19,23 @@ Agent turn started.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `turn_id` | `string` | 是 |  |
+| `trigger` | `string` | 是 |  |
+| `input_item_ids` | `string[] \| null` |  |  |
 | `text` | `string \| null` |  |  |
 | `source` | `string \| null` |  |  |
-| `continue` | `boolean \| null` |  |  |
-| `notification` | `boolean \| null` |  |  |
 
 **示例**
 
 ```json
 {
   "turn_id": "t-1",
-  "text": "hi"
+  "trigger": "prompt"
 }
 ```
 
-### `agent/turn-start`
+### `turn/completed`
 
-Model turn step started within a run.
+Agent turn completed after run-end durability confirmation.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -43,303 +43,31 @@ Model turn step started within a run.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `turn` | `integer ≥ 0` | 是 |  |
-
-**示例**
-
-```json
-{
-  "turn": 1
-}
-```
-
-### `agent/stream`
-
-Raw provider stream delta.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 是 | 否 | `continue` |
-
-开放 JSON 载荷（字段由 provider/扩展定义）。
-
-**示例**
-
-```json
-{
-  "type": "text_delta",
-  "delta": "hi"
-}
-```
-
-### `agent/message-start`
-
-Assistant or tool message started.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `message` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/message-update`
-
-Incremental update to an in-flight message.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 是 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `message` | `object \| null` |  |  |
-| `event` | `StreamPayload` | 是 |  |
-
-**示例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  },
-  "event": {
-    "type": "text_delta",
-    "delta": "hi"
-  }
-}
-```
-
-### `agent/message`
-
-Complete message emitted to the conversation.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `message` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/message-end`
-
-Assistant or tool message completed.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `message` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  }
-}
-```
-
-### `agent/tool-start`
-
-Tool invocation started.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `call` | `object` | 是 |  |
-| `info` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "info": {}
-}
-```
-
-### `agent/tool-update`
-
-Incremental tool execution output.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `lossy` | 是 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `call` | `object` | 是 |  |
-| `partial` | `any` |  |  |
-
-**示例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "partial": {
-    "text": "x"
-  }
-}
-```
-
-### `agent/tool-end`
-
-Tool invocation finished executing.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `call` | `object` | 是 |  |
-| `result` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "result": {
-    "content": []
-  }
-}
-```
-
-### `agent/tool-result`
-
-Final persisted tool result with outcome and status.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `call` | `ToolResultCall` | 是 |  |
-| `message` | `ToolResultMessage` | 是 |  |
-| `result_status` | `ResultStatus` | 是 |  |
-| `execution_status` | `ExecutionStatus` | 是 |  |
-
-**示例**
-
-```json
-{
-  "call": {
-    "id": "c-1",
-    "name": "read"
-  },
-  "message": {
-    "role": "tool_result",
-    "tool_call_id": "c-1",
-    "tool_name": "read",
-    "content": [],
-    "is_error": false
-  },
-  "result_status": "success",
-  "execution_status": "unknown"
-}
-```
-
-### `agent/turn-end`
-
-Model turn step completed with assistant message, tool results, and usage.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `message` | `object` | 是 |  |
-| `results` | `any[]` | 是 |  |
-| `usage` | `any` |  |  |
-
-**示例**
-
-```json
-{
-  "message": {
-    "role": "assistant"
-  },
-  "results": [],
-  "usage": {
-    "input": 1
-  }
-}
-```
-
-### `agent/end`
-
-Agent turn completed with final text, messages, usage, and termination reason.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `text` | `string` | 是 |  |
-| `messages` | `any[]` | 是 |  |
-| `usage` | `object` | 是 |  |
+| `turn_id` | `string` | 是 |  |
+| `status` | `TurnStatus` | 是 |  |
+| `termination_reason` | `AgentTerminationReason \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `structured` | `any` |  |  |
+| `usage` | `object \| null` |  |  |
 | `error` | `string \| null` |  |  |
 | `error_kind` | `string \| null` |  |  |
-| `termination_reason` | `AgentTerminationReason` | 是 |  |
 | `not_sent` | `boolean \| null` |  |  |
-| `turn_id` | `string \| null` |  |  |
 
 **示例**
 
 ```json
 {
-  "text": "done",
-  "messages": [],
-  "usage": {},
-  "termination_reason": "completed"
+  "turn_id": "t-1",
+  "status": "completed",
+  "usage": {}
 }
 ```
 
-### `agent/error`
+## step
 
-Fatal agent loop error.
+### `step/started`
+
+Model step started within a turn.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -347,19 +75,26 @@ Fatal agent loop error.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `error` | `string` | 是 |  |
+| `turn_id` | `string` | 是 |  |
+| `step_id` | `string` | 是 |  |
+| `turn` | `integer \| null` |  |  |
+| `model` | `any` |  |  |
+| `attempt` | `integer \| null` |  |  |
 
 **示例**
 
 ```json
 {
-  "error": "boom"
+  "turn_id": "t-1",
+  "step_id": "s-1",
+  "turn": 1,
+  "attempt": 0
 }
 ```
 
-### `agent/request-error`
+### `step/completed`
 
-Model request error emitted before retry or failure.
+Model step finished (completed, failed, or retrying).
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -367,21 +102,174 @@ Model request error emitted before retry or failure.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `turn_id` | `string` | 是 |  |
+| `step_id` | `string` | 是 |  |
+| `status` | `StepStatus` | 是 |  |
+| `stop_reason` | `string \| null` |  |  |
+| `usage` | `any` |  |  |
 | `error` | `string \| null` |  |  |
 | `kind` | `string \| null` |  |  |
+| `will_retry` | `boolean \| null` |  |  |
+| `attempt` | `integer \| null` |  |  |
+| `delay_ms` | `number \| null` |  |  |
+| `reset` | `boolean \| null` |  |  |
 
 **示例**
 
 ```json
 {
-  "error": "bad",
-  "kind": "provider"
+  "turn_id": "t-1",
+  "step_id": "s-1",
+  "status": "completed",
+  "will_retry": false
 }
 ```
 
-### `agent/notice`
+## item
 
-Informational or warning notice from the agent.
+### `item/started`
+
+Semantic item (message, tool call, custom record, or compaction) started.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | 是 |  |
+| `step_id` | `string \| null` |  |  |
+| `item` | `Item` | 是 |  |
+
+**示例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "it-1",
+  "item": {
+    "type": "assistant_message",
+    "id": "it-1"
+  }
+}
+```
+
+### `item/delta`
+
+Append-only incremental delta for an in-flight item.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 是 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `turn_id` | `string` | 是 |  |
+| `item_id` | `string` | 是 |  |
+| `kind` | `ItemDeltaKind` | 是 |  |
+| `delta` | `string` | 是 |  |
+| `offset` | `integer ≥ 0` | 是 |  |
+| `call_id` | `string \| null` |  |  |
+| `partial` | `any` |  |  |
+| `event` | `any` |  |  |
+
+**示例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "it-1",
+  "kind": "text",
+  "delta": "hi",
+  "offset": 0
+}
+```
+
+### `item/completed`
+
+Authoritative completed item (or item_omitted when oversized).
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `turn_id` | `string \| null` |  |  |
+| `item_id` | `string` | 是 |  |
+| `status` | `ItemStatus` | 是 |  |
+| `item` | `Item \| null` |  |  |
+| `item_omitted` | `boolean \| null` |  |  |
+
+**示例**
+
+```json
+{
+  "turn_id": "t-1",
+  "item_id": "c-1",
+  "status": "completed",
+  "item": {
+    "type": "tool_call",
+    "id": "c-1",
+    "call_id": "c-1",
+    "name": "read",
+    "status": "completed",
+    "call": {
+      "id": "c-1",
+      "name": "read"
+    },
+    "message": {
+      "role": "tool_result",
+      "tool_call_id": "c-1",
+      "tool_name": "read",
+      "content": [],
+      "is_error": false
+    },
+    "result_status": "success",
+    "execution_status": "unknown"
+  }
+}
+```
+
+## queue
+
+### `queue/changed`
+
+Agent steer/follow-up queue snapshot changed.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 否 | 是 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `items` | `QueueItem[]` | 是 |  |
+| `steer` | `any[] \| null` |  |  |
+| `follow` | `any[] \| null` |  |  |
+| `action` | `string \| null` |  |  |
+
+**示例**
+
+```json
+{
+  "items": [
+    {
+      "id": "q-1",
+      "lane": "steer",
+      "text": "stop"
+    }
+  ],
+  "steer": [],
+  "follow": []
+}
+```
+
+## notice
+
+### `notice`
+
+Informational or warning notice from the agent or host.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -391,6 +279,7 @@ Informational or warning notice from the agent.
 |---|---|---|---|
 | `level` | `string` | 是 |  |
 | `text` | `string` | 是 |  |
+| `message` | `string \| null` |  |  |
 
 **示例**
 
@@ -401,27 +290,9 @@ Informational or warning notice from the agent.
 }
 ```
 
-### `agent/steer`
+## subagent
 
-Steering message injected into the running turn.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `text` | `string` | 是 |  |
-
-**示例**
-
-```json
-{
-  "text": "stop"
-}
-```
-
-### `agent/child-start`
+### `subagent/started`
 
 Subagent run started.
 
@@ -438,6 +309,7 @@ Subagent run started.
 | `run_id` | `string \| null` |  |  |
 | `seq` | `integer \| null` |  |  |
 | `task` | `string \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
 | `parent_session` | `string \| null` |  |  |
 | `parent_generation` | `string \| null` |  |  |
 | `child_session_id` | `string \| null` |  |  |
@@ -446,11 +318,13 @@ Subagent run started.
 
 ```json
 {
-  "id": 1
+  "id": 1,
+  "child_session_id": "child-1",
+  "parent_session_id": "parent-1"
 }
 ```
 
-### `agent/child-end`
+### `subagent/completed`
 
 Subagent run completed.
 
@@ -464,10 +338,10 @@ Subagent run completed.
 | `agent_id` | `string \| null` |  |  |
 | `name` | `string \| null` |  |  |
 | `label` | `string \| null` |  |  |
-| `ok` | `boolean` | 是 |  |
-| `status` | `string \| null` |  |  |
+| `status` | `string` | 是 |  |
 | `run_id` | `string \| null` |  |  |
 | `seq` | `integer \| null` |  |  |
+| `parent_session_id` | `string \| null` |  |  |
 | `parent_session` | `string \| null` |  |  |
 | `parent_generation` | `string \| null` |  |  |
 | `child_session_id` | `string \| null` |  |  |
@@ -480,7 +354,9 @@ Subagent run completed.
 ```json
 {
   "id": 1,
-  "ok": true
+  "status": "completed",
+  "child_session_id": "child-1",
+  "parent_session_id": "parent-1"
 }
 ```
 
@@ -597,113 +473,15 @@ Automated approval reviewer outcome.
 }
 ```
 
-## llm
-
-### `llm/retry`
-
-Model request retry scheduled after a transient failure.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `attempt` | `integer ≥ 0` | 是 |  |
-| `delay_ms` | `number` | 是 |  |
-| `error` | `string` | 是 |  |
-| `kind` | `string \| null` |  |  |
-| `reset` | `boolean` | 是 |  |
-
-**示例**
-
-```json
-{
-  "attempt": 1,
-  "delay_ms": 100.0,
-  "error": "rate",
-  "reset": false
-}
-```
-
 ## compact
-
-### `compact/start`
-
-Context compaction started.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `messages` | `integer ≥ 0` | 是 |  |
-
-**示例**
-
-```json
-{
-  "messages": 4
-}
-```
-
-### `compact/pruned`
-
-Messages pruned during compaction.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `count` | `integer ≥ 0` | 是 |  |
-| `tokens_before` | `number` | 是 |  |
-| `tokens_after` | `number` | 是 |  |
-
-**示例**
-
-```json
-{
-  "count": 2,
-  "tokens_before": 100.0,
-  "tokens_after": 50.0
-}
-```
-
-### `compact/offloaded`
-
-Large payloads offloaded to artifacts during compaction.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `count` | `integer ≥ 0` | 是 |  |
-| `tokens_before` | `number` | 是 |  |
-| `tokens_after` | `number` | 是 |  |
-| `reason` | `string \| null` |  |  |
-
-**示例**
-
-```json
-{
-  "count": 1,
-  "tokens_before": 100.0,
-  "tokens_after": 80.0
-}
-```
 
 ### `compact/stage`
 
-Compaction pipeline stage transition.
+Best-effort compaction pipeline stage diagnostic.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
+| `emit` | `lossy` | 是 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -722,97 +500,6 @@ Compaction pipeline stage transition.
   "stage": "prune",
   "phase": "before",
   "tokens": 100.0
-}
-```
-
-### `compact/end`
-
-Context compaction finished.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `tokens_before` | `number` | 是 |  |
-| `tokens_after` | `number` | 是 |  |
-| `changed` | `boolean` | 是 |  |
-| `summary` | `any` |  |  |
-| `split` | `any` |  |  |
-| `mid_turn` | `boolean \| null` |  |  |
-| `error` | `string \| null` |  |  |
-| `cancelled` | `boolean \| null` |  |  |
-
-**示例**
-
-```json
-{
-  "tokens_before": 100.0,
-  "tokens_after": 60.0,
-  "changed": true
-}
-```
-
-### `compact/after`
-
-Post-compaction summary and accounting.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `reason` | `string` | 是 |  |
-| `ok` | `boolean` | 是 |  |
-| `tokens_before` | `number` | 是 |  |
-| `tokens_after` | `number` | 是 |  |
-| `error` | `string \| null` |  |  |
-| `cancelled` | `boolean \| null` |  |  |
-
-**示例**
-
-```json
-{
-  "reason": "auto",
-  "ok": true,
-  "tokens_before": 100.0,
-  "tokens_after": 60.0
-}
-```
-
-### `compact/stalled`
-
-Compaction failed to reduce context below threshold.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `tokens` | `number` | 是 |  |
-| `threshold` | `number` | 是 |  |
-| `window` | `number` | 是 |  |
-| `compactions` | `integer ≥ 0` | 是 |  |
-| `overhead` | `number` | 是 |  |
-| `summary` | `number` | 是 |  |
-| `kept` | `number` | 是 |  |
-| `message` | `string` | 是 |  |
-
-**示例**
-
-```json
-{
-  "tokens": 100.0,
-  "threshold": 90.0,
-  "window": 128.0,
-  "compactions": 3,
-  "overhead": 10.0,
-  "summary": 20.0,
-  "kept": 70.0,
-  "message": "stalled"
 }
 ```
 
@@ -917,29 +604,6 @@ Active session created, resumed, or forked.
   "id": "s-1",
   "path": null,
   "reason": "start"
-}
-```
-
-### `session/entry`
-
-Session journal entry appended.
-
-| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
-|---|---|---|---|---|
-| `emit` | `required` | 否 | 否 | `continue` |
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `entry` | `object` | 是 |  |
-
-**示例**
-
-```json
-{
-  "entry": {
-    "type": "custom",
-    "kind": "note"
-  }
 }
 ```
 

@@ -6094,10 +6094,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/start"
+                  "const": "turn/started"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/AgentStart"
+                  "$ref": "#/notifications/event/$defs/TurnStarted"
                 }
               },
               "required": [
@@ -6110,10 +6110,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/turn-start"
+                  "const": "turn/completed"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/TurnStart"
+                  "$ref": "#/notifications/event/$defs/TurnCompleted"
                 }
               },
               "required": [
@@ -6126,10 +6126,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/stream"
+                  "const": "step/started"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/StreamPayload"
+                  "$ref": "#/notifications/event/$defs/StepStarted"
                 }
               },
               "required": [
@@ -6142,10 +6142,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/message-start"
+                  "const": "step/completed"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/MessageStart"
+                  "$ref": "#/notifications/event/$defs/StepCompleted"
                 }
               },
               "required": [
@@ -6158,10 +6158,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/message-update"
+                  "const": "item/started"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/MessageUpdate"
+                  "$ref": "#/notifications/event/$defs/ItemStarted"
                 }
               },
               "required": [
@@ -6174,10 +6174,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/message"
+                  "const": "item/delta"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/Message"
+                  "$ref": "#/notifications/event/$defs/ItemDelta"
                 }
               },
               "required": [
@@ -6190,10 +6190,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/message-end"
+                  "const": "item/completed"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/MessageEnd"
+                  "$ref": "#/notifications/event/$defs/ItemCompleted"
                 }
               },
               "required": [
@@ -6206,10 +6206,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/tool-start"
+                  "const": "queue/changed"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/ToolStart"
+                  "$ref": "#/notifications/event/$defs/QueueChanged"
                 }
               },
               "required": [
@@ -6222,119 +6222,7 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/tool-update"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ToolUpdate"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/tool-end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ToolEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/tool-result"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ToolResult"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/turn-end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/TurnEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/AgentEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/error"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/AgentError"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/request-error"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/RequestError"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/notice"
+                  "const": "notice"
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/Notice"
@@ -6350,10 +6238,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/steer"
+                  "const": "subagent/started"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/Steer"
+                  "$ref": "#/notifications/event/$defs/SubagentStarted"
                 }
               },
               "required": [
@@ -6366,26 +6254,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "agent/child-start"
+                  "const": "subagent/completed"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/AgentChildStart"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "agent/child-end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/AgentChildEnd"
+                  "$ref": "#/notifications/event/$defs/SubagentCompleted"
                 }
               },
               "required": [
@@ -6430,122 +6302,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "llm/retry"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/Retry"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/start"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactStart"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/pruned"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactPruned"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/offloaded"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactOffloaded"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "compact/stage"
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/CompactStage"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/end"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactEnd"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/after"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactAfter"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "compact/stalled"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactStalled"
                 }
               },
               "required": [
@@ -6642,22 +6402,6 @@
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/SessionChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "session/entry"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/SessionEntry"
                 }
               },
               "required": [
@@ -6784,42 +6528,26 @@
                   "type": "string",
                   "not": {
                     "enum": [
-                      "agent/start",
-                      "agent/turn-start",
-                      "agent/stream",
-                      "agent/message-start",
-                      "agent/message-update",
-                      "agent/message",
-                      "agent/message-end",
-                      "agent/tool-start",
-                      "agent/tool-update",
-                      "agent/tool-end",
-                      "agent/tool-result",
-                      "agent/turn-end",
-                      "agent/end",
-                      "agent/error",
-                      "agent/request-error",
-                      "agent/notice",
-                      "agent/steer",
-                      "agent/child-start",
-                      "agent/child-end",
+                      "turn/started",
+                      "turn/completed",
+                      "step/started",
+                      "step/completed",
+                      "item/started",
+                      "item/delta",
+                      "item/completed",
+                      "queue/changed",
+                      "notice",
+                      "subagent/started",
+                      "subagent/completed",
                       "approval/requested",
                       "approval/resolved",
-                      "llm/retry",
-                      "compact/start",
-                      "compact/pruned",
-                      "compact/offloaded",
                       "compact/stage",
-                      "compact/end",
-                      "compact/after",
-                      "compact/stalled",
                       "jobs/changed",
                       "status/changed",
                       "permission/changed",
                       "approval/changed",
                       "approval/review-result",
                       "session/changed",
-                      "session/entry",
                       "model/changed",
                       "usage/changed",
                       "web/providers-changed",
@@ -6841,11 +6569,26 @@
         }
       ],
       "$defs": {
-        "AgentStart": {
+        "TurnStarted": {
           "type": "object",
           "properties": {
             "turn_id": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
+            },
+            "trigger": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input_item_ids": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "text": {
               "type": [
@@ -6858,237 +6601,542 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "turn_id",
+            "trigger"
+          ],
+          "additionalProperties": true
+        },
+        "TurnCompleted": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "continue": {
+            "status": {
+              "$ref": "#/notifications/event/$defs/TurnStatus"
+            },
+            "termination_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/AgentTerminationReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
               "type": [
-                "boolean",
+                "string",
                 "null"
               ]
             },
-            "notification": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "turn_id"
-          ],
-          "additionalProperties": true
-        },
-        "TurnStart": {
-          "type": "object",
-          "properties": {
-            "turn": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "turn"
-          ],
-          "additionalProperties": true
-        },
-        "StreamPayload": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "enum": [
-                    "text_delta",
-                    "thinking_delta",
-                    "tool_call_delta"
-                  ]
-                },
-                "delta": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "type",
-                "delta"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "const": "tool_call_start"
-                },
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "type",
-                "id",
-                "name"
-              ]
-            },
-            {
-              "not": {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "enum": [
-                      "text_delta",
-                      "thinking_delta",
-                      "tool_call_delta",
-                      "tool_call_start"
-                    ]
-                  }
-                },
-                "required": [
-                  "type"
-                ]
-              }
-            }
-          ]
-        },
-        "MessageStart": {
-          "type": "object",
-          "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "message"
-          ],
-          "additionalProperties": true
-        },
-        "MessageUpdate": {
-          "type": "object",
-          "properties": {
-            "message": {
+            "structured": true,
+            "usage": {
               "type": [
                 "object",
                 "null"
               ],
               "additionalProperties": true
             },
-            "event": {
-              "$ref": "#/notifications/event/$defs/StreamPayload"
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "not_sent": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "event"
+            "turn_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "Message": {
+        "TurnStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
+        },
+        "StepStarted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "turn": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "model": true,
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id"
           ],
           "additionalProperties": true
         },
-        "MessageEnd": {
+        "StepCompleted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/notifications/event/$defs/StepStatus"
+            },
+            "stop_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true,
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "will_retry": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "delay_ms": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "ToolStart": {
+        "StepStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "ItemStarted": {
           "type": "object",
           "properties": {
-            "call": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
             },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "item": {
+              "$ref": "#/notifications/event/$defs/Item"
             }
           },
           "required": [
-            "call",
-            "info"
+            "item_id",
+            "item"
           ],
           "additionalProperties": true
         },
-        "ToolUpdate": {
-          "type": "object",
-          "properties": {
-            "call": {
+        "Item": {
+          "description": "Discriminated item payload shared across `item/started` and `item/completed`.",
+          "oneOf": [
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "user_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "content": true
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "partial": true
-          },
-          "required": [
-            "call"
-          ],
-          "additionalProperties": true
-        },
-        "ToolEnd": {
-          "type": "object",
-          "properties": {
-            "call": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "assistant_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "result": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "tool_call"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "call_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider_call_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "arguments": true,
+                "status": {
+                  "$ref": "#/notifications/event/$defs/ItemStatus"
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result_entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": true,
+                "call": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/notifications/event/$defs/ToolResultCall"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/notifications/event/$defs/ToolResultMessage"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "result_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/notifications/event/$defs/ResultStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "execution_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/notifications/event/$defs/ExecutionStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "info": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "call_id",
+                "name",
+                "status"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "custom"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "data": true,
+                "entry": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "compaction"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tokens_before": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "tokens_after": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "pruned_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "offloaded_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "changed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "summary": true,
+                "stalled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cancelled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             }
-          },
-          "required": [
-            "call",
-            "result"
-          ],
-          "additionalProperties": true
+          ]
         },
-        "ToolResult": {
-          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
-          "type": "object",
-          "properties": {
-            "call": {
-              "$ref": "#/notifications/event/$defs/ToolResultCall"
-            },
-            "message": {
-              "$ref": "#/notifications/event/$defs/ToolResultMessage"
-            },
-            "result_status": {
-              "$ref": "#/notifications/event/$defs/ResultStatus"
-            },
-            "execution_status": {
-              "$ref": "#/notifications/event/$defs/ExecutionStatus"
-            }
-          },
-          "required": [
-            "call",
-            "message",
-            "result_status",
-            "execution_status"
-          ],
-          "additionalProperties": true
+        "ItemStatus": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "denied",
+            "cancelled",
+            "persist_failed"
+          ]
         },
         "ToolResultCall": {
           "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
@@ -7155,115 +7203,161 @@
             "unknown"
           ]
         },
-        "TurnEnd": {
+        "ItemDelta": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "results": {
-              "type": "array",
-              "items": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "usage": true
+            "kind": {
+              "$ref": "#/notifications/event/$defs/ItemDeltaKind"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": true,
+            "event": true
           },
           "required": [
-            "message",
-            "results"
+            "turn_id",
+            "item_id",
+            "kind",
+            "delta",
+            "offset"
           ],
           "additionalProperties": true
         },
-        "AgentEnd": {
+        "ItemDeltaKind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "thinking",
+            "tool_arguments",
+            "tool_output",
+            "event"
+          ]
+        },
+        "ItemCompleted": {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
-            },
-            "messages": {
-              "type": "array",
-              "items": true
-            },
-            "usage": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "error_kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "termination_reason": {
-              "$ref": "#/notifications/event/$defs/AgentTerminationReason"
-            },
-            "not_sent": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "turn_id": {
               "type": [
                 "string",
                 "null"
+              ],
+              "minLength": 1
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/notifications/event/$defs/ItemStatus"
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/Item"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "item_omitted": {
+              "type": [
+                "boolean",
+                "null"
               ]
             }
           },
           "required": [
-            "text",
-            "messages",
-            "usage",
-            "termination_reason"
+            "item_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "AgentTerminationReason": {
-          "description": "Machine-readable final outcome; provider error text never controls this classification.",
-          "type": "string",
-          "enum": [
-            "completed",
-            "usage_limit",
-            "interrupted",
-            "turn_limit",
-            "error"
-          ]
-        },
-        "AgentError": {
+        "QueueChanged": {
           "type": "object",
           "properties": {
-            "error": {
-              "type": "string"
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/notifications/event/$defs/QueueItem"
+              }
+            },
+            "steer": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "follow": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
-            "error"
+            "items"
           ],
           "additionalProperties": true
         },
-        "RequestError": {
+        "QueueItem": {
           "type": "object",
           "properties": {
-            "error": {
+            "id": {
               "type": [
                 "string",
                 "null"
               ]
             },
-            "kind": {
+            "lane": {
+              "$ref": "#/notifications/event/$defs/QueueLane"
+            },
+            "text": {
               "type": [
                 "string",
                 "null"
               ]
             }
           },
+          "required": [
+            "lane"
+          ],
           "additionalProperties": true
+        },
+        "QueueLane": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "follow"
+          ]
         },
         "Notice": {
           "type": "object",
@@ -7273,6 +7367,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -7281,19 +7381,7 @@
           ],
           "additionalProperties": true
         },
-        "Steer": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "AgentChildStart": {
+        "SubagentStarted": {
           "type": "object",
           "properties": {
             "id": {
@@ -7339,6 +7427,12 @@
                 "null"
               ]
             },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "parent_session": {
               "type": [
                 "string",
@@ -7363,7 +7457,7 @@
           ],
           "additionalProperties": true
         },
-        "AgentChildEnd": {
+        "SubagentCompleted": {
           "type": "object",
           "properties": {
             "id": {
@@ -7389,14 +7483,8 @@
                 "null"
               ]
             },
-            "ok": {
-              "type": "boolean"
-            },
             "status": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "run_id": {
               "type": [
@@ -7411,6 +7499,12 @@
               ],
               "format": "uint64",
               "minimum": 0
+            },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "parent_session": {
               "type": [
@@ -7446,7 +7540,7 @@
           },
           "required": [
             "id",
-            "ok"
+            "status"
           ],
           "additionalProperties": true
         },
@@ -7617,107 +7711,6 @@
             "session"
           ]
         },
-        "Retry": {
-          "type": "object",
-          "properties": {
-            "attempt": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "delay_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": "string"
-            },
-            "kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reset": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "attempt",
-            "delay_ms",
-            "error",
-            "reset"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStart": {
-          "type": "object",
-          "properties": {
-            "messages": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "messages"
-          ],
-          "additionalProperties": true
-        },
-        "CompactPruned": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactOffloaded": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
         "CompactStage": {
           "type": "object",
           "properties": {
@@ -7764,134 +7757,6 @@
           "required": [
             "stage",
             "phase"
-          ],
-          "additionalProperties": true
-        },
-        "CompactEnd": {
-          "type": "object",
-          "properties": {
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "changed": {
-              "type": "boolean"
-            },
-            "summary": true,
-            "split": true,
-            "mid_turn": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "tokens_before",
-            "tokens_after",
-            "changed"
-          ],
-          "additionalProperties": true
-        },
-        "CompactAfter": {
-          "type": "object",
-          "properties": {
-            "reason": {
-              "type": "string"
-            },
-            "ok": {
-              "type": "boolean"
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "reason",
-            "ok",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStalled": {
-          "type": "object",
-          "properties": {
-            "tokens": {
-              "type": "number",
-              "format": "double"
-            },
-            "threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "window": {
-              "type": "number",
-              "format": "double"
-            },
-            "compactions": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "overhead": {
-              "type": "number",
-              "format": "double"
-            },
-            "summary": {
-              "type": "number",
-              "format": "double"
-            },
-            "kept": {
-              "type": "number",
-              "format": "double"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "tokens",
-            "threshold",
-            "window",
-            "compactions",
-            "overhead",
-            "summary",
-            "kept",
-            "message"
           ],
           "additionalProperties": true
         },
@@ -8010,19 +7875,6 @@
           "required": [
             "id",
             "reason"
-          ],
-          "additionalProperties": true
-        },
-        "SessionEntry": {
-          "type": "object",
-          "properties": {
-            "entry": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "entry"
           ],
           "additionalProperties": true
         },
@@ -10163,10 +10015,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/start"
+              "const": "turn/started"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/AgentStart"
+              "$ref": "#/headless/line/$defs/TurnStarted"
             }
           },
           "required": [
@@ -10179,10 +10031,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/turn-start"
+              "const": "turn/completed"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/TurnStart"
+              "$ref": "#/headless/line/$defs/TurnCompleted"
             }
           },
           "required": [
@@ -10195,10 +10047,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/stream"
+              "const": "step/started"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/StreamPayload"
+              "$ref": "#/headless/line/$defs/StepStarted"
             }
           },
           "required": [
@@ -10211,10 +10063,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-start"
+              "const": "step/completed"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/MessageStart"
+              "$ref": "#/headless/line/$defs/StepCompleted"
             }
           },
           "required": [
@@ -10227,10 +10079,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-update"
+              "const": "item/started"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/MessageUpdate"
+              "$ref": "#/headless/line/$defs/ItemStarted"
             }
           },
           "required": [
@@ -10243,10 +10095,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message"
+              "const": "item/delta"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/Message"
+              "$ref": "#/headless/line/$defs/ItemDelta"
             }
           },
           "required": [
@@ -10259,10 +10111,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-end"
+              "const": "item/completed"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/MessageEnd"
+              "$ref": "#/headless/line/$defs/ItemCompleted"
             }
           },
           "required": [
@@ -10275,10 +10127,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/tool-start"
+              "const": "queue/changed"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/ToolStart"
+              "$ref": "#/headless/line/$defs/QueueChanged"
             }
           },
           "required": [
@@ -10291,119 +10143,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/tool-update"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ToolUpdate"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/tool-end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ToolEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/tool-result"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ToolResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/turn-end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/TurnEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/AgentEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/error"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/AgentError"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/request-error"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/RequestError"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/notice"
+              "const": "notice"
             },
             "data": {
               "$ref": "#/headless/line/$defs/Notice"
@@ -10419,10 +10159,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/steer"
+              "const": "subagent/started"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/Steer"
+              "$ref": "#/headless/line/$defs/SubagentStarted"
             }
           },
           "required": [
@@ -10435,26 +10175,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/child-start"
+              "const": "subagent/completed"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/AgentChildStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/child-end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/AgentChildEnd"
+              "$ref": "#/headless/line/$defs/SubagentCompleted"
             }
           },
           "required": [
@@ -10499,122 +10223,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "llm/retry"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/Retry"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/start"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/pruned"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactPruned"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/offloaded"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactOffloaded"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "compact/stage"
             },
             "data": {
               "$ref": "#/headless/line/$defs/CompactStage"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/end"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/after"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactAfter"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/stalled"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactStalled"
             }
           },
           "required": [
@@ -10711,22 +10323,6 @@
             },
             "data": {
               "$ref": "#/headless/line/$defs/SessionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "session/entry"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/SessionEntry"
             }
           },
           "required": [
@@ -11029,7 +10625,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/47/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/31/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -11064,42 +10660,26 @@
               "type": "string",
               "not": {
                 "enum": [
-                  "agent/start",
-                  "agent/turn-start",
-                  "agent/stream",
-                  "agent/message-start",
-                  "agent/message-update",
-                  "agent/message",
-                  "agent/message-end",
-                  "agent/tool-start",
-                  "agent/tool-update",
-                  "agent/tool-end",
-                  "agent/tool-result",
-                  "agent/turn-end",
-                  "agent/end",
-                  "agent/error",
-                  "agent/request-error",
-                  "agent/notice",
-                  "agent/steer",
-                  "agent/child-start",
-                  "agent/child-end",
+                  "turn/started",
+                  "turn/completed",
+                  "step/started",
+                  "step/completed",
+                  "item/started",
+                  "item/delta",
+                  "item/completed",
+                  "queue/changed",
+                  "notice",
+                  "subagent/started",
+                  "subagent/completed",
                   "approval/requested",
                   "approval/resolved",
-                  "llm/retry",
-                  "compact/start",
-                  "compact/pruned",
-                  "compact/offloaded",
                   "compact/stage",
-                  "compact/end",
-                  "compact/after",
-                  "compact/stalled",
                   "jobs/changed",
                   "status/changed",
                   "permission/changed",
                   "approval/changed",
                   "approval/review-result",
                   "session/changed",
-                  "session/entry",
                   "model/changed",
                   "usage/changed",
                   "web/providers-changed",
@@ -11124,11 +10704,26 @@
         }
       ],
       "$defs": {
-        "AgentStart": {
+        "TurnStarted": {
           "type": "object",
           "properties": {
             "turn_id": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
+            },
+            "trigger": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input_item_ids": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "text": {
               "type": [
@@ -11141,237 +10736,542 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "turn_id",
+            "trigger"
+          ],
+          "additionalProperties": true
+        },
+        "TurnCompleted": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "continue": {
+            "status": {
+              "$ref": "#/headless/line/$defs/TurnStatus"
+            },
+            "termination_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/AgentTerminationReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
               "type": [
-                "boolean",
+                "string",
                 "null"
               ]
             },
-            "notification": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "turn_id"
-          ],
-          "additionalProperties": true
-        },
-        "TurnStart": {
-          "type": "object",
-          "properties": {
-            "turn": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "turn"
-          ],
-          "additionalProperties": true
-        },
-        "StreamPayload": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "enum": [
-                    "text_delta",
-                    "thinking_delta",
-                    "tool_call_delta"
-                  ]
-                },
-                "delta": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "type",
-                "delta"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "const": "tool_call_start"
-                },
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "type",
-                "id",
-                "name"
-              ]
-            },
-            {
-              "not": {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "enum": [
-                      "text_delta",
-                      "thinking_delta",
-                      "tool_call_delta",
-                      "tool_call_start"
-                    ]
-                  }
-                },
-                "required": [
-                  "type"
-                ]
-              }
-            }
-          ]
-        },
-        "MessageStart": {
-          "type": "object",
-          "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "message"
-          ],
-          "additionalProperties": true
-        },
-        "MessageUpdate": {
-          "type": "object",
-          "properties": {
-            "message": {
+            "structured": true,
+            "usage": {
               "type": [
                 "object",
                 "null"
               ],
               "additionalProperties": true
             },
-            "event": {
-              "$ref": "#/headless/line/$defs/StreamPayload"
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "not_sent": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "event"
+            "turn_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "Message": {
+        "TurnStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
+        },
+        "StepStarted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "turn": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "model": true,
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id"
           ],
           "additionalProperties": true
         },
-        "MessageEnd": {
+        "StepCompleted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/headless/line/$defs/StepStatus"
+            },
+            "stop_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true,
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "will_retry": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "delay_ms": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "ToolStart": {
+        "StepStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "ItemStarted": {
           "type": "object",
           "properties": {
-            "call": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
             },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "item": {
+              "$ref": "#/headless/line/$defs/Item"
             }
           },
           "required": [
-            "call",
-            "info"
+            "item_id",
+            "item"
           ],
           "additionalProperties": true
         },
-        "ToolUpdate": {
-          "type": "object",
-          "properties": {
-            "call": {
+        "Item": {
+          "description": "Discriminated item payload shared across `item/started` and `item/completed`.",
+          "oneOf": [
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "user_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "content": true
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "partial": true
-          },
-          "required": [
-            "call"
-          ],
-          "additionalProperties": true
-        },
-        "ToolEnd": {
-          "type": "object",
-          "properties": {
-            "call": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "assistant_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "result": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "tool_call"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "call_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider_call_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "arguments": true,
+                "status": {
+                  "$ref": "#/headless/line/$defs/ItemStatus"
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result_entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": true,
+                "call": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/line/$defs/ToolResultCall"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/line/$defs/ToolResultMessage"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "result_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/line/$defs/ResultStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "execution_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/line/$defs/ExecutionStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "info": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "call_id",
+                "name",
+                "status"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "custom"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "data": true,
+                "entry": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "compaction"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tokens_before": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "tokens_after": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "pruned_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "offloaded_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "changed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "summary": true,
+                "stalled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cancelled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             }
-          },
-          "required": [
-            "call",
-            "result"
-          ],
-          "additionalProperties": true
+          ]
         },
-        "ToolResult": {
-          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
-          "type": "object",
-          "properties": {
-            "call": {
-              "$ref": "#/headless/line/$defs/ToolResultCall"
-            },
-            "message": {
-              "$ref": "#/headless/line/$defs/ToolResultMessage"
-            },
-            "result_status": {
-              "$ref": "#/headless/line/$defs/ResultStatus"
-            },
-            "execution_status": {
-              "$ref": "#/headless/line/$defs/ExecutionStatus"
-            }
-          },
-          "required": [
-            "call",
-            "message",
-            "result_status",
-            "execution_status"
-          ],
-          "additionalProperties": true
+        "ItemStatus": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "denied",
+            "cancelled",
+            "persist_failed"
+          ]
         },
         "ToolResultCall": {
           "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
@@ -11438,115 +11338,161 @@
             "unknown"
           ]
         },
-        "TurnEnd": {
+        "ItemDelta": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "results": {
-              "type": "array",
-              "items": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "usage": true
+            "kind": {
+              "$ref": "#/headless/line/$defs/ItemDeltaKind"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": true,
+            "event": true
           },
           "required": [
-            "message",
-            "results"
+            "turn_id",
+            "item_id",
+            "kind",
+            "delta",
+            "offset"
           ],
           "additionalProperties": true
         },
-        "AgentEnd": {
+        "ItemDeltaKind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "thinking",
+            "tool_arguments",
+            "tool_output",
+            "event"
+          ]
+        },
+        "ItemCompleted": {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
-            },
-            "messages": {
-              "type": "array",
-              "items": true
-            },
-            "usage": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "error_kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "termination_reason": {
-              "$ref": "#/headless/line/$defs/AgentTerminationReason"
-            },
-            "not_sent": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "turn_id": {
               "type": [
                 "string",
                 "null"
+              ],
+              "minLength": 1
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/headless/line/$defs/ItemStatus"
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/Item"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "item_omitted": {
+              "type": [
+                "boolean",
+                "null"
               ]
             }
           },
           "required": [
-            "text",
-            "messages",
-            "usage",
-            "termination_reason"
+            "item_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "AgentTerminationReason": {
-          "description": "Machine-readable final outcome; provider error text never controls this classification.",
-          "type": "string",
-          "enum": [
-            "completed",
-            "usage_limit",
-            "interrupted",
-            "turn_limit",
-            "error"
-          ]
-        },
-        "AgentError": {
+        "QueueChanged": {
           "type": "object",
           "properties": {
-            "error": {
-              "type": "string"
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/headless/line/$defs/QueueItem"
+              }
+            },
+            "steer": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "follow": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
-            "error"
+            "items"
           ],
           "additionalProperties": true
         },
-        "RequestError": {
+        "QueueItem": {
           "type": "object",
           "properties": {
-            "error": {
+            "id": {
               "type": [
                 "string",
                 "null"
               ]
             },
-            "kind": {
+            "lane": {
+              "$ref": "#/headless/line/$defs/QueueLane"
+            },
+            "text": {
               "type": [
                 "string",
                 "null"
               ]
             }
           },
+          "required": [
+            "lane"
+          ],
           "additionalProperties": true
+        },
+        "QueueLane": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "follow"
+          ]
         },
         "Notice": {
           "type": "object",
@@ -11556,6 +11502,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -11564,19 +11516,7 @@
           ],
           "additionalProperties": true
         },
-        "Steer": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "AgentChildStart": {
+        "SubagentStarted": {
           "type": "object",
           "properties": {
             "id": {
@@ -11622,6 +11562,12 @@
                 "null"
               ]
             },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "parent_session": {
               "type": [
                 "string",
@@ -11646,7 +11592,7 @@
           ],
           "additionalProperties": true
         },
-        "AgentChildEnd": {
+        "SubagentCompleted": {
           "type": "object",
           "properties": {
             "id": {
@@ -11672,14 +11618,8 @@
                 "null"
               ]
             },
-            "ok": {
-              "type": "boolean"
-            },
             "status": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "run_id": {
               "type": [
@@ -11694,6 +11634,12 @@
               ],
               "format": "uint64",
               "minimum": 0
+            },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "parent_session": {
               "type": [
@@ -11729,7 +11675,7 @@
           },
           "required": [
             "id",
-            "ok"
+            "status"
           ],
           "additionalProperties": true
         },
@@ -11900,107 +11846,6 @@
             "session"
           ]
         },
-        "Retry": {
-          "type": "object",
-          "properties": {
-            "attempt": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "delay_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": "string"
-            },
-            "kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reset": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "attempt",
-            "delay_ms",
-            "error",
-            "reset"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStart": {
-          "type": "object",
-          "properties": {
-            "messages": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "messages"
-          ],
-          "additionalProperties": true
-        },
-        "CompactPruned": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactOffloaded": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
         "CompactStage": {
           "type": "object",
           "properties": {
@@ -12047,134 +11892,6 @@
           "required": [
             "stage",
             "phase"
-          ],
-          "additionalProperties": true
-        },
-        "CompactEnd": {
-          "type": "object",
-          "properties": {
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "changed": {
-              "type": "boolean"
-            },
-            "summary": true,
-            "split": true,
-            "mid_turn": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "tokens_before",
-            "tokens_after",
-            "changed"
-          ],
-          "additionalProperties": true
-        },
-        "CompactAfter": {
-          "type": "object",
-          "properties": {
-            "reason": {
-              "type": "string"
-            },
-            "ok": {
-              "type": "boolean"
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "reason",
-            "ok",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStalled": {
-          "type": "object",
-          "properties": {
-            "tokens": {
-              "type": "number",
-              "format": "double"
-            },
-            "threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "window": {
-              "type": "number",
-              "format": "double"
-            },
-            "compactions": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "overhead": {
-              "type": "number",
-              "format": "double"
-            },
-            "summary": {
-              "type": "number",
-              "format": "double"
-            },
-            "kept": {
-              "type": "number",
-              "format": "double"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "tokens",
-            "threshold",
-            "window",
-            "compactions",
-            "overhead",
-            "summary",
-            "kept",
-            "message"
           ],
           "additionalProperties": true
         },
@@ -12293,19 +12010,6 @@
           "required": [
             "id",
             "reason"
-          ],
-          "additionalProperties": true
-        },
-        "SessionEntry": {
-          "type": "object",
-          "properties": {
-            "entry": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "entry"
           ],
           "additionalProperties": true
         },
@@ -12570,10 +12274,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/start"
+              "const": "turn/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentStart"
+              "$ref": "#/headless/builtinEvent/$defs/TurnStarted"
             }
           },
           "required": [
@@ -12586,10 +12290,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/turn-start"
+              "const": "turn/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/TurnStart"
+              "$ref": "#/headless/builtinEvent/$defs/TurnCompleted"
             }
           },
           "required": [
@@ -12602,10 +12306,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/stream"
+              "const": "step/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/StreamPayload"
+              "$ref": "#/headless/builtinEvent/$defs/StepStarted"
             }
           },
           "required": [
@@ -12618,10 +12322,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-start"
+              "const": "step/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/MessageStart"
+              "$ref": "#/headless/builtinEvent/$defs/StepCompleted"
             }
           },
           "required": [
@@ -12634,10 +12338,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-update"
+              "const": "item/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/MessageUpdate"
+              "$ref": "#/headless/builtinEvent/$defs/ItemStarted"
             }
           },
           "required": [
@@ -12650,10 +12354,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message"
+              "const": "item/delta"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/Message"
+              "$ref": "#/headless/builtinEvent/$defs/ItemDelta"
             }
           },
           "required": [
@@ -12666,10 +12370,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/message-end"
+              "const": "item/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/MessageEnd"
+              "$ref": "#/headless/builtinEvent/$defs/ItemCompleted"
             }
           },
           "required": [
@@ -12682,10 +12386,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/tool-start"
+              "const": "queue/changed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolStart"
+              "$ref": "#/headless/builtinEvent/$defs/QueueChanged"
             }
           },
           "required": [
@@ -12698,119 +12402,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/tool-update"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolUpdate"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/tool-end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/tool-result"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/turn-end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/TurnEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/error"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentError"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/request-error"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/RequestError"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/notice"
+              "const": "notice"
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/Notice"
@@ -12826,10 +12418,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/steer"
+              "const": "subagent/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/Steer"
+              "$ref": "#/headless/builtinEvent/$defs/SubagentStarted"
             }
           },
           "required": [
@@ -12842,26 +12434,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "agent/child-start"
+              "const": "subagent/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentChildStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "agent/child-end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentChildEnd"
+              "$ref": "#/headless/builtinEvent/$defs/SubagentCompleted"
             }
           },
           "required": [
@@ -12906,122 +12482,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "llm/retry"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/Retry"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/start"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactStart"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/pruned"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactPruned"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/offloaded"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactOffloaded"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "compact/stage"
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/CompactStage"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/end"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactEnd"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/after"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactAfter"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/stalled"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactStalled"
             }
           },
           "required": [
@@ -13118,22 +12582,6 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/SessionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "session/entry"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/SessionEntry"
             }
           },
           "required": [
@@ -13255,11 +12703,26 @@
         }
       ],
       "$defs": {
-        "AgentStart": {
+        "TurnStarted": {
           "type": "object",
           "properties": {
             "turn_id": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
+            },
+            "trigger": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input_item_ids": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "text": {
               "type": [
@@ -13272,237 +12735,542 @@
                 "string",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "turn_id",
+            "trigger"
+          ],
+          "additionalProperties": true
+        },
+        "TurnCompleted": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "continue": {
+            "status": {
+              "$ref": "#/headless/builtinEvent/$defs/TurnStatus"
+            },
+            "termination_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/AgentTerminationReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
               "type": [
-                "boolean",
+                "string",
                 "null"
               ]
             },
-            "notification": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "turn_id"
-          ],
-          "additionalProperties": true
-        },
-        "TurnStart": {
-          "type": "object",
-          "properties": {
-            "turn": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "turn"
-          ],
-          "additionalProperties": true
-        },
-        "StreamPayload": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "enum": [
-                    "text_delta",
-                    "thinking_delta",
-                    "tool_call_delta"
-                  ]
-                },
-                "delta": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "type",
-                "delta"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "const": "tool_call_start"
-                },
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "type",
-                "id",
-                "name"
-              ]
-            },
-            {
-              "not": {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "enum": [
-                      "text_delta",
-                      "thinking_delta",
-                      "tool_call_delta",
-                      "tool_call_start"
-                    ]
-                  }
-                },
-                "required": [
-                  "type"
-                ]
-              }
-            }
-          ]
-        },
-        "MessageStart": {
-          "type": "object",
-          "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "message"
-          ],
-          "additionalProperties": true
-        },
-        "MessageUpdate": {
-          "type": "object",
-          "properties": {
-            "message": {
+            "structured": true,
+            "usage": {
               "type": [
                 "object",
                 "null"
               ],
               "additionalProperties": true
             },
-            "event": {
-              "$ref": "#/headless/builtinEvent/$defs/StreamPayload"
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "not_sent": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "event"
+            "turn_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "Message": {
+        "TurnStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
+        },
+        "StepStarted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "turn": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "model": true,
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id"
           ],
           "additionalProperties": true
         },
-        "MessageEnd": {
+        "StepCompleted": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/headless/builtinEvent/$defs/StepStatus"
+            },
+            "stop_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true,
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "will_retry": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "delay_ms": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
-            "message"
+            "turn_id",
+            "step_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "ToolStart": {
+        "StepStatus": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "ItemStarted": {
           "type": "object",
           "properties": {
-            "call": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
             },
-            "info": {
-              "type": "object",
-              "additionalProperties": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "step_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "item": {
+              "$ref": "#/headless/builtinEvent/$defs/Item"
             }
           },
           "required": [
-            "call",
-            "info"
+            "item_id",
+            "item"
           ],
           "additionalProperties": true
         },
-        "ToolUpdate": {
-          "type": "object",
-          "properties": {
-            "call": {
+        "Item": {
+          "description": "Discriminated item payload shared across `item/started` and `item/completed`.",
+          "oneOf": [
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "user_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "content": true
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "partial": true
-          },
-          "required": [
-            "call"
-          ],
-          "additionalProperties": true
-        },
-        "ToolEnd": {
-          "type": "object",
-          "properties": {
-            "call": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "assistant_message"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             },
-            "result": {
+            {
               "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "tool_call"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "call_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider_call_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "arguments": true,
+                "status": {
+                  "$ref": "#/headless/builtinEvent/$defs/ItemStatus"
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result_entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": true,
+                "call": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/builtinEvent/$defs/ToolResultCall"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/builtinEvent/$defs/ToolResultMessage"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "result_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/builtinEvent/$defs/ResultStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "execution_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/builtinEvent/$defs/ExecutionStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "info": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "call_id",
+                "name",
+                "status"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "custom"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                },
+                "data": true,
+                "entry": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "compaction"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entry_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tokens_before": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "tokens_after": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "pruned_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "offloaded_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "changed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "summary": true,
+                "stalled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cancelled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
               "additionalProperties": true
             }
-          },
-          "required": [
-            "call",
-            "result"
-          ],
-          "additionalProperties": true
+          ]
         },
-        "ToolResult": {
-          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
-          "type": "object",
-          "properties": {
-            "call": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolResultCall"
-            },
-            "message": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolResultMessage"
-            },
-            "result_status": {
-              "$ref": "#/headless/builtinEvent/$defs/ResultStatus"
-            },
-            "execution_status": {
-              "$ref": "#/headless/builtinEvent/$defs/ExecutionStatus"
-            }
-          },
-          "required": [
-            "call",
-            "message",
-            "result_status",
-            "execution_status"
-          ],
-          "additionalProperties": true
+        "ItemStatus": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "denied",
+            "cancelled",
+            "persist_failed"
+          ]
         },
         "ToolResultCall": {
           "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
@@ -13569,115 +13337,161 @@
             "unknown"
           ]
         },
-        "TurnEnd": {
+        "ItemDelta": {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "object",
-              "additionalProperties": true
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "results": {
-              "type": "array",
-              "items": true
+            "item_id": {
+              "type": "string",
+              "minLength": 1
             },
-            "usage": true
+            "kind": {
+              "$ref": "#/headless/builtinEvent/$defs/ItemDeltaKind"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partial": true,
+            "event": true
           },
           "required": [
-            "message",
-            "results"
+            "turn_id",
+            "item_id",
+            "kind",
+            "delta",
+            "offset"
           ],
           "additionalProperties": true
         },
-        "AgentEnd": {
+        "ItemDeltaKind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "thinking",
+            "tool_arguments",
+            "tool_output",
+            "event"
+          ]
+        },
+        "ItemCompleted": {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
-            },
-            "messages": {
-              "type": "array",
-              "items": true
-            },
-            "usage": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "error_kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "termination_reason": {
-              "$ref": "#/headless/builtinEvent/$defs/AgentTerminationReason"
-            },
-            "not_sent": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "turn_id": {
               "type": [
                 "string",
                 "null"
+              ],
+              "minLength": 1
+            },
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/headless/builtinEvent/$defs/ItemStatus"
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/Item"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "item_omitted": {
+              "type": [
+                "boolean",
+                "null"
               ]
             }
           },
           "required": [
-            "text",
-            "messages",
-            "usage",
-            "termination_reason"
+            "item_id",
+            "status"
           ],
           "additionalProperties": true
         },
-        "AgentTerminationReason": {
-          "description": "Machine-readable final outcome; provider error text never controls this classification.",
-          "type": "string",
-          "enum": [
-            "completed",
-            "usage_limit",
-            "interrupted",
-            "turn_limit",
-            "error"
-          ]
-        },
-        "AgentError": {
+        "QueueChanged": {
           "type": "object",
           "properties": {
-            "error": {
-              "type": "string"
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/headless/builtinEvent/$defs/QueueItem"
+              }
+            },
+            "steer": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "follow": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": true
+            },
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
-            "error"
+            "items"
           ],
           "additionalProperties": true
         },
-        "RequestError": {
+        "QueueItem": {
           "type": "object",
           "properties": {
-            "error": {
+            "id": {
               "type": [
                 "string",
                 "null"
               ]
             },
-            "kind": {
+            "lane": {
+              "$ref": "#/headless/builtinEvent/$defs/QueueLane"
+            },
+            "text": {
               "type": [
                 "string",
                 "null"
               ]
             }
           },
+          "required": [
+            "lane"
+          ],
           "additionalProperties": true
+        },
+        "QueueLane": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "follow"
+          ]
         },
         "Notice": {
           "type": "object",
@@ -13687,6 +13501,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -13695,19 +13515,7 @@
           ],
           "additionalProperties": true
         },
-        "Steer": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "AgentChildStart": {
+        "SubagentStarted": {
           "type": "object",
           "properties": {
             "id": {
@@ -13753,6 +13561,12 @@
                 "null"
               ]
             },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "parent_session": {
               "type": [
                 "string",
@@ -13777,7 +13591,7 @@
           ],
           "additionalProperties": true
         },
-        "AgentChildEnd": {
+        "SubagentCompleted": {
           "type": "object",
           "properties": {
             "id": {
@@ -13803,14 +13617,8 @@
                 "null"
               ]
             },
-            "ok": {
-              "type": "boolean"
-            },
             "status": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "run_id": {
               "type": [
@@ -13825,6 +13633,12 @@
               ],
               "format": "uint64",
               "minimum": 0
+            },
+            "parent_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "parent_session": {
               "type": [
@@ -13860,7 +13674,7 @@
           },
           "required": [
             "id",
-            "ok"
+            "status"
           ],
           "additionalProperties": true
         },
@@ -14031,107 +13845,6 @@
             "session"
           ]
         },
-        "Retry": {
-          "type": "object",
-          "properties": {
-            "attempt": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "delay_ms": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": "string"
-            },
-            "kind": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reset": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "attempt",
-            "delay_ms",
-            "error",
-            "reset"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStart": {
-          "type": "object",
-          "properties": {
-            "messages": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "messages"
-          ],
-          "additionalProperties": true
-        },
-        "CompactPruned": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactOffloaded": {
-          "type": "object",
-          "properties": {
-            "count": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "count",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
         "CompactStage": {
           "type": "object",
           "properties": {
@@ -14178,134 +13891,6 @@
           "required": [
             "stage",
             "phase"
-          ],
-          "additionalProperties": true
-        },
-        "CompactEnd": {
-          "type": "object",
-          "properties": {
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "changed": {
-              "type": "boolean"
-            },
-            "summary": true,
-            "split": true,
-            "mid_turn": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "tokens_before",
-            "tokens_after",
-            "changed"
-          ],
-          "additionalProperties": true
-        },
-        "CompactAfter": {
-          "type": "object",
-          "properties": {
-            "reason": {
-              "type": "string"
-            },
-            "ok": {
-              "type": "boolean"
-            },
-            "tokens_before": {
-              "type": "number",
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": "number",
-              "format": "double"
-            },
-            "error": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "cancelled": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "reason",
-            "ok",
-            "tokens_before",
-            "tokens_after"
-          ],
-          "additionalProperties": true
-        },
-        "CompactStalled": {
-          "type": "object",
-          "properties": {
-            "tokens": {
-              "type": "number",
-              "format": "double"
-            },
-            "threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "window": {
-              "type": "number",
-              "format": "double"
-            },
-            "compactions": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "overhead": {
-              "type": "number",
-              "format": "double"
-            },
-            "summary": {
-              "type": "number",
-              "format": "double"
-            },
-            "kept": {
-              "type": "number",
-              "format": "double"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "tokens",
-            "threshold",
-            "window",
-            "compactions",
-            "overhead",
-            "summary",
-            "kept",
-            "message"
           ],
           "additionalProperties": true
         },
@@ -14424,19 +14009,6 @@
           "required": [
             "id",
             "reason"
-          ],
-          "additionalProperties": true
-        },
-        "SessionEntry": {
-          "type": "object",
-          "properties": {
-            "entry": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "entry"
           ],
           "additionalProperties": true
         },
@@ -14843,42 +14415,26 @@
       }
     },
     "publicEvents": [
-      "agent/start",
-      "agent/turn-start",
-      "agent/stream",
-      "agent/message-start",
-      "agent/message-update",
-      "agent/message",
-      "agent/message-end",
-      "agent/tool-start",
-      "agent/tool-update",
-      "agent/tool-end",
-      "agent/tool-result",
-      "agent/turn-end",
-      "agent/end",
-      "agent/error",
-      "agent/request-error",
-      "agent/notice",
-      "agent/steer",
-      "agent/child-start",
-      "agent/child-end",
+      "turn/started",
+      "turn/completed",
+      "step/started",
+      "step/completed",
+      "item/started",
+      "item/delta",
+      "item/completed",
+      "queue/changed",
+      "notice",
+      "subagent/started",
+      "subagent/completed",
       "approval/requested",
       "approval/resolved",
-      "llm/retry",
-      "compact/start",
-      "compact/pruned",
-      "compact/offloaded",
       "compact/stage",
-      "compact/end",
-      "compact/after",
-      "compact/stalled",
       "jobs/changed",
       "status/changed",
       "permission/changed",
       "approval/changed",
       "approval/review-result",
       "session/changed",
-      "session/entry",
       "model/changed",
       "usage/changed",
       "web/providers-changed",

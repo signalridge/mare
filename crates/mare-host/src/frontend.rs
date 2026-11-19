@@ -260,7 +260,7 @@ impl Host {
         if let Some(reason) = mare_binding::exec_gate::poison_reason(self.lua())
             && !matches!(text.trim(), "/quit" | "/exit" | "/status")
         {
-            self.kernel.emit_json("agent/notice", serde_json::json!({"level": "error", "text": reason})).await;
+            self.kernel.emit_json("notice", serde_json::json!({"level": "error", "text": reason})).await;
             return serde_json::json!({ "ok": false, "message": reason });
         }
         // a typed command waits out a reload in progress (not /quit, /exit, /status); typed text

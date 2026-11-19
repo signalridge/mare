@@ -109,7 +109,7 @@ return {
 		ctx:on("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
-		ctx:on("agent/end", function()
+		ctx:on("turn/completed", function()
 			run_external()
 			local b = git.branch()
 			if b ~= S.branch then

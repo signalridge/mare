@@ -70,7 +70,6 @@ return function(D)
 			S.interrupt()
 		else
 			S.run_error = err
-			ctx.bus:emit("agent/error", { error = S.run_error })
 		end
 	end
 
@@ -89,7 +88,6 @@ return function(D)
 		-- nothing is sent
 		if A.halt then
 			S.run_error = A.halt
-			ctx.bus:emit("agent/error", { error = S.run_error })
 			return nil, nil
 		end
 		-- Commit the step's participant state and disclosures once, installing them into the
@@ -121,7 +119,9 @@ return function(D)
 			tools = resolve_tool_defs(tool_cache, model, frozen_model, opts.tools),
 			cancel = S.token,
 			session_id = A.session_id,
+			turn_id = A.turn_id,
 			step_id = step_id,
+			turn = S.turns,
 			output_schema = S.compiled_output_schema and S.compiled_output_schema:value() or nil,
 		}
 		req = ctx.bus:waterfall_checked("request/build", req) or req
@@ -161,10 +161,11 @@ return function(D)
 
 	-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 	-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
-	local function create_stream_sink(model)
+	local function create_stream_sink(model, step_id)
 		local native = mare.stream.coalescer()
 		local message_started = false
 		local pre_id = mare.crypto.random_hex(8)
+		local offsets = { text = 0, thinking = 0, tool_arguments = 0, event = 0 }
 		local stream_message = {
 			role = "assistant",
 			provider = model and model.provider or nil,
@@ -173,10 +174,60 @@ return function(D)
 		local function emit_stream(ev)
 			if not message_started then
 				message_started = true
-				ctx.bus:emit("agent/message-start", { message = stream_message, id = pre_id })
+				ctx.bus:emit("item/started", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					step_id = step_id,
+					item = { id = pre_id, type = "assistant_message", message = stream_message },
+				})
 			end
-			ctx.bus:emit("agent/stream", ev)
-			ctx.bus:emit("agent/message-update", { message = stream_message, event = ev, id = pre_id })
+			local t = ev.type
+			if t == "text_delta" then
+				local delta = ev.delta or ""
+				local off = offsets.text
+				offsets.text = off + #delta
+				ctx.bus:emit("item/delta", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					kind = "text",
+					delta = delta,
+					offset = off,
+				})
+			elseif t == "thinking_delta" then
+				local delta = ev.delta or ""
+				local off = offsets.thinking
+				offsets.thinking = off + #delta
+				ctx.bus:emit("item/delta", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					kind = "thinking",
+					delta = delta,
+					offset = off,
+				})
+			elseif t == "tool_call_delta" then
+				local delta = ev.delta or ""
+				local off = offsets.tool_arguments
+				offsets.tool_arguments = off + #delta
+				ctx.bus:emit("item/delta", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					kind = "tool_arguments",
+					delta = delta,
+					offset = off,
+					call_id = ev.id,
+				})
+			else
+				local off = offsets.event
+				offsets.event = off + 1
+				ctx.bus:emit("item/delta", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					kind = "event",
+					delta = "",
+					offset = off,
+					event = ev,
+				})
+			end
 		end
 		local function flush()
 			local ev = native:take_pending()
@@ -213,13 +264,19 @@ return function(D)
 		local function get_id()
 			return pre_id
 		end
-		local function reset_id()
+		local function reset_id(status, final_msg)
 			native:take_pending()
 			if message_started then
-				ctx.bus:emit("agent/message-end", { message = stream_message, id = pre_id })
+				ctx.bus:emit("item/completed", {
+					turn_id = A.turn_id,
+					item_id = pre_id,
+					status = status or "cancelled",
+					item = { id = pre_id, type = "assistant_message", message = final_msg or stream_message },
+				})
 			end
 			pre_id = mare.crypto.random_hex(8)
 			message_started = false
+			offsets = { text = 0, thinking = 0, tool_arguments = 0, event = 0 }
 		end
 		return sink, flush, is_message_started, get_id, reset_id
 	end
@@ -291,13 +348,10 @@ return function(D)
 				)
 			end
 		end
-		if msg.stop_reason == "error" then
-			ctx.bus:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
-		end
 		return msg, rid
 	end
 
-	local function try_recover_response(S, msg, message_started, message_id)
+	local function try_recover_response(S, msg, message_started, message_id, reset_id)
 		-- context overflow (pi/dsh/Codex/Kimi): drop the failed reply, run the staged
 		-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
 		-- a row, then stop with an error
@@ -309,8 +363,8 @@ return function(D)
 				S.overflow_rounds = S.overflow_rounds + 1
 				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
 				if ok then
-					if message_started then
-						ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
+					if message_started and reset_id then
+						reset_id("failed", msg)
 					end
 					S.turns = S.turns - 1
 					return "retry"
@@ -334,7 +388,7 @@ return function(D)
 			and D.follow.compact()
 		if KI and KI.offload_images ~= nil and not require("mare_lib").callable(KI.offload_images) then
 			ctx.bus:emit(
-				"agent/notice",
+				"notice",
 				{ level = "warning", text = "compact.offload_images must be a function when provided" }
 			)
 		elseif KI and KI.offload_images then
@@ -344,7 +398,7 @@ return function(D)
 				n = KI:offload_images({ keep = S.image_rounds > 1 and 0 or nil }) or 0
 			end
 			if n > 0 then
-				ctx.bus:emit("agent/notice", {
+				ctx.bus:emit("notice", {
 					level = "info",
 					text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
 						tostring(msg.error),
@@ -352,8 +406,8 @@ return function(D)
 					),
 				})
 				S.turns = S.turns - 1
-				if message_started then
-					ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
+				if message_started and reset_id then
+					reset_id("failed", msg)
 				end
 				return "retry"
 			end
@@ -462,7 +516,7 @@ return function(D)
 		end
 	end
 
-	local function handle_response_outcome(S, msg, rid, message_started, message_id)
+	local function handle_response_outcome(S, msg, rid, message_started, message_id, reset_id)
 		-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
 		-- one with nothing in it is not added to the history at all
 		local empty = #(msg.content or {}) == 0
@@ -470,8 +524,8 @@ return function(D)
 			normalize_tool_call_ids(msg)
 			append(msg, { message_started = message_started, id = message_id })
 		else
-			if message_started then
-				ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
+			if message_started and reset_id then
+				reset_id(msg.stop_reason == "aborted" and "cancelled" or "failed", msg)
 			end
 			-- the request ended without a reply message: not a crash on the next resume
 			persist({ kind = "request-end", payload = { request_id = rid } })
@@ -480,7 +534,7 @@ return function(D)
 		if truncated then
 			-- Codex: say so instead of silently stopping
 			local note = "Response truncated (max output tokens reached)."
-			ctx.bus:emit("agent/notice", { level = "warning", text = note })
+			ctx.bus:emit("notice", { level = "warning", text = note })
 			if mare.ui.connected() then
 				mare.ui.notify(note, "warning")
 			end
@@ -489,7 +543,6 @@ return function(D)
 			S.run_error = msg.error or "model error"
 			S.error_kind = msg.error_kind
 			S.termination_reason = outcome.model_error(S.error_kind)
-			ctx.bus:emit("agent/error", { error = S.run_error })
 			return "break", truncated
 		end
 		if msg.stop_reason == "aborted" or S.token:is_cancelled() then
@@ -504,7 +557,7 @@ return function(D)
 		if msg.stop_reason == "filtered" then
 			-- refused / content-filtered: say so, never retried (pi anthropic-messages.ts:1946)
 			local note = tostring(msg.error or "the model declined to answer")
-			ctx.bus:emit("agent/notice", { level = "warning", text = note })
+			ctx.bus:emit("notice", { level = "warning", text = note })
 			if mare.ui.connected() then
 				mare.ui.notify(note, "warning")
 			end

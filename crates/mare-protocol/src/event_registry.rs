@@ -247,167 +247,110 @@ macro_rules! protocol_events {
 
 protocol_events! {
     // Lifecycle boundaries & non-delta agent items: Required (`ignorable: false, retain: false`, SPEC §5.8.3).
-    "agent/start" => AgentStart(events::AgentStart) {
+    "turn/started" => TurnStarted(events::TurnStarted) {
         mode: Emit,
+        scope: Turn,
         delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
         doc: "Agent turn started.",
-        example: json!({"turn_id": "t-1", "text": "hi"}),
+        example: json!({"turn_id": "t-1", "trigger": "prompt"}),
     },
-    "agent/turn-start" => TurnStart(events::TurnStart) {
+    "turn/completed" => TurnCompleted(events::TurnCompleted) {
+        mode: Emit,
+        scope: Turn,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Agent turn completed after run-end durability confirmation.",
+        example: json!({"turn_id": "t-1", "status": "completed", "usage": {}}),
+    },
+    "step/started" => StepStarted(events::StepStarted) {
+        mode: Emit,
+        scope: Turn,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Model step started within a turn.",
+        example: json!({"turn_id": "t-1", "step_id": "s-1", "turn": 1, "attempt": 0}),
+    },
+    "step/completed" => StepCompleted(events::StepCompleted) {
+        mode: Emit,
+        scope: Turn,
+        delivery: Required,
+        ignorable: false,
+        retain: false,
+        on_error: Continue,
+        doc: "Model step finished (completed, failed, or retrying).",
+        example: json!({"turn_id": "t-1", "step_id": "s-1", "status": "completed", "will_retry": false}),
+    },
+    "item/started" => ItemStarted(events::ItemStarted) {
         mode: Emit,
         delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
-        doc: "Model turn step started within a run.",
-        example: json!({"turn": 1}),
+        doc: "Semantic item (message, tool call, custom record, or compaction) started.",
+        example: json!({"turn_id": "t-1", "item_id": "it-1", "item": {"type": "assistant_message", "id": "it-1"}}),
     },
-    "agent/stream" => Stream(events::StreamPayload) {
+    "item/delta" => ItemDelta(events::ItemDelta) {
         mode: Emit,
-        delivery: Lossy,
+        scope: Turn,
+        delivery: Required,
         ignorable: true,
         retain: false,
         on_error: Continue,
-        doc: "Raw provider stream delta.",
-        example: json!({"type": "text_delta", "delta": "hi"}),
+        doc: "Append-only incremental delta for an in-flight item.",
+        example: json!({"turn_id": "t-1", "item_id": "it-1", "kind": "text", "delta": "hi", "offset": 0}),
     },
-    "agent/message-start" => MessageStart(events::MessageStart) {
+    "item/completed" => ItemCompleted(events::ItemCompleted) {
         mode: Emit,
         delivery: Required,
         ignorable: false,
         retain: false,
         on_error: Continue,
-        doc: "Assistant or tool message started.",
-        example: json!({"message": {"role": "assistant"}}),
-    },
-    "agent/message-update" => MessageUpdate(events::MessageUpdate) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: true,
-        retain: false,
-        on_error: Continue,
-        doc: "Incremental update to an in-flight message.",
-        example: json!({"message": {"role": "assistant"}, "event": {"type": "text_delta", "delta": "hi"}}),
-    },
-    "agent/message" => Message(events::Message) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Complete message emitted to the conversation.",
-        example: json!({"message": {"role": "assistant"}}),
-    },
-    "agent/message-end" => MessageEnd(events::MessageEnd) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Assistant or tool message completed.",
-        example: json!({"message": {"role": "assistant"}}),
-    },
-    "agent/tool-start" => ToolStart(events::ToolStart) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Tool invocation started.",
-        example: json!({"call": {"id": "c-1", "name": "read"}, "info": {}}),
-    },
-    "agent/tool-update" => ToolUpdate(events::ToolUpdate) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: true,
-        retain: false,
-        on_error: Continue,
-        doc: "Incremental tool execution output.",
-        example: json!({"call": {"id": "c-1", "name": "read"}, "partial": {"text": "x"}}),
-    },
-    "agent/tool-end" => ToolEnd(events::ToolEnd) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Tool invocation finished executing.",
-        example: json!({"call": {"id": "c-1", "name": "read"}, "result": {"content": []}}),
-    },
-    "agent/tool-result" => ToolResult(events::ToolResult) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Final persisted tool result with outcome and status.",
+        doc: "Authoritative completed item (or item_omitted when oversized).",
         example: json!({
-            "call": {"id": "c-1", "name": "read"},
-            "message": {"role": "tool_result", "tool_call_id": "c-1", "tool_name": "read", "content": [], "is_error": false},
-            "result_status": "success",
-            "execution_status": "unknown",
+            "turn_id": "t-1",
+            "item_id": "c-1",
+            "status": "completed",
+            "item": {
+                "type": "tool_call",
+                "id": "c-1",
+                "call_id": "c-1",
+                "name": "read",
+                "status": "completed",
+                "call": {"id": "c-1", "name": "read"},
+                "message": {"role": "tool_result", "tool_call_id": "c-1", "tool_name": "read", "content": [], "is_error": false},
+                "result_status": "success",
+                "execution_status": "unknown",
+            },
         }),
     },
-    "agent/turn-end" => TurnEnd(events::TurnEnd) {
+    "queue/changed" => QueueChanged(events::QueueChanged) {
         mode: Emit,
-        delivery: Required,
+        delivery: Lossy,
         ignorable: false,
-        retain: false,
+        retain: true,
         on_error: Continue,
-        doc: "Model turn step completed with assistant message, tool results, and usage.",
-        example: json!({"message": {"role": "assistant"}, "results": [], "usage": {"input": 1}}),
-    },
-    "agent/end" => AgentEnd(events::AgentEnd) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Agent turn completed with final text, messages, usage, and termination reason.",
-        example: json!({"text": "done", "messages": [], "usage": {}, "termination_reason": "completed"}),
-    },
-    "agent/error" => AgentError(events::AgentError) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Fatal agent loop error.",
-        example: json!({"error": "boom"}),
-    },
-    "agent/request-error" => RequestError(events::RequestError) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Model request error emitted before retry or failure.",
-        example: json!({"error": "bad", "kind": "provider"}),
+        doc: "Agent steer/follow-up queue snapshot changed.",
+        example: json!({"items": [{"id": "q-1", "lane": "steer", "text": "stop"}], "steer": [], "follow": []}),
     },
     // Advisory UI/diagnostic notices: unknown clients may skip (`ignorable: true`) and bursts drop under pressure (`Lossy`).
-    "agent/notice" => Notice(events::Notice) {
+    "notice" => Notice(events::Notice) {
         mode: Emit,
         delivery: Lossy,
         ignorable: true,
         retain: false,
         on_error: Continue,
-        doc: "Informational or warning notice from the agent.",
+        doc: "Informational or warning notice from the agent or host.",
         host_emitted: "crates/mare-host/src/frontend.rs",
         example: json!({"level": "info", "text": "ok"}),
     },
-    "agent/steer" => Steer(events::Steer) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Steering message injected into the running turn.",
-        example: json!({"text": "stop"}),
-    },
-    "agent/child-start" => AgentChildStart(events::AgentChildStart) {
+    "subagent/started" => SubagentStarted(events::SubagentStarted) {
         mode: Emit,
         delivery: Required,
         ignorable: false,
@@ -415,9 +358,9 @@ protocol_events! {
         on_error: Continue,
         doc: "Subagent run started.",
         host_emitted: "crates/mare-host/src/approvals/child.rs",
-        example: json!({"id": 1}),
+        example: json!({"id": 1, "child_session_id": "child-1", "parent_session_id": "parent-1"}),
     },
-    "agent/child-end" => AgentChildEnd(events::AgentChildEnd) {
+    "subagent/completed" => SubagentCompleted(events::SubagentCompleted) {
         mode: Emit,
         delivery: Required,
         ignorable: false,
@@ -425,7 +368,7 @@ protocol_events! {
         on_error: Continue,
         doc: "Subagent run completed.",
         host_emitted: "crates/mare-host/src/approvals/child.rs",
-        example: json!({"id": 1, "ok": true}),
+        example: json!({"id": 1, "status": "completed", "child_session_id": "child-1", "parent_session_id": "parent-1"}),
     },
     "approval/requested" => ApprovalRequested(events::ApprovalRequested) {
         mode: Emit,
@@ -450,87 +393,15 @@ protocol_events! {
             "result": {"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"},
         }),
     },
-    "llm/retry" => Retry(events::Retry) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Model request retry scheduled after a transient failure.",
-        example: json!({"attempt": 1, "delay_ms": 100.0, "error": "rate", "reset": false}),
-    },
-    // Compaction boundaries & summaries: low-rate non-delta events, promoted to Required (`ignorable: false`).
-    "compact/start" => CompactStart(events::CompactStart) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Context compaction started.",
-        example: json!({"messages": 4}),
-    },
-    "compact/pruned" => CompactPruned(events::CompactPruned) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Messages pruned during compaction.",
-        example: json!({"count": 2, "tokens_before": 100.0, "tokens_after": 50.0}),
-    },
-    "compact/offloaded" => CompactOffloaded(events::CompactOffloaded) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Large payloads offloaded to artifacts during compaction.",
-        example: json!({"count": 1, "tokens_before": 100.0, "tokens_after": 80.0}),
-    },
+    // Best-effort compaction stage diagnostic (`fable-content` §4.2).
     "compact/stage" => CompactStage(events::CompactStage) {
         mode: Emit,
-        delivery: Required,
-        ignorable: false,
+        delivery: Lossy,
+        ignorable: true,
         retain: false,
         on_error: Continue,
-        doc: "Compaction pipeline stage transition.",
+        doc: "Best-effort compaction pipeline stage diagnostic.",
         example: json!({"stage": "prune", "phase": "before", "tokens": 100.0}),
-    },
-    "compact/end" => CompactEnd(events::CompactEnd) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Context compaction finished.",
-        example: json!({"tokens_before": 100.0, "tokens_after": 60.0, "changed": true}),
-    },
-    "compact/after" => CompactAfter(events::CompactAfter) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Post-compaction summary and accounting.",
-        example: json!({"reason": "auto", "ok": true, "tokens_before": 100.0, "tokens_after": 60.0}),
-    },
-    "compact/stalled" => CompactStalled(events::CompactStalled) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Compaction failed to reduce context below threshold.",
-        example: json!({
-            "tokens": 100.0,
-            "threshold": 90.0,
-            "window": 128.0,
-            "compactions": 3,
-            "overhead": 10.0,
-            "summary": 20.0,
-            "kept": 70.0,
-            "message": "stalled",
-        }),
     },
     "jobs/changed" => JobsChanged(events::JobsChanged) {
         mode: Emit,
@@ -589,15 +460,6 @@ protocol_events! {
         on_error: Continue,
         doc: "Active session created, resumed, or forked.",
         example: json!({"id": "s-1", "path": null, "reason": "start"}),
-    },
-    "session/entry" => SessionEntry(events::SessionEntry) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Session journal entry appended.",
-        example: json!({"entry": {"type": "custom", "kind": "note"}}),
     },
     "model/changed" => ModelChanged(events::ModelChanged) {
         mode: Emit,
@@ -678,6 +540,17 @@ protocol_events! {
 
 /// Event wire name constant for unified process status changes (carried inside `event` envelope).
 pub const EVENT_STATUS_CHANGED: &str = "status/changed";
+pub const EVENT_NOTICE: &str = "notice";
+pub const EVENT_QUEUE_CHANGED: &str = "queue/changed";
+pub const EVENT_TURN_STARTED: &str = "turn/started";
+pub const EVENT_TURN_COMPLETED: &str = "turn/completed";
+pub const EVENT_STEP_STARTED: &str = "step/started";
+pub const EVENT_STEP_COMPLETED: &str = "step/completed";
+pub const EVENT_ITEM_STARTED: &str = "item/started";
+pub const EVENT_ITEM_DELTA: &str = "item/delta";
+pub const EVENT_ITEM_COMPLETED: &str = "item/completed";
+pub const EVENT_SUBAGENT_STARTED: &str = "subagent/started";
+pub const EVENT_SUBAGENT_COMPLETED: &str = "subagent/completed";
 
 /// Look up a built-in protocol event declaration by wire name.
 pub fn find(name: &str) -> Option<&'static EventDefinition> {
@@ -714,7 +587,7 @@ mod tests {
 
     #[test]
     fn duplicate_event_names_are_rejected() {
-        assert!(has_duplicate_names(&["agent/start", "agent/end", "agent/start"]));
+        assert!(has_duplicate_names(&["turn/started", "turn/completed", "turn/started"]));
         assert!(!has_duplicate_names(PUBLIC_EVENTS));
     }
 
@@ -819,10 +692,9 @@ mod tests {
             }
             let expected_delivery = if matches!(
                 def.name,
-                "agent/stream"
-                    | "agent/message-update"
-                    | "agent/tool-update"
-                    | "agent/notice"
+                "compact/stage"
+                    | "notice"
+                    | "queue/changed"
                     | "jobs/changed"
                     | "status/changed"
                     | "permission/changed"
@@ -838,10 +710,7 @@ mod tests {
             };
             assert_eq!(def.delivery, expected_delivery, "{} delivery mismatch", def.name);
             assert_eq!(delivery_of(def.name), Some(expected_delivery));
-            let expected_ignorable = matches!(
-                def.name,
-                "agent/stream" | "agent/message-update" | "agent/tool-update" | "agent/notice" | "ui/print"
-            );
+            let expected_ignorable = matches!(def.name, "item/delta" | "compact/stage" | "notice" | "ui/print");
             assert_eq!(def.ignorable, expected_ignorable, "{} ignorable mismatch", def.name);
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }

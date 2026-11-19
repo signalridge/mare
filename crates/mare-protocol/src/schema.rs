@@ -402,6 +402,11 @@ fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, dep
             return Err(format!("{path}: oneOf matched {matches} branches"));
         }
     }
+    if let Some(Value::Array(branches)) = obj.get("anyOf")
+        && !branches.iter().any(|branch| validate_node(catalog, branch, value, path, depth + 1).is_ok())
+    {
+        return Err(format!("{path}: anyOf matched 0 branches"));
+    }
     if let Some(disallowed) = obj.get("not")
         && validate_node(catalog, disallowed, value, path, depth + 1).is_ok()
     {
@@ -501,14 +506,50 @@ mod tests {
         let catalog = schema();
         let targets = ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"];
         for (label, payload) in valid_tool_result_cases() {
-            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            let envelope = serde_json::json!({
+                "type": "item/completed",
+                "data": {
+                    "turn_id": "t-1",
+                    "item_id": "call_1",
+                    "status": "completed",
+                    "item": {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "call_id": "call_1",
+                        "name": "read",
+                        "status": "completed",
+                        "call": payload["call"],
+                        "message": payload["message"],
+                        "result_status": payload["result_status"],
+                        "execution_status": payload["execution_status"],
+                    }
+                }
+            });
             for target in targets {
                 validate_schema_at(&catalog, target, &envelope)
                     .unwrap_or_else(|e| panic!("{label} failed {target}: {e}"));
             }
         }
         for (label, payload, schema_rejects) in invalid_tool_result_cases() {
-            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            let envelope = serde_json::json!({
+                "type": "item/completed",
+                "data": {
+                    "turn_id": "t-1",
+                    "item_id": "call_1",
+                    "status": "failed",
+                    "item": {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "call_id": "call_1",
+                        "name": "read",
+                        "status": "failed",
+                        "call": payload["call"],
+                        "message": payload["message"],
+                        "result_status": payload["result_status"],
+                        "execution_status": payload["execution_status"],
+                    }
+                }
+            });
             for target in targets {
                 let res = validate_schema_at(&catalog, target, &envelope);
                 if schema_rejects {

@@ -119,8 +119,21 @@ return function(D)
 	end
 	local pub_queue = {}
 	local publishing = false
-	local function enqueue_pub(queue_snapshot, messages)
-		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages }
+	local function build_queue_items(q)
+		local out = mare.json.array()
+		for _, lane in ipairs({ "steer", "follow" }) do
+			for _, entry in ipairs(q[lane] or {}) do
+				out[#out + 1] = {
+					id = entry.id,
+					lane = lane,
+					text = entry.text,
+				}
+			end
+		end
+		return out
+	end
+	local function enqueue_pub(queue_snapshot, messages, ids, action)
+		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages, ids = ids, action = action }
 	end
 	local function flush_pub()
 		if publishing then
@@ -133,15 +146,38 @@ return function(D)
 			end,
 		})
 		while #pub_queue > 0 do
-			local item = table.remove(pub_queue, 1)
-			if item.queue ~= nil then
-				ctx.bus:emit("agent/queue", mare.projection.project(item.queue))
+			local batch = table.remove(pub_queue, 1)
+			if batch.queue ~= nil then
+				local q = batch.queue
+				local payload = mare.projection.project({
+					items = build_queue_items(q),
+					steer = q.steer or mare.json.array(),
+					follow = q.follow or mare.json.array(),
+					action = batch.action,
+				})
+				ctx.bus:emit("queue/changed", payload)
 			end
-			if item.messages then
-				for _, message in ipairs(item.messages) do
-					ctx.bus:emit("agent/message-start", { message = message })
-					ctx.bus:emit("agent/message", { message = message })
-					ctx.bus:emit("agent/message-end", { message = message })
+			if batch.messages then
+				local turn_id = A.busy and A.turn_id or nil
+				for idx, message in ipairs(batch.messages) do
+					local entry_id = batch.ids and batch.ids[idx] or nil
+					local item_id = entry_id or mare.crypto.random_hex(8)
+					local item_type = (message.role == "user" and "user_message")
+						or (message.role == "assistant" and "assistant_message")
+						or "custom"
+					local item = {
+						id = item_id,
+						type = item_type,
+						entry_id = entry_id,
+						message = message,
+					}
+					ctx.bus:emit("item/started", { turn_id = turn_id, item_id = item_id, item = item })
+					ctx.bus:emit("item/completed", {
+						turn_id = turn_id,
+						item_id = item_id,
+						status = "completed",
+						item = item,
+					})
 				end
 			end
 		end
@@ -162,16 +198,26 @@ return function(D)
 				error("input owner changed before queue admission", 0)
 			end
 			local q = snapshot()
+			local prev_count = #q.steer + #q.follow
 			local changed, operation, messages
 			result, changed, operation, messages = change(q)
 			messages = messages or {}
-			local published_messages
+			local published_messages, published_ids
 			if changed ~= false or operation ~= nil or #messages > 0 then
 				local committed = commit(q, messages, cancel, expected, operation)
 				published_messages = #messages > 0 and committed.messages or nil
+				published_ids = #messages > 0 and committed.ids or nil
 				did_commit = true
 				if changed ~= false or published_messages then
-					enqueue_pub(changed ~= false and snapshot() or nil, published_messages)
+					local after_q = changed ~= false and snapshot() or nil
+					local action = nil
+					if after_q then
+						local next_count = #after_q.steer + #after_q.follow
+						action = (next_count > prev_count and "enqueued")
+							or (next_count == 0 and "cleared")
+							or "removed"
+					end
+					enqueue_pub(after_q, published_messages, published_ids, action)
 				end
 			end
 		end
@@ -342,7 +388,7 @@ return function(D)
 				end
 				error(err, 0)
 			end
-			enqueue_pub(snapshot(), result.messages)
+			enqueue_pub(snapshot(), result.messages, result.ids, "consumed")
 		end
 		flush_pub()
 		return result.messages

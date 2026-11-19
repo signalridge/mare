@@ -203,11 +203,12 @@ pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &Session
 }
 
 pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -> Option<String> {
-    payload
-        .get("turn_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| (event != "agent/start").then(|| st.active_turn_id.clone()).flatten())
+    payload.get("turn_id").and_then(Value::as_str).map(str::to_string).or_else(|| {
+        (event != mare_protocol::event_registry::EVENT_TURN_STARTED
+            && mare_protocol::event_registry::scope_of(event) != Some(mare_protocol::EventScope::Host))
+        .then(|| st.active_turn_id.clone())
+        .flatten()
+    })
 }
 
 pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> Option<String> {
@@ -345,7 +346,7 @@ pub(super) fn commit_entry_locked(
     ignorable: bool,
     pre_encoded: Option<Arc<str>>,
 ) {
-    if event == "agent/start" {
+    if event == mare_protocol::event_registry::EVENT_TURN_STARTED {
         st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
     }
 
@@ -365,7 +366,7 @@ pub(super) fn commit_entry_locked(
     st.next_seq += 1;
     let offset = st.tail_offset;
     st.tail_offset += 1;
-    if event == "agent/end" {
+    if event == mare_protocol::event_registry::EVENT_TURN_COMPLETED {
         st.active_turn_id = None;
     }
 

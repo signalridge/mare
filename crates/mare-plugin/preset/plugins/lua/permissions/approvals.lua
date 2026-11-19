@@ -152,7 +152,7 @@ return function(D)
 	end)
 
 	-- approvals for "this turn" end with the turn
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		D.bump_policy_revision()
 		P.approved.turn = {}
 		for k in pairs(pending) do

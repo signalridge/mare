@@ -342,7 +342,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
 
             // Process-only events cannot be subscribed remotely.
-            let before_count = host.kernel.listener_count("agent/queue");
+            let before_count = host.kernel.listener_count("queue/changed");
             rpc_send(
                 &mut cw,
                 json!({
@@ -360,11 +360,11 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert_eq!(h_err["error"]["code"], codes::INVALID_PARAMS, "{h_err}");
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count);
 
             // Valid hooks.subscribe returns registration_id, and registrations.release removes it.
             let mut hook_ids = Vec::new();
-            for (idx, event) in ["agent/queue", "status/changed"].iter().enumerate() {
+            for (idx, event) in ["queue/changed", "status/changed"].iter().enumerate() {
                 let id = 6 + idx as i64;
                 rpc_send(
                     &mut cw,
@@ -386,7 +386,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 hook_ids.push(h_sub["result"]["registration_id"].as_str().unwrap().to_string());
             }
             let status_before = host.kernel.listener_count("status/changed") - 1;
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count + 1);
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count + 1);
 
             rpc_send(
                 &mut cw,
@@ -400,7 +400,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                 }
             };
             assert_eq!(h_unsub["result"]["removed"], json!(true), "{h_unsub}");
-            assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
+            assert_eq!(host.kernel.listener_count("queue/changed"), before_count);
             assert_eq!(host.kernel.listener_count("status/changed"), status_before + 1);
 
             drop(cw);

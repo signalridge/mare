@@ -300,21 +300,27 @@ impl HeadlessRunState {
         {
             self.run_cost = Some(c.clone());
         }
-        if ev.name == "agent/message"
-            && let Some(message) = ev.payload.get("message")
+        if ev.name == "item/completed"
+            && let Some(item) = ev.payload.get("item")
         {
-            if message["role"] == "assistant" {
-                if let Some(blocks) = message["content"].as_array() {
-                    for call in blocks.iter().filter(|block| block["type"] == "tool_call") {
-                        if let Some(id) = call["id"].as_str() {
-                            self.requested_calls.insert(id.into(), call.clone());
+            match item.get("type").and_then(|t| t.as_str()) {
+                Some("assistant_message") => {
+                    if let Some(blocks) = item.pointer("/message/content").and_then(|c| c.as_array()) {
+                        for call in blocks.iter().filter(|block| block["type"] == "tool_call") {
+                            if let Some(id) = call["id"].as_str() {
+                                self.requested_calls.insert(id.into(), call.clone());
+                            }
                         }
                     }
                 }
-            } else if message["role"] == "tool_result"
-                && let Some(id) = message["tool_call_id"].as_str()
-            {
-                self.requested_calls.remove(id);
+                Some("tool_call") => {
+                    if let Some(id) =
+                        item.get("call_id").and_then(|v| v.as_str()).or_else(|| item.get("id").and_then(|v| v.as_str()))
+                    {
+                        self.requested_calls.remove(id);
+                    }
+                }
+                _ => {}
             }
         }
         if ev.name == "approval/resolved" {
@@ -389,7 +395,7 @@ fn setup_tap(
     host.kernel.open_headless_cursor(Arc::new(move |name| {
         let output = json && json_event(name, &filter_extra, stream_deltas);
         let tracking = matches!(name, "approval/resolved" | "usage/changed");
-        let cache = name == "agent/message";
+        let cache = name == "item/completed";
         (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
             selected: output,
             required: tracking || (output && required_event(name)),
@@ -873,16 +879,12 @@ mod tests {
                    stack traceback:\n\t[C]: in local 'poll'\n\t...llm.lua:1153: in function <...>";
         assert_eq!(super::clean_error(raw), "transport: request failed: error sending request for url (https://x/v1)");
         assert_eq!(super::clean_error("max turns reached"), "max turns reached");
-        assert!(super::json_event("agent/message", &[], false));
-        assert!(super::json_event("agent/message-start", &[], false));
-        assert!(super::json_event("agent/message-end", &[], false));
-        assert!(
-            !super::json_event("agent/message-update", &[], false)
-                && super::json_event("agent/message-update", &[], true)
-        );
+        assert!(super::json_event("turn/started", &[], false));
+        assert!(super::json_event("item/started", &[], false));
+        assert!(super::json_event("item/completed", &[], false));
+        assert!(!super::json_event("item/delta", &[], false) && super::json_event("item/delta", &[], true));
         // per-listener hook/start / hook/end are not public on the cordis tree (cke-interface.md, A)
         assert!(!super::json_event("hook/start", &[], false));
         assert!(!super::json_event("hook/end", &[], false));
-        assert!(!super::json_event("agent/stream", &[], false) && super::json_event("agent/stream", &[], true));
     }
 }

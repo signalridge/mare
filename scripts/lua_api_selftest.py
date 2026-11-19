@@ -81,7 +81,7 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             "local opts = {root = '/tmp'}; assert(opts.root)",  # 39: ok (not a ctx)
             "---@param ctx mare.Ctx",  # 40
             "local function public_service_types(ctx)",  # 41
-            '  local b = ctx:get("bus"); if b then b:emit("agent/start", {}) end',  # 42: ok
+            '  local b = ctx:get("bus"); if b then b:emit("turn/started", {}) end',  # 42: ok
             '  local k = ctx:get("kernel"); if k then k:plugins() end',  # 43: ok
             '  local p = ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 44: ok
             '  local f = ctx:inject({"bus"}, function(sub) end); f:await(); f:dispose()',  # 45: ok

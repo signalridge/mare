@@ -126,6 +126,8 @@ return function(D)
 		if A.persist_error and not flush_pending() then
 			return not_saved(A.persist_error)
 		end
+		local prev_out = ""
+		local out_offset = 0
 		local ok, res = pcall(function()
 			return ctx.tools:execute(call, {
 				cancel = token,
@@ -137,11 +139,28 @@ return function(D)
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)
 					if sok and state == "started" then
+						if context and context.started_calls then
+							context.started_calls[call.id] = true
+						end
 						ctx.bus:emit("pipeline/tool-dispatching", { call = c, info = info })
-						ctx.bus:emit(
-							"agent/tool-start",
-							{ call = require("mare_lib").copy_deep(call), info = require("mare_lib").copy_deep(info) }
-						)
+						local item_call = require("mare_lib").copy_deep(call)
+						local item_info = require("mare_lib").copy_deep(info)
+						ctx.bus:emit("item/started", {
+							turn_id = A.turn_id,
+							item_id = call.id,
+							step_id = context and context.step_id or nil,
+							item = {
+								id = call.id,
+								type = "tool_call",
+								call_id = call.id,
+								provider_call_id = call.provider_call_id,
+								name = call.name,
+								arguments = item_call.arguments,
+								status = "running",
+								call = item_call,
+								info = item_info,
+							},
+						})
 					end
 					return sok, serr
 				end,
@@ -149,7 +168,41 @@ return function(D)
 					if type(partial) == "table" and type(partial.content) == "table" then
 						partial.content = array_content(partial.content)
 					end
-					ctx.bus:emit("agent/tool-update", { call = call, partial = partial })
+					local raw = ""
+					if type(partial) == "table" then
+						if type(partial.delta) == "string" then
+							raw = partial.delta
+						elseif type(partial.output) == "string" then
+							raw = partial.output
+						elseif type(partial.content) == "string" then
+							raw = partial.content
+						end
+					elseif type(partial) == "string" then
+						raw = partial
+					end
+					local delta
+					if type(partial) == "table" and type(partial.delta) == "string" then
+						delta = partial.delta
+					elseif prev_out ~= "" and raw:sub(1, #prev_out) == prev_out then
+						delta = raw:sub(#prev_out + 1)
+						prev_out = raw
+					else
+						delta = raw
+						if raw ~= "" then
+							prev_out = raw
+						end
+					end
+					local off = out_offset
+					out_offset = off + #delta
+					ctx.bus:emit("item/delta", {
+						turn_id = A.turn_id,
+						item_id = call.id,
+						kind = "tool_output",
+						delta = delta,
+						offset = off,
+						call_id = call.id,
+						partial = partial,
+					})
 				end,
 			})
 		end)
@@ -186,7 +239,6 @@ return function(D)
 		end
 		-- `completed` is written with the result (commit below): result first, then the
 		-- marker; recovery goes by whether the result exists (SPEC §3.6 part 4)
-		ctx.bus:emit("agent/tool-end", { call = call, result = res })
 		return res
 	end
 

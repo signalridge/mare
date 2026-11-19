@@ -424,11 +424,16 @@ return function(D)
 		end)
 	end
 
-	ctx:on("agent/end", function(ev)
+	ctx:on("turn/completed", function(ev)
 		if
 			ev
 			and #deferred > 0
-			and (ev.termination_reason == "interrupted" or ev.cancellation_cause ~= nil or ev.error == "aborted")
+			and (
+				ev.status == "cancelled"
+				or ev.termination_reason == "interrupted"
+				or ev.cancellation_cause ~= nil
+				or ev.error == "aborted"
+			)
 		then
 			for _, item in ipairs(deferred) do
 				if (not ev.turn_id or item.turn_id == ev.turn_id) and not item.cancel:is_cancelled() then

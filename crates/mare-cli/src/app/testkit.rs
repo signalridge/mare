@@ -102,11 +102,11 @@ impl Vt {
         self.host.shutdown().await;
     }
 
-    /// How many agent runs have ended (`agent/end`) so far.
+    /// How many agent runs have ended (`turn/completed`) so far.
     pub fn turns_ended(&mut self) -> usize {
         while let Ok(Some(rec)) = self.taps.try_recv() {
             if let mare_kernel::CursorRecord::Event { event, .. } = rec
-                && event.name == "agent/end"
+                && event.name == "turn/completed"
             {
                 self.turns_ended += 1;
             }

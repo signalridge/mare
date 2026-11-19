@@ -13,144 +13,6 @@
 ---@field prepend? boolean
 ---@field global? boolean
 
---- Subagent run completed.
---- `agent/child-end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__child_end
----@field id integer
----@field agent_id? string|nil
----@field name? string|nil
----@field label? string|nil
----@field ok boolean
----@field status? string|nil
----@field run_id? string|nil
----@field seq? integer|nil
----@field parent_session? string|nil
----@field parent_generation? string|nil
----@field child_session_id? string|nil
----@field text? string|nil
----@field error? string|nil
----@field usage? any
-
---- Subagent run started.
---- `agent/child-start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__child_start
----@field id integer
----@field agent_id? string|nil
----@field name? string|nil
----@field label? string|nil
----@field run_id? string|nil
----@field seq? integer|nil
----@field task? string|nil
----@field parent_session? string|nil
----@field parent_generation? string|nil
----@field child_session_id? string|nil
-
---- Agent turn completed with final text, messages, usage, and termination reason.
---- `agent/end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__end
----@field text string
----@field messages any[]
----@field usage table<string, any>
----@field error? string|nil
----@field error_kind? string|nil
----@field termination_reason "completed"|"usage_limit"|"interrupted"|"turn_limit"|"error"
----@field not_sent? boolean|nil
----@field turn_id? string|nil
-
---- Fatal agent loop error.
---- `agent/error` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__error
----@field error string
-
---- Complete message emitted to the conversation.
---- `agent/message` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__message
----@field message table<string, any>
-
---- Assistant or tool message completed.
---- `agent/message-end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__message_end
----@field message table<string, any>
-
---- Assistant or tool message started.
---- `agent/message-start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__message_start
----@field message table<string, any>
-
---- Incremental update to an in-flight message.
---- `agent/message-update` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__message_update
----@field message? table<string, any>|nil
----@field event any
-
---- Informational or warning notice from the agent.
---- `agent/notice` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__notice
----@field level string
----@field text string
-
---- Model request error emitted before retry or failure.
---- `agent/request-error` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__request_error
----@field error? string|nil
----@field kind? string|nil
-
---- Agent turn started.
---- `agent/start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__start
----@field turn_id string
----@field text? string|nil
----@field source? string|nil
----@field continue? boolean|nil
----@field notification? boolean|nil
-
---- Steering message injected into the running turn.
---- `agent/steer` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__steer
----@field text string
-
---- Raw provider stream delta.
---- `agent/stream` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
----@alias mare.event.agent__stream any
-
---- Tool invocation finished executing.
---- `agent/tool-end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__tool_end
----@field call table<string, any>
----@field result table<string, any>
-
---- Final persisted tool result with outcome and status.
---- `agent/tool-result` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__tool_result
----@field call {id: string, name: string, [string]: any}
----@field message {role: "tool_result", tool_call_id: string, content: any[], [string]: any}
----@field result_status "success"|"error"|"denied"|"cancelled"|"persist-failed"
----@field execution_status "unknown"
-
---- Tool invocation started.
---- `agent/tool-start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__tool_start
----@field call table<string, any>
----@field info table<string, any>
-
---- Incremental tool execution output.
---- `agent/tool-update` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__tool_update
----@field call table<string, any>
----@field partial? any
-
---- Model turn step completed with assistant message, tool results, and usage.
---- `agent/turn-end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__turn_end
----@field message table<string, any>
----@field results any[]
----@field usage? any
-
---- Model turn step started within a run.
---- `agent/turn-start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__turn_start
----@field turn integer
-
 --- Approval policy or revision changed.
 --- `approval/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.approval__changed
@@ -180,45 +42,25 @@
 ---@field category string
 ---@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: any, outcome?: any, child_approval_id?: integer|nil, scope?: any}
 
---- Post-compaction summary and accounting.
---- `compact/after` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__after
----@field reason string
----@field ok boolean
----@field tokens_before number
----@field tokens_after number
----@field error? string|nil
+--- Context compaction completed (succeeded, cancelled, failed, or stalled).
+--- `compact/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.compact__completed
 ---@field cancelled? boolean|nil
-
---- Context compaction finished.
---- `compact/end` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__end
----@field tokens_before number
----@field tokens_after number
 ---@field changed boolean
----@field summary? any
----@field split? any
----@field mid_turn? boolean|nil
+---@field compactions? integer|nil
 ---@field error? string|nil
----@field cancelled? boolean|nil
-
---- Large payloads offloaded to artifacts during compaction.
---- `compact/offloaded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__offloaded
----@field count integer
----@field tokens_before number
+---@field id? string
+---@field message? string|nil
+---@field offloaded_count? integer|nil
+---@field pruned_count? integer|nil
+---@field reason string
+---@field stalled? boolean|nil
+---@field status "completed"|"cancelled"|"failed"|"stalled"
 ---@field tokens_after number
----@field reason? string|nil
-
---- Messages pruned during compaction.
---- `compact/pruned` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__pruned
----@field count integer
 ---@field tokens_before number
----@field tokens_after number
 
---- Compaction pipeline stage transition.
---- `compact/stage` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+--- Best-effort compaction pipeline stage diagnostic.
+--- `compact/stage` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
 ---@class mare.event.compact__stage
 ---@field stage string
 ---@field phase string
@@ -228,22 +70,12 @@
 ---@field tokens_after? number|nil
 ---@field reason? string|nil
 
---- Compaction failed to reduce context below threshold.
---- `compact/stalled` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__stalled
----@field tokens number
----@field threshold number
----@field window number
----@field compactions integer
----@field overhead number
----@field summary number
----@field kept number
----@field message string
-
 --- Context compaction started.
---- `compact/start` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__start
----@field messages integer
+--- `compact/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.compact__started
+---@field id? string
+---@field messages? integer
+---@field reason string
 
 --- Interactive prompt opened and waiting for a responder.
 --- `interaction/requested` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -262,19 +94,39 @@
 ---@field title? string|nil
 ---@field session_id? string|nil
 
+--- Authoritative completed item (or item_omitted when oversized).
+--- `item/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.item__completed
+---@field turn_id? string|nil
+---@field item_id string
+---@field status "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed"
+---@field item? any
+---@field item_omitted? boolean|nil
+
+--- Append-only incremental delta for an in-flight item.
+--- `item/delta` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = true`, `retain = false`, `on_error = continue`)
+---@class mare.event.item__delta
+---@field turn_id string
+---@field item_id string
+---@field kind "text"|"thinking"|"tool_arguments"|"tool_output"|"event"
+---@field delta string
+---@field offset integer
+---@field call_id? string|nil
+---@field partial? any
+---@field event? any
+
+--- Semantic item (message, tool call, custom record, or compaction) started.
+--- `item/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.item__started
+---@field turn_id? string|nil
+---@field item_id string
+---@field step_id? string|nil
+---@field item any
+
 --- Background job state changed.
 --- `jobs/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.jobs__changed
 ---@field job table<string, any>
-
---- Model request retry scheduled after a transient failure.
---- `llm/retry` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__retry
----@field attempt integer
----@field delay_ms number
----@field error string
----@field kind? string|nil
----@field reset boolean
 
 --- Active model selection changed.
 --- `model/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -283,12 +135,27 @@
 ---@field id string
 ---@field ref string
 
+--- Informational or warning notice from the agent or host.
+--- `notice` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
+---@class mare.event.notice
+---@field level string
+---@field text string
+---@field message? string|nil
+
 --- Active permission preset or policy state changed.
 --- `permission/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.permission__changed
 ---@field preset? string|nil
 ---@field label? string|nil
 ---@field partial? boolean|nil
+
+--- Agent steer/follow-up queue snapshot changed.
+--- `queue/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.queue__changed
+---@field items ({id?: string|nil, lane: "steer"|"follow", text?: string|nil, [string]: any})[]
+---@field steer? any[]|nil
+---@field follow? any[]|nil
+---@field action? string|nil
 
 --- Active session created, resumed, or forked.
 --- `session/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -297,11 +164,6 @@
 ---@field path? string|nil
 ---@field reason string
 
---- Session journal entry appended.
---- `session/entry` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__entry
----@field entry table<string, any>
-
 --- Unified agent status changed.
 --- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.status__changed
@@ -309,6 +171,85 @@
 ---@field message string
 ---@field session table<string, any>
 ---@field seq integer
+
+--- Model step finished (completed, failed, or retrying).
+--- `step/completed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.step__completed
+---@field turn_id string
+---@field step_id string
+---@field status "completed"|"cancelled"|"failed"
+---@field stop_reason? string|nil
+---@field usage? any
+---@field error? string|nil
+---@field kind? string|nil
+---@field will_retry? boolean|nil
+---@field attempt? integer|nil
+---@field delay_ms? number|nil
+---@field reset? boolean|nil
+
+--- Model step started within a turn.
+--- `step/started` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.step__started
+---@field turn_id string
+---@field step_id string
+---@field turn? integer|nil
+---@field model? any
+---@field attempt? integer|nil
+
+--- Subagent run completed.
+--- `subagent/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.subagent__completed
+---@field id integer
+---@field agent_id? string|nil
+---@field name? string|nil
+---@field label? string|nil
+---@field status string
+---@field run_id? string|nil
+---@field seq? integer|nil
+---@field parent_session_id? string|nil
+---@field parent_session? string|nil
+---@field parent_generation? string|nil
+---@field child_session_id? string|nil
+---@field text? string|nil
+---@field error? string|nil
+---@field usage? any
+
+--- Subagent run started.
+--- `subagent/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.subagent__started
+---@field id integer
+---@field agent_id? string|nil
+---@field name? string|nil
+---@field label? string|nil
+---@field run_id? string|nil
+---@field seq? integer|nil
+---@field task? string|nil
+---@field parent_session_id? string|nil
+---@field parent_session? string|nil
+---@field parent_generation? string|nil
+---@field child_session_id? string|nil
+
+--- Agent turn completed after run-end durability confirmation.
+--- `turn/completed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.turn__completed
+---@field turn_id string
+---@field status "completed"|"cancelled"|"failed"
+---@field termination_reason? any
+---@field text? string|nil
+---@field structured? any
+---@field usage? table<string, any>|nil
+---@field error? string|nil
+---@field error_kind? string|nil
+---@field not_sent? boolean|nil
+
+--- Agent turn started.
+--- `turn/started` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.turn__started
+---@field turn_id string
+---@field trigger string
+---@field input_item_ids? string[]|nil
+---@field text? string|nil
+---@field source? string|nil
 
 --- UI card emitted via ui.card (persistent cards are also written to session records).
 --- `ui/card` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -351,45 +292,31 @@
 
 ---@class mare.Ctx
 local Ctx = {}
----@overload fun(self: mare.Ctx, name: "agent/child-end", listener: (fun(data: mare.event.agent__child_end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/child-start", listener: (fun(data: mare.event.agent__child_start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/end", listener: (fun(data: mare.event.agent__end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/error", listener: (fun(data: mare.event.agent__error, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/message", listener: (fun(data: mare.event.agent__message, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/message-end", listener: (fun(data: mare.event.agent__message_end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/message-start", listener: (fun(data: mare.event.agent__message_start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/message-update", listener: (fun(data: mare.event.agent__message_update, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/notice", listener: (fun(data: mare.event.agent__notice, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/request-error", listener: (fun(data: mare.event.agent__request_error, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/start", listener: (fun(data: mare.event.agent__start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/steer", listener: (fun(data: mare.event.agent__steer, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/stream", listener: (fun(data: mare.event.agent__stream, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/tool-end", listener: (fun(data: mare.event.agent__tool_end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/tool-result", listener: (fun(data: mare.event.agent__tool_result, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/tool-start", listener: (fun(data: mare.event.agent__tool_start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/tool-update", listener: (fun(data: mare.event.agent__tool_update, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/turn-end", listener: (fun(data: mare.event.agent__turn_end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "agent/turn-start", listener: (fun(data: mare.event.agent__turn_start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "approval/changed", listener: (fun(data: mare.event.approval__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "approval/requested", listener: (fun(data: mare.event.approval__requested, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "approval/resolved", listener: (fun(data: mare.event.approval__resolved, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "approval/review-result", listener: (fun(data: mare.event.approval__review_result, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/after", listener: (fun(data: mare.event.compact__after, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/end", listener: (fun(data: mare.event.compact__end, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/offloaded", listener: (fun(data: mare.event.compact__offloaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/pruned", listener: (fun(data: mare.event.compact__pruned, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "compact/completed", listener: (fun(data: mare.event.compact__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/stage", listener: (fun(data: mare.event.compact__stage, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/stalled", listener: (fun(data: mare.event.compact__stalled, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "compact/start", listener: (fun(data: mare.event.compact__start, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "compact/started", listener: (fun(data: mare.event.compact__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "interaction/requested", listener: (fun(data: mare.event.interaction__requested, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "interaction/resolved", listener: (fun(data: mare.event.interaction__resolved, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "item/completed", listener: (fun(data: mare.event.item__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "item/delta", listener: (fun(data: mare.event.item__delta, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "item/started", listener: (fun(data: mare.event.item__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "jobs/changed", listener: (fun(data: mare.event.jobs__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "llm/retry", listener: (fun(data: mare.event.llm__retry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "model/changed", listener: (fun(data: mare.event.model__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "notice", listener: (fun(data: mare.event.notice, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "permission/changed", listener: (fun(data: mare.event.permission__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "queue/changed", listener: (fun(data: mare.event.queue__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/changed", listener: (fun(data: mare.event.session__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "session/entry", listener: (fun(data: mare.event.session__entry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/changed", listener: (fun(data: mare.event.status__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "step/completed", listener: (fun(data: mare.event.step__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "step/started", listener: (fun(data: mare.event.step__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "subagent/completed", listener: (fun(data: mare.event.subagent__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "subagent/started", listener: (fun(data: mare.event.subagent__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "turn/completed", listener: (fun(data: mare.event.turn__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "turn/started", listener: (fun(data: mare.event.turn__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/card", listener: (fun(data: mare.event.ui__card, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/print", listener: (fun(data: mare.event.ui__print, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "usage/changed", listener: (fun(data: mare.event.usage__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

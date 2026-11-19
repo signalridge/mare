@@ -57,10 +57,14 @@ return function(D)
 			refresh_queue()
 		end)
 	end)
-	ctx:on("agent/queue", refresh_queue)
-	ctx:on("agent/message", refresh_queue)
-	ctx:on("agent/end", refresh_queue)
-	ctx:on("agent/start", refresh_queue)
+	ctx:on("queue/changed", refresh_queue)
+	ctx:on("item/completed", function(ev)
+		if ev and ev.item and ev.item.message then
+			refresh_queue()
+		end
+	end)
+	ctx:on("turn/completed", refresh_queue)
+	ctx:on("turn/started", refresh_queue)
 
 	-- Submission transfers editor ownership only after durable acceptance. Merge a rejected
 	-- attempt ahead of any text/images typed while persistence was waiting.

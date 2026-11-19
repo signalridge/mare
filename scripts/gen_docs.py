@@ -254,7 +254,7 @@ return {
   name = "zz-docs-probe",
   inject = { "commands" },
   apply = function(ctx)
-    ctx:on("agent/start", function()
+    ctx:on("turn/started", function()
       local out = { commands = {}, aliases = {} }
       for _, d in ipairs(ctx.commands:list().data) do
         out.commands[#out.commands + 1] = { name = d.name, description = d.description, args = d.args }

@@ -72,8 +72,8 @@ return {
 			end
 		end, "cleanup")
 
-		ctx:on("agent/start", function(ev)
-			if ev and (ev.continue or ev.notification) and current then
+		ctx:on("turn/started", function(ev)
+			if ev and (ev.trigger == "continue" or ev.trigger == "notification") and current then
 				return -- the same turn goes on
 			end
 			local id = (ev and ev.turn_id) and tostring(ev.turn_id) or tostring(mare.task.now())

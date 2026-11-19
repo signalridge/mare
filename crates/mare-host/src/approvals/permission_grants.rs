@@ -201,7 +201,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
         mare_binding::ossandbox::set_permission_reads(lua, g.session.read.clone());
         Ok(())
     })?;
-    on("agent/end", end)?;
+    on("turn/completed", end)?;
     let s = store.clone();
     let reset = lua.create_function(move |lua, _: Value| {
         *s.borrow_mut() = Grants::default();

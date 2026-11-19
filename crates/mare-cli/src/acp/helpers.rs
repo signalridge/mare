@@ -231,28 +231,43 @@ fn tool_call_update_end(id: &J, failed: bool, content: &J) -> J {
 
 /// Events translated into ACP `SessionUpdate` notifications by [`to_update`].
 pub(super) fn handles_event(name: &str) -> bool {
-    matches!(name, "agent/stream" | "agent/tool-start" | "agent/tool-end" | "usage/changed")
+    matches!(name, "item/delta" | "item/started" | "item/completed" | "usage/changed")
 }
 
 /// Map a mare kernel event to an ACP `SessionUpdate` (as JSON).
 pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
     match name {
-        "agent/stream" => match p.get("type")?.as_str()? {
-            "text_delta" => Some(
+        "item/delta" => match p.get("kind")?.as_str()? {
+            "text" => Some(
                 json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": p["delta"] } }),
             ),
-            "thinking_delta" => Some(
+            "thinking" => Some(
                 json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": p["delta"] } }),
             ),
             _ => None,
         },
-        "agent/tool-start" => {
-            let c = &p["call"];
-            Some(tool_call_update_start(&c["id"], c["name"].as_str().unwrap_or("tool"), &c["arguments"]))
+        "item/started" => {
+            let item = p.get("item")?;
+            if item.get("type").and_then(J::as_str) != Some("tool_call") {
+                return None;
+            }
+            let call_id = item.get("call_id").or_else(|| p.get("item_id"))?;
+            let tool_name = item["name"].as_str().unwrap_or("tool");
+            Some(tool_call_update_start(call_id, tool_name, &item["arguments"]))
         }
-        "agent/tool-end" => {
-            let r = &p["result"];
-            Some(tool_call_update_end(&p["call"]["id"], r["is_error"].as_bool().unwrap_or(false), &r["content"]))
+        "item/completed" => {
+            let item = p.get("item")?;
+            if item.get("type").and_then(J::as_str) != Some("tool_call") {
+                return None;
+            }
+            let call_id = item.get("call_id").or_else(|| p.get("item_id"))?;
+            let failed = item
+                .pointer("/result/is_error")
+                .and_then(J::as_bool)
+                .unwrap_or_else(|| item["status"].as_str().is_some_and(|s| s != "completed"));
+            let content =
+                item.pointer("/result/content").or_else(|| item.pointer("/message/content")).unwrap_or(&J::Null);
+            Some(tool_call_update_end(call_id, failed, content))
         }
         "usage/changed" => {
             let used = p.get("last_context").and_then(|v| v.as_u64())?;

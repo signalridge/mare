@@ -77,7 +77,7 @@ class EventReferencePageTests(unittest.TestCase):
 
     def test_generated_events_page_documents_registry_and_detects_staleness(self):
         page = gen_docs.gen_events(self.catalog, "en")
-        self.assertIn("### `agent/start`", page)
+        self.assertIn("### `turn/started`", page)
         self.assertIn("`emit`", page)
         self.assertIn("`required`", page)
         self.assertIn('"turn_id": "t-1"', page)

@@ -193,14 +193,14 @@ mod tests {
     #[tokio::test]
     async fn a_kernels_remote_entry_goes_with_its_last_connection_and_its_shutdown() {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
-        k.set_remote_hooks(&[("agent/queue", "emit")]);
+        k.set_remote_hooks(&[("queue/changed", "emit")]);
         k.set_remote_channel(1, Some(std::rc::Rc::new(Null)));
         k.set_remote_channel(2, Some(std::rc::Rc::new(Null)));
         k.set_remote_channel(1, None);
         assert!(entry(&k), "a connection is still open");
         k.set_remote_channel(2, None);
         assert!(!entry(&k), "the last connection was revoked");
-        k.set_remote_hooks(&[("agent/queue", "emit")]);
+        k.set_remote_hooks(&[("queue/changed", "emit")]);
         k.set_remote_channel(3, Some(std::rc::Rc::new(Null)));
         k.shutdown().await;
         assert!(!entry(&k), "the kernel shut down");

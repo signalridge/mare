@@ -856,9 +856,10 @@ mod tests {
             !events_lua.contains("model/changed {model,"),
             "DF8: model/changed must not document executable model field"
         );
-        assert!(events_lua.contains("agent/turn-end {message, results, usage?}"));
+        assert!(events_lua.contains("turn/started {turn_id, trigger, input_item_ids?, text?, source?}"));
+        assert!(events_lua.contains("step/completed {turn_id, step_id, status, stop_reason?, usage?, error?, kind?, will_retry?, attempt?, delay_ms?, reset?}"));
         assert!(events_lua.contains(
-            "agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"
+            "turn/completed {turn_id, status = \"completed\"|\"cancelled\"|\"failed\", termination_reason?, text?, structured?, usage?, error?, error_kind?, not_sent?}"
         ));
         assert!(events_lua.contains("agent/settled {turn_id, busy}"));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
@@ -867,9 +868,9 @@ mod tests {
         let reasons: std::collections::BTreeSet<_> =
             session.split("reason").nth(1).unwrap().split('"').skip(1).step_by(2).collect();
         assert_eq!(reasons, std::collections::BTreeSet::from(["resume", "new", "fork"]));
-        assert!(events_lua.contains("agent/message-start {message}"));
-        assert!(events_lua.contains("agent/message-update {message?, event}"));
-        assert!(events_lua.contains("agent/message-end {message}"));
+        assert!(events_lua.contains("item/started {turn_id?, item_id, step_id?, item}"));
+        assert!(events_lua.contains("item/delta {turn_id, item_id, kind, delta, offset, call_id?, partial?, event?}"));
+        assert!(events_lua.contains("item/completed {turn_id?, item_id, status, item?, item_omitted?}"));
     }
 
     #[test]

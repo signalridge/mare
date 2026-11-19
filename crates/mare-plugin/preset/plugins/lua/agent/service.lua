@@ -55,10 +55,20 @@ local function complete_run(s, ok, res)
 	return ok, res
 end
 
+local function turn_status_of(res)
+	if res and res.termination_reason == "interrupted" then
+		return "cancelled"
+	end
+	if res and (res.error or (res.termination_reason and res.termination_reason ~= "completed")) then
+		return "failed"
+	end
+	return "completed"
+end
+
 local function publish_end(s, res, turn_id)
 	local ended_token = s.A.token
 	res.turn_id = turn_id
-	-- `agent/end` dispatches still running (an end listener may run a whole nested prompt).
+	-- `turn/completed` dispatches still running (a listener may run a nested prompt).
 	s.settling = s.settling + 1
 	do
 		local _guard <close> = setmetatable({}, {
@@ -66,7 +76,20 @@ local function publish_end(s, res, turn_id)
 				s.settling = s.settling - 1
 			end,
 		})
-		s.ctx.bus:emit("agent/end", res)
+		s.ctx.bus:emit("turn/completed", {
+			turn_id = turn_id,
+			status = turn_status_of(res),
+			termination_reason = res.termination_reason,
+			text = res.text,
+			structured = res.structured,
+			usage = res.usage,
+			error = res.error,
+			error_kind = res.error_kind,
+			not_sent = res.not_sent,
+		})
+	end
+	if not s.A.busy and s.A.turn_id == turn_id then
+		s.A.turn_id = nil
 	end
 	-- Cancelled end listeners cannot immediately restart an automatic chain. Once
 	-- that boundary settles, a later explicit resume may use idle admission again.
@@ -105,12 +128,13 @@ local function finish_prompt(s, text, opts, turn_id)
 	local ok, res = pcall(function()
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		s.ctx.bus:emit("agent/start", {
+		s.ctx.bus:emit("turn/started", {
+			turn_id = turn_id,
+			trigger = opts.source or (opts.queued and "queued") or "prompt",
 			text = text and mare.projection.project(text),
 			images = opts.images and mare.projection.project(opts.images),
 			content = opts.content and mare.projection.project(opts.content),
 			image_markers = opts.image_markers and mare.projection.project(opts.image_markers),
-			turn_id = turn_id,
 			source = opts.source,
 		})
 		if opts.queued then
@@ -127,7 +151,6 @@ local function finish_prompt(s, text, opts, turn_id)
 	wake_if_noted(s)
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	return res
@@ -162,7 +185,7 @@ local function run_notes(s)
 	s.A.token = mare.task.token()
 	s.A.turn_id = mare.crypto.random_hex(8)
 	local turn_id = s.A.turn_id
-	s.ctx.bus:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
+	s.ctx.bus:emit("turn/started", { turn_id = turn_id, trigger = "notification" })
 	local ok, res = pcall(function()
 		return s.run(s.note_message(s.drain(s.A.notes)), {})
 	end)
@@ -170,7 +193,6 @@ local function run_notes(s)
 	s.A.busy = false
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	wake_if_noted(s)
@@ -255,7 +277,6 @@ local function agent_prompt(s, _, _, text, opts)
 			-- act on: no error_kind, so frontends treat it as internal
 			return { error = err, rejected = true }
 		end
-		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
 	if compacting(s) then
@@ -324,14 +345,13 @@ local function agent_continue(s, self, caller, opts)
 	s.A.token = mare.task.token()
 	s.A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
 	local turn_id = s.A.turn_id
-	s.ctx.bus:emit("agent/start", { text = nil, continue = true, turn_id = turn_id })
+	s.ctx.bus:emit("turn/started", { turn_id = turn_id, trigger = "continue" })
 	local ok, res = pcall(s.run, nil, opts or {})
 	ok, res = complete_run(s, ok, res)
 	s.A.busy = false
 	wake_if_noted(s)
 	if not ok then
 		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
 	end
 	publish_end(s, res, turn_id)
 	return res
@@ -351,7 +371,6 @@ local function agent_steer(s, _, _, text, opts)
 		if not ok then
 			error(err, 0)
 		end
-		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 	else
 		local ok, err = enqueue(s, s.A.follow, text, opts)
 		if not ok then
@@ -378,9 +397,6 @@ local function agent_follow_up(s, _, _, text, opts)
 	local ok, err = enqueue(s, s.A.follow, text, opts)
 	if not ok then
 		error(err, 0)
-	end
-	if s.A.busy then
-		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
 	end
 	return true
 end
@@ -693,10 +709,7 @@ return function(D)
 	s.ctx:on("session/switch-complete", function()
 		wake_if_noted(s)
 	end)
-	-- compaction finished: the built-in compact signals every release (`compact/idle`, which
-	-- covers summarize_only and early exits); a replacement compact service signals through the
-	-- public `compact/after`. Waking is idempotent, so both arriving runs the notes once.
-	s.ctx:on("compact/after", function()
+	s.ctx:on("compact/completed", function()
 		wake_if_noted(s)
 	end)
 	s.ctx:on("compact/idle", function()

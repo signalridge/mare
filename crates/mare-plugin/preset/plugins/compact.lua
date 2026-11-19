@@ -145,8 +145,15 @@ return {
 		end
 		local metrics = require("compact.measure").create(ctx, cfg, S)
 
-		ctx:on("agent/message", function(ev)
-			if ev.message and ev.message.role == "assistant" and ev.message.usage then
+		ctx:on("turn/started", function(ev)
+			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
+		end)
+		ctx:on("turn/completed", function()
+			S.active_turn_id = nil
+		end)
+		ctx:on("item/completed", function(ev)
+			local m = ev and ev.item and ev.item.message
+			if m and m.role == "assistant" and m.usage then
 				S.usage_version = S.version
 			end
 		end)

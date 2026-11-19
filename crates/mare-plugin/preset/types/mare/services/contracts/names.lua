@@ -23,6 +23,63 @@ return {
 	["compact"] = {
 		required = { "run", "register_stage", "measure", "abort" },
 		optional = { "threshold", "busy", "offload_images" },
+		events = {
+			started = {
+				doc = "Context compaction started.",
+				mode = "emit",
+				expose = "both",
+				scope = "session",
+				delivery = "required",
+				ignorable = false,
+				on_error = "continue",
+				data = {
+					type = "object",
+					properties = {
+						id = { type = "string" },
+						reason = { type = "string" },
+						messages = { type = "integer" },
+					},
+					required = { "reason" },
+				},
+				example = { id = "c-1", reason = "manual", messages = 4 },
+			},
+			completed = {
+				doc = "Context compaction completed (succeeded, cancelled, failed, or stalled).",
+				mode = "emit",
+				expose = "both",
+				scope = "session",
+				delivery = "required",
+				ignorable = false,
+				on_error = "continue",
+				data = {
+					type = "object",
+					properties = {
+						id = { type = "string" },
+						reason = { type = "string" },
+						status = { type = "string", enum = { "completed", "cancelled", "failed", "stalled" } },
+						stalled = { type = { "boolean", "null" } },
+						pruned_count = { type = { "integer", "null" } },
+						offloaded_count = { type = { "integer", "null" } },
+						tokens_before = { type = "number" },
+						tokens_after = { type = "number" },
+						changed = { type = "boolean" },
+						error = { type = { "string", "null" } },
+						cancelled = { type = { "boolean", "null" } },
+						compactions = { type = { "integer", "null" } },
+						message = { type = { "string", "null" } },
+					},
+					required = { "reason", "status", "tokens_before", "tokens_after", "changed" },
+				},
+				example = {
+					id = "c-1",
+					reason = "auto",
+					status = "completed",
+					tokens_before = 100,
+					tokens_after = 60,
+					changed = true,
+				},
+			},
+		},
 	},
 	["context"] = {
 		required = {

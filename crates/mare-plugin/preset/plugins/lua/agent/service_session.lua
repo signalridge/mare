@@ -139,7 +139,7 @@ return function(S)
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
 			notify_reset(pcall(mare.crash.finish, "req:" .. rec.request_id))
-			ctx.bus:emit("agent/notice", {
+			ctx.bus:emit("notice", {
 				level = "warning",
 				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
 					prev

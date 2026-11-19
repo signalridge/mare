@@ -265,7 +265,7 @@ return function(D)
 
 	-- x-codex-turn-state token of the running turn (reset when a new prompt starts)
 	local turn_state
-	ctx:on("agent/start", function()
+	ctx:on("turn/started", function()
 		turn_state = nil
 	end)
 

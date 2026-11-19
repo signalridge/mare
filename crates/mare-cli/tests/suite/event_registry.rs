@@ -243,7 +243,6 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "agent/child-approval",
     "agent/commit",
     "agent/messages-replaced",
-    "agent/queue",
     "agent/request-resumed",
     "agent/run-end",
     "agent/settled",
@@ -426,7 +425,11 @@ fn event_registry_emitters_match_declarations() {
     scan_lua_bus_sites(&root, &mut scan);
     scan_rust_emit_sites(&root, &mut scan);
 
-    let registry_names: BTreeSet<&str> = PROTOCOL_EVENTS.iter().map(|d| d.name).collect();
+    let mut registry_names: BTreeSet<&str> = PROTOCOL_EVENTS.iter().map(|d| d.name).collect();
+    // Domain contract events migrated prior to A7-3 C3/C5 full contract-emit validation.
+    for contracted in ["compact/started", "compact/completed"] {
+        registry_names.insert(contracted);
+    }
     let internal_names: BTreeSet<&str> = INTERNAL_EMITTED_EVENTS.iter().copied().collect();
     assert_eq!(
         internal_names.len(),
@@ -851,4 +854,102 @@ fn contract_events_luals_components_and_live_events_list() {
     assert!(pulse.public);
     assert_eq!(pulse.example, serde_json::json!({ "seq_id": "p-1" }));
     client.shutdown_and_wait();
+}
+
+/// C8 (M4-R6): exhaustive match over every `BuiltinEvent` (`ProtocolEvent`) variant (no `_` wildcard)
+/// paired with a live headless `--json --stream-deltas` faux run asserting every protocol event decodes
+/// and validates against `schema.json`.
+#[test]
+fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
+    fn tag_of(ev: &mare_protocol::events::BuiltinEvent) -> &'static str {
+        use mare_protocol::events::BuiltinEvent::*;
+        match ev {
+            TurnStarted(_) => "turn/started",
+            TurnCompleted(_) => "turn/completed",
+            StepStarted(_) => "step/started",
+            StepCompleted(_) => "step/completed",
+            ItemStarted(_) => "item/started",
+            ItemDelta(_) => "item/delta",
+            ItemCompleted(_) => "item/completed",
+            QueueChanged(_) => "queue/changed",
+            Notice(_) => "notice",
+            SubagentStarted(_) => "subagent/started",
+            SubagentCompleted(_) => "subagent/completed",
+            ApprovalRequested(_) => "approval/requested",
+            ApprovalResolved(_) => "approval/resolved",
+            CompactStage(_) => "compact/stage",
+            JobsChanged(_) => "jobs/changed",
+            StatusChanged(_) => "status/changed",
+            PermissionChanged(_) => "permission/changed",
+            ApprovalChanged(_) => "approval/changed",
+            ApprovalReviewResult(_) => "approval/review-result",
+            SessionChanged(_) => "session/changed",
+            ModelChanged(_) => "model/changed",
+            UsageChanged(_) => "usage/changed",
+            WebProvidersChanged(_) => "web/providers-changed",
+            InteractionRequested(_) => "interaction/requested",
+            InteractionResolved(_) => "interaction/resolved",
+            UiPrint(_) => "ui/print",
+            UiCard(_) => "ui/card",
+        }
+    }
+
+    // 1. Every declared protocol example round-trips through BuiltinEvent and exhaustive match.
+    for def in PROTOCOL_EVENTS {
+        let env = serde_json::json!({ "type": def.name, "data": (def.example)() });
+        let parsed: mare_protocol::events::BuiltinEvent =
+            serde_json::from_value(env).unwrap_or_else(|e| panic!("failed BuiltinEvent decode for {}: {e}", def.name));
+        assert_eq!(tag_of(&parsed), def.name);
+    }
+
+    // 2. Live faux run with a tool call exercises turn/*, step/*, and item/* end-to-end.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("note.txt"), "hello c8").unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        serde_json::json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "note.txt" } }] },
+            { "text": "done-c8" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = crate::common::mare_cmd()
+        .args(["--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "run"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let catalog = mare_protocol::schema();
+    let mut seen = BTreeSet::new();
+    for line in String::from_utf8(out.stdout).unwrap().lines() {
+        let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        let kind = record["type"].as_str().unwrap();
+        seen.insert(kind.to_string());
+        if PROTOCOL_EVENTS.iter().any(|d| d.name == kind) {
+            mare_protocol::validate_schema_at(&catalog, "#/headless/line", &record)
+                .unwrap_or_else(|e| panic!("schema rejected headless line {record}: {e}"));
+            let parsed: mare_protocol::events::BuiltinEvent =
+                serde_json::from_value(serde_json::json!({ "type": kind, "data": record["data"] }))
+                    .unwrap_or_else(|e| panic!("BuiltinEvent rejected live {kind}: {e}\nline={record}"));
+            assert_eq!(tag_of(&parsed), kind);
+        }
+    }
+    for required in [
+        "turn/started",
+        "step/started",
+        "item/started",
+        "item/delta",
+        "item/completed",
+        "step/completed",
+        "turn/completed",
+    ] {
+        assert!(seen.contains(required), "live faux stream missing `{required}` in {seen:?}");
+    }
 }

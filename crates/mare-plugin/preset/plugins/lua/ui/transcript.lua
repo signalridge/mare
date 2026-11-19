@@ -324,7 +324,7 @@ return function(D)
 		)
 	end
 
-	ctx:on("agent/start", function(ev)
+	ctx:on("turn/started", function(ev)
 		turn_documents = {}
 		interrupted_shown = false
 		-- the user's prompt, given back to the input box if it isn't sent
@@ -336,8 +336,44 @@ return function(D)
 		working(W.verb("thinking", "Thinking"))
 	end)
 
-	ctx:on("agent/message", function(ev)
-		local m = ev.message
+	ctx:on("item/completed", function(ev)
+		local item = type(ev) == "table" and ev.item
+		if not item then
+			return
+		end
+		if item.type == "tool_call" then
+			local call, res = item.call or item, item.result
+			if not call then
+				return
+			end
+			local t = cur.tools[call.id]
+			if not t then
+				return
+			end
+			cur.tools[call.id] = nil
+			if t.item then
+				t.item.res = res
+				if group and group.id == t.id then
+					U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+				end
+			elseif call.name == "bash" then
+				U.update(t.id, { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+				U.finish(t.id)
+			else
+				U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+				U.finish(t.id)
+			end
+			working(W.verb("thinking", "Thinking"))
+			return
+		end
+		if item.type == "custom" and item.entry and not item.message then
+			render_custom_entry(item.entry)
+			return
+		end
+		local m = item.message
+		if not m then
+			return
+		end
 		if m.role == "user" and (m.shell or parse_shell(user_text(m))) then
 			-- `!cmd` output (appended, or steered into a running turn): shell-mode showed it
 		elseif m.role == "user" and (m.notification or m.turn_aborted) then
@@ -365,6 +401,7 @@ return function(D)
 			finish_thinking()
 			finish_text()
 			if m.stop_reason == "error" then
+				cur.error_shown = true
 				push_done("error", { node = U.Notice:render(clean_error(m.error or "error"), "error") })
 			elseif m.stop_reason == "aborted" then
 				push_interrupted()
@@ -372,15 +409,42 @@ return function(D)
 		end
 	end)
 
-	ctx:on("session/entry", function(ev)
-		if type(ev) == "table" and ev.entry then
-			render_custom_entry(ev.entry)
+	-- item/delta arrives in coalesced chunks (the agent coalesces deltas), not per token
+	ctx:on("item/delta", function(ev)
+		if type(ev) ~= "table" then
+			return
 		end
-	end)
-
-	-- agent/stream arrives in chunks (the agent coalesces deltas), not per token
-	ctx:on("agent/stream", function(ev)
-		if ev.type == "text_delta" then
+		if ev.kind == "tool_output" then
+			local cid = ev.call_id or ev.item_id
+			local t = cid and cur.tools[cid]
+			if not t then
+				return
+			end
+			local raw_out
+			if ev.partial and ev.partial.output then
+				raw_out = ev.partial.output
+			elseif type(ev.delta) == "string" and ev.delta ~= "" then
+				t.output = (t.output or "") .. ev.delta
+				raw_out = t.output
+			else
+				return
+			end
+			local now = mare.task.clock()
+			if now - t.last < cfg.tool_update_interval_ms then
+				return
+			end
+			t.last = now
+			if t.item then
+				return -- exploration calls show no live output
+			end
+			local out = string.gsub(mare.text.sanitize(raw_out), "%s+$", "")
+			local node = t.call.name == "bash" and bash_node(t.call, nil, false, out) or tool_node(t.call, nil, false, out)
+			U.update(t.id, { node = node })
+			return
+		end
+		local inner_ev = ev.kind == "event" and ev.event or nil
+		local ev_type = inner_ev and inner_ev.type
+		if ev.kind == "text" then
 			finish_thinking()
 			if not cur.text then
 				close_group()
@@ -403,7 +467,7 @@ return function(D)
 				present_text(cur.text.id, cur.text.text, nil, false)
 			end
 			cur.out_chars = cur.out_chars + #ev.delta
-		elseif ev.type == "thinking_delta" then
+		elseif ev.kind == "thinking" then
 			if not cur.thinking then
 				close_group()
 				cur.thinking_start = mare.task.clock()
@@ -423,12 +487,12 @@ return function(D)
 				U.append(cur.thinking.id, ev.delta)
 			end
 			cur.out_chars = cur.out_chars + #ev.delta
-		elseif ev.type == "tool_call_start" then
+		elseif ev.kind == "tool_arguments" then
+			cur.out_chars = cur.out_chars + #(ev.delta or "")
+		elseif ev_type == "tool_call_start" then
 			finish_thinking()
 			finish_text()
-		elseif ev.type == "tool_call_delta" then
-			cur.out_chars = cur.out_chars + #(ev.delta or "")
-		elseif ev.type == "web_search_start" or ev.type == "web_search_update" then
+		elseif ev_type == "web_search_start" or ev_type == "web_search_update" then
 			working(W.verb("exploring", "Searching"))
 		end
 		local now = mare.task.clock()
@@ -467,51 +531,10 @@ return function(D)
 		)
 	end)
 
-	ctx:on("agent/tool-update", function(ev)
-		local t = cur.tools[ev.call.id]
-		if not t or not ev.partial or not ev.partial.output then
-			return
-		end
-		-- live output throttled (default ~10 times per second)
-		local now = mare.task.clock()
-		if now - t.last < cfg.tool_update_interval_ms then
-			return
-		end
-		t.last = now
-		if t.item then
-			return -- exploration calls show no live output
-		end
-		local out = string.gsub(mare.text.sanitize(ev.partial.output), "%s+$", "")
-		local node = t.call.name == "bash" and bash_node(t.call, nil, false, out) or tool_node(t.call, nil, false, out)
-		U.update(t.id, { node = node })
-	end)
-
-	ctx:on("agent/tool-end", function(ev)
-		local call, res = ev.call, ev.result
-		local t = cur.tools[call.id]
-		if not t then
-			return
-		end
-		cur.tools[call.id] = nil
-		if t.item then
-			t.item.res = res
-			if group and group.id == t.id then
-				U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
-			end
-		elseif call.name == "bash" then
-			U.update(t.id, { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
-			U.finish(t.id)
-		else
-			U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
-			U.finish(t.id)
-		end
-		working(W.verb("thinking", "Thinking"))
-	end)
-
-	ctx:on("agent/end", function(res)
+	ctx:on("turn/completed", function(res)
 		finish_thinking()
 		finish_text()
-		if res and (res.error or res.termination_reason == "interrupted") then
+		if res and (res.error or res.status == "cancelled" or res.termination_reason == "interrupted") then
 			for id in pairs(turn_documents) do
 				presentation_service.markdown_cancel(presentation_service, ctx, id)
 			end
@@ -522,20 +545,15 @@ return function(D)
 			U.finish(t.id)
 		end
 		cur.tools = {}
-		local interrupted = res and res.termination_reason == "interrupted"
+		local interrupted = res and (res.status == "cancelled" or res.termination_reason == "interrupted")
 		local failed = res and res.error and not interrupted
 		if failed then
-			local shown = false
-			for _, m in ipairs(res.messages or {}) do
-				if m.stop_reason == "error" then
-					shown = true
-				end
-			end
-			if not shown then
+			if not cur.error_shown then
 				local text = clean_error(res.error)
 				push_done("error", { node = U.Notice:render(res.not_sent and ("not sent: " .. text) or text, "error") })
 			end
 		end
+		cur.error_shown = false
 		-- a dim closing line per turn (Codex "Worked for 5s • 02:45", Claude Code "Crunched
 		-- for 4s"): "worked 4s · 1.2k tokens · 02:46", or "interrupted after 4s"
 		-- nothing was sent: no "stopped after 0s" line under the "not sent" notice
@@ -568,7 +586,10 @@ return function(D)
 		end
 	end)
 
-	ctx:on("llm/retry", function(ev)
+	ctx:on("step/completed", function(ev)
+		if not (type(ev) == "table" and ev.will_retry) then
+			return
+		end
 		if ev.reset then
 			-- the partial answer is discarded and the request re-sent: drop what was streamed
 			if cur.text then
@@ -582,9 +603,12 @@ return function(D)
 				cur.thinking = nil
 			end
 		end
-		U.notify(("Retrying (%d) in %.0fs: %s"):format(ev.attempt, ev.delay_ms / 1000, ev.error), "warning")
+		U.notify(
+			("Retrying (%d) in %.0fs: %s"):format(ev.attempt or 1, (ev.delay_ms or 0) / 1000, ev.error or ""),
+			"warning"
+		)
 	end)
-	ctx:on("agent/notice", function(ev)
+	ctx:on("notice", function(ev)
 		U.notify(ev.message or ev.text or tostring(ev), ev.level or "warning")
 	end)
 	-- a failing handler: under the turn's prompt during a turn, a notice outside one
@@ -598,10 +622,10 @@ return function(D)
 	ctx:on("kernel/error", function(ev)
 		errors().on_error(ev)
 	end)
-	ctx:on("agent/start", function()
+	ctx:on("turn/started", function()
 		errors().turn_start()
 	end)
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		errors().turn_end()
 	end)
 

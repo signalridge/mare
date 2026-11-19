@@ -5,7 +5,7 @@ return function(D)
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
 	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
 
-	local function run_one(call, truncated, token, declared_tools)
+	local function run_one(call, truncated, token, declared_tools, step_id, started_calls)
 		if truncated then
 			-- pi failToolCallsFromTruncatedMessage: the arguments may be cut off mid-way
 			return {
@@ -32,7 +32,7 @@ return function(D)
 		elseif #A.steer > 0 then
 			return { content = "Skipped: the user sent a new message.", is_error = true }
 		end
-		return run_tool(call, token, declared_tools)
+		return run_tool(call, token, declared_tools, { step_id = step_id, started_calls = started_calls })
 	end
 
 	local function resolve_status(res)
@@ -49,9 +49,22 @@ return function(D)
 		return res.is_error and "error" or "success"
 	end
 
-	local function commit_result(call, k, res, results)
+	local function to_item_status(result_status)
+		if result_status == "success" then
+			return "completed"
+		elseif result_status == "denied" then
+			return "denied"
+		elseif result_status == "cancelled" then
+			return "cancelled"
+		elseif result_status == "persist-failed" then
+			return "persist_failed"
+		end
+		return "failed"
+	end
+
+	local function commit_result(call, k, res, results, step_id, started_calls)
 		local rm = result_message(call, res)
-		local appended, append_error, message_persisted = append_with_status(rm)
+		local appended, append_error, message_persisted, result_entry_id = append_with_status(rm)
 		if not appended then
 			error(append_error or "tool result could not be committed")
 		end
@@ -69,11 +82,43 @@ return function(D)
 		if not message_persisted and not completion_persisted then
 			status = "persist-failed"
 		end
-		ctx.bus:emit("agent/tool-result", {
-			call = call,
-			message = rm,
-			result_status = status,
-			execution_status = "unknown",
+		local item_status = to_item_status(status)
+		if not (started_calls and started_calls[call.id]) then
+			ctx.bus:emit("item/started", {
+				turn_id = A.turn_id,
+				item_id = call.id,
+				step_id = step_id,
+				item = {
+					id = call.id,
+					type = "tool_call",
+					call_id = call.id,
+					provider_call_id = call.provider_call_id,
+					name = call.name,
+					arguments = call.arguments,
+					status = "pending",
+					call = call,
+				},
+			})
+		end
+		ctx.bus:emit("item/completed", {
+			turn_id = A.turn_id,
+			item_id = call.id,
+			status = item_status,
+			item = {
+				id = call.id,
+				type = "tool_call",
+				call_id = call.id,
+				provider_call_id = call.provider_call_id,
+				name = call.name,
+				arguments = call.arguments,
+				status = item_status,
+				result = res,
+				call = call,
+				message = rm,
+				result_status = status,
+				execution_status = "unknown",
+				result_entry_id = result_entry_id,
+			},
 		})
 	end
 
@@ -122,12 +167,13 @@ return function(D)
 	-- arguments) overlap, at most cfg.max_parallel at a time; anything else is an exclusive
 	-- barrier and runs alone. Results are committed one by one in the model's order as soon as
 	-- every earlier call has finished.
-	local function dispatch_calls(msg, truncated, token, decl_holder)
+	local function dispatch_calls(msg, truncated, token, decl_holder, step_id)
 		local calls = tool_calls(msg)
 		local results = mare.json.array()
 		local declared_tools = decl_holder.tools
+		local started_calls = {}
 		local function exec_call(call)
-			return run_one(call, truncated, token, declared_tools)
+			return run_one(call, truncated, token, declared_tools, step_id, started_calls)
 		end
 		-- the batch ends the run when every result says so (`terminate`, pi agent-loop.ts:281)
 		local terminating = 0
@@ -135,7 +181,7 @@ return function(D)
 			if type(res) == "table" and res.terminate == true then
 				terminating = terminating + 1
 			end
-			commit_result(calls[k], k, res, results)
+			commit_result(calls[k], k, res, results, step_id, started_calls)
 		end
 		local i = 1
 		while i <= #calls do

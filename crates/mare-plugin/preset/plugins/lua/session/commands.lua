@@ -23,7 +23,7 @@ return function(D)
 		ctx.commands:register(n, { alias_of = target })
 	end
 	local ended, new_pending = 0, false
-	ctx:on("agent/end", function()
+	ctx:on("turn/completed", function()
 		ended = ended + 1
 	end)
 	reg("new", {
