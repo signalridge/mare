@@ -322,9 +322,11 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let (mut states, mut seqs, mut done) = (vec![], vec![], false);
     while !(done && states.last().is_some_and(|s: &String| s == "idle")) {
         let m = rpc.read();
-        if m["method"] == "status/changed" {
-            states.push(m["params"]["state"].as_str().unwrap_or("").to_string());
-            seqs.push(m["params"]["seq"].as_u64().unwrap_or(0));
+        assert_ne!(m["method"], "status/changed", "standalone status/changed notification was removed in M4-R5: {m}");
+        if m["method"] == "event" && m["params"]["type"] == "status/changed" {
+            let data = &m["params"]["data"];
+            states.push(data["state"].as_str().unwrap_or("").to_string());
+            seqs.push(data["seq"].as_u64().unwrap_or(0));
         } else if m["id"] == id {
             assert!(m["error"].is_null(), "{m}");
             done = true;

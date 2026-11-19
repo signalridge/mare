@@ -682,8 +682,19 @@
           "capabilities": {
             "$ref": "#/methods/initialize/result/$defs/ServerCapabilities"
           },
+          "session": {
+            "description": "The session this process opened at start, if any (`fable-content.md` §7.1).",
+            "anyOf": [
+              {
+                "$ref": "#/methods/initialize/result/$defs/SessionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "session_id": {
-            "description": "The session this process opened at start, if any: session-scoped contract methods take\nit as `session_id` (there is no implicit current session on the wire).",
+            "description": "Legacy alias kept until 3.0 wire break (A7-4): session-scoped methods take this as `session_id`.",
             "type": [
               "string",
               "null"
@@ -778,6 +789,45 @@
                 "description": "host answers `entry.render` and `markdown.transform_call` for renderers/transforms it registers",
                 "type": "boolean",
                 "default": false
+              }
+            }
+          },
+          "SessionInfo": {
+            "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "generation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "leaf": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
@@ -4082,6 +4132,10 @@
               "mode": {
                 "$ref": "#/methods/events.list/result/$defs/EventMode"
               },
+              "scope": {
+                "$ref": "#/methods/events.list/result/$defs/EventScope",
+                "default": "session"
+              },
               "delivery": {
                 "$ref": "#/methods/events.list/result/$defs/EventDelivery"
               },
@@ -4126,6 +4180,15 @@
               "serial",
               "bail",
               "waterfall"
+            ]
+          },
+          "EventScope": {
+            "description": "Execution scope of a registered event (`host`, `session`, or `turn`, SPEC §5.8.3).",
+            "type": "string",
+            "enum": [
+              "host",
+              "session",
+              "turn"
             ]
           },
           "EventDelivery": {
@@ -8640,97 +8703,6 @@
         "node",
         "expanded_node"
       ]
-    },
-    "status/changed": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "StatusParams",
-      "description": "`status/changed` (mare → host): the unified agent state of SPEC §5.10.",
-      "type": "object",
-      "properties": {
-        "state": {
-          "description": "idle | working | blocked",
-          "type": "string"
-        },
-        "message": {
-          "description": "what it is doing or waiting for (\"bash: cargo test\", \"waiting: Allow git push?\")",
-          "type": "string",
-          "default": ""
-        },
-        "session": {
-          "$ref": "#/notifications/status~1changed/$defs/StatusSession",
-          "default": {
-            "id": null,
-            "path": null,
-            "resume": null
-          }
-        },
-        "cwd": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "pid": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0,
-          "default": null
-        },
-        "seq": {
-          "description": "strictly increasing; drop updates with a lower seq than the last one seen",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "state",
-        "seq"
-      ],
-      "$defs": {
-        "StatusSession": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            },
-            "path": {
-              "description": "the session JSONL file",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            },
-            "resume": {
-              "description": "argv that resumes this session, e.g. [\"mare\", \"-r\", \"<id>\"]",
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              },
-              "default": null
-            }
-          }
-        }
-      }
     },
     "peer.idle": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -25,9 +25,26 @@ impl EventLog {
     /// matching external stream consumer receives `Dropped { count }`, and `Err` is returned only
     /// on JSON serialization failure so the kernel can record a diagnostic without throwing to
     /// the emitter.
-    pub async fn admit_json(&self, event: &str, mut payload: Value) -> Result<(), String> {
+    pub async fn admit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.admit_json_scoped(event, payload, None).await
+    }
+
+    pub(crate) async fn admit_json_scoped(
+        &self,
+        event: &str,
+        mut payload: Value,
+        scope: Option<mare_protocol::EventScope>,
+    ) -> Result<(), String> {
         if headless::is_process_only(event) {
             return Ok(());
+        }
+        let resolved_scope =
+            scope.or_else(|| event_registry::scope_of(event)).unwrap_or(mare_protocol::EventScope::Session);
+        if resolved_scope == mare_protocol::EventScope::Turn
+            && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+        {
+            self.record_refusal_drop(event);
+            return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
         }
         let encoded = {
             let mut st = self.lock();

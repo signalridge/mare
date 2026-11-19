@@ -226,3 +226,60 @@ fn events_list_returns_the_registry() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_event_envelope() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "hello-r5", "delay_ms": 20 }]).to_string()).unwrap();
+
+    // 1. Sessionful initialize exposes pre-opened `session` object matching `session_id`.
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.path().display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, home.path());
+    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let session_obj = init["session"].as_object().expect("initialize must include session object");
+    assert_eq!(session_obj.get("id").and_then(Value::as_str), init["session_id"].as_str(), "{init}");
+
+    // 2. `events.list` includes `scope` (e.g. `status/changed` is `host`).
+    let listed = client.call("events.list", json!({}));
+    let decoded: mare_protocol::EventsListResult = serde_json::from_value(listed).unwrap();
+    let status_info = decoded.data.iter().find(|e| e.name == "status/changed").unwrap();
+    assert_eq!(status_info.scope, mare_protocol::EventScope::Host);
+
+    // 3. Running a prompt emits `status/changed` exclusively through `method = "event"`, never standalone `status/changed`.
+    let standalone_status = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let standalone_c = standalone_status.clone();
+    client.on_method = Some(Box::new(move |_, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("status/changed") {
+            standalone_c.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        false
+    }));
+    let prompt_res = client.call("prompt", json!({ "text": "hi", "wait": true }));
+    assert!(prompt_res.get("turnId").is_some() || prompt_res.get("started").is_some(), "{prompt_res}");
+    assert!(
+        !standalone_status.load(std::sync::atomic::Ordering::SeqCst),
+        "standalone status/changed notification must not be sent"
+    );
+    assert!(
+        client.events.iter().any(|ev| ev["type"] == "status/changed"),
+        "status/changed must still arrive inside event envelope: {:?}",
+        client.events
+    );
+    client.shutdown_and_wait();
+
+    // 4. `--no-session` opens an ephemeral session (`path == null`) matching `session_id`.
+    let mut nosess = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--yolo", "--no-session", "--model", "faux/echo"],
+        &env,
+        home.path(),
+    );
+    let init_no = nosess.call("initialize", json!({}));
+    assert_eq!(init_no["session"]["id"].as_str(), init_no["session_id"].as_str(), "{init_no}");
+    assert!(init_no["session"]["path"].is_null(), "--no-session must have null path: {init_no}");
+    nosess.shutdown_and_wait();
+}

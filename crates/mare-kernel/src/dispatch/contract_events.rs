@@ -56,6 +56,7 @@ impl EventSpec {
         EventInfo {
             name: self.name.clone(),
             mode: self.mode,
+            scope: self.scope,
             delivery: self.delivery,
             ignorable: self.ignorable,
             retain: self.retain.is_some(),

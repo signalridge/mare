@@ -246,7 +246,6 @@ pub fn schema() -> Value {
             UI_WIDGET: s::<UiWidgetParams>(),
             UI_STATUS: s::<UiStatusParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
-            STATUS_CHANGED: s::<StatusParams>(),
             PEER_IDLE: s::<PeerIdleParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),

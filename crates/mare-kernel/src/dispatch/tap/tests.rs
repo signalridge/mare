@@ -314,3 +314,43 @@ async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_ret
     assert!(!ev2.wire_json.contains("PURE_RUST_SEC"), "direct wire leaked: {}", ev2.wire_json);
     assert!(ev2.wire_json.contains("[[mare-value:rust]]"), "direct wire not projected: {}", ev2.wire_json);
 }
+
+#[tokio::test]
+async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_seq() {
+    let log = EventLog::new();
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    let missing = log
+        .admit_json_scoped(
+            "probe/turn-ev",
+            serde_json::json!({"ok_flag": true}),
+            Some(mare_protocol::EventScope::Turn),
+        )
+        .await;
+    assert!(missing.is_err(), "turn-scoped event without turn_id must fail");
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+
+    let empty = log
+        .admit_json_scoped(
+            "probe/turn-ev",
+            serde_json::json!({"turn_id": "   "}),
+            Some(mare_protocol::EventScope::Turn),
+        )
+        .await;
+    assert!(empty.is_err(), "turn-scoped event with blank turn_id must fail");
+    assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));
+
+    // Valid turn-scoped event must still start cleanly at seq = 1 (rejected calls did not burn seq).
+    log.admit_json_scoped(
+        "probe/turn-ev",
+        serde_json::json!({"turn_id": "t-42", "step": 1}),
+        Some(mare_protocol::EventScope::Turn),
+    )
+    .await
+    .unwrap();
+    let rec = cursor.try_recv().unwrap().unwrap();
+    let CursorRecord::Event { event, selected } = rec else { panic!("expected event, got {rec:?}") };
+    assert!(selected);
+    assert_eq!(event.seq, 1);
+    assert_eq!(event.turn_id.as_deref(), Some("t-42"));
+}

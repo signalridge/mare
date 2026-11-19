@@ -616,9 +616,11 @@ async fn handle(
             }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
-            if let Ok(info) = call_service(host, "session", "info", vec![]).await {
-                track_active_session(conn, &info);
-            }
+            let session = call_service(host, "session", "info", vec![])
+                .await
+                .ok()
+                .and_then(|info| serde_json::from_value::<proto::SessionInfo>(info).ok())
+                .filter(|s| s.id.is_some());
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
                 super::services::withdraw_all(conn).await;
@@ -630,11 +632,13 @@ async fn handle(
             let mut methods: Vec<String> =
                 ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
+            let session_id = session.as_ref().and_then(|s| s.id.clone());
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
                 capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
-                session_id: conn.session_id.borrow().clone(),
+                session,
+                session_id,
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }

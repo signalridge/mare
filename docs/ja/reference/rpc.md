@@ -1965,20 +1965,6 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
-### `status/changed`
-
-`status/changed` (mare → host): the unified agent state of SPEC §5.10.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `state` | `string` | はい | idle \| working \| blocked |
-| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
-| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
-| `cwd` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `pid` | `integer \| null` |  |  |
-| `seq` | `integer ≥ 0` | はい | strictly increasing; drop updates with a lower seq than the last one seen |
-
 ### `stream.failed`
 
 `event` notification params — exactly one `mare -p --json` line.

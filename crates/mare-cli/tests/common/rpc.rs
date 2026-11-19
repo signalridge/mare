@@ -278,8 +278,14 @@ impl RpcClient {
         }
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
-            "event" => self.events.push(params),
-            "status/changed" => self.statuses.push(params),
+            "event" => {
+                if params.get("type").and_then(Value::as_str) == Some("status/changed")
+                    && let Some(data) = params.get("data")
+                {
+                    self.statuses.push(data.clone());
+                }
+                self.events.push(params);
+            }
             "ui.notify" => self.notices.push(params),
             "tool.call" => {
                 self.tool_calls.push(params);

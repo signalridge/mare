@@ -432,7 +432,8 @@ impl Kernel {
                 return;
             }
         };
-        if let Err(err) = self.0.event_log.admit_json(event, payload).await {
+        let scope = mare_protocol::event_registry::scope_of(event).or_else(|| self.contract_event_scope(event));
+        if let Err(err) = self.0.event_log.admit_json_scoped(event, payload, scope).await {
             self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
         }
     }

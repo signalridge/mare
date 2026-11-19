@@ -455,8 +455,6 @@ pub mod methods {
     pub const UI_EDITOR_CONFIG: &str = "ui.editor_config";
     pub const UI_WIDGET: &str = "ui.widget";
     pub const UI_STATUS: &str = "ui.status";
-    /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
-    pub const STATUS_CHANGED: &str = "status/changed";
     /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
     pub const PEER_IDLE: &str = "peer.idle";
     /// peer socket: the receiving user's decision on a held `peer.message`
@@ -554,8 +552,10 @@ pub struct InitializeResult {
     pub protocol_version: String,
     pub server: ServerInfo,
     pub capabilities: ServerCapabilities,
-    /// The session this process opened at start, if any: session-scoped contract methods take
-    /// it as `session_id` (there is no implicit current session on the wire).
+    /// The session this process opened at start, if any (`fable-content.md` §7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionInfo>,
+    /// Legacy alias kept until 3.0 wire break (A7-4): session-scoped methods take this as `session_id`.
     #[serde(rename = "session_id", default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
@@ -1265,40 +1265,6 @@ pub struct UiQuestionsResult {
     pub dismissed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-}
-
-/// `status/changed` (mare → host): the unified agent state of SPEC §5.10.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusParams {
-    /// idle | working | blocked
-    pub state: String,
-    /// what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?")
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub session: StatusSession,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub pid: Option<u32>,
-    /// strictly increasing; drop updates with a lower seq than the last one seen
-    pub seq: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusSession {
-    #[serde(default)]
-    pub id: Option<String>,
-    /// the session JSONL file
-    #[serde(default)]
-    pub path: Option<String>,
-    /// argv that resumes this session, e.g. ["mare", "-r", "<id>"]
-    #[serde(default)]
-    pub resume: Option<Vec<String>>,
 }
 
 // ---------------------------------------------------------------------------

@@ -135,6 +135,17 @@ impl Kernel {
         out
     }
 
+    /// Look up the declared `EventScope` of a loaded contract event, if any.
+    pub(crate) fn contract_event_scope(&self, event: &str) -> Option<mare_protocol::EventScope> {
+        let st = self.st();
+        st.contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+            .find(|spec| spec.name == event)
+            .map(|spec| spec.scope)
+    }
+
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
     /// the one the current runtime provider registered. None when the name is new.
     pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {

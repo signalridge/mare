@@ -188,7 +188,6 @@ pub(super) async fn serve_inner<R, W>(
         idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
         idle_retired: RefCell::new(std::collections::HashSet::new()),
         peer_clients: RefCell::new(HashMap::new()),
-        session_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
         fs_watches_reserved: Cell::new(0),
@@ -289,18 +288,17 @@ pub(super) async fn serve_inner<R, W>(
                 true
             }
             mare_kernel::CursorRecord::Event { event: ev, selected } => {
-                if (selected || ev.name == methods::STATUS_CHANGED)
+                if (selected || ev.name == proto::event_registry::EVENT_STATUS_CHANGED)
                     && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
                 {
                     tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
                     ev_conn.fail_stream();
                     return false;
                 }
-                if ev.name == methods::STATUS_CHANGED && !selected {
-                    ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
-                    if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
-                        fire_idle(ev_conn, "idle");
-                    }
+                if ev.name == proto::event_registry::EVENT_STATUS_CHANGED
+                    && ev.payload.get("state").and_then(J::as_str) == Some("idle")
+                {
+                    fire_idle(ev_conn, "idle");
                 }
                 if ev.name == "app/shutdown" && !selected {
                     fire_idle(ev_conn, "exited");

@@ -72,6 +72,7 @@ pub enum EventOnError {
 pub struct EventDefinition {
     pub name: &'static str,
     pub mode: EventMode,
+    pub scope: EventScope,
     pub delivery: EventDelivery,
     pub ignorable: bool,
     pub retain: bool,
@@ -89,6 +90,7 @@ impl EventDefinition {
         EventInfo {
             name: self.name.to_string(),
             mode: self.mode,
+            scope: self.scope,
             delivery: self.delivery,
             ignorable: self.ignorable,
             retain: self.retain,
@@ -111,6 +113,8 @@ fn default_public() -> bool {
 pub struct EventInfo {
     pub name: String,
     pub mode: EventMode,
+    #[serde(default)]
+    pub scope: EventScope,
     pub delivery: EventDelivery,
     pub ignorable: bool,
     pub retain: bool,
@@ -178,11 +182,21 @@ macro_rules! opt_str {
     };
 }
 
+macro_rules! opt_scope {
+    () => {
+        EventScope::Session
+    };
+    ($scope:ident) => {
+        EventScope::$scope
+    };
+}
+
 macro_rules! protocol_events {
     (
         $(
             $name:literal => $variant:ident ($payload:ty $(, result = $result:ty )?) {
                 mode: $mode:ident,
+                $(scope: $scope:ident,)?
                 delivery: $delivery:ident,
                 ignorable: $ignorable:expr,
                 retain: $retain:expr,
@@ -213,6 +227,7 @@ macro_rules! protocol_events {
                 EventDefinition {
                     name: $name,
                     mode: EventMode::$mode,
+                    scope: opt_scope!($($scope)?),
                     delivery: EventDelivery::$delivery,
                     ignorable: $ignorable,
                     retain: $retain,
@@ -528,6 +543,7 @@ protocol_events! {
     },
     "status/changed" => StatusChanged(events::StatusChanged) {
         mode: Emit,
+        scope: Host,
         delivery: Lossy,
         ignorable: false,
         retain: true,
@@ -614,6 +630,7 @@ protocol_events! {
     },
     "web/providers-changed" => WebProvidersChanged(events::WebProvidersChanged) {
         mode: Emit,
+        scope: Host,
         delivery: Lossy,
         ignorable: false,
         retain: true,
@@ -659,9 +676,18 @@ protocol_events! {
     },
 }
 
+/// Event wire name constant for unified process status changes (carried inside `event` envelope).
+pub const EVENT_STATUS_CHANGED: &str = "status/changed";
+
 /// Look up a built-in protocol event declaration by wire name.
 pub fn find(name: &str) -> Option<&'static EventDefinition> {
     PROTOCOL_EVENTS.iter().find(|def| def.name == name)
+}
+
+/// Scope (`host`, `session`, or `turn`) of a built-in protocol event, if declared in
+/// [`PROTOCOL_EVENTS`].
+pub fn scope_of(name: &str) -> Option<EventScope> {
+    find(name).map(|def| def.scope)
 }
 
 /// Delivery class of a built-in protocol event, if declared in [`PROTOCOL_EVENTS`].

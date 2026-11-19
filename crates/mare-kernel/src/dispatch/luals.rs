@@ -220,7 +220,7 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
                 doc: info.doc,
                 mode: mode_name(info.mode),
                 delivery: delivery_name(info.delivery),
-                scope: mare_protocol::EventScope::default().as_str(),
+                scope: info.scope.as_str(),
                 ignorable: info.ignorable,
                 retain: info.retain,
                 on_error: on_error_name(info.on_error),

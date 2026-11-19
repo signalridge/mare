@@ -303,7 +303,7 @@
 ---@field entry table<string, any>
 
 --- Unified agent status changed.
---- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+--- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.status__changed
 ---@field state string
 ---@field message string
@@ -345,7 +345,7 @@
 ---@field last_cache_read number
 
 --- Registered web search or fetch providers changed.
---- `web/providers-changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+--- `web/providers-changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.web__providers_changed
 ---@field kind string
 
