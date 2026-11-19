@@ -68,12 +68,27 @@ pub struct MethodSpec {
     /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
     /// proxy does not encode them.
     pub callbacks: BTreeMap<String, String>,
+    /// Callbacks a JSON caller may also implement (table form of `callbacks`): each becomes a
+    /// `callback.call` reverse request checked against these schemas (D11, SPEC §5.8.1 "回调").
+    pub remote_callbacks: BTreeMap<String, CallbackSpec>,
     /// The service errors this method raises (names in the contract's `errors`); `None` when
     /// the method does not say, then any of them.
     pub errors: Option<Vec<String>>,
     /// Whether this method is allowed when the session barrier is poisoned (`Some(true)` = `"allow"`,
     /// `Some(false)` = `"deny"`, `None` = unspecified).
     pub poisoned: Option<bool>,
+}
+
+/// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
+/// from the provider's positional arguments via `order`), result schema, and optionality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackSpec {
+    pub luals: String,
+    pub params: Json,
+    pub order: Vec<String>,
+    pub result: Json,
+    /// a JSON caller may leave it out (the provider then sees nil)
+    pub optional: bool,
 }
 
 /// One of a service's own errors (`errors = { name = { doc, data? } }`).
@@ -130,9 +145,25 @@ impl MethodSpec {
             Scope::Session => "session",
         }
     }
-    /// The arguments as an RPC caller sends them: a session method also names its session.
+    /// The arguments as an RPC caller sends them: a session method also names its session, and a
+    /// method with remote callbacks adds `callbacks: [...]`.
     pub fn wire_params(&self) -> Json {
         let mut params = self.params.clone();
+        if !self.remote_callbacks.is_empty()
+            && let Some(object) = params.as_object_mut()
+        {
+            let names: Vec<&String> = self.remote_callbacks.keys().collect();
+            if let Some(properties) = object.entry("properties").or_insert_with(|| json!({})).as_object_mut() {
+                properties
+                    .insert("callbacks".into(), json!({"type":"array","items":{"enum":names},"uniqueItems":true}));
+            }
+            if self.remote_callbacks.values().any(|cb| !cb.optional)
+                && let Some(required) = object.entry("required").or_insert_with(|| json!([])).as_array_mut()
+                && !required.iter().any(|v| v.as_str() == Some("callbacks"))
+            {
+                required.push(json!("callbacks"));
+            }
+        }
         if self.scope == Scope::Session
             && let Some(object) = params.as_object_mut()
         {
@@ -151,11 +182,30 @@ impl MethodSpec {
         if self.rest {
             order.push(REST.into());
         }
-        json!({
+        let mut entry = json!({
             "doc": self.doc, "expose": self.expose_name(), "access": self.access_name(),
             "scope": self.scope_name(), "parameters": self.wire_params(), "order": order,
             "result": self.result, "registration": self.registration, "optional": self.optional,
-        })
+        });
+        if !self.remote_callbacks.is_empty() {
+            let callbacks: serde_json::Map<String, Json> = self
+                .remote_callbacks
+                .iter()
+                .map(|(name, spec)| {
+                    (
+                        name.clone(),
+                        json!({
+                            "params": spec.params,
+                            "order": spec.order,
+                            "result": spec.result,
+                            "optional": spec.optional,
+                        }),
+                    )
+                })
+                .collect();
+            entry["callbacks"] = Json::Object(callbacks);
+        }
+        entry
     }
 }
 
@@ -398,14 +448,35 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     if remote && authorizes.is_some() {
         return Err(error(service, format!("remote method `{method}` is its own operation; drop authorizes")));
     }
-    let callbacks = match table.get::<Value>("callbacks")? {
-        Value::Nil => BTreeMap::new(),
-        Value::Table(map) => map
-            .pairs::<String, String>()
-            .collect::<mlua::Result<BTreeMap<_, _>>>()
-            .map_err(|_| error(service, format!("`{method}` callbacks map each name to its LuaLS function type")))?,
-        _ => return Err(error(service, format!("`{method}` callbacks map each name to its LuaLS function type"))),
-    };
+    // a callback is its LuaLS function type (Lua callers only), or a table declaring its wire
+    // schemas so JSON callers can implement it via `callback.call`: { type, params?, order?,
+    // result?, optional? }
+    let mut callbacks = BTreeMap::new();
+    let mut remote_callbacks = BTreeMap::new();
+    let shape = || error(service, format!("`{method}` callbacks map each name to its LuaLS function type"));
+    match table.get::<Value>("callbacks")? {
+        Value::Nil => {}
+        Value::Table(map) => {
+            for pair in map.pairs::<String, Value>() {
+                let (name, value) = pair.map_err(|_| shape())?;
+                match value {
+                    Value::String(kind) => {
+                        callbacks.insert(name, kind.to_str()?.to_owned());
+                    }
+                    Value::Table(entry) => {
+                        let spec = parse_callback(lua, service, method, &name, entry)?;
+                        callbacks.insert(name.clone(), spec.luals.clone());
+                        remote_callbacks.insert(name, spec);
+                    }
+                    _ => return Err(shape()),
+                }
+            }
+        }
+        _ => return Err(shape()),
+    }
+    if !remote_callbacks.is_empty() && !registration {
+        return Err(error(service, format!("`{method}` has callbacks for JSON callers, so it must be a registration")));
+    }
     if let Some((name, _)) = callbacks.iter().find(|(_, t)| !t.starts_with("fun(")) {
         return Err(error(service, format!("`{method}` callback `{name}` needs a LuaLS function type (`fun(...)`)")));
     }
@@ -415,7 +486,6 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     // Lua-only parameters (positional or opts fields): Lua values with no wire form (functions,
     // tables holding them), passed to the provider as they are, typed for LuaLS. They live in
     // the same map as callbacks: neither is encoded nor checked against `params`.
-    let mut callbacks = callbacks;
     match table.get::<Value>("lua")? {
         Value::Nil => {}
         Value::Table(map) => {
@@ -475,9 +545,47 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         typed,
         authorizes,
         callbacks,
+        remote_callbacks,
         errors,
         poisoned,
     })
+}
+
+fn parse_callback(lua: &Lua, service: &str, method: &str, name: &str, entry: Table) -> mlua::Result<CallbackSpec> {
+    for key in entry.clone().pairs::<String, Value>() {
+        let key = key?.0;
+        if !matches!(key.as_str(), "type" | "params" | "order" | "result" | "optional") {
+            return Err(error(service, format!("`{method}` callback `{name}` has unknown field `{key}`")));
+        }
+    }
+    let luals: String = entry.get::<Option<String>>("type")?.unwrap_or_default();
+    if !luals.starts_with("fun(") {
+        return Err(error(service, format!("`{method}` callback `{name}` needs a LuaLS function type (`fun(...)`)")));
+    }
+    let params = match entry.get::<Value>("params")? {
+        Value::Nil => json!({"type":"object","additionalProperties":false}),
+        value => mare_shared::lua::strict_lua_to_json(lua, value)?,
+    };
+    let order: Vec<String> = match entry.get::<Value>("order")? {
+        Value::Nil => vec![],
+        Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+        _ => return Err(error(service, format!("`{method}` callback `{name}` order must be a list"))),
+    };
+    let properties: BTreeSet<&String> =
+        params.get("properties").and_then(Json::as_object).map(|p| p.keys().collect()).unwrap_or_default();
+    if params.get("type") != Some(&json!("object")) || order.iter().any(|key| !properties.contains(key)) {
+        return Err(error(
+            service,
+            format!("`{method}` callback `{name}` params must be an object schema naming its order"),
+        ));
+    }
+    compile(service, &format!("`{method}` callback `{name}` params"), &params)?;
+    let result = match entry.get::<Value>("result")? {
+        Value::Nil => json!({}),
+        value => mare_shared::lua::strict_lua_to_json(lua, value)?,
+    };
+    compile(service, &format!("`{method}` callback `{name}` result"), &result_wrapper(&result))?;
+    Ok(CallbackSpec { luals, params, order, result, optional: entry.get::<Option<bool>>("optional")?.unwrap_or(false) })
 }
 
 /// The service's own error codes, `<service>.<name>` → `{doc, data?}` (`services.list`).
@@ -849,3 +957,84 @@ end
 "#;
 
 pub use super::luals::{luals_events, luals_schema_type, luals_types};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_callbacks_declare_wire_params_and_catalog_schemas() {
+        let lua = Lua::new();
+        let value: Value = lua
+            .load(
+                r#"return {
+                    watcher = {
+                        methods = {
+                            watch = {
+                                doc = "watch with a remote callback",
+                                expose = "both",
+                                registration = true,
+                                params = {
+                                    type = "object",
+                                    properties = { prefix = { type = "string" } },
+                                    required = { "prefix" },
+                                    additionalProperties = false,
+                                },
+                                order = { "prefix", "..." },
+                                callbacks = {
+                                    greet = {
+                                        type = "fun(name: string): string",
+                                        params = {
+                                            type = "object",
+                                            properties = { name = { type = "string" } },
+                                            required = { "name" },
+                                            additionalProperties = false,
+                                        },
+                                        order = { "name" },
+                                        result = { type = "string" },
+                                    },
+                                    done = {
+                                        type = "fun()",
+                                        optional = true,
+                                    },
+                                },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let parsed = parse_contracts(&lua, value).unwrap();
+        let spec = &parsed["watcher"].methods["watch"];
+        assert_eq!(spec.remote_callbacks.len(), 2);
+        let wire = spec.wire_params();
+        assert!(wire["properties"]["callbacks"].is_object(), "{wire}");
+        assert!(wire["required"].as_array().unwrap().contains(&json!("callbacks")), "{wire}");
+        let described = spec.describe();
+        assert_eq!(described["callbacks"]["greet"]["order"], json!(["name"]), "{described}");
+        assert_eq!(described["callbacks"]["greet"]["result"], json!({"type": "string"}), "{described}");
+        assert_eq!(described["callbacks"]["done"]["optional"], json!(true), "{described}");
+
+        let non_reg: Value = lua
+            .load(
+                r#"return {
+                    bad = {
+                        methods = {
+                            call = {
+                                doc = "not a registration",
+                                expose = "both",
+                                order = { "..." },
+                                result = { type = "string" },
+                                callbacks = { cb = { type = "fun()" } },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let err = parse_contracts(&lua, non_reg).unwrap_err().to_string();
+        assert!(err.contains("registration"), "{err}");
+    }
+}

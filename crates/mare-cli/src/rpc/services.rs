@@ -604,6 +604,50 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     Ok(json!({"id":id,"name":definition.name}))
 }
 
+/// How this connection answers contract callbacks: `callback.call` reverse requests carrying
+/// `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` under the connection's
+/// callback timeout (`Codex` app-server `external_auth.rs:42-68` / `dsh` `connection.ts:90-100`).
+struct ConnCallbacks(std::rc::Weak<Conn>);
+
+impl mare_kernel::CallbackChannel for ConnCallbacks {
+    fn call(
+        &self,
+        registration_id: String,
+        callback: String,
+        call_id: Option<String>,
+        arguments: J,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<J, mare_kernel::ServiceCallError>>>> {
+        let conn = self.0.clone();
+        Box::pin(async move {
+            let Some(conn) = conn.upgrade() else {
+                return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
+            };
+            if !conn.caps.borrow().callbacks {
+                return Err(mare_kernel::ServiceCallError::coded(
+                    "unsupported",
+                    "this connection no longer answers callback.call",
+                ));
+            }
+            let session_id = CALL_SESSION.try_with(Clone::clone).ok().or_else(|| conn.session_id.borrow().clone());
+            let turn_id = conn.turn_id.borrow().clone();
+            let params = serde_json::to_value(proto::CallbackCallParams {
+                registration_id,
+                callback,
+                session_id,
+                turn_id,
+                call_id,
+                arguments,
+            })
+            .map_err(|error| mare_kernel::ServiceCallError::Result(error.to_string()))?;
+            conn.call_result(methods::CALLBACK_CALL, params, Some(conn.timeout.get())).await
+        })
+    }
+}
+
+pub(super) fn callback_channel(conn: &Rc<Conn>) -> Rc<dyn mare_kernel::CallbackChannel> {
+    Rc::new(ConnCallbacks(Rc::downgrade(conn)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

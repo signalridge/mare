@@ -694,6 +694,7 @@
             "default": {
               "services": false,
               "commands": false,
+              "callbacks": false,
               "providers": false,
               "tools": false,
               "hooks": false,
@@ -755,6 +756,11 @@
               },
               "commands": {
                 "description": "host answers `command.call` for commands it registers",
+                "type": "boolean",
+                "default": false
+              },
+              "callbacks": {
+                "description": "host answers `callback.call` for contract callbacks it implements",
                 "type": "boolean",
                 "default": false
               },
@@ -880,6 +886,11 @@
               },
               "commands": {
                 "description": "host answers `command.call` for commands it registers",
+                "type": "boolean",
+                "default": false
+              },
+              "callbacks": {
+                "description": "host answers `callback.call` for contract callbacks it implements",
                 "type": "boolean",
                 "default": false
               },
@@ -11368,6 +11379,48 @@
           "registrationId",
           "name",
           "args"
+        ]
+      },
+      "result": {}
+    },
+    "callback.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CallbackCallParams",
+        "description": "`callback.call`: server → client request invoking one contract callback on a registration the\nclient holds (D11, SPEC §5.8.1 \"回调\"). Arguments match the callback's params schema; result is\nchecked against its result schema.",
+        "type": "object",
+        "properties": {
+          "registration_id": {
+            "type": "string"
+          },
+          "callback": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arguments": true
+        },
+        "additionalProperties": false,
+        "required": [
+          "registration_id",
+          "callback",
+          "arguments"
         ]
       },
       "result": {}

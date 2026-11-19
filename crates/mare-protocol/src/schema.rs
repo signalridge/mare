@@ -1,7 +1,8 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CommandCallParams,
+    AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CallbackCallParams, CancelRequestParams,
+    CommandCallParams,
     CommandInfo, CommandRegisterParams, CommandRegistration, CommandRunParams, CommandRunResult,
     CommandUnregisterParams, CommandUnregisterResult, CompactParams, ConfigDescribeParams, ConfigDescribeResult,
     EmptyParams, EntryRenderParams, EntryRendererParams, EventParams, EventsListResult, EventsSubscribeParams,
@@ -257,6 +258,7 @@ pub fn schema() -> Value {
         "callbacks": {
             SERVICE_CALL: m(s::<services::CallbackParams>(), serde_json::json!({})),
             COMMAND_CALL: m(s::<CommandCallParams>(), serde_json::json!({})),
+            CALLBACK_CALL: m(s::<CallbackCallParams>(), serde_json::json!({})),
             PROVIDER_STREAM: m(s::<ProviderStreamParams>(), serde_json::json!({ "type": "object" })),
             TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
             HOOK_CALL: m(s::<HookCallParams>(), s::<HookCallResult>()),

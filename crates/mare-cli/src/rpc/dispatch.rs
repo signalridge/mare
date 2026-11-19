@@ -763,6 +763,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 super::mcp::subscribe_elicitation(conn).map_err(|e| internal(e.into()))?;
             }
             let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
+            let withdraw_callbacks = conn.caps.borrow().callbacks && !caps.callbacks;
+            host.kernel
+                .set_callback_channel(conn.ctx_id, caps.callbacks.then(|| super::services::callback_channel(conn)));
             let withdraw_services = conn.caps.borrow().services && !caps.services;
             let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
             let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
@@ -779,6 +782,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 ] {
                     conn.cancel_pending(Some(m), "ui capability withdrawn");
                 }
+            }
+            if withdraw_callbacks {
+                conn.cancel_pending(Some(methods::CALLBACK_CALL), "callbacks capability withdrawn");
             }
             if withdraw_hooks {
                 super::tree_hooks::withdraw_continuations(conn).await;

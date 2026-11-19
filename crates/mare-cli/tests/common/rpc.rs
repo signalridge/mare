@@ -60,6 +60,11 @@ impl PeerClient {
         Self { lines: spawn_line_reader(stream), writer, next_id: 100 }
     }
 
+    /// Read one JSON-RPC message sent by the server over this peer socket.
+    pub fn read(&mut self) -> Value {
+        self.read_frame("message")
+    }
+
     /// Send a JSON-RPC request and read until its matching response (ignoring notifications).
     pub fn call(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
@@ -73,26 +78,23 @@ impl PeerClient {
         let line = serde_json::to_string(&msg).expect("serialize peer request");
         writeln!(self.writer, "{line}").expect("write peer request");
         self.writer.flush().expect("flush peer request");
-        let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            assert!(!rem.is_zero(), "timed out waiting for peer reply to {method}");
-            let buf = match self.lines.recv_timeout(rem) {
-                Ok(Ok(Some(line))) => line,
-                Ok(Ok(None)) => panic!("peer closed connection before reply to {method}"),
-                Ok(Err(e)) => panic!("read peer reply: {e}"),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("timed out waiting for peer reply to {method}")
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    panic!("peer reader disconnected before reply to {method}")
-                }
-            };
-            let reply: Value = serde_json::from_str(&buf).expect("parse peer reply");
+            let reply = self.read_frame(method);
             if reply.get("id").and_then(Value::as_u64) == Some(id) {
                 return reply;
             }
         }
+    }
+
+    fn read_frame(&self, what: &str) -> Value {
+        let buf = match self.lines.recv_timeout(RPC_TIMEOUT) {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => panic!("peer closed connection before {what}"),
+            Ok(Err(e)) => panic!("read peer {what}: {e}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for peer {what}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("peer reader disconnected before {what}"),
+        };
+        serde_json::from_str(&buf).expect("parse peer reply")
     }
 }
 

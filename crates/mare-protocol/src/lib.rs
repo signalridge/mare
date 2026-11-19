@@ -336,6 +336,8 @@ pub mod methods {
     pub const COMMANDS_LIST: &str = "commands.list";
     pub const COMMANDS_UNREGISTER: &str = "commands.unregister";
     pub const COMMAND_CALL: &str = "command.call";
+    /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
+    pub const CALLBACK_CALL: &str = "callback.call";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
     pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
     pub const PROVIDER_STREAM: &str = "provider.stream";
@@ -557,6 +559,9 @@ pub struct ClientCapabilities {
     /// host answers `command.call` for commands it registers
     #[serde(default)]
     pub commands: bool,
+    /// host answers `callback.call` for contract callbacks it implements
+    #[serde(default)]
+    pub callbacks: bool,
     /// host answers `provider.stream` for providers it registers
     #[serde(default)]
     pub providers: bool,

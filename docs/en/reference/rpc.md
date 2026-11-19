@@ -290,7 +290,7 @@ Result: `HooksUnsubscribeResult`
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -2103,6 +2103,23 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
 
 Result: `ApprovalRequestResult`
+
+### `callback.call`
+
+`callback.call`: server → client request invoking one contract callback on a registration the
+client holds (D11, SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is
+checked against its result schema.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+| `callback` | `string` | yes |  |
+| `session_id` | `string \| null` |  |  |
+| `turn_id` | `string \| null` |  |  |
+| `call_id` | `string \| null` |  |  |
+| `arguments` | `any` | yes |  |
+
+Result: `any`
 
 ### `command.call`
 

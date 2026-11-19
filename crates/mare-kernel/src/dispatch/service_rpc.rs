@@ -115,6 +115,19 @@ pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>)
     Ok(ProvideOptions { contract, unconfined })
 }
 
+/// How a JSON caller answers contract callbacks: its frontend sends `callback.call
+/// {registration_id, callback, session_id?, turn_id?, call_id?, arguments}` and returns the
+/// result (`SPEC.md` §5.8.1 "回调"). Dropping the future cancels the request (`$/cancelRequest`).
+pub trait CallbackChannel {
+    fn call(
+        &self,
+        registration_id: String,
+        callback: String,
+        call_id: Option<String>,
+        arguments: Json,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>>;
+}
+
 /// `(implementation, name, reader) -> receiver`: see `export_receiver`.
 const EXPORT_RECEIVER: &str = r#"
 local impl, name, reader = ...
@@ -476,10 +489,35 @@ impl Kernel {
         if !mare_shared::authority::permits(name, method, definition.spec.access_name()) {
             return Err(ServiceCallError::Denied);
         }
+        let mut arguments = arguments;
+        let wanted = take_callbacks(&mut arguments, &definition.spec)?;
         // checked as it was sent: a Lua caller (ctx:call_service) shaped its empty tables already
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
         let implementation = self.export_receiver(name, implementation, reader)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
+        let mut lifetime = None;
+        if !wanted.is_empty() {
+            let channel = self.st().callback_channels.get(&caller).cloned().ok_or_else(|| {
+                ServiceCallError::coded("unsupported", "this connection does not answer callback.call")
+            })?;
+            let id = {
+                let mut state = self.st();
+                let id = format!("registration-{}", state.next_id);
+                state.next_id += 1;
+                id
+            };
+            let token = caller_cancel.child_token();
+            if let Value::Table(object) = &arguments {
+                for cb_name in &wanted {
+                    let spec = definition.spec.remote_callbacks[cb_name].clone();
+                    let function = self.remote_callback(&channel, &id, cb_name, spec, token.clone())?;
+                    object.set(cb_name.as_str(), function)?;
+                }
+            }
+            lifetime = Some((id, token));
+        }
+        // A call that does not end in a held registration cancels its callbacks' lifetime on exit.
+        let _lifetime_guard = CancelOnDrop(lifetime.as_ref().map(|(_, token)| token.clone()));
         let context = mare_shared::exec_ctx::current(self.lua());
         let thread = Rc::new(RefCell::new(None));
         let _binding = CallBinding { lua: self.lua().clone(), thread: thread.clone() };
@@ -516,7 +554,13 @@ impl Kernel {
             return Err(err);
         }
         let mut result = if definition.spec.registration {
-            self.hold_registration(caller, name, result).await?
+            let held =
+                self.hold_registration(caller, name, result, lifetime.as_ref().map(|(id, _)| id.clone())).await?;
+            if let Some((id, token)) = &lifetime {
+                self.st().callback_lifetimes.insert(id.clone(), token.clone());
+                std::mem::forget(_lifetime_guard);
+            }
+            held
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
@@ -621,12 +665,18 @@ impl Kernel {
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
     /// calls every disposer it still holds when that ctx is disposed (connection close). If the
     /// caller already disappeared before insertion, the disposer is released immediately.
-    async fn hold_registration(&self, caller: u64, plugin: &str, value: Value) -> Result<Json, ServiceCallError> {
+    async fn hold_registration(
+        &self,
+        caller: u64,
+        plugin: &str,
+        value: Value,
+        id: Option<String>,
+    ) -> Result<Json, ServiceCallError> {
         let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
-        match self.insert_registration(caller, dispose.clone()) {
+        match self.insert_registration(caller, id, dispose.clone()) {
             Ok(id) => Ok(json!({ "registration_id": id })),
             Err(err) => {
                 if let Err(release_err) = release_disposer(self.lua(), dispose).await {
@@ -637,13 +687,21 @@ impl Kernel {
         }
     }
 
-    fn insert_registration(&self, caller: u64, dispose: Function) -> Result<String, ServiceCallError> {
+    fn insert_registration(
+        &self,
+        caller: u64,
+        id: Option<String>,
+        dispose: Function,
+    ) -> Result<String, ServiceCallError> {
         let mut state = self.st();
         if !state.ctxs.get(&caller).is_some_and(|context| !context.disposed) {
             return Err(ServiceCallError::CallerDisposed);
         }
-        let id = format!("registration-{}", state.next_id);
-        state.next_id += 1;
+        let id = id.unwrap_or_else(|| {
+            let id = format!("registration-{}", state.next_id);
+            state.next_id += 1;
+            id
+        });
         let context = state.ctxs.get_mut(&caller).expect("checked non-disposed caller above");
         context.registrations.insert(id.clone(), std::rc::Rc::new(tokio::sync::Mutex::new(Some(dispose))));
         Ok(id)
@@ -657,6 +715,7 @@ impl Kernel {
         let (owner, _) = self.service_caller(caller)?;
         let handle = self.st().ctxs.get(&owner).and_then(|context| context.registrations.get(id).cloned());
         let Some(handle) = handle else { return Ok(false) };
+        self.end_callbacks(id);
         let mut held = handle.lock().await;
         let Some(dispose) = held.clone() else { return Ok(false) };
         release_disposer(self.lua(), dispose).await?;
@@ -727,6 +786,161 @@ fn forward_callable(lua: &Lua) -> mlua::Result<Function> {
     Ok(f)
 }
 
+/// Cancels a callbacks lifetime unless forgotten when the registration is held.
+struct CancelOnDrop(Option<CancellationToken>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = &self.0 {
+            token.cancel();
+        }
+    }
+}
+
+/// The callbacks a JSON caller says it implements (`callbacks: [...]`), removed from the
+/// arguments: only declared ones, each once, every required one present.
+fn take_callbacks(arguments: &mut Json, spec: &super::contracts::MethodSpec) -> Result<Vec<String>, ServiceCallError> {
+    if spec.remote_callbacks.is_empty() {
+        return Ok(vec![]);
+    }
+    let listed = arguments.as_object_mut().and_then(|object| object.remove("callbacks"));
+    let mut wanted: Vec<String> = vec![];
+    match listed {
+        None | Some(Json::Null) => {}
+        Some(Json::Array(names)) => {
+            for name in names {
+                let Json::String(name) = name else {
+                    return Err(ServiceCallError::Arguments("callbacks lists callback names".into()));
+                };
+                if !spec.remote_callbacks.contains_key(&name) || wanted.contains(&name) {
+                    return Err(ServiceCallError::Arguments(format!(
+                        "`{name}` is not a callback of this method, or listed twice"
+                    )));
+                }
+                wanted.push(name);
+            }
+        }
+        Some(_) => return Err(ServiceCallError::Arguments("callbacks lists callback names".into())),
+    }
+    if let Some((name, _)) = spec.remote_callbacks.iter().find(|(name, cb)| !cb.optional && !wanted.contains(name)) {
+        return Err(ServiceCallError::Arguments(format!("callback `{name}` is required")));
+    }
+    Ok(wanted)
+}
+
+impl Kernel {
+    /// Set (or clear) how `ctx` answers contract callbacks (`callback.call`); cleared with the ctx.
+    pub fn set_callback_channel(&self, ctx: u64, channel: Option<Rc<dyn CallbackChannel>>) {
+        let mut state = self.st();
+        match channel {
+            Some(channel) => {
+                state.callback_channels.insert(ctx, channel);
+            }
+            None => {
+                state.callback_channels.remove(&ctx);
+            }
+        }
+    }
+
+    /// The registration is gone: its callbacks stop, and calls in flight are cancelled.
+    pub(crate) fn end_callbacks(&self, id: &str) {
+        if let Some(token) = self.st().callback_lifetimes.remove(id) {
+            token.cancel();
+        }
+    }
+
+    /// Build the Lua function representing one JSON-implemented callback: positional arguments map
+    /// via `order` and are checked against `params`, `callback.call` waits cleanly across yield,
+    /// and the client's reply is checked against `result`.
+    fn remote_callback(
+        &self,
+        channel: &Rc<dyn CallbackChannel>,
+        id: &str,
+        name: &str,
+        spec: super::contracts::CallbackSpec,
+        lifetime: CancellationToken,
+    ) -> mlua::Result<Function> {
+        let label = format!("callback `{name}`");
+        let arguments = mare_shared::schema::Schema::compile(spec.params.clone()).map_err(mlua::Error::runtime)?;
+        let response = mare_shared::schema::Schema::compile(super::contracts::result_wrapper(&spec.result))
+            .map_err(mlua::Error::runtime)?;
+        let (channel, id, name) = (channel.clone(), id.to_owned(), name.to_owned());
+        let meta = failure_metatable(self.lua())?;
+        let spec = Rc::new(spec);
+        let (arguments, response) = (Rc::new(arguments), Rc::new(response));
+        self.lua()
+            .create_async_function(move |lua, args: mlua::MultiValue| {
+                let (channel, id, name, meta, label) =
+                    (channel.clone(), id.clone(), name.clone(), meta.clone(), label.clone());
+                let (spec, arguments, response, lifetime) =
+                    (spec.clone(), arguments.clone(), response.clone(), lifetime.clone());
+                let call_id = mare_shared::exec_ctx::current(&lua)
+                    .and_then(|t| t.get::<Option<String>>("call_id").ok().flatten());
+                async move {
+                    let raise = |error: ServiceCallError| -> mlua::Result<(bool, Value)> {
+                        Ok((false, super::service_error::lua_error(&lua, &meta, &error)?))
+                    };
+                    if lifetime.is_cancelled() {
+                        return raise(ServiceCallError::coded(
+                            "cancelled",
+                            format!("{label} ended with its registration"),
+                        ));
+                    }
+                    if args.len() > spec.order.len() {
+                        return raise(ServiceCallError::Arguments(format!(
+                            "{label}: too many arguments (at most {})",
+                            spec.order.len()
+                        )));
+                    }
+                    let mut object = serde_json::Map::new();
+                    for (key, value) in spec.order.iter().zip(args) {
+                        if value.is_nil() {
+                            continue;
+                        }
+                        match mare_shared::lua::strict_lua_to_json(&lua, value) {
+                            Ok(json) => {
+                                object.insert(key.clone(), json);
+                            }
+                            Err(error) => return raise(ServiceCallError::Arguments(format!("{label}: {error}"))),
+                        }
+                    }
+                    let mut params = Json::Object(object);
+                    mare_shared::schema::shape_empty(&mut params, &spec.params);
+                    if let Err(error) = arguments.validate(&params) {
+                        return raise(ServiceCallError::Arguments(format!("{label}: {error}")));
+                    }
+                    let reply = tokio::select! {
+                        biased;
+                        _ = lifetime.cancelled() => {
+                            return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
+                        }
+                        reply = channel.call(id, name, call_id, params) => reply,
+                    };
+                    let mut value = match reply {
+                        Ok(value) => value,
+                        Err(ServiceCallError::Coded(ev)) if !mare_shared::errors::is_core(&ev.code) => {
+                            return raise(super::service_error::internal(
+                                &label,
+                                &format!("{}: {}", ev.code, ev.message),
+                            ));
+                        }
+                        Err(error) => return raise(error),
+                    };
+                    mare_shared::schema::shape_empty(&mut value, &spec.result);
+                    if let Err(error) = response.validate(&json!({"value": value})) {
+                        return raise(ServiceCallError::Result(format!("{label}: {error}")));
+                    }
+                    Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?))
+                }
+            })
+            .and_then(|call| {
+                self.lua()
+                    .load("local call = ...; return function(...) local ok, v = call(...) if not ok then error(v, 2) end return v end")
+                    .set_name("=callback")
+                    .call::<Function>(call)
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,13 +960,13 @@ mod tests {
                     .load("RELEASED = 0; return setmetatable({}, { __call = function() RELEASED = RELEASED + 1 end })")
                     .eval()
                     .unwrap();
-                let err = k.hold_registration(owner, "svc", disposer).await.unwrap_err();
+                let err = k.hold_registration(owner, "svc", disposer, None).await.unwrap_err();
                 assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
                 assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 1);
 
                 // Disposer failure on undelivered cleanup is reported via notify_error, not swallowed.
                 let failing: Value = k.lua().load("return function() error('UNDELIVERED-BOOM') end").eval().unwrap();
-                let err = k.hold_registration(owner, "svc", failing).await.unwrap_err();
+                let err = k.hold_registration(owner, "svc", failing, None).await.unwrap_err();
                 assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
                 let problems = k.problems().join("\n");
                 assert!(problems.contains("UNDELIVERED-BOOM"), "{problems}");

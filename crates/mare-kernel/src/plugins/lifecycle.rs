@@ -115,8 +115,15 @@ impl Kernel {
             }
             c.disposed = true;
             c.cancel.cancel();
-            let r: Vec<_> = std::mem::take(&mut c.registrations).into_values().collect();
-            (r, c.plugin.clone())
+            let held = std::mem::take(&mut c.registrations);
+            let plugin = c.plugin.clone();
+            // their callbacks were children of this ctx's token, cancelled above
+            for reg_id in held.keys() {
+                st.callback_lifetimes.remove(reg_id);
+            }
+            st.callback_channels.remove(&id);
+            let r: Vec<_> = held.into_values().collect();
+            (r, plugin)
         };
         for entry in self.st().services.values().filter(|entry| entry.ctx == id) {
             entry.lifetime.cancel();
