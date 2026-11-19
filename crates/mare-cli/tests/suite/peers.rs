@@ -845,14 +845,18 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
     let mut peer = s.peer();
     peer.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let id = s.primary.request("prompt", json!({"text":"go", "wait":true}));
-    loop {
+    let mut dropped_count = 0u64;
+    while dropped_count == 0 {
         let line = peer.read();
-        if line["method"] == "stream.failed" {
-            break;
+        assert_ne!(line["method"], "stream.failed", "unencodable event must not fail peer stream: {line}");
+        if line["method"] == "dropped" {
+            dropped_count += line["params"]["count"].as_u64().unwrap_or(0);
         }
     }
     let result = s.primary.wait(id, |_| json!(null));
     assert_eq!(result["result"]["result"]["text"], "primary completed", "{result}");
+    let status = peer.call("status.get", json!({}), |_| json!(null));
+    assert!(status.get("result").is_some(), "peer connection must remain alive after dropped event: {status}");
     drop(peer);
     s.shutdown();
 }
