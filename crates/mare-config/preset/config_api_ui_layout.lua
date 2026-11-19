@@ -36,7 +36,7 @@ return function(mare, luatype)
 			error(("option `ui` expects a table, got %s"):format(luatype(value)), 0)
 		end
 		for k in pairs(value) do
-			if k ~= "layout" then
+			if k ~= "layout" and k ~= "working" then
 				error(("unknown key `%s` in `ui`"):format(tostring(k)), 0)
 			end
 		end

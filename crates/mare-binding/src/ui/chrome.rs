@@ -59,6 +59,15 @@ fn snapshot_to_table(lua: &Lua, snap: &EditorStateSnapshot) -> mlua::Result<Tabl
     Ok(t)
 }
 
+fn read_mare_option(lua: &Lua, path: &[&str]) -> Option<String> {
+    let mare: Table = lua.globals().get("mare").ok()?;
+    let mut cur: Table = mare.get("o").or_else(|_| mare.get("config")).ok()?;
+    for &seg in &path[..path.len().saturating_sub(1)] {
+        cur = cur.get(seg).ok()?;
+    }
+    path.last().and_then(|k| cur.get::<Option<String>>(*k).ok().flatten())
+}
+
 pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Result<()> {
     macro_rules! sh {
         () => {
@@ -136,7 +145,54 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     )?;
     let s = sh!();
     ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
-    // _set_ambiwidth("single"|"double"): internal applier driven by `terminal.ambiwidth`.
+    let s_caps = sh!();
+    ui.set(
+        "color_depth",
+        lua.create_function(move |lua, ()| {
+            let opt = read_mare_option(lua, &["terminal", "color"]);
+            let caps = s_caps.caps.read().unwrap();
+            let probed = (caps.get("probed").and_then(|v| v.as_bool()) == Some(true))
+                .then(|| caps.get("truecolor").and_then(|v| v.as_bool()))
+                .flatten();
+            let env = |k: &str| std::env::var(k).ok();
+            Ok(mare_shared::style::ColorMode::resolve(opt.as_deref(), &env, probed).as_str().to_string())
+        })?,
+    )?;
+    let s_caps = sh!();
+    ui.set(
+        "detect_icons",
+        lua.create_function(move |lua, caps: Option<Table>| {
+            let opt = read_mare_option(lua, &["icons"]);
+            let emoji_wide = caps
+                .and_then(|t| t.get::<Option<bool>>("emoji_wide").ok().flatten())
+                .or_else(|| s_caps.caps.read().unwrap().get("emoji_wide").and_then(|v| v.as_bool()));
+            let env = |k: &str| std::env::var(k).ok();
+            Ok(mare_shared::style::resolve_icons(opt.as_deref(), &env, emoji_wide).to_string())
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "set_color_mode",
+        lua.create_function(move |lua, option: Option<String>| {
+            let opt = option.or_else(|| read_mare_option(lua, &["terminal", "color"]));
+            let probed = {
+                let caps = s.caps.read().unwrap();
+                (caps.get("probed").and_then(|v| v.as_bool()) == Some(true))
+                    .then(|| caps.get("truecolor").and_then(|v| v.as_bool()))
+                    .flatten()
+            };
+            let env = |k: &str| std::env::var(k).ok();
+            let mode = mare_shared::style::ColorMode::resolve(opt.as_deref(), &env, probed);
+            if let Ok(mut caps) = s.caps.write() {
+                caps["color_depth"] = serde_json::json!(mode.as_str());
+                caps["truecolor"] = serde_json::json!(mode == mare_shared::style::ColorMode::TrueColor);
+                caps["no_color"] = serde_json::json!(mode == mare_shared::style::ColorMode::NoColor);
+            }
+            s.send(UiCmd::ColorMode(mode));
+            Ok(mode.as_str().to_string())
+        })?,
+    )?;
+    // set_markdown{glyphs, code_line_numbers} (SPEC §6.5.3) / set_ambiwidth("single"|"double")
     let s = sh!();
     ui.set(
         "_set_ambiwidth",

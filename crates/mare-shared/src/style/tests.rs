@@ -156,3 +156,52 @@ fn image_prefix_offsets_accumulate_without_touching_payload() {
     let nested = image.prefixed(vec![Span::raw("中")]).prefixed(vec![Span::raw("  ")]);
     assert_eq!(nested.raw.as_deref(), Some("\r\x1b[2C\x1b[2C\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c"));
 }
+
+fn env_lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |k| pairs.iter().find(|(ek, _)| *ek == k).map(|(_, v)| (*v).to_string())
+}
+
+#[test]
+fn color_mode_resolve_hierarchy_and_ansi16_encoding() {
+    // Explicit option overrides everything including NO_COLOR and probe.
+    assert_eq!(
+        ColorMode::resolve(Some("16"), &env_lookup(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]), Some(true)),
+        ColorMode::Ansi16
+    );
+    // "auto" defers to NO_COLOR > MARE_COLOR > COLORTERM > probe > terminal defaults.
+    assert_eq!(
+        ColorMode::resolve(Some("auto"), &env_lookup(&[("NO_COLOR", "1"), ("MARE_COLOR", "256")]), Some(true)),
+        ColorMode::NoColor
+    );
+    assert_eq!(
+        ColorMode::resolve(None, &env_lookup(&[("MARE_COLOR", "16"), ("COLORTERM", "truecolor")]), Some(true)),
+        ColorMode::Ansi16
+    );
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("COLORTERM", "truecolor")]), Some(false)), ColorMode::TrueColor);
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("TERM", "xterm-256color")]), Some(true)), ColorMode::TrueColor);
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("TERM", "xterm-256color")]), Some(false)), ColorMode::Ansi256);
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("TERM", "vt100")]), None), ColorMode::Ansi16);
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("TERM_PROGRAM", "Apple_Terminal")]), None), ColorMode::Ansi256);
+
+    // Ansi16 emits only standard 16-color SGR codes (no 38;2; / 38;5; / 48;2; / 48;5;).
+    let st = Style::new().fg(Color::Rgb(220, 40, 40)).bg(Color::Ansi(236));
+    let sgr = style_sgr(st, ColorMode::Ansi16);
+    assert!(!sgr.contains("38;") && !sgr.contains("48;"), "Ansi16 must not emit extended SGR: {sgr:?}");
+}
+
+#[test]
+fn resolve_icons_follows_canonical_hierarchy() {
+    assert_eq!(resolve_icons(Some("ascii"), &env_lookup(&[("MARE_NERD_FONT", "1")]), Some(true)), "ascii");
+    assert_eq!(resolve_icons(Some("auto"), &env_lookup(&[("NERD_FONT", "1")]), Some(false)), "nerd");
+    assert_eq!(resolve_icons(None, &env_lookup(&[("TERM", "linux"), ("LANG", "C")]), Some(true)), "ascii");
+    assert_eq!(resolve_icons(None, &env_lookup(&[]), Some(false)), "ascii");
+    assert_eq!(resolve_icons(None, &env_lookup(&[]), Some(true)), "unicode");
+    assert_eq!(
+        resolve_icons(None, &env_lookup(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM_PROGRAM_VERSION", "440")]), None),
+        "ascii"
+    );
+    assert_eq!(
+        resolve_icons(None, &env_lookup(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM_PROGRAM_VERSION", "465")]), None),
+        "unicode"
+    );
+}

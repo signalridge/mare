@@ -67,6 +67,19 @@ impl App {
             },
             UiCmd::Notify { text, level } => self.notices.push((text, level, Instant::now())),
             UiCmd::ThemeChanged => self.reflow.invalidated(Instant::now()),
+            UiCmd::ColorMode(mode) => {
+                self.renderer.color = mode;
+                {
+                    let mut caps = self.ui.caps.write().unwrap();
+                    if let Some(obj) = caps.as_object_mut() {
+                        obj.insert("color_depth".into(), serde_json::json!(mode.as_str()));
+                        obj.insert("truecolor".into(), serde_json::json!(mode == ColorMode::TrueColor));
+                        obj.insert("no_color".into(), serde_json::json!(mode == ColorMode::NoColor));
+                    }
+                }
+                mare_shared::style::theme_changed();
+                self.reflow.invalidated(Instant::now());
+            }
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,

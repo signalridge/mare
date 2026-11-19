@@ -7,6 +7,7 @@ use super::*;
 pub enum ColorMode {
     TrueColor,
     Ansi256,
+    Ansi16,
     /// `NO_COLOR` (no-color.org, SPEC §6.5): no color at all; bold, underline and reverse video
     /// stay (reverse marks the selected row / button, which otherwise is only a background)
     NoColor,
@@ -18,24 +19,135 @@ pub fn no_color_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 impl ColorMode {
-    pub fn detect() -> Self {
-        if no_color_env(&|k| std::env::var(k).ok()) {
+    /// Parse an explicit color-depth setting (`"truecolor" | "256" | "16" | "none"`).
+    /// `"auto"` returns `None` so env/probe detection proceeds.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "truecolor" => Some(Self::TrueColor),
+            "256" => Some(Self::Ansi256),
+            "16" | "ansi16" => Some(Self::Ansi16),
+            "none" | "no_color" => Some(Self::NoColor),
+            _ => None,
+        }
+    }
+
+    /// Canonical string representation shared with Lua (`mare.ui.color_depth()`, `mare.ui.caps()`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TrueColor => "truecolor",
+            Self::Ansi256 => "256",
+            Self::Ansi16 => "16",
+            Self::NoColor => "none",
+        }
+    }
+
+    /// Resolve terminal color depth through one canonical hierarchy:
+    /// explicit `option` (`terminal.color != "auto"`) > env (`NO_COLOR`, `MARE_COLOR`,
+    /// `COLORTERM`) > probe (`probed_truecolor`) > terminal defaults (`TERM`, `TERM_PROGRAM`).
+    pub fn resolve(option: Option<&str>, var: &dyn Fn(&str) -> Option<String>, probed_truecolor: Option<bool>) -> Self {
+        if let Some(m) = option.and_then(Self::parse) {
+            return m;
+        }
+        if no_color_env(var) {
             return Self::NoColor;
         }
-        match std::env::var("COLORTERM").as_deref() {
-            Ok("truecolor") | Ok("24bit") => Self::TrueColor,
-            _ => match std::env::var("TERM_PROGRAM").as_deref() {
-                Ok("Apple_Terminal") => Self::Ansi256,
-                Ok(_) => Self::TrueColor,
-                Err(_) => {
-                    if std::env::var("TERM").map(|t| t.contains("256")).unwrap_or(false) {
-                        Self::Ansi256
-                    } else {
-                        Self::TrueColor
-                    }
-                }
-            },
+        if let Some(m) = var("MARE_COLOR").as_deref().and_then(Self::parse) {
+            return m;
         }
+        if matches!(var("COLORTERM").as_deref(), Some("truecolor" | "24bit")) {
+            return Self::TrueColor;
+        }
+        if let Some(tc) = probed_truecolor {
+            return if tc { Self::TrueColor } else { Self::Ansi256 };
+        }
+        let term = var("TERM").unwrap_or_default();
+        if term.contains("256") {
+            return Self::Ansi256;
+        }
+        match var("TERM_PROGRAM").as_deref() {
+            Some("Apple_Terminal") => Self::Ansi256,
+            Some(p) if !p.is_empty() => Self::TrueColor,
+            _ => {
+                if matches!(term.as_str(), "" | "dumb" | "linux" | "vt100" | "ansi" | "xterm") {
+                    Self::Ansi16
+                } else {
+                    Self::Ansi256
+                }
+            }
+        }
+    }
+
+    pub fn detect() -> Self {
+        Self::resolve(None, &|k| std::env::var(k).ok(), None)
+    }
+}
+
+/// Resolve the active icon set (`"nerd" | "unicode" | "ascii"`) through one canonical hierarchy:
+/// explicit `option` (`icons != "auto"`) > env (`MARE_NERD_FONT`, `NERD_FONT`, locale + `TERM`)
+/// > capability probe/table (`emoji_wide`) > terminal heuristic default.
+pub fn resolve_icons(
+    option: Option<&str>,
+    var: &dyn Fn(&str) -> Option<String>,
+    emoji_wide: Option<bool>,
+) -> &'static str {
+    match option {
+        Some("nerd") => return "nerd",
+        Some("unicode") => return "unicode",
+        Some("ascii") => return "ascii",
+        _ => {}
+    }
+    if var("MARE_NERD_FONT").as_deref() == Some("1") || var("NERD_FONT").as_deref() == Some("1") {
+        return "nerd";
+    }
+    let locale =
+        var("LC_ALL").or_else(|| var("LC_CTYPE")).or_else(|| var("LANG")).unwrap_or_default().to_ascii_uppercase();
+    if !locale.contains("UTF-8") && !locale.contains("UTF8") && var("TERM").as_deref() == Some("linux") {
+        return "ascii";
+    }
+    if let Some(wide) = emoji_wide {
+        return if wide { "unicode" } else { "ascii" };
+    }
+    if var("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
+        let ver = var("TERM_PROGRAM_VERSION")
+            .unwrap_or_default()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(0);
+        if ver < 460 {
+            return "ascii";
+        }
+    }
+    "unicode"
+}
+
+fn rgb_to_16(r: u8, g: u8, b: u8) -> u8 {
+    let lum = (u16::from(r) * 30 + u16::from(g) * 59 + u16::from(b) * 11) / 100;
+    let max = r.max(g).max(b);
+    let thresh = (max / 2).max(64);
+    let code = u8::from(r >= thresh) | (u8::from(g >= thresh) << 1) | (u8::from(b >= thresh) << 2);
+    if lum > 140 { code + 8 } else { code }
+}
+
+fn ansi256_to_16(n: u8) -> u8 {
+    if n < 16 {
+        n
+    } else if n >= 232 {
+        let g = (n - 232) * 10 + 8;
+        if g < 64 {
+            0
+        } else if g < 140 {
+            8
+        } else if g < 200 {
+            7
+        } else {
+            15
+        }
+    } else {
+        let idx = n - 16;
+        let level = |v: u8| if v == 0 { 0 } else { v * 40 + 55 };
+        rgb_to_16(level(idx / 36), level((idx / 6) % 6), level(idx % 6))
     }
 }
 
@@ -78,7 +190,17 @@ fn push_color(out: &mut String, c: Color, bg: bool, mode: ColorMode) {
             let _ = write!(out, "\x1b[{}m", (if bg { 100 } else { 90 }) + (n - 8) as u16);
         }
         Color::Ansi(n) => {
-            let _ = write!(out, "\x1b[{base};5;{n}m");
+            if mode == ColorMode::Ansi16 {
+                let c16 = ansi256_to_16(n);
+                let code = if c16 < 8 {
+                    (if bg { 40 } else { 30 }) + c16 as u16
+                } else {
+                    (if bg { 100 } else { 90 }) + (c16 - 8) as u16
+                };
+                let _ = write!(out, "\x1b[{code}m");
+            } else {
+                let _ = write!(out, "\x1b[{base};5;{n}m");
+            }
         }
         Color::Rgb(r, g, b) => match mode {
             ColorMode::TrueColor => {
@@ -86,6 +208,15 @@ fn push_color(out: &mut String, c: Color, bg: bool, mode: ColorMode) {
             }
             ColorMode::Ansi256 => {
                 let _ = write!(out, "\x1b[{base};5;{}m", rgb_to_256(r, g, b));
+            }
+            ColorMode::Ansi16 => {
+                let c16 = rgb_to_16(r, g, b);
+                let code = if c16 < 8 {
+                    (if bg { 40 } else { 30 }) + c16 as u16
+                } else {
+                    (if bg { 100 } else { 90 }) + (c16 - 8) as u16
+                };
+                let _ = write!(out, "\x1b[{code}m");
             }
             ColorMode::NoColor => {}
         },

@@ -25,6 +25,133 @@ function mare.config_sensitive_paths()
 	return out
 end
 
+local closest, validate_working
+
+local WORKING_PRESETS = {
+	spinner = true,
+	codex = true,
+	cc = true,
+	kimi = true,
+	combined = true,
+	shimmer = true,
+	pulse = true,
+	dots = true,
+	wave = true,
+	foam = true,
+	sail = true,
+	sea = true,
+}
+local WORKING_GLYPHS = {
+	braille = true,
+	ember = true,
+	moon = true,
+	phase = true,
+	wave = true,
+	swell = true,
+	sail = true,
+	bullet = true,
+	pulse = true,
+	none = true,
+}
+local WORKING_KEYS = {
+	preset = true,
+	glyph = true,
+	label = true,
+	time = true,
+	elapsed = true,
+	tokens = true,
+	esc = true,
+	sep = true,
+	tail = true,
+	tools = true,
+	interval_ms = true,
+	frames = true,
+	verbs = true,
+}
+
+validate_working = function(v, path, say)
+	local ok = true
+	local function check_preset(p)
+		if type(p) ~= "string" then
+			return
+		end
+		if not WORKING_PRESETS[p] then
+			local near = closest and closest(p, WORKING_PRESETS) or nil
+			say(
+				("option `%s.preset`: unknown preset `%s`%s"):format(
+					path,
+					p,
+					near and (" — did you mean `" .. near .. "`?") or ""
+				)
+			)
+			ok = false
+		end
+	end
+	local function check_glyph(g)
+		if type(g) ~= "string" then
+			return
+		end
+		if not WORKING_GLYPHS[g] then
+			local near = closest and closest(g, WORKING_GLYPHS) or nil
+			say(
+				("option `%s.glyph`: unknown glyph `%s`%s"):format(
+					path,
+					g,
+					near and (" — did you mean `" .. near .. "`?") or ""
+				)
+			)
+			ok = false
+		end
+	end
+	if type(v) == "string" then
+		local first = true
+		for raw in string.gmatch(v, "[^,]+") do
+			local part = string.match(raw, "^%s*(.-)%s*$")
+			if first then
+				first = false
+				if part ~= "" then
+					check_preset(part)
+				end
+			else
+				local k, val = string.match(part, "^(%w+)=(.+)$")
+				if not k then
+					say(("option `%s`: invalid working fragment `%s`"):format(path, part))
+					ok = false
+				elseif k == "glyph" then
+					check_glyph(val)
+				elseif not WORKING_KEYS[k] or k == "preset" then
+					local near = closest and closest(k, WORKING_KEYS) or nil
+					say(
+						("unknown option `%s.%s`%s"):format(
+							path,
+							k,
+							near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+						)
+					)
+					ok = false
+				end
+			end
+		end
+	elseif type(v) == "table" then
+		for k in pairs(v) do
+			if type(k) ~= "string" or not WORKING_KEYS[k] then
+				local near = (type(k) == "string" and closest) and closest(k, WORKING_KEYS) or nil
+				say(
+					("unknown option `%s.%s`%s"):format(
+						path,
+						tostring(k),
+						near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+					)
+				)
+				ok = false
+			end
+		end
+		check_preset(v.preset)
+		check_glyph(v.glyph)
+	end
+	return ok
+end
+
 --- Core options: name -> { type, default, desc, peer? }. `peer = true` lets a peer connection
 --- granted `options.set` write it (SPEC 5.9 第零部分第 8 条); everything else is owner-only.
 --- Plugins' options are declared in their `config_schema`.
@@ -77,21 +204,6 @@ mare.options = mare.options
 			desc = "panel/popup borders: rounded|single|double|thick|hidden",
 		},
 		icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
-		terminal = {
-			type = "object",
-			luals_type = '{ ambiwidth?: "single"|"double" }',
-			default = { ambiwidth = "single" },
-			fields = {
-				ambiwidth = {
-					type = "enum",
-					choices = { "single", "double" },
-					default = "single",
-					apply = "live",
-					desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
-				},
-			},
-			desc = 'terminal configuration: { ambiwidth = "single"|"double" }',
-		},
 		spinner = {
 			type = "table",
 			desc = 'spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille',
@@ -187,8 +299,52 @@ mare.options = mare.options
 		},
 		working_indicator = {
 			type = { "string", "table" },
-			default = "spinner",
-			desc = 'the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion',
+			desc = "alias for `ui.working`: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots | wave | foam | sail | sea) or override table",
+		},
+		terminal = {
+			type = "table",
+			luals_type = "mare.TerminalOpts",
+			default = {
+				ambiwidth = "single",
+				color = "auto",
+				probe = {
+					enabled = true,
+					background = true,
+				},
+			},
+			fields = {
+				ambiwidth = {
+					type = "enum",
+					choices = { "single", "double" },
+					default = "single",
+					apply = "live",
+					desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
+				},
+				color = {
+					type = "string",
+					choices = { "auto", "truecolor", "256", "16", "none" },
+					default = "auto",
+					desc = 'terminal color depth: "auto" | "truecolor" | "256" | "16" | "none"',
+				},
+				probe = {
+					type = "table",
+					default = { enabled = true, background = true },
+					fields = {
+						enabled = {
+							type = "boolean",
+							default = true,
+							desc = "enable post-first-frame terminal capability probe",
+						},
+						background = {
+							type = "boolean",
+							default = true,
+							desc = "include OSC 11 background query in the terminal probe",
+						},
+					},
+					desc = "startup terminal probe controls",
+				},
+			},
+			desc = "terminal capability, probing, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background}}`)",
 		},
 		ui = {
 			type = "table",
@@ -197,8 +353,23 @@ mare.options = mare.options
 				layout = {
 					regions = {},
 				},
+				working = {
+					preset = "combined",
+					glyph = "swell",
+				},
 			},
-			desc = "UI layout configuration: { layout = { order = { ... }, regions = { ... } } }",
+			fields = {
+				layout = {
+					type = "table",
+					desc = "stacked region layout configuration: { order = { ... }, regions = { ... } }",
+				},
+				working = {
+					type = { "string", "table" },
+					default = { preset = "combined", glyph = "swell" },
+					desc = 'working indicator look: preset name or table { preset = "combined", glyph = "swell", label, elapsed, time, tokens, esc, sep, tail, tools, interval_ms, frames, verbs }',
+				},
+			},
+			desc = "UI configuration: { layout = { ... }, working = ... }",
 		},
 		favorite_models = {
 			type = "table",
@@ -300,7 +471,7 @@ local function lev(a, b)
 end
 
 --- closest name in `names` (a set or list) or nil
-function mare._closest(name, names)
+closest = function(name, names)
 	local best, bd = nil, math.huge
 	for k, v in pairs(names) do
 		local cand = type(k) == "string" and k or v
@@ -316,6 +487,7 @@ function mare._closest(name, names)
 	end
 	return nil
 end
+mare._closest = closest
 
 local function where()
 	return mare._where and mare._where() or nil
@@ -423,7 +595,9 @@ local validators = require("config_api_validate")(mare, {
 	merge = merge,
 	deepcopy = deepcopy,
 	validate_ui_config = validate_ui_config,
+	validate_working = validate_working,
 	clear_sources = clear_sources,
+	closest = closest,
 })
 local check_options = validators.check_options
 local check_plugin = validators.check_plugin

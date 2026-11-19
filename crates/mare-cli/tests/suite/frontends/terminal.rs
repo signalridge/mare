@@ -437,3 +437,122 @@ fn pty_drop_reaps_child_and_removes_temp_dirs() {
     let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     assert!(!alive, "PTY child {pid} survived Drop");
 }
+
+/// M9-U2 / SPEC §6.5 / config-granularity: `MARE_NO_OSC11` disables ONLY the OSC 11 background
+/// query; capability probing (DECRQM, XTVERSION, cell_px, kitty keyboard, DA1) still runs.
+#[cfg(unix)]
+#[test]
+fn mare_no_osc11_only_skips_background_probe_and_still_probes_capabilities() {
+    use std::sync::{Arc, Mutex};
+
+    let home = tempfile::tempdir().unwrap();
+    let result = home.path().join("caps-result.json");
+    let captured_queries = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let captured_ref = captured_queries.clone();
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut p = MareCmd::new()
+        .home_dir(home.path())
+        .arg("--no-session")
+        .env("TERM", "xterm-kitty")
+        .env("COLORTERM", "truecolor")
+        .env("MARE_NO_OSC11", "1")
+        .env_remove("MARE_NO_TERM_PROBE")
+        .env_remove("TMUX")
+        .env("CAPS_RESULT", &result)
+        .init_tail(
+            "local bg_count = 0\n\
+             local function dump()\n\
+               local c = mare.ui.caps()\n\
+               c.bg_count = bg_count\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+             end\n\
+             mare.on(\"ui/background\", function() bg_count = bg_count + 1; dump() end)\n\
+             mare.on(\"ui/caps-changed\", dump)\n\
+             mare.on(\"app/ready\", dump)\n",
+        )
+        .respond(move |buf| {
+            let mut seen = captured_ref.lock().unwrap();
+            if buf.len() > seen.len() {
+                *seen = buf.to_vec();
+            }
+            if !answered.load(std::sync::atomic::Ordering::Relaxed) && buf.windows(4).any(|w| w == b"\x1b[6n") {
+                answered.store(true, std::sync::atomic::Ordering::Relaxed);
+                Some(b"\x1b[?1u\x1b[3;1R\x1b[?62;22c".to_vec())
+            } else {
+                None
+            }
+        })
+        .pty(100, 30);
+
+    p.wait_raw("kitty_keyboard probed under MARE_NO_OSC11", |_| {
+        std::fs::read_to_string(&result)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .is_some_and(|v| v["kitty_keyboard"] == true && v["probed"] == true)
+    });
+    p.send(b"\x03\x03");
+    assert!(p.wait_exit(10), "timed out waiting for PTY child to exit");
+
+    let sent = String::from_utf8_lossy(&captured_queries.lock().unwrap()).into_owned();
+    assert!(!sent.contains("\x1b]11;?"), "OSC 11 query must be omitted under MARE_NO_OSC11: {sent:?}");
+    assert!(sent.contains("\x1b[?u") && sent.contains("\x1b[c"), "capability probe must still run: {sent:?}");
+    let caps: Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    assert_eq!(caps["kitty_keyboard"], true);
+    assert_eq!(caps["probed"], true);
+    assert_eq!(caps["bg_count"], 0, "ui/background must not fire under MARE_NO_OSC11");
+}
+
+/// M9-U2: when a terminal never responds to OSC 11 / DECRQM / DA1 queries, the startup probe
+/// must time out cleanly, publish fallback capabilities, and unblock TUI input without hanging.
+#[cfg(unix)]
+#[test]
+fn unresponsive_terminal_probe_times_out_and_starts_normally() {
+    use std::sync::{Arc, Mutex};
+
+    let home = tempfile::tempdir().unwrap();
+    let result = home.path().join("caps-timeout.json");
+    let captured_queries = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let captured_ref = captured_queries.clone();
+    let mut p = MareCmd::new()
+        .home_dir(home.path())
+        .arg("--no-session")
+        .env("TERM", "xterm-256color")
+        .env_remove("COLORTERM")
+        .env_remove("MARE_COLOR")
+        .env_remove("NO_COLOR")
+        .env_remove("MARE_NO_TERM_PROBE")
+        .env_remove("MARE_NO_OSC11")
+        .env_remove("TMUX")
+        .env("CAPS_RESULT", &result)
+        .init_tail(
+            "local function dump()\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(mare.ui.caps()))\n\
+             end\n\
+             mare.on(\"ui/caps-changed\", dump)\n\
+             mare.on(\"app/ready\", dump)\n",
+        )
+        .respond(move |buf| {
+            let mut seen = captured_ref.lock().unwrap();
+            if buf.len() > seen.len() {
+                *seen = buf.to_vec();
+            }
+            None
+        })
+        .pty(100, 30);
+
+    p.wait_raw("fallback caps after unresponsive probe", |_| {
+        std::fs::read_to_string(&result)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .is_some_and(|v| v["probed"] == false && v["color_depth"] == "256")
+    });
+    p.send(b"\x03\x03");
+    assert!(p.wait_exit(10), "timed out waiting for PTY child to exit after silent probe");
+
+    let sent = String::from_utf8_lossy(&captured_queries.lock().unwrap()).into_owned();
+    assert!(sent.contains("\x1b[c"), "probe query should have been transmitted: {sent:?}");
+    let caps: Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    assert_eq!(caps["probed"], false);
+    assert_eq!(caps["kitty_keyboard"], false);
+    assert_eq!(caps["color_depth"], "256");
+}

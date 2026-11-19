@@ -119,11 +119,10 @@ impl App {
         }
     }
 
-    /// The working line through `mare.ui.Working:render(info)` when a plugin gives it one (a
-    /// node, usually a Row with Frames: the core animates it); `None` keeps the built-in line.
-    /// Asked again only when what it shows changes (label, detail, the elapsed second, hints,
-    /// theme, colour mode, `still`). `still` (reduce_motion): only still frames are drawn, so the
-    /// component may leave the animation frames out.
+    /// The working line through `mare.ui.Working:render(info)` (single Lua path, M9-U9),
+    /// including the `stopping` state (`info.stopping = true`). When Lua returns `nil` or errors,
+    /// the caller renders a U3 generic `Fallback::Lines` text fallback.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn working_node(
         &self,
         label: &str,
@@ -131,17 +130,29 @@ impl App {
         secs: u64,
         hints: &[String],
         still: bool,
+        stopping: bool,
         theme: &Theme,
     ) -> Option<Node> {
         let color = match self.renderer.color {
             ColorMode::TrueColor => "truecolor",
             ColorMode::Ansi256 => "256",
+            ColorMode::Ansi16 => "16",
             ColorMode::NoColor => "none",
         };
-        let key = format!("{}|{color}|{label}|{detail:?}|{secs}|{hints:?}|{still}", mare_shared::style::theme_gen());
+        let key = format!(
+            "{}|{color}|{label}|{detail:?}|{secs}|{hints:?}|{still}|{stopping}",
+            mare_shared::style::theme_gen()
+        );
         cached(&self.working_cache, key, || {
             let info = serde_json::json!({
-                "label": label, "detail": detail, "secs": secs, "hints": hints, "color": color, "still": still,
+                "label": label,
+                "detail": detail,
+                "secs": secs,
+                "hints": hints,
+                "color": color,
+                "still": still,
+                "stopping": stopping,
+                "stop_hint": stopping.then_some(STOP_HINT),
             });
             let v = self.lua_component("Working", "render", &[info])?;
             match mare_binding::ui::node_from(theme, v) {

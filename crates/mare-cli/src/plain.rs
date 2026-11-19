@@ -304,7 +304,8 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::Title { .. }
             | UiCmd::Clear
             | UiCmd::ExitGuard { .. }
-            | UiCmd::Layout(_) => {}
+            | UiCmd::Layout(_)
+            | UiCmd::ColorMode(_) => {}
         }
     }
 

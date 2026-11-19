@@ -17,6 +17,10 @@ impl App {
         let layout = ui.layout.read().unwrap().clone();
         let editor = SharedEditor::default();
         ui.install_editor_bridge(Arc::new(editor.clone()));
+        let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+        let mut renderer = Renderer::new(w as usize);
+        renderer.color =
+            mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
         let mut app = Self {
             host,
             ui,
@@ -40,7 +44,7 @@ impl App {
             completion: CompletionState::default(),
             keymap,
             history: PromptHistory::load(),
-            renderer: Renderer::new(w as usize),
+            renderer,
             frame: 0,
             width: w as usize,
             height: h as usize,

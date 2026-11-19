@@ -341,41 +341,43 @@ impl App {
         stream_end
     }
 
-    /// Working indicator: "esc to interrupt"; once interrupted and until it has stopped, how to
-    /// force the stop instead (SPEC §6.8.1). Returns its row so notification cards never cover it.
+    /// Working indicator: rendered through the single Lua component path `mare.ui.Working:render`
+    /// (covering both active work and the `stopping` state, SPEC §6.8.1 / M9-U9), falling back to
+    /// the generic U3 `Fallback::Lines` text structure if Lua returns `nil` or errors.
+    /// Returns its row so notification cards never cover it.
     fn append_working_indicator(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, frame: usize) -> Option<usize> {
-        let working_row = (self.stopping() || self.working.is_some()).then_some(live.len());
-        if self.stopping() {
-            live.push(Line::new(vec![
-                Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
-                Span::styled(STOP_HINT, theme.fg("dim")),
-            ]));
-        } else if let Some((label, detail, started, background)) = &self.working {
-            let secs = started.elapsed().as_secs();
-            let bg = self.background_hint(*background);
-            // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
-            // the built-in line
-            let still = frame == STATIC_FRAME;
-            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), still, theme) {
-                live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
+        let stopping = self.stopping();
+        if !stopping && self.working.is_none() {
+            return None;
+        }
+        let working_row = live.len();
+        let (label, detail, secs, bg) = match &self.working {
+            Some((l, d, started, background)) => {
+                (l.as_str(), d.as_deref(), started.elapsed().as_secs(), self.background_hint(*background))
+            }
+            None => ("Stopping", None, 0, None),
+        };
+        let still = frame == STATIC_FRAME;
+        if let Some(n) = self.working_node(label, detail, secs, bg.as_slice(), still, stopping, theme) {
+            live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
+        } else {
+            let text = if stopping {
+                STOP_HINT.to_string()
             } else {
-                let mut l = Line::new(vec![
-                    Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
-                    Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
-                ]);
                 let mut extra = vec![format!("{secs}s")];
                 if let Some(d) = detail {
-                    extra.push(d.clone());
+                    extra.push(d.to_string());
                 }
                 extra.push("esc to interrupt".into());
                 if let Some(h) = bg {
                     extra.push(h);
                 }
-                l.push(Span::styled(format!(" ({})", extra.join(" · ")), theme.fg("dim")));
-                live.push(l);
-            }
+                format!("{label}… ({})", extra.join(" · "))
+            };
+            let fb = mare_tui::fallback::Fallback::lines(vec![Line::raw(text)]);
+            live.extend(mare_tui::fallback::render(&fb, w, theme).into_iter().take(1));
         }
-        working_row
+        Some(working_row)
     }
 
     /// Completion popup: Lua `mare.ui.CompletionPopup:render(p)` with generic `Fallback::Frame` + `Fallback::Lines`.

@@ -174,6 +174,11 @@ function ui.detect_icons(caps) end
 --- gives "none").
 ---@return "truecolor"|"256"|"16"|"none"
 function ui.color_depth() end
+--- Recompute and apply the terminal color depth from `option` (or `mare.o.terminal.color`),
+--- environment variables, and probed capabilities, returning the active depth.
+---@param option? "auto"|"truecolor"|"256"|"16"|"none"
+---@return "truecolor"|"256"|"16"|"none"
+function ui.set_color_mode(option) end
 --- Interface-shell components the core draws its overlays with (SPEC §6.3.1). Lua describes, the
 --- core draws and caches: each method runs only when its input changes (an overlay opens, the
 --- selection or a tab changes, a search starts), never per typed filter character.
@@ -243,13 +248,15 @@ function ui.icon_set() end
 ---@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean}}
 function ui.set_theme_data(opts) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
---- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
---- "truecolor"|"256"|"none", still } (`still`: reduce_motion — only the still frame of each
---- ui.Frames is drawn, so animation frames may be left out); asked again only when one of them
---- changes. The `ui` plugin sets it from `mare.o.working_indicator` (plugins/lua/ui/working.lua);
---- replace it to draw your own.
+--- to engage the core's generic U3 text fallback. info = { label, detail?, secs, hints = {…},
+--- color = "truecolor"|"256"|"16"|"none", still, stopping? } (`still`: reduce_motion — only the still
+--- frame of each ui.Frames is drawn; `stopping`: interrupted turn waiting for child stop).
+---@class mare.ui.Working
+---@field looks? table<string, table>
+---@field frames? table<string, table>
+---@field sweeps? table<string, table>
 ui.Working = {}
----@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean}
+---@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean, stopping?: boolean}
 ---@return mare.Node|nil
 function ui.Working:render(info) end
 --- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
@@ -945,8 +952,32 @@ function ui.image_id() end
 ---@field order? string[] Ordered list of stacked region names.
 ---@field regions? table<string, mare.UiRegionOpts> Per-region overrides.
 
+---@class mare.TerminalProbeOpts
+---@field enabled? boolean Enable post-first-frame terminal capability probe (default `true`).
+---@field background? boolean Include OSC 11 background query in the terminal probe (default `true`).
+
+---@class mare.TerminalOpts
+---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).
+---@field probe? mare.TerminalProbeOpts Startup terminal probe controls.
+
+---@class mare.UiWorkingOpts
+---@field preset? string Working preset name (default `"combined"`).
+---@field glyph? string Glyph animation name (default `"swell"`).
+---@field label? string Label treatment (`"accent"|"shimmer"|"glint"|"foam"|"dots"`).
+---@field time? string Elapsed format (`"secs"|"codex"`).
+---@field elapsed? string Alias for `time`.
+---@field tokens? boolean|"on"|"off" Show detail/token count.
+---@field esc? boolean|"on"|"off" Show `"esc to interrupt"`.
+---@field sep? string `"dot"|"bullet"`.
+---@field tail? boolean|"off" Show trailing status details.
+---@field tools? string `"still"|"spin"`.
+---@field interval_ms? integer Custom animation interval in milliseconds.
+---@field frames? {frames: string[], ms?: integer, still?: string}
+---@field verbs? table<string, string>
+
 ---@class mare.UiOpts
 ---@field layout? string[]|mare.UiLayoutOpts Stacked region layout order and/or per-region overrides.
+---@field working? string|mare.UiWorkingOpts Working line appearance and verb overrides.
 
 --- Configure the stacked region layout (`ui.layout`). Errors on invalid region names, missing
 --- `editor`/`status`, duplicate regions, or invalid region options, keeping the previous layout.

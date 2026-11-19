@@ -584,10 +584,10 @@ end
 
 --- KeyHints: the status bar while an overlay is open (lazygit options bar).
 --- render(hints) -> Line, hints = { {key=, desc=}, ... }
---- the working line (SPEC §6.3): nil = the core's built-in line (today's braille spinner). The
---- ui plugin installs a renderer for `mare.o.working_indicator` (plugins/lua/ui/working.lua);
---- info = { label, detail, secs, hints, color = "truecolor" | "256" | "none", still } (still:
---- reduce_motion, only still frames are drawn)
+--- the working line (SPEC §6.3): nil triggers the U3 generic text fallback; by default the ui
+--- plugin installs a renderer configured by `ui.working` (plugins/lua/ui/working.lua);
+--- info = { label, detail, secs, elapsed, hints, color = "truecolor" | "256" | "16" | "none",
+--- still, stopping, stop_hint } (still: reduce_motion, only still frames are drawn)
 ui.Working = {}
 function ui.Working:render(_info)
 	return nil

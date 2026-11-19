@@ -16,12 +16,20 @@ impl App {
         } else {
             ""
         };
+        let cfg = self.host.kernel.config();
+        let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+        let icons_opt = cfg.get("icons").and_then(|v| v.as_str()).map(str::to_string);
+        let color_mode = mare_shared::style::ColorMode::resolve(term_color_opt.as_deref(), &env, probe.truecolor);
+        let detected_emoji_wide = mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide);
+        let resolved_icons = mare_shared::style::resolve_icons(icons_opt.as_deref(), &env, Some(detected_emoji_wide));
         let mut caps = serde_json::json!({
             "sync": self.renderer.caps.sync,
             "scroll_region": self.renderer.caps.scroll_region,
             "position_known": self.renderer.scroll_insert_ready(),
-            "truecolor": self.renderer.color == ColorMode::TrueColor,
-            "no_color": self.renderer.color == ColorMode::NoColor,
+            "color_depth": color_mode.as_str(),
+            "truecolor": color_mode == ColorMode::TrueColor,
+            "no_color": color_mode == ColorMode::NoColor,
+            "icons": resolved_icons,
             "grapheme": probe.grapheme.unwrap_or(false),
             "kitty_keyboard": probe.kitty.is_some(),
             "probed": probe.cursor_row.is_some() || probe.sync.is_some(),
@@ -30,13 +38,13 @@ impl App {
             "multiplexer": mux,
             // the static capability table (SPEC §5.1; jcode): Terminal.app before macOS Tahoe
             // draws many emoji one cell wide (the ui plugin picks ASCII icons there)
-            "emoji_wide": mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide),
+            "emoji_wide": detected_emoji_wide,
             "terminal": mare_tui::termcaps::detect(&env).map(|c| c.name).unwrap_or(""),
             // the width rule (SPEC §6.4.1): MARE_WIDTH_METHOD, then the mode 2027 answer, then
             // the table — "unicode" (grapheme clusters) or "wcwidth" (code point by code point)
             "width_method": mare_tui::termcaps::width_method(&env, probe.grapheme_set).name(),
             // SPEC §6.5.1 / §6.5.3: image protocol, OSC 8 links, cell size, what the probe heard
-            "images": image_protocol(&self.host.kernel.config(), &env, Some(probe)).name(),
+            "images": image_protocol(&cfg, &env, Some(probe)).name(),
             "hyperlinks": hyperlinks_by_env(&env),
             "xtversion": probe.xtversion.clone().unwrap_or_default(),
             "da1": probe.da1.clone(),
@@ -71,19 +79,36 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn apply_caps(&mut self, caps: serde_json::Value) {
+    pub(in crate::app) fn apply_caps(&mut self, mut caps: serde_json::Value) {
+        let env = |k: &str| std::env::var(k).ok();
+        let cfg = self.host.kernel.config();
+        let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+        let icons_opt = cfg.get("icons").and_then(|v| v.as_str()).map(str::to_string);
+
         if let Some(b) = caps.get("sync").and_then(|v| v.as_bool()) {
             self.renderer.caps.sync = b;
         }
         if let Some(b) = caps.get("scroll_region").and_then(|v| v.as_bool()) {
             self.renderer.caps.scroll_region = b;
         }
-        // NO_COLOR stays in force whatever the terminal can do
-        if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool())
-            && self.renderer.color != ColorMode::NoColor
-        {
-            self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
-        }
+        let explicit_opt = term_color_opt.as_deref().and_then(ColorMode::parse);
+        let resolved_color = if let Some(m) = explicit_opt {
+            m
+        } else if mare_shared::style::no_color_env(&env) {
+            ColorMode::NoColor
+        } else if let Some(m) = caps.get("color_depth").and_then(|v| v.as_str()).and_then(ColorMode::parse) {
+            m
+        } else {
+            let cap_tc = caps.get("truecolor").and_then(|v| v.as_bool());
+            ColorMode::resolve(term_color_opt.as_deref(), &env, cap_tc)
+        };
+        self.renderer.color = resolved_color;
+        caps["color_depth"] = serde_json::json!(resolved_color.as_str());
+        caps["truecolor"] = serde_json::json!(resolved_color == ColorMode::TrueColor);
+        caps["no_color"] = serde_json::json!(resolved_color == ColorMode::NoColor);
+
+        let emoji_wide = caps.get("emoji_wide").and_then(|v| v.as_bool());
+        caps["icons"] = serde_json::json!(mare_shared::style::resolve_icons(icons_opt.as_deref(), &env, emoji_wide));
         if let Some(m) =
             caps.get("width_method").and_then(|v| v.as_str()).and_then(mare_shared::style::WidthMethod::parse)
         {

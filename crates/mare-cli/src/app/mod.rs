@@ -18,7 +18,7 @@ use mare_tui::editor::{Editor, EditorAction, EditorRenderOpts};
 use mare_tui::frame;
 use mare_tui::keys::key_to_string;
 use mare_tui::markdown::StreamingMarkdown;
-use mare_tui::render::{STATIC_FRAME, render_node, spinner_glyph};
+use mare_tui::render::{STATIC_FRAME, render_node};
 use mare_tui::term::Renderer;
 use mare_tui::term_input::{decode_keys, is_dark};
 #[cfg(unix)]

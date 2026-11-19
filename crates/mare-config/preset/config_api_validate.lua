@@ -6,8 +6,19 @@ return function(mare, deps)
 	local merge = deps.merge
 	local deepcopy = deps.deepcopy
 	local validate_ui_config = deps.validate_ui_config
+	local validate_working = deps.validate_working
 	local clear_sources = deps.clear_sources
+	local closest = deps.closest
 	local check_options
+	local function run_custom_validate(entry, v, path, say)
+		if type(entry.validate) == "function" then
+			return entry.validate(v, path, say)
+		end
+		if (path == "ui.working" or path == "working_indicator") and type(validate_working) == "function" then
+			return validate_working(v, path, say)
+		end
+		return true
+	end
 
 	local validation_layer
 	-- while set, problems are collected here instead of becoming warnings (mare._validate_options)
@@ -47,6 +58,11 @@ return function(mare, deps)
 		end
 		if name == "ui" then
 			validate_ui_config(value)
+			if type(value) == "table" and value.working ~= nil and o.fields and o.fields.working then
+				if not check_entry(nil, o.fields.working, value.working, "ui.working") then
+					value.working = nil
+				end
+			end
 		-- the same check as a plugin option's (SPEC 5.8.2 第 2 条): an invalid value is dropped
 		elseif value ~= nil and o.type and not check_entry(nil, o, value, name) then
 			return false
@@ -179,7 +195,7 @@ return function(mare, deps)
 			local actual = luatype(v)
 			for _, t in ipairs(want) do
 				if t == actual or (t == "integer" and math.type(v) == "integer") then
-					return true
+					return run_custom_validate(entry, v, path, say)
 				end
 			end
 			return say(("%s expects %s, got %s"):format(label, article(table.concat(want, " or ")), actual))
@@ -214,13 +230,22 @@ return function(mare, deps)
 		end
 		if entry.choices and (want == "enum" or want == "string") then
 			local ok = false
-			local labels = {}
+			local labels, set = {}, {}
 			for _, c in ipairs(entry.choices) do
 				ok = ok or c == v
 				labels[#labels + 1] = tostring(c)
+				set[tostring(c)] = true
 			end
 			if not ok then
-				return say(("%s: `%s` is not one of %s"):format(label, tostring(v), table.concat(labels, ", ")))
+				local near = type(v) == "string" and closest(v, set) or nil
+				return say(
+					("%s: `%s` is not one of %s%s"):format(
+						label,
+						tostring(v),
+						table.concat(labels, ", "),
+						near and (" — did you mean `" .. near .. "`?") or ""
+					)
+				)
 			end
 		end
 		if want == "list" then
@@ -243,8 +268,10 @@ return function(mare, deps)
 					end
 				end
 			end
-		elseif want == "object" and type(entry.fields) == "table" then
-			return check_object(plugin, entry.fields, v, path, entry)
+		elseif (want == "object" or want == "table") and type(entry.fields) == "table" then
+			if not check_object(plugin, entry.fields, v, path, entry) then
+				return false
+			end
 		elseif want == "map" and entry.values then
 			for k, x in pairs(v) do
 				if not check_entry(plugin, entry.values, x, path .. "." .. tostring(k)) then
@@ -252,7 +279,7 @@ return function(mare, deps)
 				end
 			end
 		end
-		return true
+		return run_custom_validate(entry, v, path, say)
 	end
 
 	-- `plugins.<name>.enabled`: the slot switch (SPEC 3.5.1), not a plugin option, for every known

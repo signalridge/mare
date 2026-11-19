@@ -359,6 +359,10 @@ return function(D)
 	-- interface shell options (SPEC §6.3.1): border charset, icon set, glyphs, markdown
 	local function apply_shell()
 		local o = mare.o or mare.config or {}
+		local color_opt = type(o.terminal) == "table" and o.terminal.color or nil
+		if U.set_color_mode then
+			U.set_color_mode(color_opt)
+		end
 		local icons = o.icons
 		if icons == nil or icons == "auto" then
 			icons = U.detect_icons()
@@ -410,6 +414,7 @@ return function(D)
 		spinner = true,
 		reduce_motion = true,
 		working_indicator = true,
+		terminal = true,
 		ui = true,
 	}
 	ctx:on("option/changed", function(ev)

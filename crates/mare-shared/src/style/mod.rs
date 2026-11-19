@@ -22,7 +22,7 @@ mod wrap;
 
 pub use cells::{display_path, expand_tabs, overlay_line, sanitize, slice_cells, truncate_line, truncate_str};
 pub use model::{Color, Line, Span, Style, link_id};
-pub use sgr::{ColorMode, line_to_ansi, no_color_env, style_sgr};
+pub use sgr::{ColorMode, line_to_ansi, no_color_env, resolve_icons, style_sgr};
 pub use theme::{MdConfig, SPINNER_FRAMES, SPINNER_STILL, Theme};
 pub use width::{
     WidthMethod, ambiwidth_double, grapheme_width, set_ambiwidth_double, set_width_method, set_width_overrides,

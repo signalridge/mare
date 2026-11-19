@@ -223,10 +223,7 @@ async fn reduce_motion_holds_the_spinner_still() {
         let mut t =
             Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({ "reduce_motion": true }), 80, 16).await;
         t.submit("go").await;
-        t.until("the working line", |s| {
-            s.lines().any(|l| l.trim_start().starts_with("• ") && l.contains("esc to interrupt"))
-        })
-        .await;
+        t.until("the working line", |s| s.lines().any(|l| l.contains("▂▃▅▃") && l.contains("esc to interrupt"))).await;
         let spinning = |s: &str| s.chars().any(|c| mare_shared::style::SPINNER_FRAMES.iter().any(|g| g.starts_with(c)));
         assert!(!spinning(&t.screen()), "no braille spinner:\n{}", t.screen());
         t.idle().await;
@@ -503,6 +500,222 @@ async fn live_and_replayed_assistant_answers_display_sources_without_custom_rend
         assert!(replay_hist.contains("Sources:"), "replay history missing Sources:\n{replay_hist}");
         assert!(replay_hist.contains("Example Docs"), "replay history missing Example Docs:\n{replay_hist}");
         assert!(replay_hist.contains("Example Guide"), "replay history missing Example Guide:\n{replay_hist}");
+    })
+    .await
+}
+
+/// M9-U2 (fable-v2 §1.7): color depth and icon set share one resolution path between Rust and Lua
+/// (`option > env > probe > default`), and `terminal.{color,probe.{enabled,background}}` are valid options.
+#[tokio::test]
+async fn color_depth_and_icons_follow_single_resolution_path_between_rust_and_lua() {
+    local(async {
+        {
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                r#"mare.setup {
+                    terminal = {
+                        color = "16",
+                        probe = { enabled = true, background = false },
+                    },
+                    icons = "ascii",
+                }"#,
+            )
+            .unwrap();
+            let mut hb = env.host();
+            hb.opts.load_init = true;
+            let h = hb.no_session().build().await;
+            let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+            assert!(warnings.is_empty(), "terminal option schema should accept terminal.{{color,probe}}: {warnings:?}");
+            h.shutdown().await;
+        }
+
+        let mut t = Term::with(
+            json!([{ "text": "**bold** text" }]),
+            json!({
+                "terminal": { "color": "16", "probe": { "enabled": true, "background": false } },
+                "icons": "ascii",
+                "border": "single",
+            }),
+            60,
+            16,
+        )
+        .await;
+        t.submit("hi").await;
+        t.idle().await;
+        let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        assert!(!out.contains("\x1b[38;2;") && !out.contains("\x1b[38;5;"), "16-color mode must not emit 256/RGB SGR: {out:?}");
+
+        let (depth, icon_set, detected_icons, caps_depth, caps_icons): (String, String, String, String, String) = eval(
+            &t.vt.host,
+            r#"local c = mare.ui.caps()
+               return mare.ui.color_depth(), mare.ui.icon_set(), mare.ui.detect_icons(), tostring(c.color_depth), tostring(c.icons)"#,
+        )
+        .await;
+        assert_eq!(depth, "16", "terminal.color = '16' must win over env");
+        assert_eq!(caps_depth, depth, "Rust caps().color_depth and Lua ui.color_depth() must match");
+        assert_eq!(icon_set, "ascii");
+        assert_eq!(detected_icons, "ascii", "detect_icons() must honor explicit option > caps > default");
+        assert_eq!(caps_icons, "ascii", "caps().icons must report resolved icon set");
+    })
+    .await
+}
+
+/// V5 (fable-v2 §2): degraded ASCII mode keeps ASCII glyphs in UI icons and notices without emoji/nerd chrome.
+#[tokio::test]
+async fn degraded_ascii_mode_uses_ascii_icons_without_emoji_or_nerd_chrome() {
+    local(async {
+        let mut t =
+            Term::with(json!([{ "text": "ascii ok" }]), json!({ "icons": "ascii", "border": "single" }), 60, 16).await;
+        let (icon_set, info_g, warn_g, caps_icons): (String, String, String, String) = eval(
+            &t.vt.host,
+            r#"return mare.ui.icon_set(), mare.ui.icon("info"), mare.ui.icon("warn"), tostring(mare.ui.caps().icons)"#,
+        )
+        .await;
+        assert_eq!(icon_set, "ascii");
+        assert_eq!(caps_icons, "ascii");
+        assert_eq!((info_g.as_str(), warn_g.as_str()), ("i", "!"));
+        t.vt.host.emit_json("app/ready", json!({})).await;
+        let _: () = eval(&t.vt.host, r#"mare.ui.notify("ascii notice", "warn")"#).await;
+        t.until("ascii notice card", |s| s.contains("ascii notice")).await;
+        let scr = t.screen();
+        assert!(!scr.contains('ℹ') && !scr.contains('⚠') && !scr.contains('✖'), "non-ASCII notice glyph found:\n{scr}");
+    })
+    .await
+}
+
+/// V5 (fable-v2 §2): narrow terminal width keeps the editor prompt/cursor and `keep` status segment usable.
+#[tokio::test]
+async fn degraded_narrow_width_preserves_editor_and_keep_status() {
+    local(async {
+        let mut t = Term::with(json!([{ "text": "narrow done" }]), json!({ "border": "single" }), 24, 10).await;
+        t.until("permissions notice", |s| s.contains("Permissions:")).await;
+        t.vt.dismiss_notices();
+        t.step().await;
+        t.key(KeyCode::Char('h'), Modifiers::NONE);
+        t.key(KeyCode::Char('i'), Modifiers::NONE);
+        t.step().await;
+        let scr = t.screen();
+        assert!(scr.contains("❯") && scr.contains("hi"), "editor content missing at narrow width:\n{scr}");
+        assert!(
+            scr.contains("AUTO") || scr.contains("READ") || scr.contains("FULL"),
+            "keep status badge clipped at narrow width:\n{scr}"
+        );
+    })
+    .await
+}
+
+/// M9-U9: default working line renders through Lua (`combined`, `swell`), `stopping` routes
+/// through `mare.ui.Working:render(info)`, unknown preset/glyph emits `did you mean` warnings,
+/// and `nil`/error falls back through U3 generic fallback with a single warning notice.
+#[tokio::test]
+async fn working_line_defaults_to_combined_swell_stopping_via_lua_and_fallback() {
+    local(async {
+        // 1. Default working line renders Lua `combined` + `swell` (not Rust braille) and `ui.working.*` works.
+        let slow: String = "word ".repeat(80);
+        {
+            let mut t = Term::with(json!([{ "text": slow.clone(), "delay_ms": 30 }]), json!({}), 80, 16).await;
+            t.submit("go").await;
+            t.until("default swell glyph in working line", |s| {
+                s.contains("Responding…")
+                    && s.lines()
+                        .any(|l| l.contains("Responding…") && l.chars().any(|c| matches!(c, '▁' | '▂' | '▃' | '▅')))
+            })
+            .await;
+            let stop_rendered: String = eval(
+                &t.vt.host,
+                r#"
+                local line = mare.ui.Working:render({
+                    label = "Thinking",
+                    stopping = true,
+                    still = true,
+                    color = "truecolor",
+                })
+                return mare.json.encode(line)
+                "#,
+            )
+            .await;
+            assert!(
+                stop_rendered.contains("stopping…") && stop_rendered.contains("Ctrl+C again to force"),
+                "Working:render must format info.stopping cleanly, got: {stop_rendered:?}"
+            );
+            t.idle().await;
+            t.vt.shutdown().await;
+        }
+
+        // 2. Stopping state flows through `Working:render(info)` with `info.stopping = true` live.
+        #[cfg(unix)]
+        {
+            let script = json!([
+                { "tool_calls": [{ "name": "bash", "arguments": { "command": "trap '' INT TERM HUP; echo TRAP_READY; sleep 30", "description": "nap" } }] },
+                { "text": "done" }
+            ]);
+            let cfg = json!({ "plugins": { "permissions": { "preset": "read-only" } } });
+            let mut t = Term::with(script, cfg, 80, 20).await;
+            let _: () = eval(
+                &t.vt.host,
+                r#"
+                _G.SEEN_STOPPING = false
+                local orig = mare.ui.Working.render
+                mare.ui.Working.render = function(self, info)
+                    if info and info.stopping then
+                        _G.SEEN_STOPPING = true
+                        return mare.ui.Line({ mare.ui.Span("CUSTOM-STOP " .. tostring(info.label)):hl("MareDim") })
+                    end
+                    return orig(self, info)
+                end
+                "#,
+            )
+            .await;
+            t.submit("nap").await;
+            t.until("traps installed", |s| s.contains("TRAP_READY")).await;
+            t.key(KeyCode::Escape, Modifiers::NONE);
+            t.until("custom stopping via Working:render", |s| s.contains("CUSTOM-STOP")).await;
+            let seen_stopping: bool = eval(&t.vt.host, "return _G.SEEN_STOPPING == true").await;
+            assert!(seen_stopping, "stopping indicator must route through mare.ui.Working:render with info.stopping=true");
+            t.ctrl('c');
+            t.idle().await;
+            t.vt.shutdown().await;
+        }
+
+        // 2b. Throwing in Working:render triggers U3 generic text fallback and logs at most one notice.
+        {
+            let mut t_fb = Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({}), 80, 16).await;
+            let _: () = eval(&t_fb.vt.host, r#"mare.ui.Working.render = function() error("boom-working") end"#).await;
+            t_fb.submit("go").await;
+            t_fb.until("U3 fallback working line", |s| {
+                s.contains("Responding…") && s.contains("mare.ui.Working:render failed:")
+            })
+            .await;
+            let notice_count = t_fb.screen().matches("mare.ui.Working:render failed:").count();
+            assert_eq!(notice_count, 1, "Working:render error notice must be deduplicated:\n{}", t_fb.screen());
+            t_fb.key(KeyCode::Escape, Modifiers::NONE);
+            t_fb.idle().await;
+            t_fb.vt.shutdown().await;
+        }
+
+        // 3. Unknown preset/glyph produces config warning with `did you mean` suggestion.
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.setup { ui = { working = { preset = "combin", glyph = "swel" } } }"#,
+        )
+        .unwrap();
+        let mut hb = env.host();
+        hb.opts.load_init = true;
+        let h = hb.no_session().build().await;
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(
+            warnings.iter().any(|w| w.contains("did you mean") && w.contains("combined")),
+            "expected did-you-mean preset warning, got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("did you mean") && w.contains("swell")),
+            "expected did-you-mean glyph warning, got: {warnings:?}"
+        );
+        h.shutdown().await;
     })
     .await
 }

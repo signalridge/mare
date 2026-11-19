@@ -471,6 +471,8 @@ pub enum UiCmd {
         id: u64,
     },
     ThemeChanged,
+    /// Updated terminal color depth (`terminal.color` / capability resolution).
+    ColorMode(crate::style::ColorMode),
     Print {
         node: Node,
     },
