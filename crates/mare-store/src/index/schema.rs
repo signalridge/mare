@@ -171,6 +171,15 @@ impl From<rusqlite::Error> for OpenError {
 /// Open (creating the schema when the file is new). Returns the connection, whether the
 /// schema was just created, and the journal mode in effect.
 pub(super) fn connect(db: &Path) -> std::result::Result<(Connection, bool, String), OpenError> {
+    if let Some(parent) = db.parent() {
+        mare_shared::private::create_dir_all(parent).map_err(|e| OpenError::Other(e.into()))?;
+    }
+    // Pre-create `index.sqlite` with private permissions (0600 on Unix, protected DACL on Windows)
+    // so SQLite creates `-wal` / `-shm` sidecars with matching private permissions too.
+    drop(
+        crate::lock::open_private(std::fs::OpenOptions::new().read(true).write(true), db, true)
+            .map_err(|e| OpenError::Other(e.into()))?,
+    );
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_millis(5000))?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;

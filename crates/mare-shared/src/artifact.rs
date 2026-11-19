@@ -339,6 +339,11 @@ mod tests {
     fn glob_match_handles_single_and_recursive_wildcards() {
         assert!(glob_match("sessions/*/*.jsonl", "sessions/--work--/2026_abc.jsonl"));
         assert!(!glob_match("sessions/*/*.jsonl", "sessions/--work--/nested/2026_abc.jsonl"));
+        assert!(glob_match("sessions/*/agents/*/*.jsonl", "sessions/--work--/agents/r1/000-worker.jsonl"));
+        assert!(glob_match(
+            "sessions/*/agents/*/*.jsonl.lock.commit",
+            "sessions/--work--/agents/r1/000-worker.jsonl.lock.commit"
+        ));
         assert!(glob_match("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/index.jsonl"));
         assert!(glob_match("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/blobs/deadbeef"));
         assert!(glob_match("mcp-oauth/*-*.json", "mcp-oauth/srv-0123456789abcdef.json"));

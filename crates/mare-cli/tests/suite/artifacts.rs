@@ -234,8 +234,17 @@ async fn verify_contract(id: ArtifactId) {
             assert!(res.updated >= 1 || res.files >= 1);
             let db = sessions_dir.join(mare_store::index::DB_NAME);
             assert!(db.is_file(), "index.sqlite created");
-            // Pin current code behavior: index.sqlite, sidecars, and sessions/ dir use umask (待判断).
-            assert!(sessions_dir.join("index.sqlite.lock").is_file(), "index.sqlite.lock created");
+            assert_dir_private(&sessions_dir);
+            assert_file_mode(&db, meta.mode);
+            let lock_p = sessions_dir.join("index.sqlite.lock");
+            assert!(lock_p.is_file(), "index.sqlite.lock created");
+            assert_file_mode(&lock_p, meta.mode);
+            for suffix in ["index.sqlite-wal", "index.sqlite-shm"] {
+                let sidecar = sessions_dir.join(suffix);
+                if sidecar.exists() {
+                    assert_file_mode(&sidecar, meta.mode);
+                }
+            }
             drop(shared);
             mare_store::index::close_idle(&sessions_dir).unwrap();
 
@@ -275,6 +284,7 @@ async fn verify_contract(id: ArtifactId) {
             let att = find_first_matching(&env.home.path().join("state"), ".bin")
                 .or_else(|| find_first_matching(&env.home.path().join("state"), ".png"))
                 .expect("attachment offloaded");
+            assert_dir_private(att.parent().unwrap());
             assert_file_mode(&att, meta.mode);
         }
         ArtifactId::SessionSnapshot => {
@@ -291,8 +301,10 @@ async fn verify_contract(id: ArtifactId) {
             h.shutdown().await;
             let idx = find_first_matching(&env.home.path().join("state/sessions"), "index.jsonl")
                 .expect("snapshot index.jsonl written");
+            assert_dir_private(idx.parent().unwrap());
             assert_file_mode(&idx, meta.mode);
             let blobs_dir = idx.parent().unwrap().join("blobs");
+            assert_dir_private(&blobs_dir);
             let blob = std::fs::read_dir(&blobs_dir).unwrap().flatten().next().unwrap().path();
             assert_file_mode(&blob, meta.mode);
         }
@@ -637,12 +649,7 @@ async fn verify_contract(id: ArtifactId) {
             let lock_p = mare_shared::paths::lock_file();
             assert_file_mode(&lock_p, meta.mode);
 
-            // Pin current code behavior: serde struct derives also accept `[1]` (1-element seq
-            // with default `packages`), while bad JSON, scalar `"42"`, and `version != 1` fail
-            // closed and leave bytes untouched (discrepancy noted in 待判断).
-            std::fs::write(&lock_p, "[1]").unwrap();
-            assert!(mare_pkg::read_lock().is_ok());
-            for bad in ["{broken", "42", r#"{"version":99,"packages":{}}"#] {
+            for bad in ["[1]", "[]", "{}", "{broken", "42", r#"{"version":99,"packages":{}}"#] {
                 std::fs::write(&lock_p, bad).unwrap();
                 assert!(mare_pkg::read_lock().is_err(), "corrupt mare-lock.json must fail: {bad}");
                 assert!(mare_pkg::sync(&cfg, &mut |_| ()).is_err());
@@ -656,12 +663,7 @@ async fn verify_contract(id: ArtifactId) {
             let extras_p = mare_pkg::extras_path();
             assert_file_mode(&extras_p, meta.mode);
 
-            // Pin current code behavior: serde struct derives also accept `[1]` (1-element seq
-            // with default `extras`), while bad JSON, scalar `"42"`, and `version != 1` fail
-            // closed and leave bytes untouched (discrepancy noted in 待判断).
-            std::fs::write(&extras_p, "[1]").unwrap();
-            assert!(mare_pkg::read_extras().is_ok());
-            for bad in ["{broken", "42", r#"{"version":99,"extras":[]}"#] {
+            for bad in ["[1]", "[]", "{}", "{broken", "42", r#"{"version":99,"extras":[]}"#] {
                 std::fs::write(&extras_p, bad).unwrap();
                 assert!(mare_pkg::read_extras().is_err(), "corrupt extras.json must fail: {bad}");
                 assert_eq!(std::fs::read_to_string(&extras_p).unwrap(), bad);
@@ -692,12 +694,20 @@ async fn verify_contract(id: ArtifactId) {
             let p_str: String = eval(
                 &h,
                 r#"local p = mare.paths.state .. "/spill/bash-1-s1-20260101-000000-abc.log"
-                   mare.proc.spill_write("bash", p, "hello\n", false)
+                   local r = mare.proc.run({
+                       cmd = "sh",
+                       args = { "-c", "printf 'hello\\n'" },
+                       spill = p,
+                       spill_prefix = "bash",
+                   })
+                   assert(r.code == 0, "proc.run failed: " .. tostring(r.error))
                    return p"#,
             )
             .await;
             let sp = Path::new(&p_str);
+            assert_dir_private(sp.parent().unwrap());
             assert_file_mode(sp, meta.mode);
+            assert_eq!(std::fs::read_to_string(sp).unwrap(), "hello\n");
             exec(&h, &format!("mare.proc.spill_remove('bash', {:?})", p_str)).await;
             assert!(!sp.exists());
             h.shutdown().await;
@@ -850,4 +860,31 @@ async fn artifact_contract_host_token() {
 #[tokio::test]
 async fn artifact_contract_luac_cache() {
     local(verify_contract(ArtifactId::LuacCache)).await;
+}
+
+#[tokio::test]
+async fn subagent_session_closure_matches_registry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = serde_json::json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": { "prompt": "child work", "name": "c2-worker", "wait": true } }] },
+            { "text": "parent done" }
+        ]);
+        let h = env.host().faux(script).config(serde_json::json!({ "agents": { "max_depth": 1 } })).build().await;
+        let res = h.prompt("delegate", serde_json::json!({})).await.unwrap();
+        assert_eq!(res["text"], "parent done");
+        h.shutdown().await;
+
+        let child = find_first_matching(&env.home.path().join("state/sessions"), ".jsonl");
+        let sessions_root = env.home.path().join("state/sessions");
+        assert!(
+            std::fs::read_dir(&sessions_root)
+                .unwrap()
+                .flatten()
+                .any(|d| d.path().join("agents").is_dir()),
+            "expected child transcript under sessions/*/agents/: {child:?}"
+        );
+        assert_registered(env.home.path());
+    })
+    .await;
 }

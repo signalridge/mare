@@ -242,7 +242,7 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, (prefix, path, data, append): (String, String, mlua::LuaString, Option<bool>)| {
             let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
             if let Some(d) = p.parent() {
-                std::fs::create_dir_all(d).map_err(rt_err)?;
+                mare_shared::private::create_dir_all(d).map_err(rt_err)?;
             }
             let mut o = std::fs::OpenOptions::new();
             o.create(true).write(true);
@@ -251,9 +251,8 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             } else {
                 o.truncate(true)
             };
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-            std::io::Write::write_all(&mut o.open(&p).map_err(rt_err)?, &data.as_bytes()).map_err(rt_err)
+            std::io::Write::write_all(&mut mare_shared::private::open(&mut o, &p).map_err(rt_err)?, &data.as_bytes())
+                .map_err(rt_err)
         })?,
     )?;
     t.set(

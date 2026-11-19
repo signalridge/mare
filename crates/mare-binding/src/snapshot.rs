@@ -426,7 +426,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             },
             J::String(h) => match std::fs::read(dir.join("blobs").join(h)) {
                 // a damaged backup is reported, never written back
-                Ok(bytes) if sha(&bytes) == *h => write_atomic(&path, &bytes, mode).map_err(|e| e.to_string()),
+                Ok(bytes) if sha(&bytes) == *h => restore_file_atomic(&path, &bytes, mode).map_err(|e| e.to_string()),
                 _ => {
                     out.missing.push(p);
                     continue;
@@ -510,7 +510,7 @@ fn create_dirs_nofollow(dir: &Path) -> std::io::Result<()> {
 /// Restore `bytes` to `path`: a random-named temp file next to it, created exclusively and
 /// without following links (O_EXCL | O_NOFOLLOW, 0600 — after dsh fsio.ts:633-655), fsynced,
 /// given the original (or recorded) mode, renamed over the target, then the directory fsynced.
-fn write_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::io::Result<()> {
+fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     create_dirs_nofollow(parent)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
@@ -757,7 +757,7 @@ mod tests {
         // a restore whose rename fails (the target is a directory now) cleans its temp file up
         let target = tmp.path().join("d");
         std::fs::create_dir_all(target.join("inner")).unwrap();
-        assert!(write_atomic(&target, b"x", None).is_err());
+        assert!(restore_file_atomic(&target, b"x", None).is_err());
         let left: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
             .flatten()

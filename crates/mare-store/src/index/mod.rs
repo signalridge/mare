@@ -167,7 +167,7 @@ impl Index {
     /// Open the index of the sessions under `root` (`root/index.sqlite`); an unusable file is set
     /// aside and a new one created. Does not build it: see [`Index::ensure_built`].
     pub fn open(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+        mare_shared::private::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         let db = root.join(DB_NAME);
         let guard_path = root.join("index.sqlite.lock");
         let lock_file = || {

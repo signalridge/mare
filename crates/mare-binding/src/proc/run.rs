@@ -89,9 +89,12 @@ async fn open_spill_file(
     let Some(p) = spill else { return Ok(None) };
     let p = checked_spill_path(lua, p, prefix, call.map(|sb| &sb.policy))?;
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        mare_shared::private::create_dir_all(d).map_err(rt_err)?;
     }
-    Ok(Some(tokio::fs::File::create(&p).await.map_err(rt_err)?))
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    let file = mare_shared::private::open(&mut o, &p).map_err(rt_err)?;
+    Ok(Some(tokio::fs::File::from_std(file)))
 }
 
 async fn emit_stdout_chunk(

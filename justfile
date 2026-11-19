@@ -20,6 +20,8 @@ lint:
     python3 scripts/check_ui_ratchet.py
     python3 scripts/check_exec_ctx_ratchet.py --self-test
     python3 scripts/check_exec_ctx_ratchet.py
+    python3 scripts/check_persist.py --self-test
+    python3 scripts/check_persist.py
     sh scripts/check_test_flags.sh
     sh scripts/check_no_js_in_tests.sh
 

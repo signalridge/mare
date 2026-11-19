@@ -25,18 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Explicit migration ratchet (SPEC §3.6.1 / M5 C3): legacy writers using module-local helpers or
 # pending migration. Entries must remain small and shrink to zero over follow-up tasks.
-KNOWN_GAPS: list[tuple[str, str, str]] = [
-    (
-        "crates/mare-binding/src/statefile.rs",
-        "rust-write-atomic-mode",
-        "module-local `write_atomic(&path, &j)` wrapper delegates to `paths::write_atomic(..., WriteMode::Private)`",
-    ),
-    (
-        "crates/mare-binding/src/snapshot.rs",
-        "rust-write-atomic-mode",
-        "module-local `write_atomic(&path, &bytes, mode)` restores user workspace files with recorded optional mode",
-    ),
-]
+KNOWN_GAPS: list[tuple[str, str, str]] = []
 
 RUST_ESCAPE_RE = re.compile(r"//\s*persist-ok:\s*\S")
 LUA_ESCAPE_RE = re.compile(r"--\s*persist-ok:\s*\S")

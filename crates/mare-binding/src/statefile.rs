@@ -69,7 +69,7 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
 }
 
 /// Write `value` to `path` atomically (exclusive 0600 temp file, fsync, rename).
-pub fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     text.push('\n');
     mare_shared::paths::write_atomic(path, text.as_bytes(), mare_shared::paths::WriteMode::Private)
@@ -82,11 +82,7 @@ fn corrupt_error(path: &Path, err: String) -> String {
     if let Ok(cur) = std::fs::read(path)
         && std::fs::read(&bak).ok().as_deref() != Some(cur.as_slice())
     {
-        let _ = open_private(&bak, false).and_then(|mut f| {
-            use std::io::Write;
-            f.set_len(0)?;
-            f.write_all(&cur)
-        });
+        let _ = mare_shared::paths::write_atomic(&bak, &cur, mare_shared::paths::WriteMode::Private);
     }
     format!("{err}: not overwritten — a copy is in {}; fix the file or delete it", bak.display())
 }
@@ -114,7 +110,7 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
         if !j.is_object() {
             return Err(rt_err("mare.state.update: the state must be a table with string keys"));
         }
-        write_atomic(&path, &j).map_err(rt_err)?;
+        write_json_atomic(&path, &j).map_err(rt_err)?;
         Ok(next)
     })();
     let _ = guard.unlock();
@@ -178,7 +174,7 @@ mod tests {
         #[cfg(windows)]
         mare_shared::private::testing::open_to_everyone(dir.path());
         let p = dir.path().join("state.json");
-        write_atomic(&p, &serde_json::json!({"a": 1})).unwrap();
+        write_json_atomic(&p, &serde_json::json!({"a": 1})).unwrap();
         assert_eq!(read(&p).unwrap().unwrap()["a"], 1);
         #[cfg(unix)]
         {

@@ -168,7 +168,6 @@ return function(deps)
 			return nil
 		end
 		local dir = attachment_dir()
-		mare.fs.mkdir(dir)
 		-- Unsaved messages have position-based stems that can be reused by later contexts.
 		-- Include the content digest so an older reference never points at another image, and
 		-- rewrite atomically even if the path exists (it might have been modified externally).

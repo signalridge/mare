@@ -1,13 +1,12 @@
 //! `~/.config/mare/extras.json`: reading, version migration, writing, and the catalogs' renames.
 
 use super::catalog::{catalog_dir_of, catalog_sources};
-use crate::lock::{lock_version, write_json_atomic};
+use crate::lock::{parse_versioned_json_object, write_json_atomic};
 use crate::*;
 
 /// `~/.config/mare/extras.json` (LazyVim `lazyvim.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtrasFile {
-    #[serde(default = "lock_version")]
     pub version: u32,
     #[serde(default)]
     pub extras: Vec<String>,
@@ -29,7 +28,8 @@ pub fn read_extras() -> Result<ExtrasFile> {
     let p = extras_path();
     match std::fs::read_to_string(&p) {
         Ok(s) => {
-            let f: ExtrasFile = serde_json::from_str(&s).with_context(|| format!("{} is not valid", p.display()))?;
+            let f: ExtrasFile =
+                parse_versioned_json_object(&s, &p).with_context(|| format!("{} is not valid", p.display()))?;
             if f.version > EXTRAS_VERSION {
                 bail!(
                     "{} has version {} (this mare knows {EXTRAS_VERSION}): written by a newer mare — upgrade mare",

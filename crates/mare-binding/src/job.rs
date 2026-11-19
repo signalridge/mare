@@ -571,9 +571,11 @@ fn open_spill(
     let Some(p) = path else { return Ok(None) };
     let p = super::proc::checked_spill_path(lua, p, prefix, sandbox.map(|sb| &sb.policy))?;
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        mare_shared::private::create_dir_all(d).map_err(rt_err)?;
     }
-    Ok(Some(std::fs::File::create(&p).map_err(rt_err)?))
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    mare_shared::private::open(&mut o, &p).map_err(rt_err).map(Some)
 }
 
 #[allow(clippy::too_many_arguments)]

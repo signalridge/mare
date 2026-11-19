@@ -440,6 +440,8 @@ else
 fi
 step "exec ctx ratchet selftest" python3 scripts/check_exec_ctx_ratchet.py --self-test
 step "exec ctx ratchet" python3 scripts/check_exec_ctx_ratchet.py
+step "persist lint selftest" python3 scripts/check_persist.py --self-test
+step "persist lint" python3 scripts/check_persist.py
 advisory_step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
 if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
 	advisory_step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"

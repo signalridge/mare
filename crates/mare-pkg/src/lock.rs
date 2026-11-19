@@ -67,8 +67,15 @@ pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {
 
 pub const LOCK_VERSION: u32 = 1;
 
-pub(crate) const fn lock_version() -> u32 {
-    LOCK_VERSION
+/// Parse a JSON document enforcing an object root and an explicit integer `version` field
+/// (`CorruptPolicy::Refuse` forbids serde seq `[1]`/`[]` or missing-version `{}` coercions).
+pub(crate) fn parse_versioned_json_object<T: serde::de::DeserializeOwned>(s: &str, path: &Path) -> Result<T> {
+    let val: serde_json::Value = serde_json::from_str(s)?;
+    let obj = val.as_object().ok_or_else(|| anyhow::anyhow!("{} must be a JSON object", path.display()))?;
+    if !obj.get("version").is_some_and(|v| v.is_u64()) {
+        anyhow::bail!("{} is missing an integer `version` field", path.display());
+    }
+    Ok(serde_json::from_value(val)?)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -111,7 +118,7 @@ pub fn read_lock() -> Result<LockFile> {
 fn read_lock_at(p: &Path) -> Result<LockFile> {
     match std::fs::read_to_string(p) {
         Ok(s) => {
-            let lock: LockFile = serde_json::from_str(&s).map_err(|e| {
+            let lock: LockFile = parse_versioned_json_object(&s, p).map_err(|e| {
                 anyhow::anyhow!(
                     "lock file {} is corrupt ({e}); nothing was changed — fix it, or delete it and run `mare pkg upgrade` to rebuild",
                     p.display()
@@ -228,9 +235,11 @@ mod tests {
         // Missing file -> default v1
         assert_eq!(read_lock_at(&p).unwrap().version, LOCK_VERSION);
 
-        // Missing version field -> rejected
-        std::fs::write(&p, r#"{"packages":{}}"#).unwrap();
-        assert!(read_lock_at(&p).is_err());
+        // Missing version field or non-object payload -> rejected
+        for bad in ["[1]", "[]", "{}", r#"{"packages":{}}"#] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(read_lock_at(&p).is_err(), "expected {bad} to fail");
+        }
 
         // Unsupported version -> rejected
         std::fs::write(&p, r#"{"version":99,"packages":{}}"#).unwrap();

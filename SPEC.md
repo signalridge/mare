@@ -861,17 +861,17 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | ID | 根 / 模式（含旁路） | 归属 | 格式 · 版本 | 写入 · 锁 | 损坏策略 | 权限 | 上界 | 内容 |
 |---|---|---|---|---|---|---|---|---|
 | `logs` | State `log/mare.log` (+ `log/mare.log.*`) | `mare-shared::logfile` | Text · None | Stream · None | WriteOnly | Private (0600) | Files(6) | Redacted |
-| `session.journal` | State `sessions/*/*.jsonl` | `mare-store` | Jsonl · 2 | Append · Lease | Journal | Private (0600) | UserOwned | UserContent |
-| `session.lock` | State `sessions/*/*.jsonl.lock` | `mare-store::lock` | Binary · None | OpenExclusive · Lease | Journal | Private (0600) | WithParent | Plain |
-| `session.rollback` | State `sessions/*/*.jsonl.lock.rollback` | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
-| `session.commit` | State `sessions/*/*.jsonl.lock.commit` | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.journal` | State `sessions/*/*.jsonl` (+ `sessions/*/agents/*/*.jsonl`) | `mare-store` | Jsonl · 2 | Append · Lease | Journal | Private (0600) | UserOwned | UserContent |
+| `session.lock` | State `sessions/*/*.jsonl.lock` (+ `sessions/*/agents/*/*.jsonl.lock`) | `mare-store::lock` | Binary · None | OpenExclusive · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.rollback` | State `sessions/*/*.jsonl.lock.rollback` (+ `sessions/*/agents/*/*.jsonl.lock.rollback`) | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.commit` | State `sessions/*/*.jsonl.lock.commit` (+ `sessions/*/agents/*/*.jsonl.lock.commit`) | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
 | `session.index` | State `sessions/index.sqlite` (+ `sessions/index.sqlite.lock`, `sessions/index.sqlite-wal`, `sessions/index.sqlite-shm`, `sessions/index.sqlite-journal`, `sessions/index.sqlite.bad-*`) | `mare-store::index` | Sqlite · 6 | Sqlite · Flock | Quarantine | Private (0600) | WithParent | UserContent |
 | `trust.json` | State `trust.json` (+ `trust.json.lock`) | `mare-config::trust` | JsonDoc · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `pkg.lock` | Config `mare-lock.json` (+ `mare-lock.json.lock`) | `mare-pkg::lock` | JsonDoc · 1 | Atomic · Flock | Refuse | Private (0600) | Files(1) | Plain |
 | `pkg.extras` | Config `extras.json` (+ `extras.json.lock`) | `mare-pkg::extras` | JsonDoc · 1 | Atomic · Flock | Refuse | Private (0600) | Files(1) | Plain |
 | `kernel.luac_cache` | Cache `luac/*.luac` (+ `luac/.pruned`) | `mare-kernel::bytecode` | Binary · None | Atomic · None | Discard | Private (0600) | WithParent | Plain |
-| `session.attachment` | State `sessions/*/*.attachments/*` (+ `attachments/*/*`) | `compact/projection.lua` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | UserContent |
-| `session.snapshot` | State `sessions/*/*.jsonl.snapshots/**` | `mare-binding::snapshot` | Jsonl · None | Atomic · None | Journal | Private (0600) | WithParent | UserContent |
+| `session.attachment` | State `sessions/*/*.attachments/*` (+ `attachments/*/*`, `sessions/*/agents/*/*.attachments/*`) | `compact/projection.lua` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | UserContent |
+| `session.snapshot` | State `sessions/*/*.jsonl.snapshots/**` (+ `sessions/*/agents/*/*.jsonl.snapshots/**`) | `mare-binding::snapshot` | Jsonl · None | Atomic · None | Journal | Private (0600) | WithParent | UserContent |
 | `state.json` | State `state.json` (+ `state.json.lock`, `state.json.bak`) | `mare-binding::statefile` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `state.namespace` | State `domains/ns-*.json` (+ `domains/ns-*.lock`) | `mare-binding::state_namespace` | JsonEnvelope · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
 | `auth.json` | Config `auth.json` (+ `auth.json.lock`, `auth.json.bak`) | `llm/auth_store.lua` | JsonDoc · None | Atomic · Flock(30000ms) | Refuse | Private (0600) | Files(1) | Secret |
