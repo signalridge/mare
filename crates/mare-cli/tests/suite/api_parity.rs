@@ -1353,13 +1353,17 @@ fn fs_contract_is_full_and_derived() {
 
 #[test]
 fn pkg_contract_is_full_and_derived() {
+    use mare_kernel::contracts::Access;
     let contracts = contracts();
     let pkg = contracts.get("pkg").expect("pkg contract missing");
     assert!(pkg.full, "pkg must be a full contract");
-    for method in ["list", "install", "update", "remove"] {
+    for (method, expected_access) in
+        [("list", Access::Peer), ("install", Access::Primary), ("update", Access::Primary), ("remove", Access::Primary)]
+    {
         let spec = pkg.methods.get(method).unwrap_or_else(|| panic!("pkg.{method} missing"));
         assert!(spec.remote(), "pkg.{method} must be remote");
         assert!(spec.typed, "pkg.{method} must be typed");
+        assert_eq!(spec.access, expected_access, "pkg.{method} access mismatch");
     }
     assert!(pkg.methods.contains_key("news"), "pkg.news must be declared");
     assert!(pkg.methods.contains_key("choose_extras"), "pkg.choose_extras must be declared");

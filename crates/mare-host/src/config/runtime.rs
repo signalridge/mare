@@ -104,10 +104,12 @@ impl Host {
                 let weak = weak_all.clone();
                 async move {
                     let Some(h) = weak.upgrade() else { return Ok(Value::Nil) };
-                    mare_kernel::allow_provider_reload();
+                    let gate = h.try_lock_reload_gate().map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
+                    let _allow = mare_kernel::allow_provider_reload();
                     // detached: the reload disposes the plugin that asked for it (and its task)
-                    let job = tokio::task::spawn_local(async move { h.reload_all().await });
+                    let job = tokio::task::spawn_local(async move { h.reload_all_with_gate(gate).await });
                     let r = job.await.map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                    drop(_allow);
                     let r = r.map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
                     mare_shared::lua::json_to_lua(&lua, &r)
                 }

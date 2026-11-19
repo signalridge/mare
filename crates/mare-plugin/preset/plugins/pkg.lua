@@ -47,10 +47,15 @@ return {
 					0
 				)
 			end
+			local out_log = res.log or {}
 			if opts and opts.reload then
-				return { log = res.log or {}, reload = mare.reload() }
+				local ok, reloaded = pcall(mare.reload)
+				if not ok then
+					error(mare.error("pkg.failed", tostring(reloaded), { log = out_log }), 0)
+				end
+				return { log = out_log, reload = reloaded }
 			end
-			return { log = res.log or {} }
+			return { log = out_log }
 		end
 
 		local pkg = {}

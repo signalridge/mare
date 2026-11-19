@@ -39,11 +39,29 @@ pub(crate) fn take_export(service: &str, method: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// RAII guard restoring the running export call's `allow_provider_reload` flag on drop.
+pub struct ProviderReloadGuard(Option<(Rc<Cell<bool>>, bool)>);
+
+impl Drop for ProviderReloadGuard {
+    fn drop(&mut self) {
+        if let Some((cell, prev)) = self.0.take() {
+            cell.set(prev);
+        }
+    }
+}
+
 /// Mark the running export call as having initiated a full reload (`mare.reload()`), so
 /// restarting the provider fiber as part of that reload does not abort the call with
 /// `Unavailable`. Caller disposal and explicit request cancellation still abort it.
-pub fn allow_provider_reload() {
-    let _ = EXPORT_CALL.try_with(|slot| slot.borrow().allow_provider_reload.set(true));
+pub fn allow_provider_reload() -> ProviderReloadGuard {
+    let inner = EXPORT_CALL
+        .try_with(|slot| {
+            let cell = slot.borrow().allow_provider_reload.clone();
+            let prev = cell.replace(true);
+            (cell, prev)
+        })
+        .ok();
+    ProviderReloadGuard(inner)
 }
 
 pub use super::contracts::SERVICE_SCHEMA_MAX_BYTES;
@@ -545,6 +563,7 @@ impl Kernel {
             Ok(())
         })?;
         let reloading = Rc::new(Cell::new(false));
+        let reloaded_provider = Rc::new(Cell::new(false));
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
@@ -552,6 +571,7 @@ impl Kernel {
             _ = async {
                 provider_cancel.cancelled().await;
                 if reloading.get() {
+                    reloaded_provider.set(true);
                     std::future::pending::<()>().await;
                 }
             } => return Err(ServiceCallError::Unavailable),
@@ -577,7 +597,7 @@ impl Kernel {
             Some(ServiceCallError::Cancelled)
         } else if caller_cancel.is_cancelled() {
             Some(ServiceCallError::CallerDisposed)
-        } else if provider_cancel.is_cancelled() && !reloading.get() {
+        } else if provider_cancel.is_cancelled() && !reloading.get() && !reloaded_provider.get() {
             Some(ServiceCallError::Unavailable)
         } else {
             None
@@ -1168,6 +1188,22 @@ mod tests {
                     .await
                     .unwrap_err();
                 assert!(matches!(err, ServiceCallError::Result(_)), "{err}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn allow_provider_reload_guard_resets_flag_on_drop() {
+        let cell = Rc::new(Cell::new(false));
+        let state = RefCell::new(ExportCallState { target: None, allow_provider_reload: cell.clone() });
+        EXPORT_CALL
+            .scope(state, async {
+                assert!(!cell.get());
+                {
+                    let _guard = allow_provider_reload();
+                    assert!(cell.get(), "guard must set allow_provider_reload = true inside scope");
+                }
+                assert!(!cell.get(), "guard must reset allow_provider_reload = false on drop");
             })
             .await;
     }

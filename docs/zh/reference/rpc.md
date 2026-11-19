@@ -837,7 +837,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `log` | `string[]` | 是 |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.list`
 
@@ -845,7 +850,12 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `kind` | `"skills" \| "extensions" \| "prompts" \| "themes" \| "types"` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `dirs` | `{ dir: string, name: string }[]` | 是 |  |
+| `packages` | `object[]` | 是 |  |
 
 #### `pkg.remove`
 
@@ -854,7 +864,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `log` | `string[]` | 是 |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.update`
 
@@ -863,7 +878,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `log` | `string[]` | 是 |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 ### process
 

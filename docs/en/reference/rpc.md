@@ -837,7 +837,12 @@ Result: `OkResult`
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `log` | `string[]` | yes |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.list`
 
@@ -845,7 +850,12 @@ Result: `object`
 |---|---|---|---|
 | `kind` | `"skills" \| "extensions" \| "prompts" \| "themes" \| "types"` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dirs` | `{ dir: string, name: string }[]` | yes |  |
+| `packages` | `object[]` | yes |  |
 
 #### `pkg.remove`
 
@@ -854,7 +864,12 @@ Result: `object`
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `log` | `string[]` | yes |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.update`
 
@@ -863,7 +878,12 @@ Result: `object`
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `log` | `string[]` | yes |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 ### process
 

@@ -837,7 +837,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `log` | `string[]` | はい |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.list`
 
@@ -845,7 +850,12 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `kind` | `"skills" \| "extensions" \| "prompts" \| "themes" \| "types"` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `dirs` | `{ dir: string, name: string }[]` | はい |  |
+| `packages` | `object[]` | はい |  |
 
 #### `pkg.remove`
 
@@ -854,7 +864,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `log` | `string[]` | はい |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 #### `pkg.update`
 
@@ -863,7 +878,12 @@ take it over via the `peer/inbound` event. Never an approval.
 | `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
 | `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `log` | `string[]` | はい |  |
+| `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
 ### process
 

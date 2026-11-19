@@ -30,30 +30,28 @@ fn current_config(lua: &Lua) -> mlua::Result<J> {
 }
 
 fn outcome(lua: &Lua, r: anyhow::Result<()>, log: Vec<String>, cancelled: bool) -> mlua::Result<Value> {
+    let log: Vec<String> = log.into_iter().map(|line| mare_shared::redact::redact_str(&line)).collect();
     let v = match r {
         Ok(()) if !cancelled => json!({ "ok": true, "log": log }),
         Ok(()) => json!({ "ok": false, "log": log, "error": "cancelled", "cancelled": true }),
-        Err(e) if cancelled => json!({ "ok": false, "log": log, "error": format!("{e:#}"), "cancelled": true }),
-        Err(e) => json!({ "ok": false, "log": log, "error": format!("{e:#}") }),
+        Err(e) if cancelled => json!({
+            "ok": false,
+            "log": log,
+            "error": mare_shared::redact::redact_str(&format!("{e:#}")),
+            "cancelled": true
+        }),
+        Err(e) => json!({ "ok": false, "log": log, "error": mare_shared::redact::redact_str(&format!("{e:#}")) }),
     };
     json_to_lua(lua, &v)
 }
 
 fn manifest_info(m: mare_pkg::Manifest) -> J {
-    json!({
-        "name": m.name,
-        "description": m.description,
-        "version": m.version,
-        "requires": m.requires,
-        "dependencies": m.dependencies,
-        "skills": m.skills,
-        "extensions": m.extensions,
-        "prompts": m.prompts,
-        "themes": m.themes,
-        "category": m.category,
-        "conflicts": m.conflicts,
-        "extras": m.extras,
-    })
+    let mut v = serde_json::to_value(m).unwrap_or(J::Null);
+    if let Some(map) = v.as_object_mut() {
+        map.remove("packages");
+        map.remove("recommended");
+    }
+    v
 }
 
 /// A token for one blocking package operation: cancelled by the caller's `opts.cancel`, and when
@@ -88,6 +86,7 @@ where
     let r = loop {
         tokio::select! {
             Some(l) = rx.recv() => {
+                let l = mare_shared::redact::redact_str(&l);
                 if let Some(cb) = &on_line {
                     let _ = cb.call_async::<()>(l.clone()).await;
                 }
@@ -97,6 +96,7 @@ where
         }
     };
     while let Ok(l) = rx.try_recv() {
+        let l = mare_shared::redact::redact_str(&l);
         if let Some(cb) = &on_line {
             let _ = cb.call_async::<()>(l.clone()).await;
         }
@@ -197,12 +197,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let list = mare_pkg::with_cancel(&token, || mare_pkg::status(&cfg))?;
                 Ok(list
                     .into_iter()
-                    .map(|s| {
+                    .map(|mut s| {
                         let manifest = if with_manifest && s.installed && !s.disabled {
                             mare_pkg::manifest(std::path::Path::new(&s.dir)).ok().flatten().map(manifest_info)
                         } else {
                             None
                         };
+                        s.url = mare_shared::redact::redact_str(&s.url);
+                        s.problem = s.problem.map(|p| mare_shared::redact::redact_str(&p));
                         let mut row = serde_json::to_value(&s).unwrap_or(J::Null);
                         if let (Some(map), Some(m)) = (row.as_object_mut(), manifest) {
                             map.insert("manifest".into(), m);

@@ -84,7 +84,7 @@ return {
 			install = {
 				doc = "Install missing declared git packages (`sync`); raises `pkg.failed` on error.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				params = action_params,
 				order = { "name", "..." },
 				result = action_result,
@@ -93,7 +93,7 @@ return {
 			update = {
 				doc = "Update declared git packages to their newest allowed revision (`upgrade`); raises `pkg.failed` on error.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				params = action_params,
 				order = { "name", "..." },
 				result = action_result,
@@ -102,7 +102,7 @@ return {
 			remove = {
 				doc = "Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				params = action_params,
 				order = { "name", "..." },
 				result = action_result,

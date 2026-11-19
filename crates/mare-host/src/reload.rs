@@ -134,10 +134,22 @@ impl Host {
     /// those of removed packages are disposed, everything else reloads (a plugin whose new
     /// definition fails keeps its old one), then packages' `config()` runs again. Emits
     /// `reload/done {added, removed, reloaded, notices}`.
+    pub(crate) fn try_lock_reload_gate(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        self.reload_gate
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards"))
+    }
+
     pub async fn reload_all(self: &Arc<Self>) -> Result<serde_json::Value> {
-        let _reload_guard = self.reload_gate.try_lock().map_err(|_| {
-            anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
-        })?;
+        let gate = self.try_lock_reload_gate()?;
+        self.reload_all_with_gate(gate).await
+    }
+
+    pub(crate) async fn reload_all_with_gate(
+        self: &Arc<Self>,
+        _reload_guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<serde_json::Value> {
         // the whole reload is one step for the frontends' requests and tool calls (the kernel's
         // reload barrier): they run before it starts or after it ends, never against a tree
         // half reloaded (the old engine applied a reload without yielding)

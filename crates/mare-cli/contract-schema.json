@@ -1726,6 +1726,410 @@
       "type": "object"
     }
   },
+  "pkg.install": {
+    "description": "Install missing declared git packages (`sync`); raises `pkg.failed` on error.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Optional package name; omitted operates on all eligible packages.",
+          "type": "string"
+        },
+        "reload": {
+          "description": "When true and the package operation succeeds, run a full host reload.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "log": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reload": {
+          "additionalProperties": false,
+          "properties": {
+            "added": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "notices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reloaded": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "removed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "replaced": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "replaced",
+            "reloaded",
+            "notices"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "log"
+      ],
+      "type": "object"
+    }
+  },
+  "pkg.list": {
+    "description": "Declared/installed packages, parsed `mare-pkg.toml` manifests, and resource directories.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "Optional content kind (`skills | extensions | prompts | themes | types`) for `dirs`; omitted returns package roots.",
+          "enum": [
+            "skills",
+            "extensions",
+            "prompts",
+            "themes",
+            "types"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "dirs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "packages": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              },
+              "constraint": {
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "dirty": {
+                "type": "boolean"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "display": {
+                "type": "string"
+              },
+              "installed": {
+                "type": "boolean"
+              },
+              "local": {
+                "type": "boolean"
+              },
+              "locked": {
+                "type": "string"
+              },
+              "manifest": {
+                "additionalProperties": false,
+                "properties": {
+                  "category": {
+                    "type": "string"
+                  },
+                  "conflicts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "dependencies": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "extensions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "extras": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "prompts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "requires": {
+                    "type": "string"
+                  },
+                  "skills": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "themes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "dependencies",
+                  "skills",
+                  "extensions",
+                  "prompts",
+                  "themes",
+                  "conflicts",
+                  "extras"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "problem": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "display",
+              "url",
+              "dir",
+              "local",
+              "installed",
+              "disabled",
+              "dirty"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "packages",
+        "dirs"
+      ],
+      "type": "object"
+    }
+  },
+  "pkg.remove": {
+    "description": "Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Optional package name; omitted operates on all eligible packages.",
+          "type": "string"
+        },
+        "reload": {
+          "description": "When true and the package operation succeeds, run a full host reload.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "log": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reload": {
+          "additionalProperties": false,
+          "properties": {
+            "added": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "notices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reloaded": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "removed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "replaced": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "replaced",
+            "reloaded",
+            "notices"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "log"
+      ],
+      "type": "object"
+    }
+  },
+  "pkg.update": {
+    "description": "Update declared git packages to their newest allowed revision (`upgrade`); raises `pkg.failed` on error.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Optional package name; omitted operates on all eligible packages.",
+          "type": "string"
+        },
+        "reload": {
+          "description": "When true and the package operation succeeds, run a full host reload.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "log": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reload": {
+          "additionalProperties": false,
+          "properties": {
+            "added": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "notices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reloaded": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "removed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "replaced": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "replaced",
+            "reloaded",
+            "notices"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "log"
+      ],
+      "type": "object"
+    }
+  },
   "query.call": {
     "description": "Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token.",
     "params": {
