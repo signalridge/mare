@@ -152,7 +152,6 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
     let parts = [
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
-<<<<<<< HEAD
         mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/fs.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/status.lua"),

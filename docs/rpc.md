@@ -159,7 +159,6 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
   `events.subscribe`. `seq` is strictly increasing — ignore updates older than the last one seen.
 - `fs/changed` notification: `{watchId, changedPaths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
-- `process/outputDelta` notification: `{processHandle, stream: "stdout"|"stderr"|"pty", dataBase64}` and `process/exited` `{processHandle, exitCode?, outputDrainTimedOut?}` (`outputDrainTimedOut: true` when a non-PTY process exits while stdout/stderr pipes remain open past the post-exit drain timeout, e.g. held by a surviving descendant).
 - Requests (callbacks), answered by the host:
 
 | callback | params | result |

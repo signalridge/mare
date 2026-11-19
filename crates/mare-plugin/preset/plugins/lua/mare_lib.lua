@@ -1375,6 +1375,52 @@ function M.owned(caller, cleanup, label)
 	return cleanup
 end
 
+--- Manage per-caller owner buckets tied to both the caller's fiber (`caller:effect`) and the
+--- providing service's own lifetime (`ctx:effect`), used by stateful services like `proc` and `terminal`.
+---@param ctx table
+---@param close_fn fun(bucket: any)
+---@param label string
+---@return table
+function M.owner_registry(ctx, close_fn, label)
+	local owners = {}
+	local function close_owner(owner_id)
+		local bucket = owners[owner_id]
+		if not bucket then
+			return
+		end
+		owners[owner_id] = nil
+		close_fn(bucket)
+	end
+	ctx:effect(function()
+		return function()
+			local ids = {}
+			for id in pairs(owners) do
+				ids[#ids + 1] = id
+			end
+			for _, id in ipairs(ids) do
+				close_owner(id)
+			end
+		end
+	end, label .. " service")
+	return {
+		get = function(caller, create_fn)
+			local id = M.caller_id(caller)
+			assert(type(id) == "number", label .. " handle requires an owner context")
+			local bucket = owners[id]
+			if not bucket and create_fn then
+				bucket = create_fn(id)
+				owners[id] = bucket
+				caller:effect(function()
+					return function()
+						close_owner(id)
+					end
+				end, label .. " owner")
+			end
+			return bucket, id
+		end,
+	}
+end
+
 --- An ordered, removable list (the ordered chains: ui:handler, llm:readiness): entries run in
 --- ascending `order`, equal orders in the order they were added. Traversals work on a snapshot,
 --- so an entry may add or remove entries while one runs.

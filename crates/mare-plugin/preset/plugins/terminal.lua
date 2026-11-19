@@ -14,15 +14,6 @@ local function resolve_max_bytes(raw)
 	return math.max(1, math.min(MAX_MAX_BYTES, math.floor(raw)))
 end
 
----@param caller any
----@return integer
-local function require_owner(caller)
-	-- the calling plugin's identity (an old ctx's id or a cordis fiber's uid, CK-3)
-	local id = require("mare_lib").caller_id(caller)
-	assert(type(id) == "number", "terminal handle requires an owner context")
-	return id
-end
-
 return {
 	name = "terminal",
 	provide = { "terminal" },
@@ -30,7 +21,6 @@ return {
 	inject = { "task" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
-		local owners = {}
 		local next_id = 0
 
 		local function refresh_exit(session)
@@ -178,12 +168,7 @@ return {
 			}
 		end
 
-		local function close_owner(owner_id)
-			local bucket = owners[owner_id]
-			if not bucket then
-				return
-			end
-			owners[owner_id] = nil
+		local registry = lib.owner_registry(ctx, function(bucket)
 			local list = {}
 			for _, session in pairs(bucket.sessions) do
 				list[#list + 1] = session
@@ -191,22 +176,14 @@ return {
 			for _, session in ipairs(list) do
 				pcall(close_session, bucket, session, 0)
 			end
+		end, "terminal")
+
+		local function new_bucket()
+			return { sessions = {}, by_name = {}, count = 0 }
 		end
 
 		local function owner_bucket(caller, create)
-			local owner_id = require_owner(caller)
-			local bucket = owners[owner_id]
-			if not bucket and create then
-				bucket = { sessions = {}, by_name = {} }
-				owners[owner_id] = bucket
-				-- the owner's terminals go with its fiber
-				caller:effect(function()
-					return function()
-						close_owner(owner_id)
-					end
-				end, "terminal owner")
-			end
-			return bucket, owner_id
+			return registry.get(caller, create and new_bucket or nil)
 		end
 
 		local function expect_owned(caller, terminal_id)
@@ -442,18 +419,6 @@ return {
 			end)
 			return { data = mare.json.array(list) }
 		end
-
-		ctx:effect(function()
-			return function()
-				local ids = {}
-				for id in pairs(owners) do
-					ids[#ids + 1] = id
-				end
-				for _, id in ipairs(ids) do
-					close_owner(id)
-				end
-			end
-		end, "terminal sessions")
 
 		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
 		lib.service(ctx, "terminal", service)

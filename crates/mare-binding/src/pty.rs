@@ -66,6 +66,14 @@ pub struct Pty {
     closed: Arc<AtomicBool>,
 }
 
+/// Validate pseudo-terminal dimensions before spawning or resizing.
+pub(crate) fn validate_size(cols: u16, rows: u16) -> mlua::Result<()> {
+    if cols == 0 || rows == 0 || u32::from(cols) * u32::from(rows) > 200_000 {
+        return Err(rt_err("PTY_SIZE: dimensions must be positive"));
+    }
+    Ok(())
+}
+
 impl Pty {
     /// Write raw bytes to the terminal input.
     pub fn write(&self, data: &[u8]) -> mlua::Result<()> {
@@ -87,6 +95,7 @@ impl Pty {
 
     /// Resize the pseudo-terminal window.
     pub fn resize(&self, cols: u16, rows: u16) -> mlua::Result<()> {
+        validate_size(cols, rows)?;
         match &self.inner {
             Inner::Native { term, .. } => term.lock().unwrap().resize(cols, rows).map_err(rt_err),
             Inner::Bridged { input, .. } => input
@@ -103,6 +112,25 @@ impl Pty {
                 Ok(child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.code().unwrap_or(1) as u32))
             }
         }
+    }
+
+    /// Poll briefly after PTY output EOF until the child exit status becomes visible.
+    pub(crate) async fn wait_exit_after_eof(&self, mut should_stop: impl FnMut() -> bool) -> Option<i32> {
+        let mut exit_code = self.try_wait().ok().flatten().map(|c| c as i32);
+        if exit_code.is_none() && !should_stop() {
+            for _ in 0..100 {
+                // sleep-ok: brief bounded poll for kernel exit status propagation after PTY EOF
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                if should_stop() {
+                    break;
+                }
+                if let Some(code) = self.try_wait().ok().flatten() {
+                    exit_code = Some(code as i32);
+                    break;
+                }
+            }
+        }
+        exit_code
     }
 
     /// Kill the terminal process tree.
@@ -196,6 +224,7 @@ impl Pty {
         owner: Option<super::trees::Owner>,
         approver: Option<super::netauth::NetApprover>,
     ) -> mlua::Result<Self> {
+        validate_size(cols, rows)?;
         let sandbox =
             policy.map(|p| Prepared::from_policy_with_approver(p, std::path::Path::new(cwd), approver)).transpose()?;
         let s = Spec {
@@ -228,6 +257,7 @@ impl Pty {
         sandbox: Option<Prepared>,
         owner: Option<super::trees::Owner>,
     ) -> mlua::Result<Self> {
+        validate_size(cols, rows)?;
         let s = Spec {
             cmd: prog.to_string(),
             args: args.to_vec(),
@@ -329,9 +359,7 @@ impl UserData for Pty {
         m.add_method("resize", |lua, this, (cols, rows): (u16, u16)| {
             crate::exec_lifetime::check_mutation(lua, "pty resize")?;
             this.lease.check(lua)?;
-            if cols == 0 || rows == 0 || u32::from(cols) * u32::from(rows) > 200_000 {
-                return Err(rt_err("PTY_SIZE: dimensions must be positive"));
-            }
+            validate_size(cols, rows)?;
             this.resize(cols, rows)?;
             this.view.lock().unwrap().resize(rows, cols);
             Ok(())
@@ -659,9 +687,7 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     if !(1024..=16 * 1024 * 1024).contains(&s.buffer_bytes) || !(1..=100000).contains(&s.scrollback_lines) {
         return Err(rt_err("PTY_VIEW_LIMIT: invalid history budget"));
     }
-    if s.cols == 0 || s.rows == 0 || u32::from(s.cols) * u32::from(s.rows) > 200_000 {
-        return Err(rt_err("PTY_SIZE: dimensions must be positive"));
-    }
+    validate_size(s.cols, s.rows)?;
     let lease = lease::Lease::prepare(lua)?;
     // the tool call's policy (or the caller's own `sandbox` option), exactly like mare.proc
     let requested = crate::exec_ctx::spawn_sandbox(&opts, opts.get::<Value>("sandbox")?)?;

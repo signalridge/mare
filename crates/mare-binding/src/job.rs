@@ -641,16 +641,7 @@ fn start_pty(
         if let Some(f) = spill.as_mut() {
             let _ = f.flush().await;
         }
-        let mut exit_code = pty_task.try_wait().ok().flatten().map(|c| c as i32);
-        if exit_code.is_none() {
-            for _ in 0..100 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                if let Some(code) = pty_task.try_wait().ok().flatten() {
-                    exit_code = Some(code as i32);
-                    break;
-                }
-            }
-        }
+        let exit_code = pty_task.wait_exit_after_eof(|| false).await;
         {
             let mut g = st.lock().unwrap();
             g.exit = Some(Exit { code: exit_code, signal: None });

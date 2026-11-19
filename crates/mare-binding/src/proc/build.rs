@@ -151,7 +151,7 @@ pub(super) fn spawn_monitored(
     }
 }
 
-/// Spawned sandbox-aware process components for non-Lua callers (e.g. JSON-RPC `process.spawn`).
+/// Spawned sandbox-aware process components for non-Lua callers (e.g. `proc.spawn`).
 pub struct RawProcess {
     pub pid: Option<u32>,
     pub child: Child,
@@ -178,11 +178,6 @@ impl LingeringProcess {
 }
 
 impl RawProcess {
-    /// Wait briefly for protection-monitor cleanup after the child exits.
-    pub async fn finish_monitor(self) {
-        self.finish_monitor_with_linger(false).await;
-    }
-
     /// Wait briefly for protection-monitor cleanup after the child exits, returning
     /// the process-tree handle and sandbox/network-proxy guard so the caller can keep
     /// lingering descendants confined and networked until they exit or disconnect.
@@ -192,16 +187,6 @@ impl RawProcess {
             let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
         }
         LingeringProcess { tree, _sandbox: sandbox }
-    }
-
-    /// Wait briefly for protection-monitor cleanup after the child exits, optionally
-    /// keeping surviving background descendants registered until host shutdown.
-    pub async fn finish_monitor_with_linger(self, linger: bool) {
-        let LingeringProcess { tree, _sandbox } = self.finish_monitor_into_lingering().await;
-        if linger {
-            tree.linger();
-        }
-        drop(_sandbox);
     }
 }
 

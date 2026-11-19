@@ -79,18 +79,7 @@ async fn proc_service_spawn_enforces_per_owner_limit_and_cleans_up_on_exit_and_d
             assert_eq!(active_proc_count(), MAX_PROCS_PER_OWNER);
 
             // Disconnect must kill and clean up all remaining processes.
-            let (): () = host
-                .lua()
-                .load(
-                    r#"
-                    local r = RPC:disconnect("limit-owner")
-                    local ok, cordis = pcall(require, "cordis")
-                    if ok and cordis.future.isThenable(r) then cordis.await(r) end
-                    "#,
-                )
-                .call_async(())
-                .await
-                .unwrap();
+            super::fs_proc_tests::rpc_disconnect(&host, "limit-owner").await;
             assert_eq!(active_proc_count(), 0);
             host.shutdown().await;
         })

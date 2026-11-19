@@ -258,9 +258,13 @@ fn spawn_lingering_reaper(inner: &Rc<RefCell<ManagerInner>>) {
     });
 }
 
+fn is_cleaned_up(weak: &Weak<RefCell<ManagerInner>>) -> bool {
+    weak.upgrade().is_none_or(|m| m.borrow().cleaned_up)
+}
+
 async fn pump_pipe(
     lua: Lua,
-    inner: Rc<RefCell<ManagerInner>>,
+    inner: Weak<RefCell<ManagerInner>>,
     cb: Option<Function>,
     id: String,
     stream: &'static str,
@@ -271,7 +275,7 @@ async fn pump_pipe(
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if inner.borrow().cleaned_up {
+                if is_cleaned_up(&inner) {
                     break;
                 }
                 emit_output(&lua, cb.as_ref(), &id, stream, &buf[..n]);
@@ -339,39 +343,32 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
     let approver = netauth::approver(lua);
 
     if tty {
+        if let Err(e) = pty::validate_size(cols, rows) {
+            return err_tuple(lua, "invalid_arguments", e.to_string());
+        }
         let pty_proc = match pty::Pty::spawn_confined(prog, args, &cwd_str, &env, cols, rows, policy, owner, approver) {
             Ok(p) => Arc::new(p),
             Err(e) => return err_tuple(lua, "invalid_arguments", e.to_string()),
         };
         let pty_task = pty_proc.clone();
-        let mgr_rc = mgr.inner.clone();
+        let mgr_weak = Rc::downgrade(&mgr.inner);
         let lua_cb = lua.clone();
         let id_cb = process_id.clone();
         let guard = ProcDropGuard::new();
         let task = mare_shared::authority::spawn_local(async move {
             let _guard = guard;
             while let Some(chunk) = pty_task.read_chunk().await {
-                if mgr_rc.borrow().cleaned_up {
+                if is_cleaned_up(&mgr_weak) {
                     break;
                 }
                 emit_output(&lua_cb, on_output.as_ref(), &id_cb, "pty", &chunk);
             }
-            let mut exit_code = pty_task.try_wait().ok().flatten().map(|c| c as i32);
-            if exit_code.is_none() && !mgr_rc.borrow().cleaned_up {
-                for _ in 0..100 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                    if mgr_rc.borrow().cleaned_up {
-                        break;
-                    }
-                    if let Some(code) = pty_task.try_wait().ok().flatten() {
-                        exit_code = Some(code as i32);
-                        break;
-                    }
+            let exit_code = pty_task.wait_exit_after_eof(|| is_cleaned_up(&mgr_weak)).await;
+            if let Some(m) = mgr_weak.upgrade() {
+                m.borrow_mut().procs.remove(&id_cb);
+                if !m.borrow().cleaned_up {
+                    emit_exit(&lua_cb, on_exit.as_ref(), &id_cb, exit_code, false);
                 }
-            }
-            mgr_rc.borrow_mut().procs.remove(&id_cb);
-            if !mgr_rc.borrow().cleaned_up {
-                emit_exit(&lua_cb, on_exit.as_ref(), &id_cb, exit_code, false);
             }
         });
         mgr.inner.borrow_mut().procs.insert(process_id.clone(), ProcEntry::Pty { pty: pty_proc, task });
@@ -388,7 +385,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         let stdout = raw.stdout.take();
         let stderr = raw.stderr.take();
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
-        let mgr_rc = mgr.inner.clone();
+        let mgr_weak = Rc::downgrade(&mgr.inner);
         let lua_cb = lua.clone();
         let id_cb = process_id.clone();
         let guard = ProcDropGuard::new();
@@ -396,14 +393,14 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
             let _guard = guard;
             let out_task = stdout.map(|out| {
                 let l = lua_cb.clone();
-                let m = mgr_rc.clone();
+                let m = mgr_weak.clone();
                 let c = on_output.clone();
                 let i = id_cb.clone();
                 mare_shared::authority::spawn_local(async move { pump_pipe(l, m, c, i, "stdout", out).await })
             });
             let err_task = stderr.map(|err| {
                 let l = lua_cb.clone();
-                let m = mgr_rc.clone();
+                let m = mgr_weak.clone();
                 let c = on_output.clone();
                 let i = id_cb.clone();
                 mare_shared::authority::spawn_local(async move { pump_pipe(l, m, c, i, "stderr", err).await })
@@ -417,19 +414,24 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
             };
             let drain_timed_out = drain_pipe_tasks(out_task, err_task, IO_DRAIN_TIMEOUT).await;
             let lingering = raw.finish_monitor_into_lingering().await;
-            if !killed && !mgr_rc.borrow().cleaned_up {
-                reap_lingering_trees(&mgr_rc);
+            let Some(m) = mgr_weak.upgrade() else {
+                drop(lingering);
+                return;
+            };
+            let cleaned = m.borrow().cleaned_up;
+            if !killed && !cleaned {
+                reap_lingering_trees(&m);
                 if lingering.is_alive() {
-                    mgr_rc.borrow_mut().lingering_trees.push(LingeringTreeEntry::new(lingering));
-                    spawn_lingering_reaper(&mgr_rc);
+                    m.borrow_mut().lingering_trees.push(LingeringTreeEntry::new(lingering));
+                    spawn_lingering_reaper(&m);
                 } else {
                     drop(lingering);
                 }
             } else {
                 drop(lingering);
             }
-            mgr_rc.borrow_mut().procs.remove(&id_cb);
-            if !mgr_rc.borrow().cleaned_up {
+            m.borrow_mut().procs.remove(&id_cb);
+            if !cleaned {
                 emit_exit(&lua_cb, on_exit.as_ref(), &id_cb, exit_code, drain_timed_out);
             }
         });
@@ -547,12 +549,26 @@ async fn close_all_procs(mgr: ProcManager) -> mlua::Result<()> {
         st.cleaned_up = true;
         st.procs.drain().collect()
     };
+    let mut tasks = Vec::with_capacity(entries.len());
     for (_, mut entry) in entries {
         entry.kill();
         let task = match entry {
             ProcEntry::Piped { task, .. } | ProcEntry::Pty { task, .. } => task,
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        tasks.push(task);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let _ = tokio::time::timeout_at(deadline, async {
+        for task in &mut tasks {
+            let _ = task.await;
+        }
+    })
+    .await;
+    for task in tasks {
+        if !task.is_finished() {
+            task.abort();
+            let _ = task.await;
+        }
     }
     mgr.inner.borrow_mut().lingering_trees.clear();
     Ok(())
@@ -590,6 +606,8 @@ pub(super) fn install(lua: &Lua, proc_tbl: &Table, cwd: String) -> mlua::Result<
 
 #[cfg(test)]
 mod tests {
+    use mlua::ObjectLike as _;
+
     use super::*;
 
     #[tokio::test]
@@ -629,5 +647,180 @@ mod tests {
             elapsed < Duration::from_millis(330),
             "drain_pipe_tasks must share a single 250ms deadline across stdout and stderr, took {elapsed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_proc_manager_without_close_all_kills_running_children() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ws = tempfile::tempdir().unwrap();
+                let pid_file = ws.path().join("drop-leak.pid");
+                let lua = Lua::new();
+                let tbl = lua.create_table().unwrap();
+                super::install(&lua, &tbl, ws.path().to_string_lossy().into_owned()).unwrap();
+                let mgr_ud: mlua::AnyUserData = tbl.get::<Function>("manager").unwrap().call(()).unwrap();
+                let mgr_weak = Rc::downgrade(&mgr_ud.borrow::<ProcManager>().unwrap().inner);
+                let opts = lua.create_table().unwrap();
+                opts.set("process_id", "drop-leak").unwrap();
+                let cmd = format!("echo $$ > '{}'; exec cat", pid_file.display());
+                opts.set("command", vec!["sh", "-c", &cmd]).unwrap();
+                let (res, err_code): (Option<Table>, Option<String>) = mgr_ud.call_method("spawn", opts).unwrap();
+                assert!(res.is_some(), "spawn failed: {err_code:?}");
+                let counts: Table = mgr_ud.call_method("counts", ()).unwrap();
+                assert_eq!(counts.get::<usize>("active").unwrap(), 1);
+
+                let pid_ready = tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        if let Ok(text) = std::fs::read_to_string(&pid_file)
+                            && let Ok(pid) = text.trim().parse::<u32>()
+                        {
+                            return pid;
+                        }
+                        // sleep-ok: wait for spawned shell to record its pid before dropping manager
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+                let pid = pid_ready.expect("child failed to record pid before drop");
+
+                // Drop strong handle to ProcManager without calling close_all().
+                drop(mgr_ud);
+                lua.gc_collect().unwrap();
+                assert!(
+                    mgr_weak.upgrade().is_none(),
+                    "dropping ProcManager must immediately drop ManagerInner (no Rc cycle)"
+                );
+
+                #[cfg(unix)]
+                {
+                    let dead = tokio::time::timeout(Duration::from_secs(2), async {
+                        loop {
+                            let alive = std::process::Command::new("kill")
+                                .args(["-0", &pid.to_string()])
+                                .status()
+                                .unwrap()
+                                .success();
+                            if !alive {
+                                return;
+                            }
+                            // sleep-ok: poll child exit after ManagerInner::drop killed it
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                        }
+                    })
+                    .await;
+                    assert!(dead.is_ok(), "child pid {pid} still alive after ProcManager drop");
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_all_kills_stuck_tasks_concurrently_within_single_deadline_and_aborts() {
+        struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ws = tempfile::tempdir().unwrap();
+                let mgr = ProcManager::new(ws.path().to_path_buf());
+                let dropped1 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let dropped2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+                let mut keep_alive = Vec::new();
+                for (id, dropped) in [("stuck-1", dropped1.clone()), ("stuck-2", dropped2.clone())] {
+                    let (tx, rx) = oneshot::channel::<()>();
+                    keep_alive.push(tx);
+                    let (kill_tx, _kill_rx) = oneshot::channel::<()>();
+                    let flag = DropFlag(dropped);
+                    let guard = ProcDropGuard::new();
+                    let task = mare_shared::authority::spawn_local(async move {
+                        let _flag = flag;
+                        let _guard = guard;
+                        let _ = rx.await;
+                    });
+                    mgr.inner.borrow_mut().procs.insert(
+                        id.to_string(),
+                        ProcEntry::Piped {
+                            pid: None,
+                            stdin: Arc::new(AsyncMutex::new(None)),
+                            kill_tx: Some(kill_tx),
+                            task,
+                        },
+                    );
+                }
+
+                let started = tokio::time::Instant::now();
+                let mgr_check = mgr.clone();
+                close_all_procs(mgr).await.unwrap();
+                let elapsed = started.elapsed();
+
+                assert!(
+                    elapsed < Duration::from_millis(2800),
+                    "close_all_procs must share a single 2s deadline across all processes, took {elapsed:?}"
+                );
+                assert!(dropped1.load(Ordering::SeqCst), "timed-out task 1 must be aborted");
+                assert!(dropped2.load(Ordering::SeqCst), "timed-out task 2 must be aborted");
+                assert!(mgr_check.inner.borrow().procs.is_empty());
+                drop(keep_alive);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pty_zero_and_oversized_dimensions_return_invalid_arguments_without_panic() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ws = tempfile::tempdir().unwrap();
+                let lua = Lua::new();
+                let tbl = lua.create_table().unwrap();
+                super::install(&lua, &tbl, ws.path().to_string_lossy().into_owned()).unwrap();
+                let mgr_ud: mlua::AnyUserData = tbl.get::<Function>("manager").unwrap().call(()).unwrap();
+
+                for (cols, rows) in [(0u16, 24u16), (80, 0), (1000, 1000)] {
+                    let opts = lua.create_table().unwrap();
+                    opts.set("process_id", format!("bad-{cols}x{rows}")).unwrap();
+                    opts.set("command", vec!["true"]).unwrap();
+                    opts.set("tty", true).unwrap();
+                    let size = lua.create_table().unwrap();
+                    size.set("cols", cols).unwrap();
+                    size.set("rows", rows).unwrap();
+                    opts.set("size", size).unwrap();
+                    let (res, code, msg): (Option<Table>, Option<String>, Option<String>) =
+                        mgr_ud.call_method("spawn", opts).unwrap();
+                    assert!(res.is_none(), "expected error for {cols}x{rows}");
+                    assert_eq!(code.as_deref(), Some("invalid_arguments"), "msg={msg:?}");
+                    assert!(
+                        msg.as_deref().unwrap_or("").contains("PTY_SIZE"),
+                        "expected PTY_SIZE error for {cols}x{rows}, got {msg:?}"
+                    );
+                }
+
+                // Valid PTY spawn + invalid resize dimensions.
+                let opts = lua.create_table().unwrap();
+                opts.set("process_id", "ok-pty").unwrap();
+                opts.set("command", vec!["cat"]).unwrap();
+                opts.set("tty", true).unwrap();
+                let (res, err): (Option<Table>, Option<String>) = mgr_ud.call_method("spawn", opts).unwrap();
+                assert!(res.is_some(), "spawn failed: {err:?}");
+                for (cols, rows) in [(0u16, 24u16), (80, 0), (500, 500)] {
+                    let ropts = lua.create_table().unwrap();
+                    ropts.set("process_id", "ok-pty").unwrap();
+                    let size = lua.create_table().unwrap();
+                    size.set("cols", cols).unwrap();
+                    size.set("rows", rows).unwrap();
+                    ropts.set("size", size).unwrap();
+                    let (ok, code, msg): (Option<bool>, Option<String>, Option<String>) =
+                        mgr_ud.call_method("resize", ropts).unwrap();
+                    assert!(ok.is_none(), "expected resize error for {cols}x{rows}");
+                    assert_eq!(code.as_deref(), Some("invalid_arguments"));
+                    assert!(msg.as_deref().unwrap_or("").contains("PTY_SIZE"), "got {msg:?}");
+                }
+                let _: () = mgr_ud.call_async_method("close_all", ()).await.unwrap();
+            })
+            .await;
     }
 }

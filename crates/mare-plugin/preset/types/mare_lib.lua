@@ -111,6 +111,17 @@ function M.followers(ctx, names) end
 ---@return fun(): any
 function M.owned(caller, cleanup, label) end
 
+---@class mare_lib.OwnerRegistry
+---@field get fun(caller: any, create_fn?: fun(id: integer): any): any, integer look up (or lazily create) the caller's bucket and bind it to the caller's fiber
+
+--- Manage per-caller owner buckets tied to both the caller's fiber and the providing
+--- service's own lifetime.
+---@param ctx table
+---@param close_fn fun(bucket: any)
+---@param label string
+---@return mare_lib.OwnerRegistry
+function M.owner_registry(ctx, close_fn, label) end
+
 ---@class mare_lib.Ordered
 ---@field add fun(order: number, value: any): fun() add an entry; returns its (idempotent) removal
 ---@field first fun(fn: fun(value: any): any): any the first truthy fn(value) in order, or nil

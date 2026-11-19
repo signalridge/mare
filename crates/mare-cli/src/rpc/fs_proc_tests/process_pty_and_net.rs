@@ -87,7 +87,7 @@ async fn proc_service_piped_pty_sandbox_and_cleanup() {
 
                 P:spawn({
                     process_id = "p-pty",
-                    command = { "sh", "-c", "read line; echo pty:$line" },
+                    command = { "sh", "-c", "stty size; read line; echo after:$(stty size):$line" },
                     tty = true,
                     size = { rows = 24, cols = 80 },
                     on_output = function(ev)
@@ -97,6 +97,10 @@ async fn proc_service_piped_pty_sandbox_and_cleanup() {
                         events[#events + 1] = { id = ev.process_id, exit = true, code = ev.exit_code }
                     end,
                 })
+                for _ = 1, 200 do
+                    if collect("p-pty", "pty"):find("24 80", 1, true) then break end
+                    mare.task.sleep(10)
+                end
                 P:resize({ process_id = "p-pty", size = { rows = 40, cols = 120 } })
                 P:write({ process_id = "p-pty", data_base64 = mare.crypto.base64_encode("hi-pty\n") })
                 assert(wait_exit("p-pty") == 0)
@@ -111,8 +115,23 @@ async fn proc_service_piped_pty_sandbox_and_cleanup() {
                 })
                 P:kill({ process_id = "p-kill" })
                 wait_exit("p-kill")
+                return collect("p1", "stdout"), collect("p1", "stderr"), collect("p-pty", "pty")
+                "#,
+            )
+            .await;
 
-                -- 5. Start a lingering process before disconnecting.
+            assert!(out.contains("piped-in"), "stdout: {out:?}");
+            assert!(err.contains("errline"), "stderr: {err:?}");
+            assert!(!outside_target.exists(), "outside file must not be written by sandboxed process");
+            assert!(pty_out.contains("24 80"), "initial stty size missing in pty output: {pty_out:?}");
+            assert!(pty_out.contains("after:40 120:hi-pty"), "resized stty size missing in pty output: {pty_out:?}");
+            assert_eq!(mare_binding::proc::active_proc_count(), 0, "p-kill must drop active count to 0");
+
+            // 5. Start a lingering process before disconnecting.
+            let (): () = proc_eval(
+                &host,
+                r#"
+                local P = assert(RPC:context("conn-pty"):get("proc"))
                 local ready = false
                 P:spawn({
                     process_id = "p-linger",
@@ -128,15 +147,9 @@ async fn proc_service_piped_pty_sandbox_and_cleanup() {
                     mare.task.sleep(10)
                 end
                 assert(ready, "lingering process failed to report ready")
-                return collect("p1", "stdout"), collect("p1", "stderr"), collect("p-pty", "pty")
                 "#,
             )
             .await;
-
-            assert!(out.contains("piped-in"), "stdout: {out:?}");
-            assert!(err.contains("errline"), "stderr: {err:?}");
-            assert!(!outside_target.exists(), "outside file must not be written by sandboxed process");
-            assert!(pty_out.contains("pty:hi-pty"), "pty output: {pty_out:?}");
 
             let linger_pid = mare_binding::proc::last_spawned_pid();
             assert_ne!(linger_pid, 0);
@@ -296,6 +309,144 @@ async fn proc_service_spawn_pipe_and_pty_apply_net_fake_ip_off() {
             }
 
             mare_binding::netauth::set_resolver_override(None);
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let outside_file = outside.path().join("exec_ctx_escape.txt");
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            // 1. Active tool execution context (`mare.exec.run`) confines `proc.spawn`.
+            // 2. Error paths report `proc.invalid_arguments`.
+            host.lua().globals().set("EXEC_OUTSIDE", outside_file.to_string_lossy().to_string()).unwrap();
+            let (): () = proc_eval(
+                &host,
+                r#"
+                RPC:connect("conn-err")
+                local P = assert(RPC:context("conn-err"):get("proc"))
+
+                local function expect_invalid(label, fn)
+                    local ok, err = pcall(fn)
+                    assert(not ok, label .. " must fail")
+                    assert(tostring(err):find("proc.invalid_arguments", 1, true), label .. " expected proc.invalid_arguments, got: " .. tostring(err))
+                end
+
+                -- Unknown process_id on write/resize/kill before any spawn.
+                expect_invalid("write-no-mgr", function() P:write({ process_id = "missing" }) end)
+                expect_invalid("resize-no-mgr", function() P:resize({ process_id = "missing", size = { rows = 24, cols = 80 } }) end)
+                expect_invalid("kill-no-mgr", function() P:kill({ process_id = "missing" }) end)
+
+                -- Active tool execution context (`mare.exec.run`) confines `proc.spawn`.
+                local exec_code = nil
+                local run_ok = mare.exec.run(
+                    { sandbox = { level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true } },
+                    function()
+                        P:spawn({
+                            process_id = "p-exec-ctx",
+                            command = { "sh", "-c", "echo blocked > '" .. EXEC_OUTSIDE .. "'" },
+                            tty = false,
+                            on_exit = function(ev) exec_code = ev.exit_code end,
+                        })
+                        for _ = 1, 200 do
+                            if exec_code ~= nil then break end
+                            mare.task.sleep(10)
+                        end
+                        return true
+                    end
+                )
+                assert(run_ok == true)
+                assert(exec_code ~= nil and exec_code ~= 0, "exec_ctx must refuse outside write, got " .. tostring(exec_code))
+
+                -- Validation error matrix with an active owner manager.
+                local exited = false
+                P:spawn({
+                    process_id = "p-piped",
+                    command = { "cat" },
+                    tty = false,
+                    on_exit = function() exited = true end,
+                })
+                expect_invalid("duplicate-id", function()
+                    P:spawn({ process_id = "p-piped", command = { "cat" } })
+                end)
+                expect_invalid("resize-non-pty", function()
+                    P:resize({ process_id = "p-piped", size = { rows = 24, cols = 80 } })
+                end)
+                expect_invalid("invalid-base64", function()
+                    P:write({ process_id = "p-piped", data_base64 = "!!!not-base64!!!" })
+                end)
+                expect_invalid("zero-pty-spawn", function()
+                    P:spawn({ process_id = "p-zero", command = { "true" }, tty = true, size = { rows = 0, cols = 80 } })
+                end)
+                P:write({ process_id = "p-piped", data_base64 = mare.crypto.base64_encode("hi\n"), close_stdin = true })
+                expect_invalid("write-after-close-stdin", function()
+                    P:write({ process_id = "p-piped", data_base64 = mare.crypto.base64_encode("more\n") })
+                end)
+                expect_invalid("unknown-write", function() P:write({ process_id = "nope" }) end)
+                expect_invalid("unknown-resize", function() P:resize({ process_id = "nope", size = { rows = 24, cols = 80 } }) end)
+                expect_invalid("unknown-kill", function() P:kill({ process_id = "nope" }) end)
+                for _ = 1, 200 do
+                    if exited then break end
+                    mare.task.sleep(10)
+                end
+                assert(exited, "p-piped must exit after close_stdin")
+                "#,
+            )
+            .await;
+
+            assert!(!outside_file.exists(), "mare.exec.run sandbox must prevent outside write via proc.spawn");
+            rpc_disconnect(&host, "conn-err").await;
+            assert_eq!(mare_binding::proc::active_proc_count(), 0);
+
+            // 3. Over remote RPC: `services.call` for `proc.spawn` is denied (`method_not_found`),
+            // and `services.register { name = "proc", replace = true }` is rejected.
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {"services": true}})).await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            let svc_call = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "services.call",
+                json!({"service": "proc", "method": "spawn", "arguments": {"process_id": "x", "command": ["true"]}}),
+            )
+            .await;
+            assert_eq!(svc_call["error"]["code"], codes::METHOD_NOT_FOUND, "{svc_call}");
+
+            let svc_reg = call_rpc(
+                &mut cw,
+                &mut cr,
+                3,
+                "services.register",
+                json!({"name": "proc", "replace": true, "methods": {"spawn": {}}}),
+            )
+            .await;
+            assert!(svc_reg.get("error").is_some(), "replacing built-in proc service via RPC must fail: {svc_reg}");
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
             host.shutdown().await;
         })
         .await;
