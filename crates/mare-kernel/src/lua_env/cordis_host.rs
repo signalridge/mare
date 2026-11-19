@@ -227,19 +227,14 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task").map(|_| ()))?)?;
     t.set(
         "host_internal_call",
-        lua.create_function(move |lua, (name, args): (String, MultiValue)| {
-            let expected = match name.as_str() {
-                "set_session_identity" => "session",
-                "request_lease" => "agent",
-                other => return Err(mlua::Error::runtime(format!("unknown host_internal capability `{other}`"))),
-            };
+        lua.create_function(move |lua, (expected, name, args): (String, String, MultiValue)| {
             if crate::plugins::prims::current_owner().is_none() {
                 return Err(mlua::Error::runtime(format!(
                     "permission denied: host-internal `{expected}` capability is restricted to built-in `{expected}` plugin"
                 )));
             }
             if let Some(kernel) = Kernel::from_weak(&k_internal) {
-                kernel.caller_allowed_builtin(expected)?;
+                kernel.caller_allowed_builtin(&expected)?;
             }
             let reg: Table = lua
                 .named_registry_value("mare.host_internal_registry")

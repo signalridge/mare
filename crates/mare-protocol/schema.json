@@ -1475,45 +1475,6 @@
         }
       }
     },
-    "query.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "QueryCallParams",
-        "description": "Generic query operation selected from a lifecycle-owned provider registry.",
-        "type": "object",
-        "properties": {
-          "operation": {
-            "type": "string"
-          },
-          "arguments": true,
-          "provider": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "operation",
-          "arguments"
-        ]
-      },
-      "result": {
-        "type": "object"
-      }
-    },
-    "query.providers": {
-      "params": {
-        "type": "object"
-      },
-      "result": {
-        "type": "array",
-        "items": {
-          "type": "object"
-        }
-      }
-    },
     "session.search_sessions": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3243,7 +3204,7 @@
             "maxLength": 1024
           },
           "outputSchema": {
-            "description": "Optional JSON Schema that the final assistant output must conform to"
+            "description": "Optional JSON Schema that the final assistant output must conform to (`-32602` if malformed or agent is busy; final answer is validated into `result.structured` or fails with `error_kind = \"invalid_output\"`)."
           }
         },
         "required": [
@@ -4329,6 +4290,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "AbortParams",
+        "description": "Interrupt the active turn and cancel any pending `tool.call`.",
         "type": "object",
         "properties": {
           "requestId": {
@@ -4398,6 +4360,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "OptionsGetParams",
+        "description": "Read effective option values (matching `mare.o.<name>`). Sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) are always redacted like `/config`.",
         "type": "object",
         "properties": {
           "keys": {
@@ -4462,6 +4425,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ConfigDescribeParams",
+        "description": "Return redacted config metadata, provenance, and redacted warnings.",
         "type": "object",
         "properties": {
           "keys": {
@@ -4614,6 +4578,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "StateSnapshotRequest",
+        "description": "Read isolated durable application state (distinct from agent `state.get`).\nAbsent or deleted namespaces report `exists: false` and `null` value with tombstone revision retained.",
         "type": "object",
         "properties": {
           "namespace": {
@@ -4729,6 +4694,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "StateCompareExchangeRequest",
+        "description": "Atomically replace durable namespace state at `expected_revision` (`ok`, `conflict` with the current snapshot, or `rejected`).\nStrict JSON preserves null and empty containers; deletion requires `null` and retains a monotonic revision. Cancellation before publication prevents writes; after publication admission rollback is not guaranteed, and `unknown_state` requires reread/reconciliation.",
         "type": "object",
         "properties": {
           "namespace": {
@@ -5511,6 +5477,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ToolsRegisterParams",
+        "description": "Atomically register a batch of host tools alongside built-ins (removed on disconnect).",
         "type": "object",
         "properties": {
           "tools": {
@@ -5625,6 +5592,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "HooksSubscribeParams",
+        "description": "Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.",
         "type": "object",
         "properties": {
           "hooks": {
@@ -5890,6 +5858,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionRecordsParams",
+        "description": "Read custom records of `kind` for the expected session owner.",
         "type": "object",
         "properties": {
           "kind": {
@@ -5957,546 +5926,6 @@
         },
         "required": [
           "models"
-        ]
-      }
-    },
-    "mcp.servers": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServersResult",
-        "type": "object",
-        "properties": {
-          "servers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/mcp.servers/result/$defs/McpServerStatus"
-            }
-          },
-          "errors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "default": []
-          }
-        },
-        "required": [
-          "servers"
-        ],
-        "$defs": {
-          "McpServerStatus": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string"
-              },
-              "source": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tier": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "transport": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "target": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tools": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0,
-                "default": 0
-              },
-              "error": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "missing": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": [
-              "name",
-              "state"
-            ]
-          }
-        }
-      }
-    },
-    "mcp.list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerFilterParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "connect": {
-            "description": "Connect matching servers first when not already connected (defaults to false).",
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpListResult",
-        "type": "object",
-        "properties": {
-          "tools": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/mcp.list/result/$defs/McpToolInfo"
-            }
-          }
-        },
-        "required": [
-          "tools"
-        ],
-        "$defs": {
-          "McpToolInfo": {
-            "type": "object",
-            "properties": {
-              "server": {
-                "type": "string"
-              },
-              "name": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
-              },
-              "registeredName": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "description": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "inputSchema": true,
-              "tier": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "schemaError": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "server"
-            ]
-          }
-        }
-      }
-    },
-    "mcp.connect": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerActionResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "server": {
-            "$ref": "#/methods/mcp.connect/result/$defs/McpServerStatus"
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok",
-          "server"
-        ],
-        "$defs": {
-          "McpServerStatus": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string"
-              },
-              "source": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tier": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "transport": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "target": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tools": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0,
-                "default": 0
-              },
-              "error": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "missing": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": [
-              "name",
-              "state"
-            ]
-          }
-        }
-      }
-    },
-    "mcp.reconnect": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerActionResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "server": {
-            "$ref": "#/methods/mcp.reconnect/result/$defs/McpServerStatus"
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok",
-          "server"
-        ],
-        "$defs": {
-          "McpServerStatus": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string"
-              },
-              "source": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tier": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "transport": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "target": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "tools": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0,
-                "default": 0
-              },
-              "error": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "missing": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": [
-              "name",
-              "state"
-            ]
-          }
-        }
-      }
-    },
-    "mcp.resources": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerFilterParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "connect": {
-            "description": "Connect matching servers first when not already connected (defaults to false).",
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpResourcesResult",
-        "type": "object",
-        "properties": {
-          "resources": {
-            "type": "array",
-            "items": true
-          },
-          "resourceTemplates": {
-            "type": "array",
-            "items": true,
-            "default": []
-          }
-        },
-        "required": [
-          "resources"
-        ]
-      }
-    },
-    "mcp.read": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpReadParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": "string"
-          },
-          "uri": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "server",
-          "uri"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpReadResult",
-        "type": "object",
-        "properties": {
-          "contents": {
-            "type": "array",
-            "items": true
-          }
-        },
-        "required": [
-          "contents"
-        ]
-      }
-    },
-    "mcp.prompts": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpServerFilterParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "connect": {
-            "description": "Connect matching servers first when not already connected (defaults to false).",
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpPromptsResult",
-        "type": "object",
-        "properties": {
-          "prompts": {
-            "type": "array",
-            "items": true
-          }
-        },
-        "required": [
-          "prompts"
-        ]
-      }
-    },
-    "mcp.get": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpGetPromptParams",
-        "type": "object",
-        "properties": {
-          "server": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "arguments": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {
-              "type": "string"
-            },
-            "default": null
-          }
-        },
-        "required": [
-          "server",
-          "name"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "McpGetPromptResult",
-        "type": "object",
-        "properties": {
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "messages": {
-            "type": "array",
-            "items": true
-          }
-        },
-        "required": [
-          "messages"
         ]
       }
     },
@@ -7356,104 +6785,6 @@
         "required": [
           "ok"
         ]
-      }
-    },
-    "status.get": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "StatusParams",
-        "description": "`status/changed` (mare → host): the unified agent state of SPEC §5.10.",
-        "type": "object",
-        "properties": {
-          "state": {
-            "description": "idle | working | blocked",
-            "type": "string"
-          },
-          "message": {
-            "description": "what it is doing or waiting for (\"bash: cargo test\", \"waiting: Allow git push?\")",
-            "type": "string",
-            "default": ""
-          },
-          "session": {
-            "$ref": "#/methods/status.get/result/$defs/StatusSession",
-            "default": {
-              "id": null,
-              "path": null,
-              "resume": null
-            }
-          },
-          "cwd": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "model": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "pid": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint32",
-            "minimum": 0,
-            "default": null
-          },
-          "seq": {
-            "description": "strictly increasing; drop updates with a lower seq than the last one seen",
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "state",
-          "seq"
-        ],
-        "$defs": {
-          "StatusSession": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
-              },
-              "path": {
-                "description": "the session JSONL file",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
-              },
-              "resume": {
-                "description": "argv that resumes this session, e.g. [\"mare\", \"-r\", \"<id>\"]",
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                },
-                "default": null
-              }
-            }
-          }
-        }
       }
     },
     "peer.message": {
@@ -8499,6 +7830,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FsReadParams",
+        "description": "Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).",
         "type": "object",
         "properties": {
           "path": {
@@ -8536,6 +7868,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FsWriteParams",
+        "description": "Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).",
         "type": "object",
         "properties": {
           "path": {
@@ -8568,6 +7901,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FsListParams",
+        "description": "Policy-constrained directory listing (filtered by `can_read`).",
         "type": "object",
         "properties": {
           "path": {
@@ -8620,6 +7954,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FsStatParams",
+        "description": "Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).",
         "type": "object",
         "properties": {
           "path": {
@@ -8684,6 +8019,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FsWatchParams",
+        "description": "Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).\nSnapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.",
         "type": "object",
         "properties": {
           "path": {
@@ -8739,6 +8075,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ProcessSpawnParams",
+        "description": "Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).",
         "type": "object",
         "properties": {
           "processHandle": {
@@ -8915,159 +8252,6 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ProcessResizeResult",
         "type": "object"
-      }
-    },
-    "jobs.list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsListParams",
-        "type": "object",
-        "properties": {
-          "owner": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsListResult",
-        "type": "object",
-        "properties": {
-          "jobs": {
-            "type": "array",
-            "items": true
-          }
-        },
-        "required": [
-          "jobs"
-        ]
-      }
-    },
-    "jobs.read": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsReadParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "maxBytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsReadResult",
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          },
-          "dropped": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint64",
-            "minimum": 0
-          },
-          "done": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "text"
-        ]
-      }
-    },
-    "jobs.background": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsBackgroundParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
-      }
-    },
-    "jobs.kill": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsKillParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "silent": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "JobsKillResult",
-        "type": "object",
-        "properties": {
-          "killed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "killed"
-        ]
       }
     },
     "ui.select.highlight": {
@@ -11020,10 +10204,26 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "tool/approval-result"
+                  "const": "approval/requested"
                 },
                 "data": {
-                  "$ref": "#/notifications/event/$defs/ApprovalResult"
+                  "$ref": "#/notifications/event/$defs/ApprovalRequested"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "approval/resolved"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/ApprovalResolved"
                 }
               },
               "required": [
@@ -11324,6 +10524,70 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "interaction/requested"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/InteractionRequested"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "interaction/resolved"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/InteractionResolved"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "ui/print"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/UiPrint"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "ui/card"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/UiCard"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "not": {
                     "enum": [
                       "agent/start",
@@ -11345,7 +10609,8 @@
                       "agent/steer",
                       "agent/child-start",
                       "agent/child-end",
-                      "tool/approval-result",
+                      "approval/requested",
+                      "approval/resolved",
                       "llm/retry",
                       "compact/start",
                       "compact/pruned",
@@ -11363,7 +10628,11 @@
                       "session/entry",
                       "model/changed",
                       "usage/changed",
-                      "web/providers-changed"
+                      "web/providers-changed",
+                      "interaction/requested",
+                      "interaction/resolved",
+                      "ui/print",
+                      "ui/card"
                     ]
                   }
                 },
@@ -11987,6 +11256,63 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/notifications/event/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
+        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -12606,6 +11932,152 @@
           },
           "required": [
             "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/notifications/event/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/notifications/event/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/notifications/event/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
           ],
           "additionalProperties": true
         }
@@ -13672,6 +13144,13 @@
           "kind": {
             "description": "\"tool\" or \"network\"",
             "type": "string"
+          },
+          "approvalId": {
+            "description": "unique approval lifecycle id (pairs with `approval/requested` and `approval/resolved`)",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "callId": {
             "description": "tool call id (kind = tool)",
@@ -15104,10 +14583,26 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "tool/approval-result"
+              "const": "approval/requested"
             },
             "data": {
-              "$ref": "#/headless/line/$defs/ApprovalResult"
+              "$ref": "#/headless/line/$defs/ApprovalRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/ApprovalResolved"
             }
           },
           "required": [
@@ -15407,6 +14902,70 @@
           "type": "object",
           "properties": {
             "type": {
+              "type": "string",
+              "const": "interaction/requested"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/InteractionRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/InteractionResolved"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/print"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/UiPrint"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/card"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/UiCard"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "session"
             },
             "data": {
@@ -15586,7 +15145,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/42/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/47/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -15640,7 +15199,8 @@
                   "agent/steer",
                   "agent/child-start",
                   "agent/child-end",
-                  "tool/approval-result",
+                  "approval/requested",
+                  "approval/resolved",
                   "llm/retry",
                   "compact/start",
                   "compact/pruned",
@@ -15659,6 +15219,10 @@
                   "model/changed",
                   "usage/changed",
                   "web/providers-changed",
+                  "interaction/requested",
+                  "interaction/resolved",
+                  "ui/print",
+                  "ui/card",
                   "session",
                   "turn.failed",
                   "settled",
@@ -16285,6 +15849,63 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/headless/line/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
+        },
         "ApprovalResult": {
           "type": "object",
           "properties": {
@@ -16906,6 +16527,152 @@
             "kind"
           ],
           "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/line/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/line/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/headless/line/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -17223,10 +16990,26 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "tool/approval-result"
+              "const": "approval/requested"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalResolved"
             }
           },
           "required": [
@@ -17515,6 +17298,70 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/WebProvidersChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/requested"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionRequested"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "interaction/resolved"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionResolved"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/print"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/UiPrint"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ui/card"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/UiCard"
             }
           },
           "required": [
@@ -18132,6 +17979,63 @@
             "ok"
           ],
           "additionalProperties": true
+        },
+        "ApprovalRequested": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot": true,
+            "child_approval_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category"
+          ]
+        },
+        "ApprovalResolved": {
+          "type": "object",
+          "properties": {
+            "approval_id": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "call_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "approval_id",
+            "category",
+            "result"
+          ]
         },
         "ApprovalResult": {
           "type": "object",
@@ -18754,6 +18658,152 @@
             "kind"
           ],
           "additionalProperties": true
+        },
+        "InteractionRequested": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionKind": {
+          "type": "string",
+          "enum": [
+            "select",
+            "input",
+            "confirm",
+            "questions",
+            "editor"
+          ]
+        },
+        "InteractionResolved": {
+          "type": "object",
+          "properties": {
+            "interaction_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+            },
+            "outcome": {
+              "$ref": "#/headless/builtinEvent/$defs/InteractionOutcome"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "interaction_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": true
+        },
+        "InteractionOutcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "cancelled",
+            "unavailable"
+          ]
+        },
+        "UiPrint": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": true
+        },
+        "UiCard": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "block_id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "after_entry_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "meta": true
+          },
+          "required": [
+            "title",
+            "markdown",
+            "kind",
+            "persistent"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -18928,7 +18978,8 @@
       "agent/steer",
       "agent/child-start",
       "agent/child-end",
-      "tool/approval-result",
+      "approval/requested",
+      "approval/resolved",
       "llm/retry",
       "compact/start",
       "compact/pruned",
@@ -18946,7 +18997,11 @@
       "session/entry",
       "model/changed",
       "usage/changed",
-      "web/providers-changed"
+      "web/providers-changed",
+      "interaction/requested",
+      "interaction/resolved",
+      "ui/print",
+      "ui/card"
     ]
   },
   "errors": {

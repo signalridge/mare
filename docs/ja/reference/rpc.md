@@ -20,30 +20,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### agent
 
-#### `agent.cancel`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `AgentCancelResult`
-
-#### `agent.get`
-
-Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `AgentInfo`
-
-#### `agent.list`
-
-パラメーターなし。
-
-結果: `AgentListResult`
-
 #### `agent.queue_clear`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -85,50 +61,6 @@ Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
 | `id` | `string` | はい | Stable queued input id. |
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
 | `text` | `string` | はい | Queued input text. |
-
-#### `agent.spawn`
-
-Spawn an isolated child agent in the host's `AgentRegistry`.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `prompt` | `string` | はい |  |
-| `name` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `runId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
-| `task` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `effort` | `string \| null` |  |  |
-| `system` | `string \| null` |  |  |
-| `persona` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-| `tools` | `string[] \| null` |  |  |
-| `messages` | `any[] \| null` |  |  |
-| `config` | `any` |  |  |
-| `params` | `any` |  |  |
-
-結果: `AgentInfo`
-
-#### `agent.steer`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `text` | `string` | はい |  |
-
-結果: `AgentSteerResult`
-
-#### `agent.wait`
-
-Wait for a child agent to finish (cancellable via `$/cancelRequest` without cancelling the child).
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `timeoutMs` | `integer \| null` |  |  |
-
-結果: `AgentWaitResult`
 
 ### command
 
@@ -1453,6 +1385,89 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 結果: `OkResult`
+
+### subagent
+
+#### `subagent.cancel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cancelled` | `boolean` | はい |  |
+
+#### `subagent.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `mare.SubagentInfo`
+
+#### `subagent.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.SubagentInfo[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+
+#### `subagent.spawn`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `config` | `object` |  |  |
+| `cwd` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `label` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `output_schema` | `object` |  |  |
+| `params` | `object` |  |  |
+| `persona` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `prompt` | `string` | はい |  |
+| `run_id` | `string` |  |  |
+| `sections` | `object[]` |  |  |
+| `seq` | `integer` |  |  |
+| `system` | `string` |  |  |
+| `task` | `string` |  |  |
+| `tools` | `string[]` |  |  |
+
+結果: `mare.SubagentInfo`
+
+#### `subagent.steer`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `text` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `delivered` | `boolean` | はい |  |
+
+#### `subagent.wait`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `timeout_ms` | `integer` |  |  |
+
+結果: `mare.SubagentWaitResult`
 
 ### terminal
 

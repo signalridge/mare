@@ -14,7 +14,7 @@ Agent turn started.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -39,7 +39,7 @@ Model turn step started within a run.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -78,7 +78,7 @@ Assistant or tool message started.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -127,7 +127,7 @@ Complete message emitted to the conversation.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -149,7 +149,7 @@ Assistant or tool message completed.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -171,7 +171,7 @@ Tool invocation started.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -223,7 +223,7 @@ Tool invocation finished executing.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -250,7 +250,7 @@ Final persisted tool result with outcome and status.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -313,7 +313,7 @@ Agent turn completed with final text, messages, usage, and termination reason.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -343,7 +343,7 @@ Fatal agent loop error.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -363,7 +363,7 @@ Model request error emitted before retry or failure.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -385,7 +385,7 @@ Informational or warning notice from the agent.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `lossy` | はい | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -407,7 +407,7 @@ Steering message injected into the running turn.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -427,7 +427,7 @@ Subagent run started.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -456,7 +456,7 @@ Subagent run completed.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -574,7 +574,7 @@ Automated approval reviewer outcome.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -605,7 +605,7 @@ Model request retry scheduled after a transient failure.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -634,7 +634,7 @@ Context compaction started.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -654,7 +654,7 @@ Messages pruned during compaction.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -678,7 +678,7 @@ Large payloads offloaded to artifacts during compaction.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -703,7 +703,7 @@ Compaction pipeline stage transition.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -731,7 +731,7 @@ Context compaction finished.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -760,7 +760,7 @@ Post-compaction summary and accounting.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -788,7 +788,7 @@ Compaction failed to reduce context below threshold.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1118,7 +1118,7 @@ UI card emitted via ui.card (persistent cards are also written to session record
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
-| `emit` | `lossy` | いいえ | いいえ | `continue` |
+| `emit` | `required` | いいえ | いいえ | `continue` |
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|

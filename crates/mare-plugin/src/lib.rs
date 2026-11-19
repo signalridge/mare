@@ -17,6 +17,9 @@ use mlua::{Lua, Table};
 
 pub use mare_shared::ui::Mode;
 
+/// Built-in subagent global table and service namespace (`mare.subagent` / `contracts/subagent.lua`).
+pub const SUBAGENT_GLOBAL_NAME: &str = "subagent";
+
 pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("ui_prelude.lua")
 }

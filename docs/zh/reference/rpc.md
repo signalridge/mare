@@ -20,30 +20,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### agent
 
-#### `agent.cancel`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `AgentCancelResult`
-
-#### `agent.get`
-
-Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `AgentInfo`
-
-#### `agent.list`
-
-无参数。
-
-结果: `AgentListResult`
-
 #### `agent.queue_clear`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -85,50 +61,6 @@ Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
 | `id` | `string` | 是 | Stable queued input id. |
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachment metadata. |
 | `text` | `string` | 是 | Queued input text. |
-
-#### `agent.spawn`
-
-Spawn an isolated child agent in the host's `AgentRegistry`.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `prompt` | `string` | 是 |  |
-| `name` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `runId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
-| `task` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `effort` | `string \| null` |  |  |
-| `system` | `string \| null` |  |  |
-| `persona` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-| `tools` | `string[] \| null` |  |  |
-| `messages` | `any[] \| null` |  |  |
-| `config` | `any` |  |  |
-| `params` | `any` |  |  |
-
-结果: `AgentInfo`
-
-#### `agent.steer`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `text` | `string` | 是 |  |
-
-结果: `AgentSteerResult`
-
-#### `agent.wait`
-
-Wait for a child agent to finish (cancellable via `$/cancelRequest` without cancelling the child).
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `timeoutMs` | `integer \| null` |  |  |
-
-结果: `AgentWaitResult`
 
 ### command
 
@@ -1453,6 +1385,89 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 结果: `OkResult`
+
+### subagent
+
+#### `subagent.cancel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cancelled` | `boolean` | 是 |  |
+
+#### `subagent.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.SubagentInfo`
+
+#### `subagent.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.SubagentInfo[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+
+#### `subagent.spawn`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `config` | `object` |  |  |
+| `cwd` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `label` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `output_schema` | `object` |  |  |
+| `params` | `object` |  |  |
+| `persona` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `prompt` | `string` | 是 |  |
+| `run_id` | `string` |  |  |
+| `sections` | `object[]` |  |  |
+| `seq` | `integer` |  |  |
+| `system` | `string` |  |  |
+| `task` | `string` |  |  |
+| `tools` | `string[]` |  |  |
+
+结果: `mare.SubagentInfo`
+
+#### `subagent.steer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `delivered` | `boolean` | 是 |  |
+
+#### `subagent.wait`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `timeout_ms` | `integer` |  |  |
+
+结果: `mare.SubagentWaitResult`
 
 ### terminal
 

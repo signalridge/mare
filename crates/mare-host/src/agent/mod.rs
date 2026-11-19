@@ -288,6 +288,12 @@ fn registry(lua: &Lua) -> mlua::Result<AgentRegistry> {
     lua.app_data_ref::<AgentRegistry>().map(|r| r.clone()).ok_or_else(|| rt_err("subagent registry unavailable"))
 }
 
+const SUBAGENT_TABLE_KEY: &str = "mare.subagent_table";
+
+pub(crate) fn subagent_table(lua: &Lua) -> mlua::Result<Table> {
+    lua.named_registry_value(SUBAGENT_TABLE_KEY)
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     lua.set_app_data(AgentRegistry::default());
@@ -364,7 +370,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // what of a config value would not reach a sub-agent's VM (functions it can't carry)
     t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
     crate::approvals::proposed_rule::install(lua, &t)?;
-    mare.set("subagent", t)?;
+    lua.set_named_registry_value(SUBAGENT_TABLE_KEY, t.clone())?;
+    mare.set(mare_plugin::SUBAGENT_GLOBAL_NAME, t)?;
     Ok(())
 }
 

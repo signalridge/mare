@@ -14,7 +14,7 @@ Agent turn started.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -39,7 +39,7 @@ Model turn step started within a run.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -78,7 +78,7 @@ Assistant or tool message started.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -127,7 +127,7 @@ Complete message emitted to the conversation.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -149,7 +149,7 @@ Assistant or tool message completed.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -171,7 +171,7 @@ Tool invocation started.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -223,7 +223,7 @@ Tool invocation finished executing.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -250,7 +250,7 @@ Final persisted tool result with outcome and status.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -313,7 +313,7 @@ Agent turn completed with final text, messages, usage, and termination reason.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -343,7 +343,7 @@ Fatal agent loop error.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -363,7 +363,7 @@ Model request error emitted before retry or failure.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -385,7 +385,7 @@ Informational or warning notice from the agent.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `lossy` | 是 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -407,7 +407,7 @@ Steering message injected into the running turn.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -427,7 +427,7 @@ Subagent run started.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -456,7 +456,7 @@ Subagent run completed.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -574,7 +574,7 @@ Automated approval reviewer outcome.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -605,7 +605,7 @@ Model request retry scheduled after a transient failure.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -634,7 +634,7 @@ Context compaction started.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -654,7 +654,7 @@ Messages pruned during compaction.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -678,7 +678,7 @@ Large payloads offloaded to artifacts during compaction.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -703,7 +703,7 @@ Compaction pipeline stage transition.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -731,7 +731,7 @@ Context compaction finished.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -760,7 +760,7 @@ Post-compaction summary and accounting.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -788,7 +788,7 @@ Compaction failed to reduce context below threshold.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1118,7 +1118,7 @@ UI card emitted via ui.card (persistent cards are also written to session record
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
-| `emit` | `lossy` | 否 | 否 | `continue` |
+| `emit` | `required` | 否 | 否 | `continue` |
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|

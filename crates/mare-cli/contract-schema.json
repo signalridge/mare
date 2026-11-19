@@ -1733,6 +1733,401 @@
       "type": "object"
     }
   },
+  "subagent.cancel": {
+    "description": "Request cancellation of a subagent and its descendants.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "type": "object"
+    }
+  },
+  "subagent.get": {
+    "description": "Get a subagent by its child session_id (or unique name).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "ended_at_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_session_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "Unique session id of the subagent.",
+          "type": "string"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "started_at_ms"
+      ],
+      "title": "mare.SubagentInfo",
+      "type": "object"
+    }
+  },
+  "subagent.list": {
+    "description": "List subagents spawned in this host (optionally paginated by cursor and limit).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ended_at_ms": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parent_session_id": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer"
+              },
+              "session_id": {
+                "description": "Unique session id of the subagent.",
+                "type": "string"
+              },
+              "started_at_ms": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session_id",
+              "status",
+              "started_at_ms"
+            ],
+            "title": "mare.SubagentInfo",
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "subagent.spawn": {
+    "description": "Spawn an isolated child subagent and return its subagent info.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "type": "object"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "output_schema": {
+          "type": "object"
+        },
+        "params": {
+          "type": "object"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "sections": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "system": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "ended_at_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_session_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "Unique session id of the subagent.",
+          "type": "string"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "started_at_ms"
+      ],
+      "title": "mare.SubagentInfo",
+      "type": "object"
+    }
+  },
+  "subagent.steer": {
+    "description": "Deliver steering input to a running subagent.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "delivered"
+      ],
+      "type": "object"
+    }
+  },
+  "subagent.wait": {
+    "description": "Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "description": "Unique session id of the subagent.",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "usage": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "timed_out"
+      ],
+      "title": "mare.SubagentWaitResult",
+      "type": "object"
+    }
+  },
   "theme.cancel_preview": {
     "description": "End the current preview.",
     "params": {

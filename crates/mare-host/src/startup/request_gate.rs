@@ -89,7 +89,6 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             let Some(host) = weak.upgrade() else {
                 return Ok((None, Some("host is shutting down".to_string())));
             };
-            host.kernel.caller_allowed_builtin("agent")?;
             if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
                 return Ok((None, Some(reason)));
             }
@@ -104,7 +103,6 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         "set_session_identity",
         lua.create_function(move |lua, id: Option<String>| {
             if let Some(host) = weak.upgrade() {
-                host.kernel.caller_allowed_builtin("session")?;
                 mare_binding::peers::session_cell(lua).set(id.clone());
                 host.kernel.switch_session_identity(id);
             }

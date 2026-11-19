@@ -20,30 +20,6 @@ Result: `AbortResult`
 
 ### agent
 
-#### `agent.cancel`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `AgentCancelResult`
-
-#### `agent.get`
-
-Look up a child agent by `id`, numeric id, `name`, or `childSessionId`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `AgentInfo`
-
-#### `agent.list`
-
-No parameters.
-
-Result: `AgentListResult`
-
 #### `agent.queue_clear`
 
 | Field | Type | Required | Description |
@@ -85,50 +61,6 @@ Result:
 | `id` | `string` | yes | Stable queued input id. |
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | yes | Queued image attachment metadata. |
 | `text` | `string` | yes | Queued input text. |
-
-#### `agent.spawn`
-
-Spawn an isolated child agent in the host's `AgentRegistry`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `prompt` | `string` | yes |  |
-| `name` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `runId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
-| `task` | `string \| null` |  |  |
-| `model` | `string \| null` |  |  |
-| `effort` | `string \| null` |  |  |
-| `system` | `string \| null` |  |  |
-| `persona` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-| `tools` | `string[] \| null` |  |  |
-| `messages` | `any[] \| null` |  |  |
-| `config` | `any` |  |  |
-| `params` | `any` |  |  |
-
-Result: `AgentInfo`
-
-#### `agent.steer`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `text` | `string` | yes |  |
-
-Result: `AgentSteerResult`
-
-#### `agent.wait`
-
-Wait for a child agent to finish (cancellable via `$/cancelRequest` without cancelling the child).
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `timeoutMs` | `integer \| null` |  |  |
-
-Result: `AgentWaitResult`
 
 ### command
 
@@ -1453,6 +1385,89 @@ Result: `mare.Status`
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
 Result: `OkResult`
+
+### subagent
+
+#### `subagent.cancel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cancelled` | `boolean` | yes |  |
+
+#### `subagent.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `mare.SubagentInfo`
+
+#### `subagent.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.SubagentInfo[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+
+#### `subagent.spawn`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `config` | `object` |  |  |
+| `cwd` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `label` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `output_schema` | `object` |  |  |
+| `params` | `object` |  |  |
+| `persona` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `prompt` | `string` | yes |  |
+| `run_id` | `string` |  |  |
+| `sections` | `object[]` |  |  |
+| `seq` | `integer` |  |  |
+| `system` | `string` |  |  |
+| `task` | `string` |  |  |
+| `tools` | `string[]` |  |  |
+
+Result: `mare.SubagentInfo`
+
+#### `subagent.steer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `text` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `delivered` | `boolean` | yes |  |
+
+#### `subagent.wait`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `timeout_ms` | `integer` |  |  |
+
+Result: `mare.SubagentWaitResult`
 
 ### terminal
 

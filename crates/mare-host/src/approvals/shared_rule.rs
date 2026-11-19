@@ -131,6 +131,5 @@ pub(crate) fn install(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua:
             }
         }
     })?;
-    let subagent: Table = lua.globals().get::<Table>("mare")?.get("subagent")?;
-    subagent.set("rule_lift", f)
+    crate::agent::subagent_table(lua)?.set("rule_lift", f)
 }

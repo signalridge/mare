@@ -32,7 +32,7 @@ return function(prims)
 		if owner == nil then
 			error("permission denied: host-internal `session` capability is restricted to built-in `session` plugin", 2)
 		end
-		return enter(owner, call, "set_session_identity", id)
+		return enter(owner, call, "session", "set_session_identity", id)
 	end
 
 	function HostInternalService:request_lease()
@@ -40,7 +40,7 @@ return function(prims)
 		if owner == nil then
 			error("permission denied: host-internal `agent` capability is restricted to built-in `agent` plugin", 2)
 		end
-		return enter(owner, call, "request_lease")
+		return enter(owner, call, "agent", "request_lease")
 	end
 
 	return HostInternalService

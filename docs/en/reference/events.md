@@ -14,7 +14,7 @@ Agent turn started.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -39,7 +39,7 @@ Model turn step started within a run.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -78,7 +78,7 @@ Assistant or tool message started.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -127,7 +127,7 @@ Complete message emitted to the conversation.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -149,7 +149,7 @@ Assistant or tool message completed.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -171,7 +171,7 @@ Tool invocation started.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -223,7 +223,7 @@ Tool invocation finished executing.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -250,7 +250,7 @@ Final persisted tool result with outcome and status.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -313,7 +313,7 @@ Agent turn completed with final text, messages, usage, and termination reason.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -343,7 +343,7 @@ Fatal agent loop error.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -363,7 +363,7 @@ Model request error emitted before retry or failure.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -385,7 +385,7 @@ Informational or warning notice from the agent.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `lossy` | yes | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -407,7 +407,7 @@ Steering message injected into the running turn.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -427,7 +427,7 @@ Subagent run started.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -456,7 +456,7 @@ Subagent run completed.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -574,7 +574,7 @@ Automated approval reviewer outcome.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -605,7 +605,7 @@ Model request retry scheduled after a transient failure.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -634,7 +634,7 @@ Context compaction started.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -654,7 +654,7 @@ Messages pruned during compaction.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -678,7 +678,7 @@ Large payloads offloaded to artifacts during compaction.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -703,7 +703,7 @@ Compaction pipeline stage transition.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -731,7 +731,7 @@ Context compaction finished.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -760,7 +760,7 @@ Post-compaction summary and accounting.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -788,7 +788,7 @@ Compaction failed to reduce context below threshold.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1118,7 +1118,7 @@ UI card emitted via ui.card (persistent cards are also written to session record
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
-| `emit` | `lossy` | no | no | `continue` |
+| `emit` | `required` | no | no | `continue` |
 
 | Field | Type | Required | Description |
 |---|---|---|---|

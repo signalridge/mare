@@ -1,7 +1,8 @@
 use super::*;
 
+/// SPEC §5.8.3 part 5 (`m4-1`): an unencodable event never throws to the emitter or aborts the
+/// turn; it takes no `seq` and emits `dropped { count }` to matching stream consumers.
 #[test]
-
 fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -20,7 +21,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     )
     .unwrap();
     let script = home.path().join("script.json");
-    std::fs::write(&script, json!([{ "text": "not a successful stream" }]).to_string()).unwrap();
+    std::fs::write(&script, json!([{ "text": "stream continues past drop" }]).to_string()).unwrap();
     let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
@@ -35,18 +36,19 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     c.call("initialize", json!({}), |_| json!(null));
     c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
+    let mut dropped_count = 0u64;
     loop {
         let line = c.read();
-        assert_ne!(
-            line.get("id").and_then(Value::as_u64),
-            Some(prompt),
-            "prompt succeeded despite incomplete stream: {line}"
-        );
-        if line["method"] == "stream.failed" {
-            assert!(line["params"]["error"].as_str().unwrap().contains("incomplete"));
+        assert_ne!(line["method"], "stream.failed", "unencodable event must not fail stream: {line}");
+        if line["method"] == "dropped" {
+            dropped_count += line["params"]["count"].as_u64().unwrap_or(0);
+        }
+        if line.get("id").and_then(Value::as_u64) == Some(prompt) {
+            assert!(line.get("result").is_some(), "prompt must succeed despite dropped unencodable event: {line}");
             break;
         }
     }
+    assert!(dropped_count >= 1, "expected dropped notification for unencodable event");
     drop(c);
     let _ = child.wait();
 }
