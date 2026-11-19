@@ -2052,9 +2052,10 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     let p_res = s.primary.call("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
     assert!(p_res.get("error").is_none(), "{p_res}");
 
-    let work_dir = s._home.path().join("work");
+    let work_dir = dunce::canonicalize(s._home.path().join("work")).unwrap();
     let other_dir = s._home.path().join("other-project");
     std::fs::create_dir_all(&other_dir).unwrap();
+    let other_dir = dunce::canonicalize(&other_dir).unwrap();
     let other_faux = s._home.path().join("other-faux.json");
     std::fs::write(&other_faux, "[]").unwrap();
     let mut other_child = mare_cmd()
@@ -2112,6 +2113,59 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     assert_eq!(
         peer_other_cwd["error"]["data"]["code"], "denied",
         "peer session.list(cwd=other_project) must be denied: {peer_other_cwd}"
+    );
+
+    // Symlink and relative (`..`) `cwd` paths pointing outside the project must also be denied.
+    let symlink_dir = s._home.path().join("work-link");
+    std::os::unix::fs::symlink(&other_dir, &symlink_dir).unwrap();
+    let peer_symlink_cwd = peer.call("session.list", json!({ "cwd": symlink_dir.to_string_lossy() }), |_| json!(null));
+    assert_eq!(
+        peer_symlink_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=symlink) must be denied: {peer_symlink_cwd}"
+    );
+    let peer_dotdot_cwd = peer.call("session.list", json!({ "cwd": "../other-project" }), |_| json!(null));
+    assert_eq!(
+        peer_dotdot_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=../other-project) must be denied: {peer_dotdot_cwd}"
+    );
+
+    // Same cwd_slug bucket with a different header cwd (or missing cwd) must be excluded for peers.
+    let same_slug_dir = s._home.path().join("state/sessions").join(mare_store::cwd_slug(&work_dir));
+    std::fs::write(
+        same_slug_dir.join("2026-01-01T00-00-01_slug-collision.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "id": "slug-collision-other",
+                "cwd": "/collision/other/project",
+                "created": 100
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        same_slug_dir.join("2026-01-01T00-00-02_missing-cwd.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "id": "missing-cwd-session",
+                "created": 101
+            })
+        ),
+    )
+    .unwrap();
+    let peer_after_collision = peer.call("session.list", json!({}), |_| json!(null));
+    assert!(peer_after_collision.get("error").is_none(), "{peer_after_collision}");
+    let collision_rows = peer_after_collision["result"]["data"].as_array().unwrap();
+    assert!(
+        !collision_rows
+            .iter()
+            .any(|r| r["session_id"] == "slug-collision-other" || r["session_id"] == "missing-cwd-session"),
+        "peer session.list must filter out cwd_slug collisions and unknown-cwd rows: {peer_after_collision}"
     );
 
     drop(peer);

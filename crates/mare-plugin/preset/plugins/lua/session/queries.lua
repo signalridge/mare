@@ -218,16 +218,16 @@ return function(D)
 			local parent_id = (type(hdr.parent_session) == "string" and hdr.parent_session ~= "" and hdr.parent_session)
 				or (idx and type(idx.parent_session) == "string" and idx.parent_session ~= "" and idx.parent_session)
 				or nil
-			local row_cwd = (type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd)
+			local known_row_cwd = (type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd)
 				or (idx and type(idx.cwd) == "string" and idx.cwd ~= "" and idx.cwd)
-				or cwd_filter
-				or mare.cwd
+				or nil
+			local row_cwd = known_row_cwd or (unrestricted and (cwd_filter or mare.cwd)) or nil
 			if
 				is_arch == archived
 				and (parent_filter == nil or parent_id == parent_filter)
 				and (loaded_filter == nil or is_loaded == loaded_filter)
-				and (unrestricted or normalize_cwd(row_cwd) == resolved_host_cwd)
-				and (not resolved_cwd_filter or normalize_cwd(row_cwd) == resolved_cwd_filter)
+				and (unrestricted or (row_cwd ~= nil and normalize_cwd(row_cwd) == resolved_host_cwd))
+				and (not resolved_cwd_filter or (row_cwd ~= nil and normalize_cwd(row_cwd) == resolved_cwd_filter))
 			then
 				local name = (is_loaded and S.name)
 					or (idx and type(idx.title) == "string" and idx.title ~= "" and idx.title)

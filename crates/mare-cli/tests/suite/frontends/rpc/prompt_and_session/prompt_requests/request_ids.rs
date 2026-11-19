@@ -235,26 +235,38 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
             .get("error")
             .is_none()
     );
-    let s1_path =
-        c.call("session.list", json!({}), |_| json!(null))["result"]["data"][0]["path"].as_str().unwrap().to_string();
+    let listed = c.call("session.list", json!({}), |_| json!(null));
+    assert!(!listed["result"]["data"].as_array().unwrap().is_empty(), "{listed}");
 
     let s2 = c.call("session.new", json!({}), |_| json!(null));
     assert_ne!(s2["result"]["id"].as_str().unwrap(), s1_id);
 
-    // Drop the SQLite index so `resolve_any(s1_path)` exercises the unindexed file-header path.
-    let index_db = home.path().join("state/sessions/index.sqlite");
-    if index_db.exists() {
-        std::fs::remove_file(&index_db).unwrap();
-    }
+    // Write a valid session file outside the sessions root after indexing so `resolve_any(path)`
+    // misses `index_read` and must fall back to the unindexed file-header resolution path.
+    let unindexed_path = home.path().join("unindexed-session.jsonl");
+    std::fs::write(
+        &unindexed_path,
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "id": "unindexed-s1",
+                "cwd": home.path(),
+                "created": 1
+            })
+        ),
+    )
+    .unwrap();
 
-    let del = c.call("session.delete", json!({ "session_id": s1_path }), |_| json!(null));
+    let del = c.call("session.delete", json!({ "session_id": unindexed_path.to_string_lossy() }), |_| json!(null));
     assert_eq!(del["result"], json!({}), "{del}");
-    assert!(!std::path::Path::new(&s1_path).exists(), "session file must be removed");
+    assert!(!unindexed_path.exists(), "unindexed session file must be removed");
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
     assert_eq!(
         std::fs::read_to_string(&marker).unwrap_or_default(),
-        s1_id,
+        "unindexed-s1",
         "session.delete by unindexed path must emit session/deleted with header id"
     );
 }

@@ -544,6 +544,7 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
+    let work = dunce::canonicalize(&work).unwrap();
     let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
