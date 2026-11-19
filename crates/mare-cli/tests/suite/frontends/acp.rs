@@ -461,6 +461,93 @@ return {
 }
 
 #[test]
+fn acp_image_prompt_returns_internal_when_get_model_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join("config");
+    let plugins_dir = config_dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(config_dir.join("init.lua"), "mare.plugin(\"llm\", { enabled = false })\n").unwrap();
+    std::fs::write(
+        plugins_dir.join("broken-llm.lua"),
+        r#"return {
+    name = "broken-llm",
+    provide = { "llm" },
+    apply = function(ctx)
+        local S = require("cordis").class("BrokenLlm", mare.Service)
+        function S:constructor(c)
+            S.super.constructor(self, c, "llm")
+        end
+        local methods = {
+            "list_models", "get_model", "set_model", "set_effort", "list_providers",
+            "login", "logout", "register_provider", "provider_from_config",
+            "provider_config", "login_io", "no_browser", "api_key_source",
+            "refresh_models", "efforts", "providers", "provider", "models",
+            "resolve", "current", "ready", "prepare", "restore_snapshot",
+            "select_model", "select_effort", "reset_session_model",
+            "reset_session_effort", "effort", "raw_effort", "clamp_effort",
+            "effort_options", "define_params", "param_list", "resolve_params",
+            "apply_params", "set_param", "cycle_param", "explain_params",
+            "explain_lines", "route_of", "register_wire", "wire",
+            "describe_wire", "wire_owner", "remember_param", "note_param",
+            "params_log", "spawn_params", "stream", "classify", "http_error",
+            "close_response", "stream_error", "transform_messages", "fingerprint",
+            "invalidate_api_key", "complete", "supports_remote_compact",
+            "compact_remote", "text_of", "auth_get", "auth_set",
+            "refresh_credential", "logged_in", "credential_sources",
+            "active_credential", "status_lines", "has_credentials", "alias_target",
+            "model_default", "refresh_catalog", "api_key", "has_api_key",
+            "has_auth", "active_scope", "global_effort", "scoped_effort",
+            "recent", "set_active_scope", "clear_scope", "login_api_key",
+            "base_url", "constrain_tools", "constrain_request", "readiness",
+            "prepare_request", "request_ready",
+        }
+        for _, m in ipairs(methods) do
+            S[m] = function() end
+        end
+        function S:models() return {} end
+        function S:list_models() return {} end
+        function S:effort_options() return {} end
+        function S:recent() return {} end
+        function S:get_model() error("get_model boom") end
+        ctx:plugin(S)
+    end,
+}"#,
+    )
+    .unwrap();
+    let script_path = home.path().join("faux.json");
+    std::fs::write(&script_path, json!([{ "text": "ok" }]).to_string()).unwrap();
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let session = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{session}")).to_string();
+
+    let rejected = rpc.call(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [{ "type": "image", "data": "AQID", "mimeType": "image/png" }]
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(rejected["error"]["code"], -32603, "get_model lookup failure must be InternalError: {rejected}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn acp_audio_prompt_content_is_refused() {
     let (mut child, home) = acp(json!([{ "text": "ok" }]));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());

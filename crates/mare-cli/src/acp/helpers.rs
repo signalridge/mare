@@ -15,6 +15,7 @@ use serde_json::{Map, Value as J, json};
 
 use mare_host::Host;
 
+use super::AcpErr;
 use crate::rpc::call_service;
 
 const DEFAULT_PAGE_SIZE: usize = 100;
@@ -443,15 +444,17 @@ pub(super) async fn config_options(host: &Host) -> Vec<SessionConfigOption> {
 /// The refusal for a prompt carrying images when the session's current model takes none (the
 /// `llm` descriptor's `images`; missing counts as no). dsh checks the route the same way before
 /// admitting an image (packages/acp/acp/src/content.ts:62-68).
-pub(super) async fn image_refusal(host: &Host) -> Option<String> {
-    let current = call_service(host, "llm", "get_model", vec![]).await.unwrap_or(J::Null);
+pub(super) async fn image_refusal(host: &Host) -> Result<(), AcpErr> {
+    let current = call_service(host, "llm", "get_model", vec![])
+        .await
+        .map_err(|e| AcpErr::Internal(format!("llm.get_model failed: {e}")))?;
     if current.get("images").and_then(J::as_bool) == Some(true) {
-        return None;
+        return Ok(());
     }
     let model = current.get("ref").and_then(J::as_str).unwrap_or("");
-    Some(format!(
+    Err(AcpErr::InvalidParams(format!(
         "the current model `{model}` does not accept images; switch the model (config option `model`) or send text only"
-    ))
+    )))
 }
 
 /// Apply a `session/set_config_option` mutation and return the updated `configOptions`.

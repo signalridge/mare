@@ -764,9 +764,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 tokio::task::spawn_local(async move {
                     // refused before anything is queued or saved
                     if !images.is_empty()
-                        && let Some(msg) = image_refusal(&host).await
+                        && let Err(err) = image_refusal(&host).await
                     {
-                        let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
+                        let _ = reply.send(Err(err));
                         return;
                     }
                     let cursor = host
