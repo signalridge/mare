@@ -342,6 +342,9 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "ui/commit:after",
     "ui/commit:before",
     "ui/external_output",
+    // PROCESS_ONLY (`crates/mare-protocol/src/headless.rs`): carries internal `owner` fiber uid;
+    // `rpc/serve.rs` forwards projected `methods::MARKDOWN_CHANGED` per connection.
+    "ui/markdown-changed",
     "ui/presentation-render-done",
     "ui/presenter-changed",
     "ui/ready",
