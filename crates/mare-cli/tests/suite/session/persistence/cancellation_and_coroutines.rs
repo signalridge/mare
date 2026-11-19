@@ -398,3 +398,48 @@ async fn failed_tool_and_wrapped_coroutines_close_scopes_under_their_policy() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelled_wrapped_coroutine_closes_nested_timeout_and_releases_channel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "DENIED_PATH", env.cwd.join("wrap-timeout-escape").to_string_lossy().to_string());
+        let (closed, confined, unlocked): (bool, bool, bool) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current('read-only')
+            local closed, confined = false, false
+            local ready_tx, ready_rx = mare.task.channel()
+            local lock_tx, lock_rx = mare.task.channel()
+            local task = mare.task.spawn(function()
+              mare.exec.run({tool='probe'}, function()
+                coroutine.wrap(function()
+                  mare.task.timeout(10000, function()
+                    local guard <close> = setmetatable({}, {__close=function()
+                      closed = mare.exec.current() ~= nil
+                      confined = not pcall(mare.fs.write, DENIED_PATH, 'unsafe')
+                    end})
+                    ready_tx:send(true)
+                    lock_rx:recv()
+                  end)
+                end)()
+              end)
+            end)
+            assert(mare.task.timeout(2000, function() ready_rx:recv() end))
+            -- Yield once so lock_rx:recv() inside the nested timeout enters its mutex wait.
+            mare.task.sleep(10)
+            task:abort(); pcall(task.wait, task)
+            lock_tx:send('after-cancel')
+            local ok, next_msg = mare.task.timeout(500, function() return lock_rx:recv() end)
+            return closed, confined, ok and next_msg == 'after-cancel'
+        "#,
+        )
+        .await;
+        assert_eq!((closed, confined, unlocked), (true, true, true));
+        assert!(!env.cwd.join("wrap-timeout-escape").exists());
+        h.shutdown().await;
+    })
+    .await
+}

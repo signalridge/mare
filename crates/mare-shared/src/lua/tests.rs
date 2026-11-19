@@ -124,6 +124,225 @@ fn cancelled_call_in_closes_nested_scope() {
     assert_closed(&lua);
 }
 
+#[test]
+fn cancelled_user_coroutine_wrap_closes_nested_scope() {
+    let lua = mlua::Lua::new();
+    crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
+    let inner = nested_pending(&lua);
+    let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+    let dropped_flag = dropped.clone();
+    struct DropMark(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Drop for DropMark {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    lua.globals()
+        .set(
+            "pending",
+            lua.create_async_function(move |_, ()| {
+                let mark = DropMark(dropped_flag.clone());
+                async move {
+                    let _mark = mark;
+                    std::future::pending::<()>().await;
+                    Ok(())
+                }
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    lua.globals().set("INNER", inner).unwrap();
+    let f: mlua::Function =
+        lua.load("return function() return coroutine.wrap(function() return INNER() end)() end").eval().unwrap();
+    let mut call = Box::pin(crate::exec_ctx::run_in(&lua, context(&lua), f, mlua::MultiValue::new()));
+    assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    assert!(lua.globals().get::<bool>("STARTED").unwrap());
+    assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+    assert!(!dropped.get());
+    drop(call);
+    assert!(dropped.get(), "rust future inside coroutine.wrap was not dropped on cancellation");
+    assert_closed(&lua);
+}
+
+#[test]
+fn cancelled_user_coroutine_resume_closes_nested_scope() {
+    let lua = mlua::Lua::new();
+    crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
+    let inner = nested_pending(&lua);
+    lua.globals().set("INNER", inner).unwrap();
+    let f: mlua::Function = lua
+        .load("return function() local co = coroutine.create(function() return INNER() end); return coroutine.resume(co) end")
+        .eval()
+        .unwrap();
+    let mut call = Box::pin(crate::exec_ctx::run_in(&lua, context(&lua), f, mlua::MultiValue::new()));
+    assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    assert!(lua.globals().get::<bool>("STARTED").unwrap());
+    assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+    drop(call);
+    assert_closed(&lua);
+}
+
+#[test]
+fn user_coroutine_closer_error_replaces_body_error() {
+    let lua = mlua::Lua::new();
+    crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
+    let err: String = lua
+        .load(
+            r#"
+            local ok, err = pcall(function()
+              coroutine.wrap(function()
+                local guard <close> = setmetatable({}, {__close = function() error('closer-error') end})
+                error('before-close-error')
+              end)()
+            end)
+            assert(not ok)
+            return tostring(err)
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert!(err.contains("closer-error"), "unexpected error: {err}");
+}
+
+#[tokio::test]
+async fn user_coroutine_async_then_error_inside_run_in_preserves_error() {
+    let lua = mlua::Lua::new();
+    crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
+    lua.globals()
+        .set(
+            "yield_once",
+            lua.create_async_function(|_, ()| async {
+                tokio::task::yield_now().await;
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let f: mlua::Function = lua
+        .load(
+            r#"return function()
+              coroutine.wrap(function()
+                local guard <close> = setmetatable({}, {__close = function() end})
+                yield_once()
+                error('nested-error')
+              end)()
+            end"#,
+        )
+        .eval()
+        .unwrap();
+    let err = crate::exec_ctx::run_in(&lua, context(&lua), f, mlua::MultiValue::new()).await.unwrap_err().to_string();
+    assert!(err.contains("nested-error"), "unexpected nested error: {err}");
+
+    let f2: mlua::Function = lua
+        .load(
+            r#"return function()
+              coroutine.wrap(function()
+                local guard <close> = setmetatable({}, {__close = function() error('closer-error') end})
+                error('before-close-error')
+              end)()
+            end"#,
+        )
+        .eval()
+        .unwrap();
+    let err2 = crate::exec_ctx::run_in(&lua, context(&lua), f2, mlua::MultiValue::new()).await.unwrap_err().to_string();
+    assert!(err2.contains("closer-error"), "unexpected closer error: {err2}");
+}
+
+#[tokio::test]
+async fn user_coroutine_yield_and_nested_wrap_cancel() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = mlua::Lua::new();
+            crate::exec_ctx::install_coroutine_inheritance(&lua).unwrap();
+            lua.globals()
+                .set(
+                    "yield_once",
+                    lua.create_async_function(|_, ()| async {
+                        tokio::task::yield_now().await;
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let manual: bool = lua
+                .load(
+                    r#"
+                    local co = coroutine.create(function()
+                      local value = coroutine.yield('pause')
+                      yield_once()
+                      return value
+                    end)
+                    local a, first = coroutine.resume(co)
+                    local status = coroutine.status(co)
+                    local b, last = coroutine.resume(co, 'resumed')
+                    return a and first == 'pause' and status == 'suspended' and b and last == 'resumed' and coroutine.status(co) == 'dead'
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(manual, "manual coroutine yield/resume failed");
+
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<bool>();
+            let rx = std::rc::Rc::new(tokio::sync::Mutex::new(rx));
+            lua.globals()
+                .set("send_ready", lua.create_function(move |_, v: bool| Ok(tx.send(v).is_ok())).unwrap())
+                .unwrap();
+            lua.globals()
+                .set(
+                    "recv_ready",
+                    lua.create_async_function(move |_, ()| {
+                        let rx = rx.clone();
+                        async move { Ok(rx.lock().await.recv().await) }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "spawn_fn",
+                    lua.create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
+                        .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "run_ctx",
+                    lua.create_async_function(|lua, f: mlua::Function| async move {
+                        let ctx = context(&lua);
+                        crate::exec_ctx::run_in(&lua, ctx, f, mlua::MultiValue::new()).await
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let got: Option<bool> = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                lua.load(
+                    r#"
+                    local task = spawn_fn(function()
+                      run_ctx(function()
+                        local co = coroutine.create(function()
+                          coroutine.wrap(function()
+                            send_ready(true)
+                            yield_once()
+                          end)()
+                        end)
+                        assert(coroutine.resume(co))
+                      end)
+                    end)
+                    return recv_ready()
+                    "#,
+                )
+                .eval_async(),
+            )
+            .await
+            .expect("timed out waiting for recv_ready")
+            .unwrap();
+            assert_eq!(got, Some(true));
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn cancelled_inherited_spawn_closes_nested_scope() {
     tokio::task::LocalSet::new()

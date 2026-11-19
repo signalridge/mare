@@ -8,13 +8,16 @@
 //! The tag is a Lua table `{ tool, call_id, sandbox?, unconfined? }` stored in a weak-keyed
 //! registry table (thread → ctx), so finished coroutines drop out with the GC.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::{CStr, c_int, c_void};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 
-use mlua::{Function, Lua, MultiValue, Table, Thread, Value};
+use mlua::{Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods, Value};
 
 const REGISTRY_KEY: &str = "mare.exec_ctx";
 
@@ -77,6 +80,10 @@ pub fn scoped_call(
     f: Function,
     args: MultiValue,
 ) -> mlua::Result<impl Future<Output = mlua::Result<MultiValue>> + use<>> {
+    scoped_call_future(lua, context, f, args)
+}
+
+fn scoped_call_future(lua: &Lua, context: Option<Table>, f: Function, args: MultiValue) -> mlua::Result<ScopedFuture> {
     type Pending = mlua::function::AsyncCallFuture<MultiValue>;
     let slot: Rc<RefCell<Option<Pending>>> = Rc::new(RefCell::new(None));
     let out = slot.clone();
@@ -102,6 +109,207 @@ pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlu
     scoped_call(lua, Some(ctx), f, args)?.await
 }
 
+struct ProxyWakerState {
+    waker: Option<Waker>,
+    woken: bool,
+}
+
+struct ProxyWaker(Mutex<ProxyWakerState>);
+
+impl ProxyWaker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(ProxyWakerState { waker: None, woken: false })))
+    }
+
+    fn clear_woken(&self) {
+        self.0.lock().expect("proxy waker lock").woken = false;
+    }
+
+    fn arm_or_ready(&self, waker: &Waker) -> bool {
+        let mut state = self.0.lock().expect("proxy waker lock");
+        if state.woken {
+            state.woken = false;
+            return true;
+        }
+        state.waker = Some(waker.clone());
+        false
+    }
+}
+
+impl Wake for ProxyWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let waker = {
+            let mut state = self.0.lock().expect("proxy waker lock");
+            state.woken = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+enum YieldSlot {
+    Idle,
+    Yielded(MultiValue),
+    Resumed(MultiValue),
+}
+
+type YieldMap = Rc<RefCell<HashMap<*const c_void, Rc<RefCell<YieldSlot>>>>>;
+type PendingMap = Rc<RefCell<HashMap<*const c_void, Arc<ProxyWaker>>>>;
+
+fn runtime_text(error: &mlua::Error) -> Option<&str> {
+    match error {
+        mlua::Error::RuntimeError(text) => Some(text),
+        mlua::Error::CallbackError { cause, .. } => runtime_text(cause),
+        _ => None,
+    }
+}
+
+fn error_to_value(lua: &Lua, error: &mlua::Error) -> mlua::Result<Value> {
+    if let Some(table) = runtime_text(error).and_then(|text| crate::lua_error::recall_error(lua, text)) {
+        return Ok(Value::Table(table));
+    }
+    Ok(Value::String(lua.create_string(error.to_string())?))
+}
+
+struct CoroutineDriver(RefCell<CoroutineDriverInner>);
+
+struct CoroutineDriverInner {
+    f: Function,
+    wrapped_f: Function,
+    future: Option<ScopedFuture>,
+    yield_slot: Rc<RefCell<YieldSlot>>,
+    proxy_waker: Arc<ProxyWaker>,
+    close_err: Rc<RefCell<Option<Value>>>,
+    co_ptr: *const c_void,
+    exec_ptr: Rc<Cell<Option<*const c_void>>>,
+    exec_threads: YieldMap,
+    pending_wakers: PendingMap,
+    was_yielded: bool,
+    body_err: Option<Value>,
+}
+
+impl CoroutineDriverInner {
+    fn cleanup(&mut self) {
+        self.body_err = None;
+        drop(self.future.take());
+        if let Some(ptr) = self.exec_ptr.take() {
+            self.exec_threads.borrow_mut().remove(&ptr);
+        }
+        self.pending_wakers.borrow_mut().remove(&self.co_ptr);
+    }
+
+    fn step(&mut self, lua: &Lua, args: MultiValue) -> mlua::Result<MultiValue> {
+        if self.future.is_none() {
+            let yield_slot = self.yield_slot.clone();
+            let exec_ptr = self.exec_ptr.clone();
+            let exec_threads = self.exec_threads.clone();
+            let on_enter = lua.create_function(move |_, th: Thread| {
+                let ptr = th.to_pointer();
+                exec_ptr.set(Some(ptr));
+                exec_threads.borrow_mut().insert(ptr, yield_slot.clone());
+                Ok(())
+            })?;
+            let close_err = self.close_err.clone();
+            let on_close = lua.create_function(move |_, err: Value| {
+                *close_err.borrow_mut() = Some(err);
+                Ok(())
+            })?;
+            let mut exec_args = MultiValue::new();
+            exec_args.push_back(Value::Function(on_enter));
+            exec_args.push_back(Value::Function(on_close));
+            exec_args.push_back(Value::Function(self.f.clone()));
+            for value in args {
+                exec_args.push_back(value);
+            }
+            self.pending_wakers.borrow_mut().insert(self.co_ptr, self.proxy_waker.clone());
+            let fut = scoped_call_future(lua, current(lua), self.wrapped_f.clone(), exec_args)?;
+            self.future = Some(fut);
+        } else if self.was_yielded {
+            *self.yield_slot.borrow_mut() = YieldSlot::Resumed(args);
+        }
+
+        self.proxy_waker.clear_woken();
+        let waker = Waker::from(self.proxy_waker.clone());
+        let mut cx = Context::from_waker(&waker);
+        let poll = Pin::new(self.future.as_mut().expect("driver future present")).poll(&mut cx);
+        match poll {
+            Poll::Pending => {
+                let yielded = {
+                    let mut slot = self.yield_slot.borrow_mut();
+                    match std::mem::replace(&mut *slot, YieldSlot::Idle) {
+                        YieldSlot::Yielded(vals) => Some(vals),
+                        other => {
+                            *slot = other;
+                            None
+                        }
+                    }
+                };
+                if let Some(vals) = yielded {
+                    self.was_yielded = true;
+                    let mut out = vals;
+                    out.push_front(Value::String(lua.create_string("yield")?));
+                    Ok(out)
+                } else {
+                    self.was_yielded = false;
+                    Ok(MultiValue::from_vec(vec![Value::String(lua.create_string("pending")?)]))
+                }
+            }
+            Poll::Ready(Ok(mut vals)) => {
+                self.cleanup();
+                vals.push_front(Value::String(lua.create_string("ready")?));
+                Ok(vals)
+            }
+            Poll::Ready(Err(err)) => {
+                // Keep `future` until `close` so unclosed error scopes behave like native coroutines.
+                let err_val = error_to_value(lua, &err)?;
+                self.body_err = Some(err_val.clone());
+                Ok(MultiValue::from_vec(vec![Value::String(lua.create_string("err")?), err_val]))
+            }
+        }
+    }
+
+    fn close(&mut self, lua: &Lua) -> MultiValue {
+        if let (Some(err_val), Some(ptr)) = (self.body_err.take(), self.exec_ptr.get()) {
+            let exec_l = ptr as *mut mlua::ffi::lua_State;
+            // SAFETY: `exec_l` is owned by `self.future`, still alive until `self.cleanup()`.
+            // `mlua::Thread::resume_inner` popped the error object on `Err`, leaving a stale
+            // value on top of the errored thread's stack; push the real error back so
+            // `lua_closethread` forwards it to `<close>` metamethods as Lua 5.5 expects.
+            let _ = unsafe {
+                lua.exec_raw::<()>(err_val, |l| {
+                    if mlua::ffi::lua_checkstack(exec_l, 1) != 0 {
+                        mlua::ffi::lua_xmove(l, exec_l, 1);
+                    }
+                })
+            };
+        }
+        self.cleanup();
+        match self.close_err.borrow_mut().take() {
+            Some(err) if !err.is_nil() => MultiValue::from_vec(vec![Value::Boolean(false), err]),
+            _ => MultiValue::from_vec(vec![Value::Boolean(true)]),
+        }
+    }
+}
+
+impl Drop for CoroutineDriverInner {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+impl UserData for CoroutineDriver {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("step", |lua, this, args: MultiValue| this.0.borrow_mut().step(lua, args));
+        m.add_method("close", |lua, this, ()| Ok(this.0.borrow_mut().close(lua)));
+    }
+}
+
 /// `coroutine.create` / `coroutine.wrap` that propagate the caller's context to the new
 /// coroutine, and a `coroutine.resume` that lets async primitives work inside them (installed
 /// over the stdlib versions).
@@ -111,17 +319,186 @@ pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlu
 /// made itself (a key binding written as `coroutine.wrap(function() … end)()`), that yield
 /// stopped at the nearest `resume` instead: the primitive "returned" the marker at once and its
 /// coroutine was never resumed — a dialog that opened but whose answer went nowhere. `resume`
-/// now passes the marker on up (while the caller can yield) and resumes the inner coroutine
-/// with whatever the poller sends back, so the wait goes through every level. If that wait is
-/// cancelled, close the pending inner coroutine while its execution context is still bound.
-/// Explicit user yields return normally and leave the coroutine resumable.
+/// now awaits pending waits via an async helper (while the caller can yield) and resumes the
+/// inner coroutine when ready, so the wait goes through every level. Each managed coroutine runs
+/// its body inside a recyclable `scoped_call` owned by a `<close>` driver on the coroutine's
+/// stack, so cancelling or closing the coroutine drops suspended Rust futures and closes nested
+/// `<close>` scopes at once without waiting for GC. Explicit user yields return normally and leave
+/// the coroutine resumable.
 pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     let co: Table = lua.globals().get("coroutine")?;
-    let create: Function = co.get("create")?;
+    let raw_create: Function = co.get("create")?;
     let raw_resume: Function = co.get("resume")?;
+    let raw_yield: Function = co.get("yield")?;
+    let raw_running: Function = co.get("running")?;
+
+    let exec_threads: YieldMap = Rc::new(RefCell::new(HashMap::new()));
+    let pending_wakers: PendingMap = Rc::new(RefCell::new(HashMap::new()));
+
+    let pending_wakers_wait = pending_wakers.clone();
+    let await_pending = lua.create_async_function(move |_, thread: Thread| {
+        let pw = pending_wakers_wait.borrow().get(&thread.to_pointer()).cloned();
+        async move {
+            let Some(pw) = pw else {
+                return Ok(());
+            };
+            std::future::poll_fn(|cx| if pw.arm_or_ready(cx.waker()) { Poll::Ready(()) } else { Poll::Pending }).await;
+            Ok(())
+        }
+    })?;
+
+    let exec_threads_yield = exec_threads.clone();
+    let await_yield = lua.create_async_function(move |_lua, args: MultiValue| {
+        let th: mlua::Result<Thread> = raw_running.call(());
+        let slot = th.ok().and_then(|t| exec_threads_yield.borrow().get(&t.to_pointer()).cloned());
+        async move {
+            let Some(slot) = slot else {
+                return Err(mlua::Error::runtime("coroutine.yield called outside managed coroutine"));
+            };
+            *slot.borrow_mut() = YieldSlot::Yielded(args);
+            std::future::poll_fn(|_| {
+                let mut guard = slot.borrow_mut();
+                match std::mem::replace(&mut *guard, YieldSlot::Idle) {
+                    YieldSlot::Resumed(resumed) => Poll::Ready(Ok(resumed)),
+                    other => {
+                        *guard = other;
+                        Poll::Pending
+                    }
+                }
+            })
+            .await
+        }
+    })?;
+
+    const YIELD_DISPATCH_KEY: &CStr = c"mare.exec_ctx.yield_dispatch";
+    const AWAIT_YIELD_KEY: &CStr = c"mare.exec_ctx.await_yield";
+    struct YieldDispatch {
+        exec_threads: YieldMap,
+    }
+    struct DispatchDrop(*mut YieldDispatch);
+    impl Drop for DispatchDrop {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was allocated by `Box::into_raw` in `install_coroutine_inheritance`
+            // and lives until overwritten or the `Lua` VM is dropped.
+            unsafe { drop(Box::from_raw(self.0)) };
+        }
+    }
+    unsafe extern "C-unwind" fn yield_cont(
+        l: *mut mlua::ffi::lua_State,
+        _status: c_int,
+        _ctx: mlua::ffi::lua_KContext,
+    ) -> c_int {
+        unsafe { mlua::ffi::lua_gettop(l) }
+    }
+    unsafe extern "C-unwind" fn coroutine_yield_c(l: *mut mlua::ffi::lua_State) -> c_int {
+        unsafe {
+            let nargs = mlua::ffi::lua_gettop(l);
+            mlua::ffi::lua_getfield(l, mlua::ffi::LUA_REGISTRYINDEX, YIELD_DISPATCH_KEY.as_ptr());
+            let ptr = mlua::ffi::lua_touserdata(l, -1) as *const YieldDispatch;
+            mlua::ffi::lua_pop(l, 1);
+            let is_managed = !ptr.is_null() && (*ptr).exec_threads.borrow().contains_key(&(l as *const c_void));
+            if is_managed {
+                let mut ar: mlua::ffi::lua_Debug = std::mem::zeroed();
+                // Async wrappers created after `install_coroutine_inheritance` capture this C
+                // function. Calling `lua_yield` directly from level 0 keeps `=__mlua_async_poll`
+                // at level 1 so `mlua::RawLua::is_async_wrapper_yield` still sees it.
+                let from_mlua_poll = mlua::ffi::lua_getstack(l, 1, &mut ar) != 0
+                    && mlua::ffi::lua_getinfo(l, c"S".as_ptr(), &mut ar) != 0
+                    && !ar.source.is_null()
+                    && CStr::from_ptr(ar.source) == c"=__mlua_async_poll";
+                if !from_mlua_poll {
+                    mlua::ffi::lua_checkstack(l, 2);
+                    mlua::ffi::lua_getfield(l, mlua::ffi::LUA_REGISTRYINDEX, AWAIT_YIELD_KEY.as_ptr());
+                    mlua::ffi::lua_insert(l, 1);
+                    mlua::ffi::lua_callk(l, nargs, mlua::ffi::LUA_MULTRET, 0, Some(yield_cont));
+                    return mlua::ffi::lua_gettop(l);
+                }
+            }
+            mlua::ffi::lua_yield(l, nargs)
+        }
+    }
+
+    let dispatch = Box::into_raw(Box::new(YieldDispatch { exec_threads: exec_threads.clone() }));
+    lua.set_app_data(DispatchDrop(dispatch));
+    lua.set_named_registry_value(
+        YIELD_DISPATCH_KEY.to_str().expect("utf-8"),
+        Value::LightUserData(mlua::LightUserData(dispatch.cast())),
+    )?;
+    lua.set_named_registry_value(AWAIT_YIELD_KEY.to_str().expect("utf-8"), await_yield)?;
+
+    let wrapped_f: Function = lua
+        .load(
+            r#"local running = ...
+            local probe_mt = { __close = function(self, err)
+              if err ~= nil then self[1](err) end
+            end }
+            return function(on_enter, on_close, f, ...)
+              on_enter(running())
+              local probe <close> = setmetatable({on_close}, probe_mt)
+              return f(...)
+            end"#,
+        )
+        .set_name("=mare.coroutine_body")
+        .call(co.get::<Function>("running")?)?;
+
+    let exec_threads_drv = exec_threads.clone();
+    let pending_wakers_drv = pending_wakers.clone();
+    let new_driver = lua.create_function(move |lua, (f, co_th): (Function, Thread)| {
+        lua.create_userdata(CoroutineDriver(RefCell::new(CoroutineDriverInner {
+            f,
+            wrapped_f: wrapped_f.clone(),
+            future: None,
+            yield_slot: Rc::new(RefCell::new(YieldSlot::Idle)),
+            proxy_waker: ProxyWaker::new(),
+            close_err: Rc::new(RefCell::new(None)),
+            co_ptr: co_th.to_pointer(),
+            exec_ptr: Rc::new(Cell::new(None)),
+            exec_threads: exec_threads_drv.clone(),
+            pending_wakers: pending_wakers_drv.clone(),
+            was_yielded: false,
+            body_err: None,
+        })))
+    })?;
+
+    let make_trampoline: Function = lua
+        .load(
+            r#"local raw_yield, new_driver, running, PENDING = ...
+            local pack, unpack = table.pack, table.unpack
+            return function(f)
+              return function(...)
+                local driver = new_driver(f, running())
+                local close_guard <close> = setmetatable({}, {__close = function()
+                  local ok, err = driver:close()
+                  if not ok then error(err, 0) end
+                end})
+                local r = pack(driver:step(...))
+                while true do
+                  local tag = r[1]
+                  if tag == "ready" then
+                    return unpack(r, 2, r.n)
+                  elseif tag == "err" then
+                    error(r[2], 0)
+                  elseif tag == "pending" then
+                    raw_yield(PENDING)
+                    r = pack(driver:step())
+                  else
+                    r = pack(driver:step(raw_yield(unpack(r, 2, r.n))))
+                  end
+                end
+              end
+            end"#,
+        )
+        .set_name("=mare.coroutine_trampoline")
+        .call((raw_yield, new_driver, co.get::<Function>("running")?, Value::LightUserData(Lua::poll_pending())))?;
+
+    // SAFETY: `coroutine_yield_c` follows the Lua 5.5 C yield/callk protocol and reads only
+    // registry values owned by this `Lua` instance.
+    let yield_fn = unsafe { lua.create_c_function(coroutine_yield_c)? };
+    co.set("yield", yield_fn)?;
+
     let transparent: Function = lua
         .load(
-            r#"local resume, yield, isyieldable, status, close, PENDING = ...
+            r#"local resume, isyieldable, status, close, PENDING, await_pending = ...
             local pack, unpack = table.pack, table.unpack
             return function(co, ...)
               local pending = false
@@ -131,9 +508,9 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
               local r = pack(resume(co, ...))
               while r[1] and r.n == 2 and r[2] == PENDING and isyieldable() and status(co) == "suspended" do
                 pending = true
-                local args = pack(yield(PENDING))
+                await_pending(co)
                 pending = false
-                r = pack(resume(co, unpack(args, 1, args.n)))
+                r = pack(resume(co))
               end
               return unpack(r, 1, r.n)
             end"#,
@@ -141,18 +518,19 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
         .set_name("=coroutine.resume")
         .call((
             raw_resume,
-            co.get::<Function>("yield")?,
             co.get::<Function>("isyieldable")?,
             co.get::<Function>("status")?,
             co.get::<Function>("close")?,
             Value::LightUserData(Lua::poll_pending()),
+            await_pending,
         ))?;
     co.set("resume", transparent.clone())?;
     let wrap_resume = transparent;
     co.set(
         "create",
         lua.create_function(move |lua, f: Function| {
-            let th: Thread = create.call(f)?;
+            let trampoline: Function = make_trampoline.call(f)?;
+            let th: Thread = raw_create.call(trampoline)?;
             crate::lua::attach_cov_hook(lua, &th);
             if let Some(c) = current(lua) {
                 bind(lua, &th, Some(c))?;
