@@ -2,7 +2,7 @@
 return {
 	name = "sandbox",
 	inject = { "tools", "llm", "task" },
-	provide = { "sandbox" },
+	provide = { "cells" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 60000, desc = "Script timeout in milliseconds." },
 		memory_bytes = { type = "integer", default = 33554432, desc = "Memory limit of a script VM." },
@@ -195,38 +195,69 @@ return {
 			end
 			return id, owner
 		end
+		local lib = require("mare_lib")
+		local function paginate(items, opts)
+			opts = type(opts) == "table" and opts or {}
+			local start_idx = 1
+			if opts.cursor ~= nil then
+				local parsed = tonumber(opts.cursor)
+				if not parsed or parsed < 1 or math.floor(parsed) ~= parsed then
+					lib.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
+				end
+				start_idx = parsed
+			end
+			local limit = opts.limit
+			if limit ~= nil and (type(limit) ~= "number" or limit < 1 or math.floor(limit) ~= limit) then
+				lib.fail("invalid_arguments", "limit must be a positive integer")
+			end
+			local data = mare.json.array()
+			local end_idx = limit and math.min(#items, start_idx + limit - 1) or #items
+			for i = start_idx, end_idx do
+				data[#data + 1] = items[i]
+			end
+			local next_cursor = end_idx < #items and tostring(end_idx + 1) or nil
+			return { data = data, next_cursor = next_cursor }
+		end
 		local function run(_, caller, code, options)
 			options = table.copy(options or {})
 			local caller_id, owner = owned(caller)
-			assert(not owner.resetting, "execution owner is resetting")
+			if owner.resetting then
+				lib.fail("cells.busy", "execution owner is resetting")
+			end
 			options.owner = owner
 			options.state_owner = tostring(caller_id) .. "/" .. (options.state_owner or "session")
 			owner.keys[options.state_owner] = true
-			local id = options.id or mare.crypto.uuid()
-			if type(id) ~= "string" or #id == 0 or #id > 256 or active[id] then
-				error("invalid or active sandbox run id")
+			local cell_id = options.cell_id or options.id or mare.crypto.uuid()
+			if type(cell_id) ~= "string" or #cell_id == 0 or #cell_id > 256 then
+				lib.fail("invalid_arguments", "invalid cell_id")
+			end
+			local key = tostring(caller_id or "host") .. "/" .. cell_id
+			if active[key] then
+				lib.fail("cells.duplicate_cell", "cell_id is already active: " .. cell_id)
 			end
 			local token = options.cancel and options.cancel:child() or mare.task.token()
-			active[id] = token
-			owner.runs[id] = token
-			owner.run_keys[id] = options.state_owner
-			execution_options["sandbox/" .. id] = options
+			active[key] = token
+			owner.runs[cell_id] = token
+			owner.run_keys[cell_id] = options.state_owner
+			execution_options["sandbox/" .. key] = options
 			local guard <close> = setmetatable({}, {
 				__close = function()
 					token:cancel()
-					active[id] = nil
-					owner.runs[id] = nil
-					owner.run_keys[id] = nil
-					execution_options["sandbox/" .. id] = nil
+					active[key] = nil
+					owner.runs[cell_id] = nil
+					owner.run_keys[cell_id] = nil
+					execution_options["sandbox/" .. key] = nil
 				end,
 			})
-			local owner = session_info()
+			local sess_owner = session_info()
 			local call = {
-				id = "sandbox/" .. id,
+				id = "sandbox/" .. key,
 				name = "_sandbox_script",
 				arguments = {
 					code = code,
-					capabilities = options.capabilities or {},
+					capabilities = options.capabilities
+							and (#options.capabilities > 0 and options.capabilities or mare.json.array())
+						or mare.json.array(),
 					timeout_ms = options.timeout_ms,
 					state_owner = options.state_owner,
 				},
@@ -243,7 +274,7 @@ return {
 					side_effect = info.side_effect,
 					idempotent = info.idempotent,
 					cancel = token,
-				}, { id = owner.id, generation = owner.generation })
+				}, { id = sess_owner.id, generation = sess_owner.generation })
 				if not saved then
 					return nil, err
 				end
@@ -259,7 +290,7 @@ return {
 			if svc.session and not session_info().ephemeral then
 				local ok, err = svc.session:record(
 					"sandbox/run-result",
-					{ id = id, result = result.details, error = result.is_error and result.content or nil },
+					{ id = key, result = result.details, error = result.is_error and result.content or nil },
 					{ persist = true }
 				)
 				if ok and not result.refused then
@@ -282,13 +313,15 @@ return {
 					is_error = result.is_error == true,
 					cancelled = result.cancelled == true,
 				}
-			detail.id = id
+			detail.cell_id = cell_id
 			return detail
 		end
 		cells = require("sandbox.cells")(ctx, run)
 		local function reset(caller)
 			local id, owner = owned(caller)
-			assert(not owner.resetting, "execution owner is resetting")
+			if owner.resetting then
+				lib.fail("cells.busy", "execution owner is resetting")
+			end
 			owner.resetting = true
 			local guard <close> = setmetatable({}, {
 				__close = function()
@@ -305,33 +338,41 @@ return {
 			local deadline = mare.task.clock() + 5000
 			while next(owner.runs) or next(owner.direct) do
 				if mare.task.clock() >= deadline then
-					return { ok = false, stop_unconfirmed = true }
+					lib.fail("cells.stop_unconfirmed", "active cell cleanup did not confirm before reset deadline")
 				end
 				mare.task.sleep(10)
 			end
 			for key in pairs(owner.keys) do
 				if not pool.release(key) then
-					return { ok = false, stop_unconfirmed = true }
+					lib.fail("cells.stop_unconfirmed", "retained worker cleanup did not confirm during reset")
 				end
 			end
 			owner.keys = {}
 			owner.memory.values = {}
 			owner.memory.generation = session_info().generation
-			return { ok = true }
+			return {}
 		end
-		require("mare_lib").service(ctx, "sandbox", {
+		lib.service(ctx, "cells", {
 			start = function(_, caller, code, options)
+				local _, owner = owned(caller)
+				if owner.resetting then
+					lib.fail("cells.busy", "execution owner is resetting")
+				end
+				if
+					type(options) == "table"
+					and options.timeout_ms ~= nil
+					and options.timeout_ms ~= false
+					and (math.type(options.timeout_ms) ~= "integer" or options.timeout_ms < 1)
+				then
+					lib.fail("invalid_arguments", "timeout_ms must be a positive integer or false")
+				end
 				return cells.start(code, options, caller)
 			end,
-			wait = function(_, caller, id, options)
-				return cells.wait(
-					id,
-					options,
-					require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx)
-				)
+			wait = function(_, caller, cell_id, options)
+				return cells.wait(cell_id, options, lib.caller_id(caller) or lib.caller_id(ctx))
 			end,
-			list = function(_, caller)
-				return cells.list(require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx))
+			list = function(_, caller, opts)
+				return paginate(cells.list(lib.caller_id(caller) or lib.caller_id(ctx)), opts)
 			end,
 			reset = function(_, caller)
 				return reset(caller)
@@ -348,26 +389,20 @@ return {
 				end
 				return { running = count, stored_keys = keys, retains_state = pool.retained, store_durable = false }
 			end,
-			catalog = function()
-				return catalog()
+			catalog = function(_, _, opts)
+				return paginate(catalog(), opts)
 			end,
-			execute = function(_, caller, code, options, tctx)
-				options = table.copy(options or {})
+			cancel = function(_, caller, cell_id)
 				local caller_id, owner = owned(caller)
-				assert(not owner.resetting, "execution owner is resetting")
-				options.owner = owner
-				options.state_owner = tostring(caller_id) .. "/" .. (options.state_owner or "session")
-				owner.keys[options.state_owner] = true
-				return execute(code, options, tctx)
-			end,
-			run = run,
-			cancel = function(_, caller, id)
-				local _, owner = owned(caller)
-				local token = owner.runs[id]
+				local was_running = cells.cancel(caller_id, cell_id)
+				if was_running == nil then
+					lib.fail("cells.unknown_cell", "unknown cell: " .. tostring(cell_id))
+				end
+				local token = owner.runs[cell_id]
 				if token then
 					token:cancel()
 				end
-				return token ~= nil
+				return { cancelled = was_running }
 			end,
 		})
 		ctx.tools:register_executor("lua", {

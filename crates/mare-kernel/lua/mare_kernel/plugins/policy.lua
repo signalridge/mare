@@ -96,7 +96,7 @@ local function contract(prims)
 				"run the point's rewriters over the call",
 				{ point = REWRITE_POINT },
 				{ "point", "call" },
-				{ lua = { call = "table" } }
+				{ lua = { call = "table" }, access = "peer" }
 			),
 		},
 	}

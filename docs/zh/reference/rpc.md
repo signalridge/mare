@@ -62,6 +62,92 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachment metadata. |
 | `text` | `string` | 是 | Queued input text. |
 
+### cells
+
+#### `cells.cancel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cell_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cancelled` | `boolean` | 是 |  |
+
+#### `cells.catalog`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ declaration: string, description: string, name: string, output_schema: object, parameters: object }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.reset`
+
+无参数。
+
+结果: `object`
+
+#### `cells.start`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `capabilities` | `string[]` |  |  |
+| `cell_id` | `string` |  |  |
+| `code` | `string` | 是 |  |
+| `max_output_tokens` | `integer` |  |  |
+| `state_owner` | `string` |  |  |
+| `timeout_ms` | `integer \| false` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+结果: `mare.CellResult`
+
+#### `cells.status`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `retains_state` | `boolean` | 是 |  |
+| `running` | `integer` | 是 |  |
+| `store_durable` | `boolean` | 是 |  |
+| `stored_keys` | `integer` | 是 |  |
+
+#### `cells.wait`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cell_id` | `string` | 是 |  |
+| `max_output_tokens` | `integer` |  |  |
+| `terminate` | `boolean` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+结果: `mare.CellResult`
+
 ### command
 
 #### `command.run`
@@ -966,83 +1052,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `registration_id` | `string` | 是 |  |
 
 结果: `ReleaseResult`
-
-### sandbox
-
-#### `sandbox.cancel`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `OkResult`
-
-#### `sandbox.catalog`
-
-无参数。
-
-结果: `object[]`
-
-#### `sandbox.list`
-
-无参数。
-
-结果: `{ cellId: string, status: string }[]`
-
-#### `sandbox.reset`
-
-无参数。
-
-结果: `OkResult`
-
-#### `sandbox.run`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `code` | `string` | 是 |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-结果: `SandboxRunResult`
-
-#### `sandbox.start`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `code` | `string` | 是 |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-结果: `SandboxCellResult`
-
-#### `sandbox.status`
-
-无参数。
-
-结果: `object`
-
-#### `sandbox.wait`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `terminate` | `boolean` |  | (default `false`) |
-
-结果: `SandboxCellResult`
 
 ### services
 

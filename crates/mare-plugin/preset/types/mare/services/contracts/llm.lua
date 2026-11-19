@@ -203,7 +203,7 @@ return {
 			status_lines = { access = "peer" },
 			has_credentials = { access = "peer" },
 			alias_target = { access = "peer" },
-			model_default = {},
+			model_default = { access = "peer" },
 			refresh_catalog = {},
 			api_key = {},
 			has_api_key = { access = "peer" },

@@ -50,7 +50,7 @@ local CONTRACT = {
 			"peer"
 		),
 		reload = method("reload plugin `name`, or all plugins", { name = { type = "string" } }, { "name" }),
-		reload_barrier = method("wait until no reload is running"),
+		reload_barrier = method("wait until no reload is running", {}, {}, "peer"),
 		reload_generation = method(
 			"the running (or latest) reload's generation: one more per plugin reload and per config row update"
 		),

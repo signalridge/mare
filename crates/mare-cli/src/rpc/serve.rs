@@ -159,7 +159,6 @@ async fn serve_inner<R, W>(
         owned_disposers: RefCell::new(HashMap::new()),
         tool_registrations: RefCell::new(HashMap::new()),
         tree_hooks: RefCell::new(HashMap::new()),
-        sandbox_runs: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -2529,7 +2528,7 @@ const RELOAD_EXEMPT: &[&str] = &[
     methods::PROMPT_TRY,
     methods::ABORT,
     "subagent.cancel",
-    methods::SANDBOX_CANCEL,
+    "cells.cancel",
     methods::STATE_GET,
     "status.get",
 ];

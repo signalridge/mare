@@ -1,9 +1,15 @@
 -- Asynchronous script cells. Results are consumed once, with an output cursor per cell.
 return function(ctx, run)
+	local lib = require("mare_lib")
 	local cells = {}
+	local function cell_key(owner, cell_id)
+		return tostring(owner or "host") .. "/" .. tostring(cell_id)
+	end
 	local function integer(value, default, max)
 		value = value == nil and default or value
-		assert(math.type(value) == "integer" and value >= 0 and value <= max, "invalid cell wait/output budget")
+		if math.type(value) ~= "integer" or value < 0 or value > max then
+			lib.fail("invalid_arguments", "invalid cell wait/output budget")
+		end
 		return value
 	end
 	local function snapshot(cell, options)
@@ -46,7 +52,7 @@ return function(ctx, run)
 			return mare.json.decode_lossless(mare.json.encode_strict(value))
 		end
 		local result = {
-			cell_id = cell.id,
+			cell_id = cell.cell_id,
 			status = status,
 			content = clone_json(content),
 			result = clone_json(cell.done and cell.result.result or mare.json.null),
@@ -56,22 +62,15 @@ return function(ctx, run)
 			stop_unconfirmed = cell.done and cell.result.stop_unconfirmed or nil,
 		}
 		if cell.done then
-			cells[cell.id] = nil
+			cells[cell.key] = nil
 		end
 		return result
 	end
-	local function wait(id, options, owner)
+	local function wait(cell_id, options, owner)
 		options = options or {}
-		local cell = cells[id]
-		if not cell or (owner and cell.owner ~= owner) then
-			return {
-				cell_id = id,
-				status = "missing",
-				content = mare.json.array(),
-				is_error = true,
-				error = "Script cell does not exist or was already consumed",
-				cancelled = false,
-			}
+		local cell = cells[cell_key(owner, cell_id)]
+		if not cell then
+			lib.fail("cells.unknown_cell", "unknown cell: " .. tostring(cell_id))
 		end
 		if options.terminate then
 			cell.cancel:cancel()
@@ -83,7 +82,7 @@ return function(ctx, run)
 		while not cell.done and not cell.notified and mare.task.clock() < deadline do
 			if options.cancel and options.cancel:is_cancelled() then
 				return {
-					cell_id = id,
+					cell_id = cell.cell_id,
 					status = "running",
 					content = mare.json.array(),
 					is_error = true,
@@ -96,7 +95,7 @@ return function(ctx, run)
 		cell.notified = false
 		if options.terminate and not cell.done then
 			return {
-				cell_id = id,
+				cell_id = cell.cell_id,
 				status = "running",
 				content = mare.json.array(),
 				is_error = true,
@@ -115,9 +114,21 @@ return function(ctx, run)
 		for _ in pairs(cells) do
 			count = count + 1
 		end
-		assert(count < 32, "script cell limit reached; consume or terminate an existing cell")
-		local id = options.id or mare.crypto.uuid()
-		assert(type(id) == "string" and #id > 0 and #id <= 256 and not cells[id], "invalid or duplicate script cell id")
+		if count >= 32 then
+			lib.fail("cells.cell_limit_reached", "script cell limit reached; consume or terminate an existing cell")
+		end
+		if
+			options.cell_id ~= nil
+			and (type(options.cell_id) ~= "string" or #options.cell_id == 0 or #options.cell_id > 128)
+		then
+			lib.fail("invalid_arguments", "cell_id must be a non-empty string up to 128 bytes")
+		end
+		local owner = lib.caller_id(caller) or lib.caller_id(ctx)
+		local cell_id = options.cell_id or mare.crypto.uuid()
+		local key = cell_key(owner, cell_id)
+		if cells[key] then
+			lib.fail("cells.duplicate_cell", "cell_id is already active: " .. cell_id)
+		end
 		local token = options.cancel and options.cancel:child() or mare.task.token()
 		local initial_done = false
 		local wait_cancel = options.wait_cancel
@@ -135,21 +146,22 @@ return function(ctx, run)
 				end
 				if not initial_done then
 					token:cancel()
-					cells[id] = nil
+					cells[key] = nil
 				end
 			end,
 		})
 		local cell = {
-			owner = require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx),
-			id = id,
+			owner = owner,
+			key = key,
+			cell_id = cell_id,
 			cancel = token,
 			items = {},
 			cursor = 0,
 			done = false,
 			notified = false,
 		}
-		cells[id] = cell
-		options.id = id
+		cells[key] = cell
+		options.cell_id = cell_id
 		options.cancel = token
 		local channel, channel_error
 		if require("mare_lib").callable(ctx.tools.output_channel) then
@@ -208,30 +220,39 @@ return function(ctx, run)
 		end)
 		local waiting = table.copy(options)
 		waiting.cancel = wait_cancel or options.cancel
-		local result = wait(id, waiting, require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx))
+		local result = wait(cell_id, waiting, owner)
 		initial_done = not (wait_cancel and wait_cancel:is_cancelled())
 		return result
 	end
+	local function cancel(owner, cell_id)
+		local cell = cells[cell_key(owner, cell_id)]
+		if not cell then
+			return nil
+		end
+		local running = not cell.done
+		cell.cancel:cancel()
+		return running
+	end
 	local function list(owner)
 		local out = mare.json.array()
-		for id, cell in pairs(cells) do
+		for _, cell in pairs(cells) do
 			if not owner or cell.owner == owner then
-				out[#out + 1] = { id = id, status = cell.done and "completed" or "running" }
+				out[#out + 1] = { cell_id = cell.cell_id, status = cell.done and "completed" or "running" }
 			end
 		end
 		table.sort(out, function(a, b)
-			return a.id < b.id
+			return a.cell_id < b.cell_id
 		end)
 		return out
 	end
 	local function clear(owner)
-		for id, cell in pairs(cells) do
+		for key, cell in pairs(cells) do
 			if not owner or cell.owner == owner then
 				if cell.output_channel then
 					cell.output_channel:close()
 				end
 				cell.cancel:cancel()
-				cells[id] = nil
+				cells[key] = nil
 			end
 		end
 	end
@@ -243,5 +264,5 @@ return function(ctx, run)
 			clear()
 		end
 	end, "cleanup")
-	return { start = start, wait = wait, list = list, clear = clear }
+	return { start = start, wait = wait, cancel = cancel, list = list, clear = clear }
 end

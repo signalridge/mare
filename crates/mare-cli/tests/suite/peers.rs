@@ -672,29 +672,111 @@ end }"#;
     assert!(!json_path.exists(), "the registration outlived the session");
 }
 
-/// a-step3 #1: sandbox calls belong to the connection that makes them. A peer allowed to reset its
-/// sandbox resets its own, not the primary's: the primary's running cell is still there.
+/// a-step3 #1: cell calls belong to the connection that makes them. A peer allowed to reset its
+/// cells resets its own, not the primary's: the primary's running cell is still there.
 #[test]
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
-    let mut s = session(json!([]), r#"allow = { "sandbox.reset", "sandbox.list" }"#);
+    let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list" }"#);
     let _wd = watchdog(s.child.id(), 60);
     let started = s.primary.call(
-        "sandbox.start",
-        json!({ "id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yieldTimeMs": 1000 }),
+        "cells.start",
+        json!({ "cell_id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yield_time_ms": 1000 }),
         |_| json!(null),
     );
     assert_eq!(started["result"]["status"], "running", "{started}");
     let mut b = s.peer_with(json!({}));
-    let reset = b.call("sandbox.reset", json!({}), |_| json!(null));
-    assert_eq!(reset["result"]["ok"], true, "{reset}");
-    let listed = s.primary.call("sandbox.list", json!({}), |_| json!(null));
-    let cells = listed["result"].as_array().cloned().unwrap_or_default();
+    let reset = b.call("cells.reset", json!({}), |_| json!(null));
+    assert!(reset.get("error").is_none(), "{reset}");
+    let listed = s.primary.call("cells.list", json!({}), |_| json!(null));
+    let cells = listed["result"]["data"].as_array().cloned().unwrap_or_default();
     assert!(
-        cells.iter().any(|c| c["cellId"] == "cell-a" && c["status"] == "running"),
+        cells.iter().any(|c| c["cell_id"] == "cell-a" && c["status"] == "running"),
         "the peer's reset cleared the primary's cell: {listed}"
     );
-    s.primary.call("sandbox.cancel", json!({ "id": "cell-a" }), |_| json!(null));
+    s.primary.call("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
     drop(b);
+    s.shutdown();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peers_disconnected_cell_reaps_its_child_process() {
+    let mut s = session(json!([]), r#"allow = { "cells.start", "cells.list" }"#);
+    let _wd = watchdog(s.child.id(), 60);
+    let pid_file = s._home.path().join("cell-child.pid");
+    let code = format!(
+        "return tools.bash({{ command = {} }})",
+        serde_json::to_string(&format!("echo $$ > {}; exec sleep 60", pid_file.display())).unwrap()
+    );
+    let mut peer = s.peer_with(json!({}));
+    let started = peer.call(
+        "cells.start",
+        json!({
+            "cell_id": "peer-proc",
+            "code": code,
+            "capabilities": ["bash"],
+            "yield_time_ms": 400
+        }),
+        |_| json!(null),
+    );
+    assert!(started.get("error").is_none(), "{started}");
+    assert_eq!(started["result"]["status"], "running", "{started}");
+
+    let t0 = Instant::now();
+    let child_pid: u32 = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(15), "child pid file never appeared");
+        std::thread::yield_now();
+    };
+    let proc_dir = PathBuf::from(format!("/proc/{child_pid}"));
+    assert!(proc_dir.exists(), "cell child process {child_pid} should be running");
+
+    // Primary must not see peer's cell.
+    let primary_list = s.primary.call("cells.list", json!({}), |_| json!(null));
+    assert_eq!(primary_list["result"]["data"], json!([]), "{primary_list}");
+
+    // Drop peer connection without cancel/reset: owned cleanup must kill & reap child_pid.
+    drop(peer);
+    let deadline = Instant::now();
+    while proc_dir.exists() {
+        assert!(
+            deadline.elapsed() < Duration::from_secs(15),
+            "disconnected peer's cell child process {child_pid} was not reaped"
+        );
+        std::thread::yield_now();
+    }
+
+    let primary_status = s.primary.call("cells.status", json!({}), |_| json!(null));
+    assert!(primary_status.get("error").is_none(), "{primary_status}");
+    s.shutdown();
+}
+
+#[test]
+fn a_peer_without_cells_grant_cannot_call_cells() {
+    let s = session(json!([]), r#"allow = { "cells.list" }"#);
+    let _wd = watchdog(s.child.id(), 60);
+    let mut peer = s.peer_with(json!({}));
+
+    let listed = peer.call("cells.list", json!({}), |_| json!(null));
+    assert!(listed.get("error").is_none(), "granted cells.list should succeed: {listed}");
+
+    for (method, params) in [
+        ("cells.start", json!({ "code": "return 1" })),
+        ("cells.wait", json!({ "cell_id": "x" })),
+        ("cells.cancel", json!({ "cell_id": "x" })),
+        ("cells.reset", json!({})),
+        ("cells.status", json!({})),
+        ("cells.catalog", json!({})),
+    ] {
+        let res = peer.call(method, params, |_| json!(null));
+        assert_eq!(res["error"]["data"]["code"], "denied", "{method} must be denied without grant: {res}");
+    }
+
+    drop(peer);
     s.shutdown();
 }
 

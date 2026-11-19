@@ -70,10 +70,6 @@ return {
 		optional = {},
 	},
 	["review"] = { required = { "run", "viewer" }, optional = {} },
-	["sandbox"] = {
-		required = { "catalog", "execute", "run", "cancel", "reset", "status", "start", "wait", "list" },
-		optional = {},
-	},
 	["tools"] = {
 		essential = true,
 		required = {

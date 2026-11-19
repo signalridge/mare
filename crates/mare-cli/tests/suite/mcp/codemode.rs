@@ -20,7 +20,7 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "M", h.service_table("mcp").unwrap());
-        global(&h, "SB", h.service_table("sandbox").unwrap());
+        global(&h, "SB", h.service_table("cells").unwrap());
 
         wait_until(15, "direct tool from codemode server registered", || {
             let h = h.clone();
@@ -44,7 +44,7 @@ async fn mcp_codemode_tier_isolates_top_level_and_obeys_disabled_list() {
             r#"local mc = {}
                for _, d in ipairs(M:catalog("codemode")) do mc[#mc + 1] = d.name end
                local has_cm, has_blocked = false, false
-               for _, d in ipairs(SB:catalog()) do
+               for _, d in ipairs(SB:catalog().data) do
                  if d.name == "mcp__cm__echo" then has_cm = true end
                  if d.name == "mcp__cm__blocked_one" then has_blocked = true end
                end

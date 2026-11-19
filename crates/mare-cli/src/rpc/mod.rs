@@ -53,7 +53,6 @@ mod peer_client;
 mod proc_rpc;
 mod providers;
 mod records;
-mod sandbox;
 mod serve;
 mod services;
 mod tree_hooks;
@@ -152,7 +151,6 @@ struct Conn {
     tool_registrations: RefCell<HashMap<String, Function>>,
     /// remote hooks on the cordis tree: registration id -> the listener's dispose
     tree_hooks: RefCell<HashMap<String, mlua::Value>>,
-    sandbox_runs: RefCell<HashMap<String, mare_binding::task::Token>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -475,11 +473,6 @@ impl Conn {
     }
 
     fn cancel_pending_with(&self, method: Option<&str>, error: proto::RpcError) {
-        if method.is_none() {
-            for token in self.sandbox_runs.borrow().values() {
-                token.0.cancel();
-            }
-        }
         let pending = {
             let mut map = self.pending.borrow_mut();
             let ids: Vec<_> =

@@ -62,6 +62,92 @@ Result:
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | yes | Queued image attachment metadata. |
 | `text` | `string` | yes | Queued input text. |
 
+### cells
+
+#### `cells.cancel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cell_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cancelled` | `boolean` | yes |  |
+
+#### `cells.catalog`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ declaration: string, description: string, name: string, output_schema: object, parameters: object }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.reset`
+
+No parameters.
+
+Result: `object`
+
+#### `cells.start`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `capabilities` | `string[]` |  |  |
+| `cell_id` | `string` |  |  |
+| `code` | `string` | yes |  |
+| `max_output_tokens` | `integer` |  |  |
+| `state_owner` | `string` |  |  |
+| `timeout_ms` | `integer \| false` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+Result: `mare.CellResult`
+
+#### `cells.status`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `retains_state` | `boolean` | yes |  |
+| `running` | `integer` | yes |  |
+| `store_durable` | `boolean` | yes |  |
+| `stored_keys` | `integer` | yes |  |
+
+#### `cells.wait`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cell_id` | `string` | yes |  |
+| `max_output_tokens` | `integer` |  |  |
+| `terminate` | `boolean` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+Result: `mare.CellResult`
+
 ### command
 
 #### `command.run`
@@ -966,83 +1052,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `registration_id` | `string` | yes |  |
 
 Result: `ReleaseResult`
-
-### sandbox
-
-#### `sandbox.cancel`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `OkResult`
-
-#### `sandbox.catalog`
-
-No parameters.
-
-Result: `object[]`
-
-#### `sandbox.list`
-
-No parameters.
-
-Result: `{ cellId: string, status: string }[]`
-
-#### `sandbox.reset`
-
-No parameters.
-
-Result: `OkResult`
-
-#### `sandbox.run`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `code` | `string` | yes |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-Result: `SandboxRunResult`
-
-#### `sandbox.start`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `code` | `string` | yes |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-Result: `SandboxCellResult`
-
-#### `sandbox.status`
-
-No parameters.
-
-Result: `object`
-
-#### `sandbox.wait`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `terminate` | `boolean` |  | (default `false`) |
-
-Result: `SandboxCellResult`
 
 ### services
 

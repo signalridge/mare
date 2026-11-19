@@ -62,6 +62,92 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
 | `text` | `string` | はい | Queued input text. |
 
+### cells
+
+#### `cells.cancel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cell_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cancelled` | `boolean` | はい |  |
+
+#### `cells.catalog`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ declaration: string, description: string, name: string, output_schema: object, parameters: object }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+
+#### `cells.reset`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `cells.start`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `capabilities` | `string[]` |  |  |
+| `cell_id` | `string` |  |  |
+| `code` | `string` | はい |  |
+| `max_output_tokens` | `integer` |  |  |
+| `state_owner` | `string` |  |  |
+| `timeout_ms` | `integer \| false` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+結果: `mare.CellResult`
+
+#### `cells.status`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `retains_state` | `boolean` | はい |  |
+| `running` | `integer` | はい |  |
+| `store_durable` | `boolean` | はい |  |
+| `stored_keys` | `integer` | はい |  |
+
+#### `cells.wait`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cell_id` | `string` | はい |  |
+| `max_output_tokens` | `integer` |  |  |
+| `terminate` | `boolean` |  |  |
+| `yield_time_ms` | `integer` |  |  |
+
+結果: `mare.CellResult`
+
 ### command
 
 #### `command.run`
@@ -966,83 +1052,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `registration_id` | `string` | はい |  |
 
 結果: `ReleaseResult`
-
-### sandbox
-
-#### `sandbox.cancel`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `OkResult`
-
-#### `sandbox.catalog`
-
-パラメーターなし。
-
-結果: `object[]`
-
-#### `sandbox.list`
-
-パラメーターなし。
-
-結果: `{ cellId: string, status: string }[]`
-
-#### `sandbox.reset`
-
-パラメーターなし。
-
-結果: `OkResult`
-
-#### `sandbox.run`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `code` | `string` | はい |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-結果: `SandboxRunResult`
-
-#### `sandbox.start`
-
-Controlled script request; capabilities are existing tool names, never executable host code.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `code` | `string` | はい |  |
-| `capabilities` | `string[]` |  | (default `[]`) |
-| `timeoutMs` | `SandboxTimeout \| null` |  |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `stateOwner` | `string \| null` |  |  |
-
-結果: `SandboxCellResult`
-
-#### `sandbox.status`
-
-パラメーターなし。
-
-結果: `object`
-
-#### `sandbox.wait`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `yieldTimeMs` | `integer \| null` |  |  |
-| `maxOutputTokens` | `integer \| null` |  |  |
-| `terminate` | `boolean` |  | (default `false`) |
-
-結果: `SandboxCellResult`
 
 ### services
 
