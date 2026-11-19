@@ -589,3 +589,29 @@ fn ambiguous_or_already_valid_values_keep_their_shape() {
         assert_eq!(shaped, value, "{value} under {schema}");
     }
 }
+
+#[test]
+fn contract_schema_supports_scalar_bounds_while_tool_schema_rejects_them() {
+    let raw = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "cols": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+    });
+    assert!(Schema::compile(raw.clone()).is_err());
+    let contract = Schema::compile_contract(raw).unwrap();
+    assert!(contract.validate(&json!({ "cols": 80, "name": "dev" })).is_ok());
+    assert!(contract.validate(&json!({ "cols": 0 })).is_err());
+    assert!(contract.validate(&json!({ "cols": 501 })).is_err());
+    assert!(contract.validate(&json!({ "name": "" })).is_err());
+    assert!(contract.validate(&json!({ "name": "a".repeat(129) })).is_err());
+    assert!(
+        Schema::compile_contract(json!({
+            "type": "object",
+            "properties": { "bad": { "type": "string", "minLength": -1 } }
+        }))
+        .is_err()
+    );
+}

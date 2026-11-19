@@ -1,8 +1,5 @@
 ---@meta _
 
----@alias mare.TerminalSignal "SIGINT"|"SIGTERM"|"SIGKILL"|"SIGTSTP"|"SIGHUP"
----@alias mare.TerminalStatus "running"|"exited"
-
 ---@class mare.TerminalSessionSnapshot
 ---@field terminal_id string
 ---@field name? string

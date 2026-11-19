@@ -134,16 +134,18 @@ pub(super) struct View {
     osc_budget: OscBudget,
 }
 impl View {
-    pub fn new(rows: u16, cols: u16) -> Self {
-        Self {
+    pub fn new(rows: u16, cols: u16) -> mlua::Result<Self> {
+        let rows = NonZeroU16::new(rows).ok_or_else(|| super::rt_err("PTY_SIZE: rows must be positive"))?;
+        let cols = NonZeroU16::new(cols).ok_or_else(|| super::rt_err("PTY_SIZE: cols must be positive"))?;
+        Ok(Self {
             parser: vt100::Parser::new_with_callbacks(
-                NonZeroU16::new(rows).unwrap(),
-                NonZeroU16::new(cols).unwrap(),
+                rows,
+                cols,
                 0,
                 Events { max_bytes: 4 * 1024 * 1024, max_lines: 10000, ..Events::default() },
             ),
             osc_budget: OscBudget::default(),
-        }
+        })
     }
     pub fn limits(&mut self, max_bytes: usize, max_lines: usize) {
         let e = self.parser.callbacks_mut();
@@ -220,7 +222,7 @@ mod tests {
     #[test]
     fn fragmented_protocol_cr_alternate_and_queries() {
         let lua = mlua::Lua::new();
-        let mut v = View::new(3, 20);
+        let mut v = View::new(3, 20).unwrap();
         v.feed(b"old\rnew\x1b]133;");
         v.feed(b"D;7\x07");
         let s = v.snapshot(&lua, 256 * 1024, true).unwrap();
@@ -232,9 +234,14 @@ mod tests {
         assert_eq!(v.snapshot(&lua, 256 * 1024, true).unwrap().get::<String>("screen").unwrap(), "new");
     }
     #[test]
+    fn new_rejects_zero_dimensions_without_panicking() {
+        assert!(View::new(0, 80).is_err());
+        assert!(View::new(24, 0).is_err());
+    }
+    #[test]
     fn history_and_utf8_pages_are_bounded_and_queries_do_not_grow() {
         let lua = mlua::Lua::new();
-        let mut v = View::new(2, 20);
+        let mut v = View::new(2, 20).unwrap();
         v.limits(16, 2);
         v.feed("one\r\ntwo\r\nthree\r\nfour\r\n世界".as_bytes());
         let page = v.page(&lua, 0, 500, 4).unwrap();

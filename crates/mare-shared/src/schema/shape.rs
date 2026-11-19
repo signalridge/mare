@@ -52,7 +52,7 @@ fn admits(schema: &Value) -> (bool, bool) {
 }
 
 fn valid(value: &Value, schema: &Value) -> bool {
-    super::Schema::compile_value(schema.clone()).is_ok_and(|check| check.validate(value).is_ok())
+    super::Schema::compile_contract_value(schema.clone()).is_ok_and(|check| check.validate(value).is_ok())
 }
 
 fn size(value: &Value) -> usize {

@@ -9,7 +9,7 @@ mod shape;
 mod tests;
 
 use budget::{build_validator, validate_with_budget};
-use check::{check_output_schema, check_schema, check_value};
+use check::{check_contract_schema, check_output_schema, check_schema, check_value};
 pub use equal::{json_equal, try_json_equal};
 use serde_json::Value;
 pub use shape::shape_empty;
@@ -27,8 +27,22 @@ pub struct Schema(jsonschema::Validator, bool, usize);
 
 impl Schema {
     pub fn compile(value: Value) -> Result<Self, String> {
+        Self::compile_object(value, check_schema)
+    }
+
+    /// Service contracts share the tool schema subset plus scalar bounds (`minimum`, `maximum`,
+    /// `minLength`, `maxLength`) so RPC parameter ranges validate at the schema boundary without
+    /// expanding LLM tool declarations.
+    pub fn compile_contract(value: Value) -> Result<Self, String> {
+        Self::compile_object(value, check_contract_schema)
+    }
+
+    fn compile_object(
+        value: Value,
+        checker: fn(&Value, &str, usize, &mut usize) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let is_object_root = value.get("type") == Some(&Value::String("object".into()));
-        let mut schema = Self::compile_value(value)?;
+        let mut schema = Self::compile_value_with(value, checker)?;
         if !is_object_root {
             return Err("$: root schema must have type object".into());
         }
@@ -38,9 +52,20 @@ impl Schema {
 
     /// A canonical result may be any lossless JSON value; argument schemas remain objects.
     pub fn compile_value(value: Value) -> Result<Self, String> {
+        Self::compile_value_with(value, check_schema)
+    }
+
+    pub fn compile_contract_value(value: Value) -> Result<Self, String> {
+        Self::compile_value_with(value, check_contract_schema)
+    }
+
+    fn compile_value_with(
+        value: Value,
+        checker: fn(&Value, &str, usize, &mut usize) -> Result<(), String>,
+    ) -> Result<Self, String> {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
         let mut budget = MAX_NODES;
-        check_schema(&value, "$", 0, &mut budget)?;
+        checker(&value, "$", 0, &mut budget)?;
         let schema_nodes = MAX_NODES - budget;
         Ok(Self(build_validator(&value, false)?, false, schema_nodes))
     }

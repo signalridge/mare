@@ -508,9 +508,11 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     let cancel = CancellationToken::new();
     for (name, spec) in &definition.methods {
         let wire = remote_spec(lua, declared.as_ref(), &definition.name, name, spec)?;
-        let arguments = mare_shared::schema::Schema::compile(wire.params.clone()).map_err(mlua::Error::runtime)?;
-        let response = mare_shared::schema::Schema::compile(mare_kernel::contracts::result_wrapper(&wire.result))
-            .map_err(mlua::Error::runtime)?;
+        let arguments =
+            mare_shared::schema::Schema::compile_contract(wire.params.clone()).map_err(mlua::Error::runtime)?;
+        let response =
+            mare_shared::schema::Schema::compile_contract(mare_kernel::contracts::result_wrapper(&wire.result))
+                .map_err(mlua::Error::runtime)?;
         let remote = RemoteMethod {
             connection: Rc::downgrade(conn),
             registration: id.clone(),

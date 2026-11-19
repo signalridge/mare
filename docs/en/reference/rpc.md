@@ -1462,7 +1462,7 @@ Result: `mare.SubagentWaitResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `grace_ms` | `integer` |  |  |
+| `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
 Result: `object`
@@ -1496,7 +1496,7 @@ Result: `mare.TerminalSessionSnapshot`
 |---|---|---|---|
 | `count` | `integer` |  |  |
 | `cursor` | `integer` |  |  |
-| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
 | `offset` | `integer` |  |  |
 | `screen` | `boolean` |  |  |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
@@ -1518,7 +1518,7 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Output and rendered screen are truncated at a UTF-8 boundary (always returning at least one character if non-empty) and `truncated` is set true. |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`. |
 | `screen` | `boolean` |  |  |
 | `submit` | `boolean` |  |  |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |

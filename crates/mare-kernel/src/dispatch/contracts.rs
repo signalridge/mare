@@ -228,7 +228,9 @@ fn compile(service: &str, what: &str, schema: &Json) -> mlua::Result<()> {
     if schema.to_string().len() > SERVICE_SCHEMA_MAX_BYTES {
         return Err(error(service, format!("{what} schema exceeds 64 KiB")));
     }
-    mare_shared::schema::Schema::compile(schema.clone()).map(|_| ()).map_err(|e| error(service, format!("{what}: {e}")))
+    mare_shared::schema::Schema::compile_contract(schema.clone())
+        .map(|_| ())
+        .map_err(|e| error(service, format!("{what}: {e}")))
 }
 
 fn keyword<T>(

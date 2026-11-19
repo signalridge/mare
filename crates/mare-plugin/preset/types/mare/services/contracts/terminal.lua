@@ -47,19 +47,31 @@ terminal_snapshot.title = "mare.TerminalSessionSnapshot"
 
 local max_bytes_send_schema = {
 	type = "integer",
-	description = "Maximum output bytes to return (>= 1, default 262144). Output and rendered screen are truncated at a UTF-8 boundary (always returning at least one character if non-empty) and `truncated` is set true.",
+	minimum = 1,
+	maximum = 4194304,
+	description = "Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`.",
 }
 local max_bytes_read_schema = {
 	type = "integer",
-	description = "Maximum output bytes to return (>= 1, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
+	minimum = 1,
+	maximum = 4194304,
+	description = "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
 }
 local terminal_id_schema = {
 	type = "string",
+	minLength = 1,
 	description = "Owned terminal identifier returned by `terminal.open`.",
 }
-local cols_schema = { type = "integer", description = "Terminal columns (1..500, default 80)." }
-local rows_schema = { type = "integer", description = "Terminal rows (1..200, default 24)." }
-local wait_ms_schema = { type = "integer", description = "Optional bounded wait in milliseconds (0..60000)." }
+local cols_schema =
+	{ type = "integer", minimum = 1, maximum = 500, description = "Terminal columns (1..500, default 80)." }
+local rows_schema =
+	{ type = "integer", minimum = 1, maximum = 200, description = "Terminal rows (1..200, default 24)." }
+local wait_ms_schema = {
+	type = "integer",
+	minimum = 0,
+	maximum = 60000,
+	description = "Optional bounded wait in milliseconds (0..60000).",
+}
 
 return {
 	["terminal"] = {
@@ -77,15 +89,20 @@ return {
 				expose = "both",
 				access = "primary",
 				params = object({
-					name = { type = "string", description = "Optional unique name within this owner (1..128 bytes)." },
+					name = {
+						type = "string",
+						minLength = 1,
+						maxLength = 128,
+						description = "Optional unique name within this owner (1..128 bytes).",
+					},
 					cmd = string,
 					args = { type = "array", items = string },
 					cwd = string,
 					env = map(string),
 					cols = cols_schema,
 					rows = rows_schema,
-					buffer_bytes = integer,
-					scrollback_lines = integer,
+					buffer_bytes = { type = "integer", minimum = 1024, maximum = 4194304 },
+					scrollback_lines = { type = "integer", minimum = 0 },
 					emulate = boolean,
 				}),
 				order = { "..." },
@@ -117,9 +134,9 @@ return {
 				access = "peer",
 				params = object({
 					terminal_id = terminal_id_schema,
-					offset = integer,
-					count = integer,
-					cursor = integer,
+					offset = { type = "integer", minimum = 0 },
+					count = { type = "integer", minimum = 1, maximum = 100000 },
+					cursor = { type = "integer", minimum = 0 },
 					max_bytes = max_bytes_read_schema,
 					screen = boolean,
 					wait_ms = wait_ms_schema,
@@ -175,7 +192,15 @@ return {
 				doc = "Stop and close an owned PTY session cleanly.",
 				expose = "both",
 				access = "primary",
-				params = object({ terminal_id = terminal_id_schema, grace_ms = integer }, { "terminal_id" }),
+				params = object({
+					terminal_id = terminal_id_schema,
+					grace_ms = {
+						type = "integer",
+						minimum = 0,
+						maximum = 30000,
+						description = "Optional SIGTERM grace period in milliseconds (0..30000, default 3000).",
+					},
+				}, { "terminal_id" }),
 				order = { "..." },
 				result = object({
 					terminal_id = string,

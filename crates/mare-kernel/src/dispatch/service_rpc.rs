@@ -132,9 +132,10 @@ impl ServiceExports {
         let mut methods = BTreeMap::new();
         let settle: Function = lua.load(super::contracts::SETTLE).set_name("=service-settle").into_function()?;
         for (method, spec) in contract.methods.iter().filter(|(_, spec)| spec.typed) {
-            let arguments = mare_shared::schema::Schema::compile(spec.params.clone()).map_err(invalid)?;
-            let response = mare_shared::schema::Schema::compile(super::contracts::result_wrapper(&spec.result))
-                .map_err(invalid)?;
+            let arguments = mare_shared::schema::Schema::compile_contract(spec.params.clone()).map_err(invalid)?;
+            let response =
+                mare_shared::schema::Schema::compile_contract(super::contracts::result_wrapper(&spec.result))
+                    .map_err(invalid)?;
             let order = lua.create_sequence_from(spec.order.iter().map(String::as_str))?;
             let handler: Function = lua.load(super::contracts::ADAPTER).set_name("=service-adapter").call((
                 method.as_str(),

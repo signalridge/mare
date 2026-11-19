@@ -20,23 +20,55 @@ pub(super) fn check_value(v: &Value, path: &str, depth: usize, budget: &mut usiz
     Ok(())
 }
 
-fn check_schema_list(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+fn check_schema_list(
+    val: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+    allow_bounds: bool,
+) -> Result<(), String> {
     let a = val.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{path}: expected a nonempty array"))?;
     for (i, s) in a.iter().enumerate() {
-        check_schema(s, &format!("{path}/{i}"), depth + 1, budget)?;
+        check_schema_with(s, &format!("{path}/{i}"), depth + 1, budget, allow_bounds)?;
     }
     Ok(())
 }
 
-fn check_schema_map(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+fn check_schema_map(
+    val: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+    allow_bounds: bool,
+) -> Result<(), String> {
     let map = val.as_object().ok_or_else(|| format!("{path}: expected an object"))?;
     for (name, schema) in map {
-        check_schema(schema, &format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")), depth + 1, budget)?;
+        check_schema_with(
+            schema,
+            &format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")),
+            depth + 1,
+            budget,
+            allow_bounds,
+        )?;
     }
     Ok(())
 }
 
 pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    check_schema_with(v, path, depth, budget, false)
+}
+
+pub(super) fn check_contract_schema(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    check_schema_with(v, path, depth, budget, true)
+}
+
+fn check_schema_with(
+    v: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+    allow_bounds: bool,
+) -> Result<(), String> {
     consume(path, depth, budget)?;
     let obj = v.as_object().ok_or_else(|| format!("{path}: schema must be an object"))?;
     for (key, val) in obj {
@@ -58,7 +90,7 @@ pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usi
                     }
                 }
             }
-            "properties" => check_schema_map(val, &p, depth, budget)?,
+            "properties" => check_schema_map(val, &p, depth, budget, allow_bounds)?,
             "required" => {
                 let a = val.as_array().ok_or_else(|| format!("{p}: expected an array"))?;
                 let mut seen = HashSet::new();
@@ -70,8 +102,8 @@ pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usi
                 }
             }
             "additionalProperties" if val.is_boolean() => {}
-            "additionalProperties" | "items" => check_schema(val, &p, depth + 1, budget)?,
-            "oneOf" => check_schema_list(val, &p, depth, budget)?,
+            "additionalProperties" | "items" => check_schema_with(val, &p, depth + 1, budget, allow_bounds)?,
+            "oneOf" => check_schema_list(val, &p, depth, budget, allow_bounds)?,
             "enum" => {
                 let a = val
                     .as_array()
@@ -86,6 +118,16 @@ pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usi
                             return Err(format!("{p}: duplicate enum value"));
                         }
                     }
+                }
+            }
+            "minimum" | "maximum" if allow_bounds => {
+                if !val.is_number() {
+                    return Err(format!("{p}: expected a number"));
+                }
+            }
+            "minLength" | "maxLength" if allow_bounds => {
+                if val.as_u64().is_none() {
+                    return Err(format!("{p}: expected a non-negative integer"));
                 }
             }
             "title" | "description" if val.is_string() => {}

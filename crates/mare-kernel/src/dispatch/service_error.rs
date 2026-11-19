@@ -193,7 +193,7 @@ fn check(
             if from_lua {
                 mare_shared::schema::shape_empty(&mut data, schema);
             }
-            mare_shared::schema::Schema::compile(schema.clone())
+            mare_shared::schema::Schema::compile_contract(schema.clone())
                 .and_then(|schema| schema.validate(&data))
                 .map_err(|why| format!("`{}` data does not match its schema: {why}", value.code))?;
             value.data = Some(data);

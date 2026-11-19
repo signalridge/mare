@@ -4,7 +4,15 @@ local DEFAULT_COLS = 80
 local DEFAULT_ROWS = 24
 local DEFAULT_BUFFER_BYTES = 4 * 1024 * 1024
 local DEFAULT_MAX_BYTES = 256 * 1024
+local MAX_MAX_BYTES = DEFAULT_BUFFER_BYTES
 local MAX_WAIT_MS = 60000
+
+local function resolve_max_bytes(raw)
+	if raw == nil then
+		return DEFAULT_MAX_BYTES
+	end
+	return math.max(1, math.min(MAX_MAX_BYTES, math.floor(raw)))
+end
 
 ---@param caller any
 ---@return integer
@@ -119,7 +127,7 @@ return {
 				local include_screen = opts and opts.screen == true or false
 				local ok, view = pcall(session.pty.view, session.pty, {
 					screen = include_screen,
-					max_bytes = opts and opts.max_bytes or DEFAULT_MAX_BYTES,
+					max_bytes = resolve_max_bytes(opts and opts.max_bytes),
 				})
 				if ok and type(view) == "table" then
 					out.screen = view.screen
@@ -150,11 +158,11 @@ return {
 		end
 
 		local function close_session(bucket, session, grace_ms)
+			local res = session.pty:stop({ grace_ms = grace_ms })
 			bucket.sessions[session.id] = nil
 			if session.name and bucket.by_name[session.name] == session.id then
 				bucket.by_name[session.name] = nil
 			end
-			local res = session.pty:stop({ grace_ms = grace_ms })
 			refresh_exit(session)
 			session.status = "exited"
 			notify_waiters(session)
@@ -189,7 +197,7 @@ return {
 			local owner_id = require_owner(caller)
 			local bucket = owners[owner_id]
 			if not bucket and create then
-				bucket = { sessions = {}, by_name = {}, count = 0 }
+				bucket = { sessions = {}, by_name = {} }
 				owners[owner_id] = bucket
 				-- the owner's terminals go with its fiber
 				caller:effect(function()
@@ -245,7 +253,7 @@ return {
 				env = opts.env,
 				cols = cols,
 				rows = rows,
-				buffer_bytes = opts.buffer_bytes,
+				buffer_bytes = log_limit,
 				scrollback_lines = opts.scrollback_lines,
 				emulate = emulate,
 			})
@@ -313,7 +321,7 @@ return {
 			if #text > 0 then
 				session.pty:write(text)
 			end
-			local max_bytes = math.max(1, math.floor(opts.max_bytes or DEFAULT_MAX_BYTES))
+			local max_bytes = resolve_max_bytes(opts.max_bytes)
 			local timed_out = wait_for(session, opts.wait_ms or 0, function()
 				if session.status == "exited" then
 					return true
@@ -341,7 +349,7 @@ return {
 		function service.read(_, caller, opts)
 			assert(type(opts) == "table", "terminal.read expects an options table")
 			local _, session = expect_owned(caller, opts.terminal_id)
-			local max_bytes = math.max(1, math.floor(opts.max_bytes or DEFAULT_MAX_BYTES))
+			local max_bytes = resolve_max_bytes(opts.max_bytes)
 			if (opts.wait_ms or 0) > 0 then
 				local target_cursor = opts.cursor or session.cursor
 				wait_for(session, opts.wait_ms, function()

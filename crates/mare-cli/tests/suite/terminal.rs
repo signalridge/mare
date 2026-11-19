@@ -531,3 +531,243 @@ fn rpc_terminal_truncates_output_by_max_bytes() {
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn rpc_terminal_defaults_max_bytes_to_262144_without_param() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| J::Null);
+
+    // Emit 300,000 ASCII bytes (> 262144 default max_bytes, < 4 MiB default buffer_bytes).
+    let open = rpc.call(
+        "terminal.open",
+        json!({
+            "cmd": "sh",
+            "emulate": false,
+            "args": ["-c", "dd if=/dev/zero bs=1000 count=300 2>/dev/null | tr '\\0' 'A'"]
+        }),
+        |_| J::Null,
+    );
+    let tid = open["result"]["terminal_id"].as_str().unwrap().to_string();
+
+    let mut cur = open;
+    while cur["result"]["status"] != "exited" {
+        cur =
+            rpc.call("terminal.read", json!({ "terminal_id": tid, "cursor": 1_000_000, "wait_ms": 5000 }), |_| J::Null);
+    }
+
+    // Without max_bytes, terminal.read must truncate at 262144 bytes and advance next_cursor.
+    let first = rpc.call("terminal.read", json!({ "terminal_id": tid, "cursor": 0 }), |_| J::Null);
+    assert_eq!(first["result"]["truncated"], true, "{first}");
+    let head = first["result"]["text"].as_str().unwrap();
+    assert_eq!(head.len(), 262_144, "default read max_bytes must be 262144");
+    let next_cursor = first["result"]["next_cursor"].as_u64().unwrap();
+    assert_eq!(next_cursor, 262_144, "{first}");
+
+    let rest = rpc.call("terminal.read", json!({ "terminal_id": tid, "cursor": next_cursor }), |_| J::Null);
+    let tail = rest["result"]["text"].as_str().unwrap();
+    assert_eq!(head.len() + tail.len(), 300_000, "remaining bytes must be readable from next_cursor");
+
+    // Verify terminal.send without max_bytes also caps output at 262144.
+    let open2 = rpc.call(
+        "terminal.open",
+        json!({
+            "cmd": "sh",
+            "emulate": false,
+            "args": [
+                "-c",
+                "while IFS= read -r _; do dd if=/dev/zero bs=1000 count=300 2>/dev/null | tr '\\0' 'B'; printf '\\n'; done"
+            ]
+        }),
+        |_| J::Null,
+    );
+    let tid2 = open2["result"]["terminal_id"].as_str().unwrap().to_string();
+    let sent = rpc.call(
+        "terminal.send",
+        json!({ "terminal_id": tid2, "text": "go", "submit": true, "wait_ms": 5000 }),
+        |_| J::Null,
+    );
+    assert_eq!(sent["result"]["truncated"], true, "{sent}");
+    let out = sent["result"]["output"].as_str().unwrap();
+    assert_eq!(out.len(), 262_144, "default send max_bytes must be 262144");
+
+    let _ = rpc.call("terminal.close", json!({ "terminal_id": tid2 }), |_| J::Null);
+    let _ = rpc.call("shutdown", json!({}), |_| J::Null);
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn kernel_reload_terminal_closes_running_pty() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().no_session().build().await;
+        let lua = host.lua();
+
+        let proxy = terminal_of(&host, "a").await;
+        let opts = lua.create_table().unwrap();
+        opts.set("cmd", "tail").unwrap();
+        opts.set("args", vec!["-f", "/dev/null"]).unwrap();
+        let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
+        let pid: u32 = opened.get("pid").unwrap();
+        assert!(pid_alive(pid), "opened PTY process must be running before reload");
+
+        host.kernel.reload(Some("terminal")).await.unwrap();
+        assert!(!pid_alive(pid), "kernel.reload('terminal') must close running PTYs");
+    }));
+}
+
+#[test]
+fn rpc_terminal_default_peer_without_allow_is_denied() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.path().display().to_string())]);
+    let mut primary = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--peer", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    let _ = primary.call("initialize", json!({ "capabilities": {} }));
+    let open = primary.call("terminal.open", json!({ "cmd": "tail", "args": ["-f", "/dev/null"] }));
+    let tid = open["terminal_id"].as_str().unwrap().to_string();
+
+    let mut peer = crate::common::rpc::PeerClient::connect(home.path(), primary.pid());
+    let _ = peer.call("initialize", json!({}));
+
+    for (method, params) in [
+        ("terminal.list", json!({})),
+        ("terminal.read", json!({ "terminal_id": tid })),
+        ("terminal.open", json!({ "cmd": "true" })),
+        ("terminal.send", json!({ "terminal_id": tid, "text": "x" })),
+        ("terminal.signal", json!({ "terminal_id": tid, "signal": "SIGTERM" })),
+        ("terminal.resize", json!({ "terminal_id": tid, "cols": 80, "rows": 24 })),
+        ("terminal.close", json!({ "terminal_id": tid })),
+    ] {
+        let res = peer.call(method, params);
+        assert_eq!(res["error"]["data"]["code"], "denied", "unauthorized peer must be denied {method}: {res}");
+    }
+
+    drop(peer);
+    let closed = primary.call("terminal.close", json!({ "terminal_id": tid }));
+    assert_eq!(closed["stopped"], true, "{closed}");
+}
+
+#[test]
+fn rpc_terminal_rejects_negative_and_out_of_range_params_with_invalid_arguments() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| J::Null);
+
+    // cols=0 / rows=0 with emulate=true must fail contract validation with invalid_arguments, not panic.
+    for (label, params) in [
+        ("open cols=0", json!({ "cmd": "true", "emulate": true, "cols": 0, "rows": 24 })),
+        ("open rows=0", json!({ "cmd": "true", "emulate": true, "cols": 80, "rows": 0 })),
+        ("open cols=-1", json!({ "cmd": "true", "cols": -1 })),
+        ("open rows=201", json!({ "cmd": "true", "rows": 201 })),
+        ("open buffer_bytes=-1", json!({ "cmd": "true", "buffer_bytes": -1 })),
+        ("open scrollback_lines=-1", json!({ "cmd": "true", "scrollback_lines": -1 })),
+        ("open empty name", json!({ "cmd": "true", "name": "" })),
+    ] {
+        let res = rpc.call("terminal.open", params, |_| J::Null);
+        assert_eq!(res["error"]["data"]["code"], "invalid_arguments", "{label} must return invalid_arguments: {res}");
+    }
+
+    let opened = rpc.call("terminal.open", json!({ "cmd": "tail", "args": ["-f", "/dev/null"] }), |_| J::Null);
+    let tid = opened["result"]["terminal_id"].as_str().unwrap().to_string();
+
+    for (label, method, params) in [
+        ("send wait_ms=-1", "terminal.send", json!({ "terminal_id": tid, "wait_ms": -1 })),
+        ("send max_bytes=-1", "terminal.send", json!({ "terminal_id": tid, "max_bytes": -1 })),
+        ("read offset=-1", "terminal.read", json!({ "terminal_id": tid, "offset": -1 })),
+        ("read count=0", "terminal.read", json!({ "terminal_id": tid, "count": 0 })),
+        ("read cursor=-1", "terminal.read", json!({ "terminal_id": tid, "cursor": -1 })),
+        ("read max_bytes=0", "terminal.read", json!({ "terminal_id": tid, "max_bytes": 0 })),
+        ("read wait_ms=-1", "terminal.read", json!({ "terminal_id": tid, "wait_ms": -1 })),
+        ("resize cols=0", "terminal.resize", json!({ "terminal_id": tid, "cols": 0, "rows": 24 })),
+        ("resize cols=-5", "terminal.resize", json!({ "terminal_id": tid, "cols": -5, "rows": 24 })),
+        ("close grace_ms=-1", "terminal.close", json!({ "terminal_id": tid, "grace_ms": -1 })),
+        ("close grace_ms=30001", "terminal.close", json!({ "terminal_id": tid, "grace_ms": 30001 })),
+    ] {
+        let res = rpc.call(method, params, |_| J::Null);
+        assert_eq!(res["error"]["data"]["code"], "invalid_arguments", "{label} must return invalid_arguments: {res}");
+    }
+
+    // Ensure the terminal remained listed and closable after invalid close grace_ms.
+    let listed = rpc.call("terminal.list", json!({}), |_| J::Null);
+    assert_eq!(listed["result"]["data"].as_array().unwrap().len(), 1, "{listed}");
+    let closed = rpc.call("terminal.close", json!({ "terminal_id": tid }), |_| J::Null);
+    assert_eq!(closed["result"]["stopped"], true, "{closed}");
+
+    let _ = rpc.call("shutdown", json!({}), |_| J::Null);
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn lua_terminal_close_failure_retains_session_in_bucket() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().user_plugins().no_session().build().await;
+        let lua = host.lua();
+
+        let proxy = terminal_of(&host, "a").await;
+        let opts = lua.create_table().unwrap();
+        opts.set("name", "keep-on-stop-err").unwrap();
+        opts.set("cmd", "tail").unwrap();
+        opts.set("args", vec!["-f", "/dev/null"]).unwrap();
+        let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
+        let tid: String = opened.get("terminal_id").unwrap();
+        let pid: u32 = opened.get("pid").unwrap();
+
+        let bad_close = lua.create_table().unwrap();
+        bad_close.set("terminal_id", tid.as_str()).unwrap();
+        bad_close.set("grace_ms", 30001).unwrap();
+        let err = call_proxy(&proxy, "close", Some(bad_close)).await.unwrap_err().to_string();
+        assert!(err.contains("invalid_arguments") || err.contains("PTY_STOP_LIMIT"), "{err}");
+
+        assert!(pid_alive(pid), "PTY process must still be alive when stop fails");
+        assert_eq!(
+            call_proxy(&proxy, "list", None).await.unwrap().get::<mlua::Table>("data").unwrap().len().unwrap(),
+            1,
+            "failed close must not drop the session from bucket.sessions before pty:stop succeeds"
+        );
+
+        let good_close = lua.create_table().unwrap();
+        good_close.set("terminal_id", tid.as_str()).unwrap();
+        let closed = call_proxy(&proxy, "close", Some(good_close)).await.unwrap();
+        assert!(closed.get::<bool>("stopped").unwrap());
+        assert!(!pid_alive(pid));
+    }));
+}

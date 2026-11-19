@@ -250,6 +250,8 @@ impl Pty {
         owner: Option<super::trees::Owner>,
         mut lease: lease::Lease,
     ) -> mlua::Result<Self> {
+        let mut view = view::View::new(s.rows, s.cols)?;
+        view.limits(s.buffer_bytes, s.scrollback_lines);
         let (tx, rx, closed) = output::channel();
         let (inner, _tree) = match &sandbox {
             None => {
@@ -286,8 +288,6 @@ impl Pty {
             Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
             Inner::Bridged { pid, .. } => *pid,
         };
-        let mut view = view::View::new(s.rows, s.cols);
-        view.limits(s.buffer_bytes, s.scrollback_lines);
         lease.publish(pid);
         Ok(Self {
             inner,
@@ -738,7 +738,7 @@ mod windows_tests {
             _tree: crate::trees::Tree::new(None, None),
             lease: lease::Lease::prepare(&lua).unwrap(),
             filter: Mutex::new(mare_shared::ansi::StreamFilter::new(false)),
-            view: Mutex::new(view::View::new(24, 80)),
+            view: Mutex::new(view::View::new(24, 80).unwrap()),
             view_enabled: false,
             closed,
         };
