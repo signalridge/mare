@@ -483,10 +483,14 @@ async fn cancelled_in_flight_write_does_not_overwrite_newer_catalog_on_disk() {
 mare.fs.write(mare.paths.auth, mare.json.encode({ anthropic = { key = "sk-late-write" } }), { mode = 384 })
 local orig_write = mare.fs.write
 local orig_http = mare.http.request
+local orig_spawn = mare.task.spawn
 local first_entered_tx, first_entered_rx = mare.task.channel()
 local first_gate_tx, first_gate_rx = mare.task.channel()
 local first_finished_tx, first_finished_rx = mare.task.channel()
 local second_http_done_tx, second_http_done_rx = mare.task.channel()
+local second_lock_entered_tx, second_lock_entered_rx = mare.task.channel()
+local second_http_done = false
+local lock_hooked = false
 local second_write_entered = false
 local write_seq = 0
 local http_seq = 0
@@ -496,10 +500,22 @@ mare.http.request = function(req)
   if type(req) == "table" and type(req.url) == "string" and req.url:find("/anthropic/v1/models", 1, true) then
     http_seq = http_seq + 1
     if http_seq == 2 then
+      second_http_done = true
       second_http_done_tx:send(true)
     end
   end
   return resp
+end
+
+mare.task.spawn = function(cb)
+  if second_http_done and not lock_hooked then
+    lock_hooked = true
+    return orig_spawn(function(...)
+      second_lock_entered_tx:send(true)
+      return cb(...)
+    end)
+  end
+  return orig_spawn(cb)
 end
 
 mare.fs.write = function(path, data, opts)
@@ -507,7 +523,7 @@ mare.fs.write = function(path, data, opts)
     write_seq = write_seq + 1
     if write_seq == 1 then
       local write_done_tx, write_done_rx = mare.task.channel()
-      mare.task.spawn(function()
+      orig_spawn(function()
         first_entered_tx:send(true)
         first_gate_rx:recv()
         local r, err = orig_write(path, data, opts)
@@ -523,20 +539,25 @@ mare.fs.write = function(path, data, opts)
   return orig_write(path, data, opts)
 end
 
-local first = mare.task.spawn(function()
+local first = orig_spawn(function()
   return LLM:refresh_models("anthropic", { force = true })
 end)
 assert(mare.task.timeout(2000, function() return first_entered_rx:recv() end), "first refresh did not enter write")
 first:abort()
 pcall(first.wait, first)
 
--- Keep first blocked in its in-flight write while second starts, finishes HTTP, and attempts
--- to enter the protected catalog lock + disk write.
-local second = mare.task.spawn(function()
+-- Keep first blocked in its in-flight write while second starts, finishes HTTP, and waits
+-- inside with_catalog_lock's spawned lock task.
+local second = orig_spawn(function()
   return LLM:refresh_models("anthropic", { force = true })
 end)
 assert(mare.task.timeout(2000, function() return second_http_done_rx:recv() end), "second refresh did not finish HTTP")
-mare.task.sleep(30)
+assert(mare.task.timeout(2000, function() return second_lock_entered_rx:recv() end), "second refresh did not enter catalog lock task")
+for _ = 1, 8 do
+  local ytx, yrx = mare.task.channel()
+  orig_spawn(function() ytx:send(true) end)
+  yrx:recv()
+end
 local blocked = not second_write_entered
 
 -- Only now release first's in-flight write, then wait for both to complete.
@@ -546,6 +567,7 @@ local ok = mare.task.timeout(2000, function()
   second:wait()
   return true
 end)
+mare.task.spawn = orig_spawn
 mare.fs.write = orig_write
 mare.http.request = orig_http
 

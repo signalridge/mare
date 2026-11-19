@@ -61,29 +61,8 @@ function M.origin(raw)
 	return ("%s://%s:%d"):format(scheme, host, port)
 end
 
-function M.is_array(t)
-	if type(t) ~= "table" then
-		return false
-	end
-	if mare.json and type(mare.json.is_array) == "function" then
-		return mare.json.is_array(t)
-	end
-	local n = #t
-	local count = 0
-	for k in pairs(t) do
-		if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
-			return false
-		end
-		count = count + 1
-	end
-	return count == n
-end
-
-function M.has_error_field(t)
-	local err = type(t) == "table" and t.error or nil
-	local json_null = mare and mare.json and mare.json.null
-	return err ~= nil and err ~= json_null and err ~= false
-end
+M.is_array = require("mare_lib").is_json_array
+M.has_error_field = require("mare_lib").has_error_field
 
 function M.is_valid_model_item(m)
 	if type(m) ~= "table" or M.is_array(m) or M.has_error_field(m) then

@@ -381,6 +381,7 @@ function M.provider_from_config(id, pc, opts)
 		login = opts.login,
 		is_configured = opts.is_configured,
 		catalog_target = opts.catalog_target,
+		catalog_scope = opts.catalog_scope,
 		list_models = opts.list_models,
 		prepare = opts.prepare,
 		compact = opts.compact,

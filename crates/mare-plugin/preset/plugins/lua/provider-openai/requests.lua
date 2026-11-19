@@ -50,28 +50,10 @@ return function(D)
 		if not resp.ok then
 			error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)), 0)
 		end
-		local raw = resp:text()
-		local ok_decode, lossless = pcall(mare.json.decode_lossless, raw)
-		if
-			not ok_decode
-			or type(lossless) ~= "table"
-			or codex_models.is_array(lossless)
-			or codex_models.has_error_field(lossless)
-			or not codex_models.is_array(lossless.data)
-		then
-			error(("%s GET /models: invalid response"):format(name), 0)
-		end
+		local _, lossless_data =
+			require("mare_lib").decode_models_envelope(resp:text(), "data", "id", ("%s GET /models"):format(name))
 		local out = {}
-		for _, m in ipairs(lossless.data) do
-			if
-				type(m) ~= "table"
-				or codex_models.is_array(m)
-				or codex_models.has_error_field(m)
-				or type(m.id) ~= "string"
-				or m.id == ""
-			then
-				error(("%s GET /models: invalid response"):format(name), 0)
-			end
+		for _, m in ipairs(lossless_data) do
 			out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
 		end
 		return out
@@ -119,8 +101,18 @@ return function(D)
 	end
 
 	local function codex_auth_scope(o)
-		local id = type(o) == "table" and (o.account_id or o.email or o.refresh or o.access) or ""
-		return "chatgpt:" .. mare.crypto.sha256(tostring(id))
+		if type(o) ~= "table" then
+			return "chatgpt:" .. mare.crypto.sha256("")
+		end
+		local key
+		if o.account_id or o.email then
+			-- Hash both workspace account_id and email so users sharing one workspace stay isolated
+			-- across token refreshes, while token rotation for the same user stays a cache hit.
+			key = mare.json.encode_strict({ tostring(o.account_id or ""), tostring(o.email or "") })
+		else
+			key = tostring(o.refresh or o.access or "")
+		end
+		return "chatgpt:" .. mare.crypto.sha256(key)
 	end
 
 	local function codex_target_from_wire(wire, auto_auth)

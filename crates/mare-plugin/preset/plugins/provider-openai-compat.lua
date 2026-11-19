@@ -1202,6 +1202,13 @@ return {
 						headers = { cfg = cfg.headers, ep = ep.headers },
 					}
 				end or nil,
+				catalog_scope = ep.list_models ~= false and function()
+					local k = api_key()
+					if k and k ~= "" then
+						return "api_key:" .. mare.crypto.sha256(k)
+					end
+					return ep.no_key and "default" or nil
+				end or nil,
 				-- model catalogue (SPEC §4): GET {base}/models, cached on disk and refreshed in the
 				-- background by the llm plugin; `list_models = false` turns it off for an endpoint
 				list_models = ep.list_models ~= false and function()

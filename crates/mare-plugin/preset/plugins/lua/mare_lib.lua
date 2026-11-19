@@ -1504,6 +1504,9 @@ local function has_error_field(t)
 	return err ~= nil and err ~= json_null and err ~= false
 end
 
+M.is_json_array = is_json_array
+M.has_error_field = has_error_field
+
 --- Decode and validate a provider model-listing JSON envelope (`{ [field] = [ { [id_field] = "..." }, ... ] }`).
 --- Throws on malformed JSON, error payloads, non-array lists, or invalid items so callers keep the cache.
 function M.decode_models_envelope(raw, field, id_field, label)
@@ -1532,7 +1535,7 @@ function M.decode_models_envelope(raw, field, id_field, label)
 	if type(j) ~= "table" or type(j[field]) ~= "table" then
 		error(("%s: invalid response"):format(label), 0)
 	end
-	return j[field], lossless[field]
+	return j[field], lossless[field], j
 end
 
 return M

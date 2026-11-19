@@ -183,8 +183,11 @@ return {
 				if not resp.ok then
 					error(("Anthropic GET /v1/models: HTTP %s"):format(tostring(resp.status)))
 				end
-				local items =
+				local items, _, decoded =
 					require("mare_lib").decode_models_envelope(resp:text(), "data", "id", "Anthropic GET /v1/models")
+				if type(decoded) == "table" and decoded.type == "error" then
+					error("Anthropic GET /v1/models: invalid response")
+				end
 				local out = {}
 				for _, m in ipairs(items) do
 					out[#out + 1] = {

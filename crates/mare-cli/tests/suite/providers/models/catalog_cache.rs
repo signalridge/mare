@@ -38,7 +38,6 @@ async fn catalog_cache_isolates_auth_scopes_and_rejects_stale_refresh_generation
         )
         .await;
         global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
-        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
 
         // 1. Account A caches gpt-only-a.
         let ok_a: bool = eval(
@@ -873,6 +872,95 @@ return (m_a1 ~= nil and m_a1.listed == true),
         }
         assert_eq!(auth_hdr(&reqs[0].headers), vec!["Bearer custom-cred-a"]);
         assert_eq!(auth_hdr(&reqs[1].headers), vec!["Bearer custom-cred-b"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Ref: b37 #1 — users sharing a ChatGPT workspace (`account_id`) but with distinct `email`
+/// must not share catalog caches, while same-user OAuth token refreshes still hit cache.
+#[tokio::test]
+async fn openai_oauth_shared_account_id_isolates_distinct_emails_and_reuses_refresh() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/codex/codex/models",
+            vec![
+                Resp::status(200, r#"{"models":[{"slug":"gpt-alice","visibility":"list"}]}"#),
+                Resp::status(200, r#"{"models":[{"slug":"gpt-bob","visibility":"list"}]}"#),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 60000 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server.base) }
+                }
+            }),
+        )
+        .await;
+
+        let (alice_ok, refresh_hit_ok, bob_ok, alice_dropped): (bool, bool, bool, bool) = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = {
+    type = "oauth",
+    access = "tok-alice-1",
+    refresh = "ref-alice-1",
+    expires = 9999999999999,
+    account_id = "org-shared",
+    email = "alice@example.com",
+  }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai" })
+local m_alice_1 = LLM:resolve("openai/gpt-alice")
+
+-- Same account_id + same email with rotated access/refresh tokens must reuse cache (no HTTP).
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = {
+    type = "oauth",
+    access = "tok-alice-2",
+    refresh = "ref-alice-2",
+    expires = 9999999999999,
+    account_id = "org-shared",
+    email = "alice@example.com",
+  }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai" })
+local m_alice_2 = LLM:resolve("openai/gpt-alice")
+
+-- Same account_id + different email in the same ChatGPT workspace must miss cache and fetch Bob's list.
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = {
+    type = "oauth",
+    access = "tok-bob-1",
+    refresh = "ref-bob-1",
+    expires = 9999999999999,
+    account_id = "org-shared",
+    email = "bob@example.com",
+  }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai" })
+local m_bob = LLM:resolve("openai/gpt-bob")
+local m_alice_after = LLM:resolve("openai/gpt-alice")
+
+return (m_alice_1 ~= nil and m_alice_1.listed == true),
+  (m_alice_2 ~= nil and m_alice_2.listed == true),
+  (m_bob ~= nil and m_bob.listed == true),
+  (m_alice_after == nil or m_alice_after.listed ~= true)
+"#,
+        )
+        .await;
+
+        assert!(alice_ok, "alice initial catalog must resolve gpt-alice");
+        assert!(refresh_hit_ok, "same-user OAuth token refresh must hit catalog cache");
+        assert!(bob_ok, "different email sharing account_id must miss cache and fetch gpt-bob");
+        assert!(alice_dropped, "alice-only model must not linger in Bob's workspace catalog");
+        assert_eq!(server.count("/codex/codex/models"), 2);
         h.shutdown().await;
     })
     .await
