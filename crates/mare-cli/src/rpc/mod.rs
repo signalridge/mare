@@ -518,6 +518,12 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
+        if method == methods::CALLBACK_CALL
+            && let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua())
+        {
+            proj.check_json_keys(params.get("arguments").unwrap_or(&params))
+                .map_err(mare_kernel::ServiceCallError::Arguments)?;
+        }
         if self.closed.get() {
             return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
         }

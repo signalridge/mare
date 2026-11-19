@@ -14,6 +14,7 @@ use mlua::Lua;
 use serde_json::Value;
 
 type JsonProjectFn = Arc<dyn Fn(&mut Value) + Send + Sync>;
+type JsonKeyCheckFn = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 type StrProjectFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 type BytesProjectFn = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 type StreamFactoryFn = Arc<dyn Fn() -> Box<dyn ByteStreamProjector> + Send + Sync>;
@@ -58,6 +59,7 @@ impl WireByteStream {
 pub struct WireProjector {
     has_entries: Arc<AtomicBool>,
     json_fn: JsonProjectFn,
+    key_check_fn: JsonKeyCheckFn,
     str_fn: StrProjectFn,
     bytes_fn: BytesProjectFn,
     stream_fn: StreamFactoryFn,
@@ -71,7 +73,12 @@ impl WireProjector {
         bytes_fn: BytesProjectFn,
         stream_fn: StreamFactoryFn,
     ) -> Self {
-        Self { has_entries, json_fn, str_fn, bytes_fn, stream_fn }
+        Self { has_entries, json_fn, key_check_fn: Arc::new(|_| Ok(())), str_fn, bytes_fn, stream_fn }
+    }
+
+    pub fn with_key_check(mut self, key_check_fn: JsonKeyCheckFn) -> Self {
+        self.key_check_fn = key_check_fn;
+        self
     }
 
     #[inline]
@@ -83,6 +90,13 @@ impl WireProjector {
         if self.is_active() {
             (self.json_fn)(value);
         }
+    }
+
+    pub fn check_json_keys(&self, value: &Value) -> Result<(), String> {
+        if self.is_active() {
+            (self.key_check_fn)(value)?;
+        }
+        Ok(())
     }
 
     pub fn project_str(&self, input: &str) -> String {
@@ -221,5 +235,15 @@ mod tests {
         assert!(active_stream.push(b"SE").is_empty());
         assert!(active_stream.push(b"C").is_empty());
         assert_eq!(active_stream.finish(), b"[REDACTED]");
+
+        let checked = proj.with_key_check(Arc::new(|v| {
+            if v.as_object().is_some_and(|m| m.keys().any(|k| k.contains("SEC"))) {
+                Err("sensitive key".to_string())
+            } else {
+                Ok(())
+            }
+        }));
+        assert!(checked.check_json_keys(&serde_json::json!({ "ok": "SEC" })).is_ok());
+        assert!(checked.check_json_keys(&serde_json::json!({ "k-SEC": 1 })).is_err());
     }
 }
