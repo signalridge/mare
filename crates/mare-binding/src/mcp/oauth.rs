@@ -7,16 +7,17 @@
 //! `compute_store_key`): when a server's URL changes the old token is never sent to the new
 //! address.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest, AuthorizationSession,
-    CredentialStore, StoredCredentials,
+    CredentialRefreshGuard, CredentialStore, StoredCredentials,
 };
 use sha2::Digest;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 
 /// OAuth options of one server (`oauth = { ... }` in the config).
 #[derive(Debug, Clone, Default)]
@@ -87,6 +88,46 @@ pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
     logout_in(&mare_shared::paths::state_dir(), key, url)
 }
 
+const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const REFRESH_LOCK_POLL: Duration = Duration::from_millis(15);
+
+fn oauth_lock_path(cred_path: &Path) -> PathBuf {
+    let mut os = cred_path.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+fn lock_map_key(cred_path: &Path) -> PathBuf {
+    match (cred_path.parent(), cred_path.file_name()) {
+        (Some(parent), Some(name)) => dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name),
+        _ => cred_path.to_path_buf(),
+    }
+}
+
+fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let key = lock_map_key(cred_path);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
+struct FileLockGuard(Option<std::fs::File>);
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+struct RefreshLockGuard {
+    // Drop OS file lock before releasing the in-process mutex.
+    _file: FileLockGuard,
+    _in_process: OwnedMutexGuard<()>,
+}
+
 pub struct FileCredentialStore(pub PathBuf);
 
 impl FileCredentialStore {
@@ -106,6 +147,67 @@ impl FileCredentialStore {
     /// Load credentials using the production `CredentialStore::load` path.
     pub async fn load_present(&self) -> Result<bool, String> {
         self.load().await.map(|c| c.is_some()).map_err(|e| e.to_string())
+    }
+}
+
+impl FileCredentialStore {
+    pub(crate) async fn acquire_refresh_guard_with(
+        &self,
+        timeout: Duration,
+    ) -> Result<CredentialRefreshGuard, AuthError> {
+        let lock_path = oauth_lock_path(&self.0);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mem_lock = in_process_refresh_lock(&self.0);
+        let in_process = tokio::time::timeout_at(deadline, mem_lock.lock_owned()).await.map_err(|_| {
+            AuthError::CredentialStoreError(format!(
+                "timed out waiting for in-process OAuth refresh lock {}",
+                lock_path.display()
+            ))
+        })?;
+
+        let open_path = lock_path.clone();
+        let file = tokio::task::spawn_blocking(move || {
+            if let Some(dir) = open_path.parent()
+                && !dir.as_os_str().is_empty()
+            {
+                mare_shared::private::create_dir_all(dir)?;
+            }
+            mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &open_path)
+        })
+        .await
+        .map_err(|e| AuthError::CredentialStoreError(format!("OAuth refresh lock task failed: {e}")))?
+        .map_err(|e| {
+            AuthError::CredentialStoreError(format!("cannot open OAuth refresh lock {}: {e}", lock_path.display()))
+        })?;
+
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(CredentialRefreshGuard::new(RefreshLockGuard {
+                        _file: FileLockGuard(Some(file)),
+                        _in_process: in_process,
+                    }));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let Some(remaining) =
+                        deadline.checked_duration_since(tokio::time::Instant::now()).filter(|d| !d.is_zero())
+                    else {
+                        return Err(AuthError::CredentialStoreError(format!(
+                            "timed out waiting for OAuth refresh lock {} after {}ms",
+                            lock_path.display(),
+                            timeout.as_millis()
+                        )));
+                    };
+                    tokio::time::sleep(REFRESH_LOCK_POLL.min(remaining)).await;
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(AuthError::CredentialStoreError(format!(
+                        "cannot lock OAuth refresh lock {}: {e}",
+                        lock_path.display()
+                    )));
+                }
+            }
+        }
     }
 }
 
@@ -132,6 +234,9 @@ impl CredentialStore for FileCredentialStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(AuthError::InternalError(e.to_string())),
         }
+    }
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        self.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await.map(Some)
     }
 }
 

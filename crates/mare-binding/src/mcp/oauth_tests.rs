@@ -630,3 +630,209 @@ async fn oauth_production_path_preserves_rmcp_network_and_redirect_protections()
     // Offline guard must still be active after production-path checks complete.
     assert!(crate::http::offline_guard_active(), "process-wide offline guard must still be active");
 }
+
+#[tokio::test]
+async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale_token() {
+    const CHILD_URL: &str = "MARE_TEST_OAUTH_RACE_URL";
+    if let Ok(url) = std::env::var(CHILD_URL) {
+        let mut mgr = auth_manager(&url, "srv-race", &OAuthOpts::default()).await.unwrap();
+        let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": url,
+            "authorization_endpoint": format!("{url}/authorize"),
+            "token_endpoint": format!("{url}/token"),
+            "response_types_supported": ["code"]
+        }))
+        .unwrap();
+        mgr.set_metadata(meta);
+        assert!(mgr.initialize_from_store().await.unwrap(), "seeded credentials must initialize");
+        mgr.refresh_token().await.unwrap();
+        std::process::exit(0);
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(dir.path());
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}/mcp");
+    let cred_path = {
+        let h = sha2::Sha256::digest(base_url.trim_end_matches('/').as_bytes());
+        let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        dir.path().join("state").join("mcp-oauth").join(format!("srv-race-{hex}.json"))
+    };
+    let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": {
+            "access_token": "acc-1",
+            "token_type": "Bearer",
+            "expires_in": 1,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": [],
+        "token_received_at": 0,
+        "issuer": base_url
+    }))
+    .unwrap();
+    write_private(&cred_path, &serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+    let req1_seen = Arc::new(tokio::sync::Notify::new());
+    let req2_seen = Arc::new(tokio::sync::Notify::new());
+    let release_req1 = Arc::new(tokio::sync::Notify::new());
+    let seen_refresh_tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let srv_req1 = req1_seen.clone();
+    let srv_req2 = req2_seen.clone();
+    let srv_rel1 = release_req1.clone();
+    let srv_tokens = seen_refresh_tokens.clone();
+    let srv = tokio::spawn(async move {
+        let mut seq = 0usize;
+        let mut handles = Vec::new();
+        while seq < 2 {
+            let Ok((mut s, _)) = listener.accept().await else { break };
+            seq += 1;
+            let idx = seq;
+            let req1 = srv_req1.clone();
+            let req2 = srv_req2.clone();
+            let rel1 = srv_rel1.clone();
+            let tokens = srv_tokens.clone();
+            handles.push(tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + content_len {
+                            let body = &buf[pos + 4..pos + 4 + content_len];
+                            let rt = url::form_urlencoded::parse(body)
+                                .find_map(|(k, v)| (k == "refresh_token").then(|| v.into_owned()))
+                                .unwrap_or_default();
+                            tokens.lock().unwrap().push(rt.clone());
+                            let resp_body = if idx == 1 {
+                                req1.notify_one();
+                                rel1.notified().await;
+                                r#"{"access_token":"acc-2","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#
+                            } else {
+                                req2.notify_one();
+                                if rt == "rt-2" {
+                                    r#"{"access_token":"acc-3","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-3"}"#
+                                } else {
+                                    // Uncoordinated second caller still held old refresh token `rt-1`.
+                                    r#"{"access_token":"acc-stale","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-stale"}"#
+                                }
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                                resp_body.len()
+                            );
+                            let _ = s.write_all(resp.as_bytes()).await;
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+    });
+
+    let spawn_child = |url: &str, home: &std::path::Path| {
+        let url = url.to_string();
+        let home = home.to_path_buf();
+        std::thread::spawn(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mcp::oauth::tests::two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale_token",
+                ])
+                .env(CHILD_URL, &url)
+                .env("MARE_HOME", &home)
+                .output()
+        })
+    };
+
+    let c1 = spawn_child(&base_url, dir.path());
+    if tokio::time::timeout(Duration::from_secs(5), req1_seen.notified()).await.is_err() {
+        let out1 = c1.join().unwrap().unwrap();
+        panic!(
+            "child 1 never hit /token (status={}):\nstdout:\n{}\nstderr:\n{}",
+            out1.status,
+            String::from_utf8_lossy(&out1.stdout),
+            String::from_utf8_lossy(&out1.stderr)
+        );
+    }
+
+    let c2 = spawn_child(&base_url, dir.path());
+    let concurrent_overlap = tokio::time::timeout(Duration::from_millis(250), req2_seen.notified()).await.is_ok();
+
+    release_req1.notify_one();
+    let out1 = tokio::task::spawn_blocking(move || c1.join().unwrap()).await.unwrap().unwrap();
+    let out2 = tokio::task::spawn_blocking(move || c2.join().unwrap()).await.unwrap().unwrap();
+    srv.await.unwrap();
+
+    assert!(
+        out1.status.success(),
+        "child 1 failed: {}\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        out2.status.success(),
+        "child 2 failed: {}\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(
+        !concurrent_overlap,
+        "second process reached /token while first process still held the refresh critical section"
+    );
+
+    let tokens = seen_refresh_tokens.lock().unwrap().clone();
+    assert_eq!(
+        tokens,
+        vec!["rt-1".to_string(), "rt-2".to_string()],
+        "expected serialized refresh tokens, got: {tokens:?}"
+    );
+
+    let final_bytes = std::fs::read(&cred_path).unwrap();
+    let final_json: serde_json::Value = serde_json::from_slice(&final_bytes).unwrap();
+    assert_eq!(final_json["token_response"]["access_token"], "acc-3", "{final_json}");
+    assert_eq!(final_json["token_response"]["refresh_token"], "rt-3", "{final_json}");
+}
+
+#[tokio::test]
+async fn refresh_guard_times_out_with_credential_store_error_when_lock_file_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = seed_store(&dir, "srv-timeout.json");
+    let lock_path = oauth_lock_path(&store.0);
+    mare_shared::private::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let held =
+        mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock_path)
+            .unwrap();
+    held.lock().unwrap();
+
+    let err = match store.acquire_refresh_guard_with(Duration::from_millis(40)).await {
+        Ok(_) => panic!("contended OAuth lock must time out"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, AuthError::CredentialStoreError(ref msg) if msg.contains("timed out waiting for OAuth refresh lock")),
+        "unexpected lock timeout error: {err:?}"
+    );
+    drop(held);
+}
