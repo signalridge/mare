@@ -176,6 +176,11 @@ impl App {
         chain
     }
 
+    /// Active context lookup chain for the focused editor (`select` mode or text selection).
+    pub(in crate::app) fn current_editor_chain(&self) -> Vec<&'static str> {
+        self.editor_chain(self.select.active() || self.editor.selection().is_some())
+    }
+
     /// Start a key sequence when `ks` is a bound prefix along `chain`.
     pub(in crate::app) fn try_prefix(&mut self, chain: &[&str], ks: &str, focus: KeyFocus) -> bool {
         if self.keymap.is_prefix(chain, ks) {
@@ -236,7 +241,7 @@ impl App {
             }
         }
         let ks = key_to_string(&key);
-        let chain = self.editor_chain(select_active || self.editor.selection().is_some());
+        let chain = self.current_editor_chain();
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
         if self.complete_prefix(KeyFocus::Editor, &key, &ks, &chain) {

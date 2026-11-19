@@ -42,7 +42,7 @@ impl App {
         if !background {
             return None;
         }
-        let chain = self.editor_chain(self.select.active());
+        let chain = self.current_editor_chain();
         let key = *self.keymap.hint("background", &chain).first()?;
         Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
@@ -437,7 +437,7 @@ impl App {
         }
         let (p, focus) = self.pending_prefix.as_ref()?;
         let chain: Vec<&str> = match focus {
-            KeyFocus::Editor => self.editor_chain(self.select.active()),
+            KeyFocus::Editor => self.current_editor_chain(),
             KeyFocus::Transcript => self.transcript_chain(),
             KeyFocus::Select => vec!["select"],
         };

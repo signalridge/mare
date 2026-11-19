@@ -776,3 +776,46 @@ fn redo_preserves_across_navigation_and_clears_on_new_edit() {
     );
     assert_eq!(e.raw_text(), "onethree");
 }
+
+/// Ref: Codex `edit_history.rs:411-418` — no-op deletes at boundaries must preserve redo.
+#[test]
+fn noop_deletes_at_boundaries_preserve_redo() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    let mut e = Editor::new();
+    typ(&mut e, "one");
+    e.handle_key(key(KeyCode::Char(' ')));
+    typ(&mut e, "two");
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "one");
+
+    // DeleteForward at end of buffer is a no-op and must not clear redo.
+    assert_eq!(e.handle_key(key(KeyCode::Delete)), EditorAction::None);
+    // Move to (0, 0): Backspace and Ctrl+W at start are no-ops and must not clear redo.
+    e.handle_key(key(KeyCode::Home));
+    assert_eq!(e.handle_key(key(KeyCode::Backspace)), EditorAction::None);
+    assert_eq!(e.handle_key(ctrl('w')), EditorAction::None);
+
+    assert_eq!(e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "one two");
+}
+
+/// Ref: Codex `textarea.rs:480-496` — inline paste replaces selection, clears anchor, records undo.
+#[test]
+fn paste_inline_replaces_selection_clears_anchor_and_supports_undo() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    let mut e = Editor::new();
+    e.set_text("hello world");
+    // Reverse selection: anchor (0, 11), cursor (0, 0).
+    e.handle_key(ev(KeyCode::Home, Modifiers::SHIFT));
+    assert_eq!(e.selected_text().as_deref(), Some("hello world"));
+
+    e.paste_inline("a\nb");
+    assert_eq!(e.raw_text(), "a\nb");
+    assert!(e.selection().is_none(), "paste_inline must clear selection_anchor");
+    // Pressing Left must not panic with stale anchor at (0, 11).
+    e.handle_key(key(KeyCode::Left));
+    assert_eq!(e.selected_text(), None);
+    // Undo restores previous buffer cleanly.
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "hello world");
+}

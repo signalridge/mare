@@ -256,6 +256,8 @@ impl Editor {
                     self.snapshot();
                     self.shell -= 1;
                     EditorAction::Changed
+                } else if self.col == 0 && self.row == 0 {
+                    EditorAction::None
                 } else {
                     self.begin(LastOp::Delete);
                     if self.backspace() { EditorAction::Changed } else { EditorAction::None }
@@ -268,8 +270,13 @@ impl Editor {
                 } else if self.is_empty() {
                     EditorAction::Unhandled
                 } else {
-                    self.begin(LastOp::Delete);
-                    if self.delete_forward() { EditorAction::Changed } else { EditorAction::None }
+                    let last = self.lines.len() - 1;
+                    if self.row == last && self.col == self.lines[last].len() {
+                        EditorAction::None
+                    } else {
+                        self.begin(LastOp::Delete);
+                        if self.delete_forward() { EditorAction::Changed } else { EditorAction::None }
+                    }
                 }
             }
             TextOp::KillLineStart => {
@@ -347,29 +354,18 @@ impl Editor {
     /// Printable character insertion (including `!` shell-mode entry on an empty buffer).
     pub fn insert_char(&mut self, c: char) -> EditorAction {
         self.preferred_x = None;
-        if self.selection().is_some() {
-            self.snapshot();
-            self.delete_selection_internal();
-            if c == '!' && self.shell_enabled && self.shell < 2 && self.buffer_empty() {
-                self.last_op = LastOp::Other;
-                self.shell += 1;
-                return EditorAction::Changed;
-            }
-            self.last_op = LastOp::Insert;
-            let mut buf = [0u8; 4];
-            self.insert_str(c.encode_utf8(&mut buf));
-            return EditorAction::Changed;
-        }
-        self.selection_anchor = None;
+        let replaced = self.delete_active_selection();
         if c == '!' && self.shell_enabled && self.shell < 2 && self.buffer_empty() {
-            self.snapshot();
+            if !replaced {
+                self.snapshot();
+            }
             self.last_op = LastOp::Other;
             self.shell += 1;
             return EditorAction::Changed;
         }
         // fish/pi-style undo units: whitespace starts a new unit, so one undo removes the
         // last word together with the space before it (pi `insertCharacter`)
-        if c.is_whitespace() || self.last_op != LastOp::Insert {
+        if !replaced && (c.is_whitespace() || self.last_op != LastOp::Insert) {
             self.snapshot();
         }
         self.last_op = LastOp::Insert;

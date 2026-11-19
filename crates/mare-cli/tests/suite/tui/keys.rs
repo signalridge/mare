@@ -1295,3 +1295,39 @@ async fn text_selection_and_redo_work_end_to_end_in_main_input() {
     })
     .await
 }
+
+/// Ref: b-m9-ed1 mandatory fix (`paste.rs:111`, Codex `textarea.rs:480-496`) + `render.rs` `editor.selection`.
+#[tokio::test]
+async fn modal_input_multiline_paste_over_selection_and_left_does_not_panic() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() MODAL_RES = mare.ui.input({ title = "Edit", default = "hello world" }) end)"#,
+        )
+        .await;
+        t.until("input modal opened", |s| s.contains("hello world")).await;
+
+        // Reverse-select "hello world", paste multi-line text, press Left -> must replace & not panic.
+        t.key(KeyCode::Home, Modifiers::SHIFT);
+        t.vt.paste("a\nb");
+        t.step().await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.step().await;
+        // Undo restores "hello world"; Redo (<M-S-z>) restores "a\nb".
+        t.ctrl('_');
+        t.step().await;
+        assert!(t.screen().contains("hello world"), "undo in input modal:\n{}", t.screen());
+        t.key(KeyCode::Char('z'), Modifiers::ALT | Modifiers::SHIFT);
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("modal answered", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return MODAL_RES == 'a\\nb'"))
+                .unwrap_or(false)
+        })
+        .await;
+    })
+    .await
+}

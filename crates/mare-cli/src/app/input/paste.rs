@@ -108,7 +108,7 @@ impl App {
     pub(in crate::app) fn handle_paste(&mut self, text: &str) {
         self.paste_guard.pasted(Instant::now());
         match self.modal.as_mut() {
-            Some(Modal::Input { editor, .. }) => editor.insert_str(text.trim_end_matches(['\n', '\r'])),
+            Some(Modal::Input { editor, .. }) => editor.paste_inline(text.trim_end_matches(['\n', '\r'])),
             Some(Modal::Select { filter, .. }) | Some(Modal::Help { filter, .. }) => {
                 filter.push_str(text.lines().next().unwrap_or(""))
             }

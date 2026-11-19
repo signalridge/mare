@@ -311,6 +311,9 @@ impl Editor {
             return EditorAction::Changed;
         }
         if self.col == 0 {
+            if self.row == 0 {
+                return EditorAction::None;
+            }
             self.begin(LastOp::Delete);
             return if self.backspace() { EditorAction::Changed } else { EditorAction::None };
         }

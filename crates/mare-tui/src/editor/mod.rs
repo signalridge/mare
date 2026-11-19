@@ -409,6 +409,7 @@ impl Editor {
     }
 
     pub fn insert_str(&mut self, s: &str) {
+        self.selection_anchor = None;
         let s = normalize_newlines(s);
         let old_row = self.row;
         let old_col = self.col;

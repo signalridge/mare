@@ -54,20 +54,30 @@ impl Editor {
         id
     }
 
+    /// Inline paste without folding (shared by `handle_paste` and `Modal::Input`):
+    /// replaces any active selection as one undo step.
+    pub fn paste_inline(&mut self, text: &str) {
+        let norm = normalize_newlines(text);
+        self.begin(LastOp::Other);
+        self.delete_selection_internal();
+        self.insert_str(&norm);
+        self.last_op = LastOp::Other;
+    }
+
     /// Bracketed paste. Large pastes collapse into an atomic placeholder token. A pasted Tab
     /// becomes two spaces wherever it sits (SPEC §6.8), not a jump to the next tab stop.
     pub fn handle_paste(&mut self, text: &str) {
         let norm = normalize_newlines(text).replace('\t', "  ");
         let nlines = norm.split('\n').count();
+        if nlines <= 10 && norm.chars().count() <= 800 {
+            self.paste_inline(&norm);
+            return;
+        }
         self.begin(LastOp::Other);
         self.delete_selection_internal();
-        if nlines > 10 || norm.chars().count() > 800 {
-            self.paste_counter += 1;
-            let token = format!("[Pasted text #{} +{} lines]", self.paste_counter, nlines);
-            self.push_element(&token, &norm);
-        } else {
-            self.insert_str(&norm);
-        }
+        self.paste_counter += 1;
+        let token = format!("[Pasted text #{} +{} lines]", self.paste_counter, nlines);
+        self.push_element(&token, &norm);
         self.last_op = LastOp::Other;
     }
 
