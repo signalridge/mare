@@ -9,6 +9,7 @@ return function(mare, deps)
 	local validate_working = deps.validate_working
 	local clear_sources = deps.clear_sources
 	local closest = deps.closest
+	local set_preset_state = deps.set_preset_state
 	local check_options
 	local function run_custom_validate(entry, v, path, say)
 		if type(entry.validate) == "function" then
@@ -367,6 +368,11 @@ return function(mare, deps)
 				end
 			end
 			return true
+		elseif type(t) == "table" and t.enabled ~= nil then
+			if not check_enabled(name, t.enabled) then
+				t.enabled = nil
+			end
+			return true
 		end
 		return false
 	end
@@ -385,17 +391,15 @@ return function(mare, deps)
 			if name == "plugins" and type(value) == "table" then
 				for plugin, opts in pairs(value) do
 					local ok = check_plugin(plugin, opts)
-					if plugin == "preset" and ok == false then
-						value.preset = nil
-						if not collecting then
-							-- `on_invalid = "error"`: invalid preset name leaves no preset active
-							if type(mare.config) == "table" and type(mare.config.plugins) == "table" then
-								mare.config.plugins.preset = nil
+					if plugin == "preset" then
+						if ok == false then
+							value.preset = nil
+							if not collecting then
+								-- `on_invalid = "error"`: invalid preset clears candidate state only
+								set_preset_state(false)
 							end
-							if type(package) == "table" and type(package.loaded) == "table" then
-								package.loaded["mare.preset_cleared"] = true
-							end
-							clear_sources("plugins.preset")
+						elseif ok == true and not collecting then
+							set_preset_state(true)
 						end
 					end
 				end

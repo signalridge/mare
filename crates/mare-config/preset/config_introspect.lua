@@ -484,8 +484,10 @@ function mare.config_describe(keys, opts)
 			local pname = type(k) == "string" and k:match("^plugins%.([^%.]+)%.enabled$") or nil
 			local preset_layer = nil
 			if pname then
-				local _, layer = slot_preset_enabled(pname, overrides)
-				preset_layer = layer
+				local pv, layer = slot_preset_enabled(pname, overrides)
+				if pv ~= nil and pv == eff_raw then
+					preset_layer = layer
+				end
 			end
 			src = { layer = preset_layer or "default" }
 		end

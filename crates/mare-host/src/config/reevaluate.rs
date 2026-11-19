@@ -86,9 +86,7 @@ impl Drop for ConfigEvalRollback {
         for (key, value) in &self.saved {
             report(key, self.mare.raw_set(*key, value.clone()));
         }
-        if let Ok(pkg) = self.lua.globals().get::<Table>("package")
-            && let Ok(loaded) = pkg.get::<Table>("loaded")
-        {
+        if let Some(loaded) = super::eval::loaded_table(&self.lua) {
             report("plugin_slots", loaded.set("mare.plugin_slots", self.previous_slots.clone()));
         }
         report(
@@ -202,7 +200,7 @@ impl Host {
         let old_unsubs: Value = mare.get("_on_unsub")?;
         let old_components: Value = mare.get("_config_components")?;
         let undo = lua.create_table()?;
-        let loaded_tbl = lua.globals().get::<Table>("package").ok().and_then(|p| p.get::<Table>("loaded").ok());
+        let loaded_tbl = super::eval::loaded_table(&lua);
         let previous_slots =
             loaded_tbl.as_ref().and_then(|l| l.get::<Value>("mare.plugin_slots").ok()).unwrap_or(Value::Nil);
         let mut rollback = ConfigEvalRollback {

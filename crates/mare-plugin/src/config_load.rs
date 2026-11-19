@@ -76,16 +76,6 @@ pub fn sync_plugin_slots(lua: &mlua::Lua, declared: &[mare_kernel::Declared]) ->
     Ok(())
 }
 
-fn origin_rank(origin: &str) -> u8 {
-    match origin {
-        "builtin" => 0,
-        "package" => 1,
-        "user" => 2,
-        "project" => 3,
-        _ => 0,
-    }
-}
-
 /// Evaluate plugin definitions and record what config_api.lua checks a plugin's values against:
 /// their declared defaults and `config_schema`, plus `mare._plugin_slots` per SPEC §3.2.
 /// Returns the `config_api` tables they declare.
@@ -182,9 +172,9 @@ fn declare_plugins(
         // a lower-origin or non-overriding source replace an existing effective slot.
         if let Ok(mlua::Value::Table(existing)) = slots.get::<mlua::Value>(p.name.as_str()) {
             let cur_origin: String = existing.get("origin").unwrap_or_default();
-            let cur_rank = origin_rank(&cur_origin);
-            let new_rank = origin_rank(p.origin.as_str());
-            if !(new_rank > cur_rank && p.overrides) {
+            if let Some(cur) = mare_kernel::Origin::parse(&cur_origin)
+                && !(p.origin > cur && p.overrides)
+            {
                 continue;
             }
         }

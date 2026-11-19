@@ -586,6 +586,21 @@ local function clear_sources(key)
 	end
 end
 
+-- Tracks per-evaluation whether an invalid `plugins.preset` invalidated prior preset layers,
+-- clearing `C.plugins.preset` (the candidate table, never live `mare.config`) without leaving
+-- stale state when a higher layer sets a valid preset.
+local function set_preset_state(active)
+	if type(package) == "table" and type(package.loaded) == "table" then
+		package.loaded["mare.preset_cleared"] = not active
+	end
+	if not active then
+		if type(C.plugins) == "table" then
+			C.plugins.preset = nil
+		end
+		clear_sources("plugins.preset")
+	end
+end
+
 local validate_ui_config = require("config_api_ui_layout")(mare, luatype)
 local validators = require("config_api_validate")(mare, {
 	STRUCT = STRUCT,
@@ -598,6 +613,7 @@ local validators = require("config_api_validate")(mare, {
 	validate_working = validate_working,
 	clear_sources = clear_sources,
 	closest = closest,
+	set_preset_state = set_preset_state,
 })
 local check_options = validators.check_options
 local check_plugin = validators.check_plugin
@@ -680,23 +696,21 @@ function mare.plugin(name, t)
 	guard_option_write()
 	local at = where()
 	if runtime_write() then
+		if name == "preset" then
+			error("`plugins.preset` cannot be modified at runtime", 0)
+		end
 		-- a runtime write is one transaction (config_txn.lua): validated, committed, applied by
 		-- the owner and announced, or refused with nothing changed
 		return mare._config_write({ [name] = t or {} }, nil, at)
 	end
 	if name == "preset" then
 		if check_plugin(name, t) then
+			set_preset_state(true)
 			C.plugins = C.plugins or {}
 			C.plugins.preset = t
 			record_leaves("plugins.preset", t, nil, at)
 		else
-			if type(C.plugins) == "table" then
-				C.plugins.preset = nil
-			end
-			if type(package) == "table" and type(package.loaded) == "table" then
-				package.loaded["mare.preset_cleared"] = true
-			end
-			clear_sources("plugins.preset")
+			set_preset_state(false)
 		end
 		return
 	end
