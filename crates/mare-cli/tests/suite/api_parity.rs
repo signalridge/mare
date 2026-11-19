@@ -142,10 +142,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "peer.client_status",
     "peer.client_wait_idle",
     "peer.client_wait_message",
-    "process.kill",
-    "process.resize",
-    "process.spawn",
-    "process.write",
     "prompt",
     "prompt.try",
     "providers.register",
@@ -1505,4 +1501,41 @@ fn message_contract_is_full_and_derived() {
     let proto_schema = mare_protocol::schema();
     let proto_methods = proto_schema["methods"].as_object().unwrap();
     assert!(!proto_methods.keys().any(|k| k.starts_with("message.")), "message.* must leave mare-protocol schema");
+}
+
+#[tokio::test]
+async fn proc_contract_is_full_and_lua_only() {
+    let contracts = contracts();
+    let contract = contracts.get("proc").expect("`proc` contract must be registered");
+    assert!(!contract.methods.is_empty(), "`proc` must have a full contract, not name-only");
+    let names: BTreeSet<&str> = contract.methods.keys().map(String::as_str).collect();
+    assert_eq!(names, BTreeSet::from(["kill", "resize", "spawn", "write"]), "proc methods mismatch");
+    for (name, spec) in &contract.methods {
+        assert_eq!(
+            spec.expose,
+            mare_kernel::contracts::Expose::Lua,
+            "proc.{name} must default to expose = \"lua\" (never remote)"
+        );
+        assert!(!spec.remote(), "proc.{name} must not be exposed to remote RPC");
+    }
+    let derived = derived();
+    for m in [
+        "proc.spawn",
+        "proc.write",
+        "proc.resize",
+        "proc.kill",
+        "process.spawn",
+        "process.write",
+        "process.resize",
+        "process.kill",
+    ] {
+        assert!(!derived.contains_key(m), "`{m}` must not be derived for RPC");
+    }
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        assert!(host.kernel.service("proc").is_some(), "built-in `proc` service must be provided");
+        host.shutdown().await;
+    })
+    .await;
 }

@@ -50,7 +50,6 @@ mod mcp;
 mod options;
 mod packages;
 mod peer_client;
-mod proc_rpc;
 mod providers;
 mod records;
 mod serve;
@@ -211,16 +210,6 @@ struct Conn {
     fs_watches: RefCell<HashMap<String, tokio::task::JoinHandle<()>>>,
     fs_watches_reserved: Cell<usize>,
     watch_wake: tokio::sync::Notify,
-    /// active spawned processes owned by this connection
-    procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,
-    /// set once `proc_rpc::cleanup_procs` begins on disconnect so in-flight drain tasks
-    /// drop their `Tree` immediately instead of inserting into `lingering_trees`
-    procs_cleaned_up: Cell<bool>,
-    /// process trees whose root exited normally while background descendants still run;
-    /// reaped on demand, by a connection-scoped background reaper, and on disconnect
-    lingering_trees: RefCell<Vec<proc_rpc::LingeringTreeEntry>>,
-    /// true while a connection-scoped background task is polling `lingering_trees`
-    lingering_reaper_active: Cell<bool>,
 }
 
 #[derive(Clone, Default)]

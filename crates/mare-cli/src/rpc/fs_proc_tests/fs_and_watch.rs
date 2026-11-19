@@ -18,8 +18,14 @@ async fn rpc_initialize_advertises_watch_and_process_capabilities() {
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
             let methods: Vec<&str> =
                 init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(J::as_str).collect();
-            for m in ["fs.read", "fs.write", "fs.list", "fs.stat", "fs.watch", "fs.unwatch", "process.spawn"] {
+            for m in ["fs.read", "fs.write", "fs.list", "fs.stat", "fs.watch", "fs.unwatch"] {
                 assert!(methods.contains(&m), "missing {m} in {methods:?}");
+            }
+            // proc.* and legacy process.* must never be exposed over remote RPC (expose = "lua" only).
+            for denied in ["proc.spawn", "proc.write", "proc.resize", "proc.kill", "process.spawn"] {
+                assert!(!methods.contains(&denied), "{denied} must not be advertised in RPC capabilities");
+                let rej = call_rpc(&mut cw, &mut cr, 90, denied, json!({})).await;
+                assert_eq!(rej["error"]["code"], codes::METHOD_NOT_FOUND, "{denied}: {rej}");
             }
 
             close_rpc_session(cw, cr, server_task).await;

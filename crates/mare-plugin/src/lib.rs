@@ -94,6 +94,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ),
         ("mare/services/contracts/pkg.lua", mare_macro::preset_text!("types/mare/services/contracts/pkg.lua")),
         ("mare/services/contracts/spill.lua", mare_macro::preset_text!("types/mare/services/contracts/spill.lua")),
+        ("mare/services/contracts/proc.lua", mare_macro::preset_text!("types/mare/services/contracts/proc.lua")),
         ("mare/services/contracts/theme.lua", mare_macro::preset_text!("types/mare/services/contracts/theme.lua")),
         ("mare/services/contracts/ui.lua", mare_macro::preset_text!("types/mare/services/contracts/ui.lua")),
         ("mare/services/contracts/usage.lua", mare_macro::preset_text!("types/mare/services/contracts/usage.lua")),
@@ -113,6 +114,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/pkg.gen.lua", mare_macro::preset_text!("types/mare/services/pkg.gen.lua")),
         ("mare/services/spill.lua", mare_macro::preset_text!("types/mare/services/spill.lua")),
         ("mare/services/spill.gen.lua", mare_macro::preset_text!("types/mare/services/spill.gen.lua")),
+        ("mare/services/proc.gen.lua", mare_macro::preset_text!("types/mare/services/proc.gen.lua")),
         ("mare/services/message.lua", mare_macro::preset_text!("types/mare/services/message.lua")),
         ("mare/services/message.gen.lua", mare_macro::preset_text!("types/mare/services/message.gen.lua")),
         ("mare/services/cells.lua", mare_macro::preset_text!("types/mare/services/cells.lua")),
@@ -150,6 +152,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
     let parts = [
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
+<<<<<<< HEAD
         mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/fs.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/status.lua"),
@@ -157,6 +160,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/query.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/spill.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/cells.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/proc.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/theme.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/mcp.lua"),
@@ -847,5 +851,34 @@ mod tests {
         assert!(events_lua.contains("agent/message-start {message}"));
         assert!(events_lua.contains("agent/message-update {message?, event}"));
         assert!(events_lua.contains("agent/message-end {message}"));
+    }
+
+    #[test]
+    fn proc_contract_and_plugin_are_registered() {
+        let lua = super::new_lua().unwrap();
+        let contracts: mlua::Table = lua.load(super::service_contracts_lua().as_ref()).eval().unwrap();
+        let proc_contract: mlua::Table =
+            contracts.get("proc").expect("`proc` contract missing from service_contracts_lua");
+        let methods: mlua::Table = proc_contract.get("methods").unwrap();
+        let mut names = std::collections::BTreeSet::new();
+        for pair in methods.pairs::<String, mlua::Table>() {
+            let (name, spec) = pair.unwrap();
+            let expose: Option<String> = spec.get("expose").unwrap();
+            assert!(expose.as_deref().is_none_or(|e| e == "lua"), "proc.{name} must be expose = 'lua', got {expose:?}");
+            names.insert(name);
+        }
+        assert_eq!(
+            names,
+            ["kill", "resize", "spawn", "write"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+
+        let texts: std::collections::BTreeMap<&str, std::borrow::Cow<'_, str>> =
+            super::types_texts().into_iter().collect();
+        assert!(texts.contains_key("mare/services/contracts/proc.lua"), "contracts/proc.lua missing from types_texts");
+        assert!(texts.contains_key("mare/services/proc.gen.lua"), "proc.gen.lua missing from types_texts");
+        assert!(crate::loader::BUILTIN_NAMES.contains(&"proc"), "`proc` plugin missing from BUILTIN_NAMES");
     }
 }

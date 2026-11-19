@@ -16,11 +16,18 @@ fn rpc_service(conn: &Conn) -> Option<Table> {
     }
 }
 
-/// `svc[m](svc, ...)`: the service is cordis's traceable proxy, whose methods are callable tables
+/// `svc[m](svc, ...)`: the service is cordis's traceable proxy, whose methods are callable tables;
+/// settle any returned Cordis Future so disconnect awaits async effect cleanups.
 fn invoker(conn: &Conn) -> mlua::Result<Function> {
     conn.host
         .lua()
-        .load("local svc, m = ...; return svc[m](svc, select(3, ...))")
+        .load(
+            r#"local svc, m = ...
+local r = svc[m](svc, select(3, ...))
+local ok, cordis = pcall(require, "cordis")
+if ok and cordis.future.isThenable(r) then cordis.await(r) end
+return r"#,
+        )
         .set_name("=rpc-invoke")
         .into_function()
 }

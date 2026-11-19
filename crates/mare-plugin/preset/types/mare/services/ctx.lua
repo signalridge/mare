@@ -38,6 +38,7 @@
 ---@field cells mare.CellsService
 ---@field mcp mare.McpService
 ---@field web mare.WebService
+---@field proc mare.ProcService
 ---@field terminal mare.TerminalService
 ---@field spill mare.SpillService
 local Ctx = {}
@@ -75,6 +76,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
 ---@overload fun(self: mare.Ctx, name: "pkg"): mare.PkgService|nil
 ---@overload fun(self: mare.Ctx, name: "policy"): mare.PolicyService|nil
+---@overload fun(self: mare.Ctx, name: "proc"): mare.ProcService|nil
 ---@overload fun(self: mare.Ctx, name: "query"): mare.QueryService|nil
 ---@overload fun(self: mare.Ctx, name: "review"): ReviewService|nil
 ---@overload fun(self: mare.Ctx, name: "cells"): mare.CellsService|nil

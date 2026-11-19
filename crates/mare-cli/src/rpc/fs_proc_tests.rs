@@ -47,15 +47,6 @@ async fn call_rpc_with_buf(
     }
 }
 
-/// The next message: first the notifications a `*_with_buf` call buffered while it waited for
-/// its reply (in arrival order), then the stream.
-async fn next_msg(cr: &mut (impl AsyncBufReadExt + Unpin), buf: &mut Vec<J>) -> J {
-    if !buf.is_empty() {
-        return buf.remove(0);
-    }
-    rpc_read(cr).await
-}
-
 async fn next_notification_with_buf(cr: &mut (impl AsyncBufReadExt + Unpin), method: &str, buf: &mut Vec<J>) -> J {
     if let Some(idx) = buf.iter().position(|m| m.get("method").and_then(J::as_str) == Some(method)) {
         return buf.remove(idx)["params"].clone();
@@ -136,6 +127,27 @@ async fn assert_pid_terminated(pid: u32, msg: &str) {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(dead, "{msg}: pid {pid}");
+}
+
+pub(super) async fn proc_eval<R: mlua::FromLuaMulti>(host: &Host, code: &str) -> R {
+    if let Some(rpc) = host.kernel.service("rpc") {
+        let _ = host.lua().globals().set("RPC", rpc);
+    }
+    let _ = host.lua().globals().set("PROC", host.service_table("proc"));
+    host.lua().load(code).call_async(()).await.unwrap()
+}
+
+pub(super) async fn rpc_disconnect(host: &Host, id: &str) {
+    host.lua().globals().set("DC_ID", id).unwrap();
+    let (): () = proc_eval(
+        host,
+        r#"
+        local r = RPC:disconnect(DC_ID)
+        local ok, cordis = pcall(require, "cordis")
+        if ok and cordis.future.isThenable(r) then cordis.await(r) end
+        "#,
+    )
+    .await;
 }
 
 #[path = "fs_proc_tests/fs_and_watch.rs"]

@@ -83,10 +83,7 @@ pub use history::*;
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
 pub use fs_proc::{
-    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, ProcessExitedNotification,
-    ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification, ProcessOutputStream, ProcessResizeParams,
-    ProcessResizeResult, ProcessSpawnParams, ProcessSpawnResult, ProcessTerminalSize, ProcessWriteParams,
-    ProcessWriteResult,
+    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult,
 };
 
 /// Structured agent run outcomes.
@@ -410,11 +407,6 @@ pub mod methods {
     /// policy-constrained filesystem watch operations
     pub const FS_WATCH: &str = "fs.watch";
     pub const FS_UNWATCH: &str = "fs.unwatch";
-    /// policy-constrained process operations
-    pub const PROCESS_SPAWN: &str = "process.spawn";
-    pub const PROCESS_WRITE: &str = "process.write";
-    pub const PROCESS_KILL: &str = "process.kill";
-    pub const PROCESS_RESIZE: &str = "process.resize";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
@@ -443,10 +435,6 @@ pub mod methods {
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
-    /// spawned process stdout/stderr/pty delta
-    pub const PROCESS_OUTPUT_DELTA: &str = "process/outputDelta";
-    /// spawned process exited
-    pub const PROCESS_EXITED: &str = "process/exited";
 
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";

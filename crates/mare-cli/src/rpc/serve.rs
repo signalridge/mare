@@ -195,10 +195,6 @@ async fn serve_inner<R, W>(
         fs_watches: RefCell::new(HashMap::new()),
         fs_watches_reserved: Cell::new(0),
         watch_wake: tokio::sync::Notify::new(),
-        procs: RefCell::new(HashMap::new()),
-        procs_cleaned_up: Cell::new(false),
-        lingering_trees: RefCell::new(Vec::new()),
-        lingering_reaper_active: Cell::new(false),
     });
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
@@ -682,7 +678,6 @@ async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     fs_rpc::cleanup_watches(&conn).await;
-    proc_rpc::cleanup_procs(&conn).await;
     restore_ui(&conn);
     super::tree_hooks::disconnect(&conn).await;
     host.kernel.dispose_ctx(conn.ctx_id).await;

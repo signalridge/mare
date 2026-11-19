@@ -216,6 +216,28 @@ function mare.proc.spawn(opts) end
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
 ---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
+---@class mare.ProcManager
+local ProcManager = {}
+---@param opts {process_id: string, command: string[], cwd?: string, env?: table<string, string>, tty?: boolean, size?: {rows: integer, cols: integer}, on_output?: fun(ev: {process_id: string, stream: "stdout"|"stderr"|"pty", data_base64: string}), on_exit?: fun(ev: {process_id: string, exit_code?: integer, output_drain_timed_out?: boolean})}
+---@return {process_id: string}|nil, string?, string?
+function ProcManager:spawn(opts) end
+---@async
+---@param opts {process_id: string, data_base64?: string, close_stdin?: boolean}
+---@return boolean|nil, string?, string?
+function ProcManager:write(opts) end
+---@param opts {process_id: string, size: {rows: integer, cols: integer}}
+---@return boolean|nil, string?, string?
+function ProcManager:resize(opts) end
+---@param opts {process_id: string}
+---@return boolean|nil, string?, string?
+function ProcManager:kill(opts) end
+---@async
+function ProcManager:close_all() end
+---@return {active: integer, lingering: integer}
+function ProcManager:counts() end
+--- Create an owner-scoped process manager backing `proc.*`.
+---@return mare.ProcManager
+function mare.proc.manager() end
 ---@class mare.proc.sandbox
 mare.proc.sandbox = {}
 --- Same rules as a sandboxed spawn. Inside a tool call core already enforces the current policy

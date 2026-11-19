@@ -1,7 +1,7 @@
 use super::fs_rpc::{MAX_WATCHES_PER_CONN, active_watch_count};
-use super::proc_rpc::{MAX_PROCS_PER_CONN, active_proc_count};
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
+use mare_binding::proc::{MAX_PROCS_PER_OWNER, active_proc_count};
 
 async fn call_rpc(
     cw: &mut (impl AsyncWrite + Unpin),
@@ -19,17 +19,8 @@ async fn call_rpc(
     }
 }
 
-async fn next_notification(cr: &mut (impl AsyncBufReadExt + Unpin), method: &str) -> J {
-    loop {
-        let msg = rpc_read(cr).await;
-        if msg.get("method").and_then(J::as_str) == Some(method) {
-            return msg["params"].clone();
-        }
-    }
-}
-
 #[tokio::test]
-async fn rpc_process_spawn_enforces_per_conn_limit_and_cleans_up_on_exit_and_disconnect() {
+async fn proc_service_spawn_enforces_per_owner_limit_and_cleans_up_on_exit_and_disconnect() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
@@ -46,83 +37,62 @@ async fn rpc_process_spawn_enforces_per_conn_limit_and_cleans_up_on_exit_and_dis
             .await
             .unwrap();
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host, sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
+            host.lua().globals().set("RPC", host.kernel.service("rpc").unwrap()).unwrap();
+            host.lua().globals().set("MAX_PROCS", MAX_PROCS_PER_OWNER).unwrap();
 
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
-            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
-
-            // Spawn up to MAX_PROCS_PER_CONN processes that block on stdin.
-            let mut req_id = 2u64;
-            for i in 0..MAX_PROCS_PER_CONN {
-                let res = call_rpc(
-                    &mut cw,
-                    &mut cr,
-                    req_id,
-                    "process.spawn",
-                    json!({
-                        "processHandle": format!("p-{i}"),
-                        "command": ["cat"],
-                    }),
+            // Spawn up to MAX_PROCS_PER_OWNER processes that block on stdin; 33rd fails with busy;
+            // killing one frees its slot so replacement succeeds.
+            let (): () = host
+                .lua()
+                .load(
+                    r#"
+                    RPC:connect("limit-owner")
+                    local P = assert(RPC:context("limit-owner"):get("proc"))
+                    local p0_exited = false
+                    for i = 0, MAX_PROCS - 1 do
+                        local r = P:spawn({
+                            process_id = "p-" .. i,
+                            command = { "cat" },
+                            on_exit = function(ev)
+                                if ev.process_id == "p-0" then p0_exited = true end
+                            end,
+                        })
+                        assert(r.process_id == ("p-" .. i))
+                    end
+                    local ok, err = pcall(function()
+                        P:spawn({ process_id = "p-over", command = { "cat" } })
+                    end)
+                    assert(not ok and tostring(err):find("busy", 1, true), "expected busy error, got: " .. tostring(err))
+                    P:kill({ process_id = "p-0" })
+                    for _ = 1, 200 do
+                        if p0_exited then break end
+                        mare.task.sleep(10)
+                    end
+                    assert(p0_exited, "expected p-0 on_exit callback")
+                    local rep = P:spawn({ process_id = "p-replacement", command = { "cat" } })
+                    assert(rep.process_id == "p-replacement")
+                    "#,
                 )
-                .await;
-                req_id += 1;
-                assert_eq!(res["result"]["processHandle"], format!("p-{i}"), "{res}");
-            }
-            assert_eq!(active_proc_count(), MAX_PROCS_PER_CONN);
-
-            // One more must be rejected with BUSY.
-            let over = call_rpc(
-                &mut cw,
-                &mut cr,
-                req_id,
-                "process.spawn",
-                json!({
-                    "processHandle": "p-over",
-                    "command": ["cat"],
-                }),
-            )
-            .await;
-            req_id += 1;
-            assert_eq!(over["error"]["data"]["code"], "busy", "{over}");
-            assert_eq!(active_proc_count(), MAX_PROCS_PER_CONN);
-
-            // Kill one process and wait for its `process/exited` notification; slot must be freed.
-            let kill = call_rpc(&mut cw, &mut cr, req_id, "process.kill", json!({"processHandle": "p-0"})).await;
-            req_id += 1;
-            assert!(kill.get("result").is_some(), "{kill}");
-            loop {
-                let exited = next_notification(&mut cr, methods::PROCESS_EXITED).await;
-                if exited["processHandle"] == "p-0" {
-                    break;
-                }
-            }
-            // Yield once so the spawned process task completes its cleanup after emit_exited.
-            tokio::task::yield_now().await;
-
-            // Now spawning a replacement process must succeed.
-            let replacement = call_rpc(
-                &mut cw,
-                &mut cr,
-                req_id,
-                "process.spawn",
-                json!({
-                    "processHandle": "p-replacement",
-                    "command": ["cat"],
-                }),
-            )
-            .await;
-            assert_eq!(replacement["result"]["processHandle"], "p-replacement", "{replacement}");
-            assert_eq!(active_proc_count(), MAX_PROCS_PER_CONN);
+                .call_async(())
+                .await
+                .unwrap();
+            assert_eq!(active_proc_count(), MAX_PROCS_PER_OWNER);
 
             // Disconnect must kill and clean up all remaining processes.
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            let (): () = host
+                .lua()
+                .load(
+                    r#"
+                    local r = RPC:disconnect("limit-owner")
+                    local ok, cordis = pcall(require, "cordis")
+                    if ok and cordis.future.isThenable(r) then cordis.await(r) end
+                    "#,
+                )
+                .call_async(())
+                .await
+                .unwrap();
             assert_eq!(active_proc_count(), 0);
+            host.shutdown().await;
         })
         .await;
 }

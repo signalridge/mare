@@ -379,6 +379,17 @@
 | `ctx.policy:epoch()` | The policy epoch: it moves when what a decision would answer may change (an approval's fingerprint). |
 | `ctx.policy:has_voters(point)` | Whether any voter (rewriter) takes part in `point` now. |
 
+## ctx.proc
+
+定義元 `types/mare/services/proc.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.proc:kill(opts)` | Terminate an owned running process and its process group. |
+| `ctx.proc:resize(opts)` | Resize the PTY of an owned process started with tty = true. |
+| `ctx.proc:spawn(opts)` | Start a sandboxed piped or PTY child process bound to the caller lifecycle. |
+| `ctx.proc:write(opts)` | Write base64 bytes to stdin or PTY of an owned process, optionally closing piped stdin. |
+
 ## ctx.query
 
 定義元 `types/mare/services/query.gen.lua`.
@@ -958,6 +969,7 @@
 | `mare.proc.env(opts)` | Scrubbed parent environment inherited by spawned children. |
 | `mare.proc.spawn(opts)` |  |
 | `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |
+| `mare.proc.manager()` | Create an owner-scoped process manager backing `proc.*`. |
 | `mare.proc.start(opts)` | Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7). `spill` additionally receives the complete output. |
 | `mare.proc.open(url)` |  |
 | `mare.proc.which(name)` | The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare name is looked up in PATH (on Windows with the PATHEXT extensions, so `rg` finds `rg.exe`); a name containing a path separator is a path, relative to the working directory, and is returned only when it is an executable file. Plugins use it to offer a tool only when it is installed. |

@@ -1640,12 +1640,6 @@ async fn handle(
         }
         methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::PROCESS_SPAWN => proc_rpc::handle_spawn(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::PROCESS_WRITE => proc_rpc::handle_write(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::PROCESS_KILL => proc_rpc::handle_kill(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::PROCESS_RESIZE => {
-            proc_rpc::handle_resize(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m))
-        }
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
         methods::FLAGS_GET => super::packages::flags_get(host, p).map_err(|(c, m)| rpc_err(c, m)),
         methods::UI_SELECT_HIGHLIGHT => {

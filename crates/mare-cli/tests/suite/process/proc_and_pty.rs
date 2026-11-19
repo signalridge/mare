@@ -302,3 +302,116 @@ async fn background_groups_are_registered_on_disk_until_they_end() {
     })
     .await
 }
+
+#[tokio::test]
+async fn proc_service_reaps_processes_and_lingering_descendants_on_reload_and_disconnect() {
+    local(async {
+        let env = TestEnv::new().await;
+        ctx_probes(&env, &["a", "b"]);
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let dir = env.cwd.to_string_lossy().to_string();
+        global(&h, "DIR", dir);
+
+        let read_pid = |name: &str| {
+            let p = env.cwd.join(format!("{name}.pid"));
+            let label = format!("{name}.pid populated");
+            async move {
+                wait_until(10, &label, || {
+                    let p = p.clone();
+                    async move { std::fs::read_to_string(&p).is_ok_and(|s| !s.trim().is_empty()) }
+                })
+                .await;
+                std::fs::read_to_string(&p).unwrap().trim().parse::<u32>().unwrap()
+            }
+        };
+
+        // 1. Caller plugin reloads: both root process and lingering descendant spawned via ctx.proc are reaped.
+        let pids_a: String = eval(
+            &h,
+            r#"
+            local p = assert(mare._pctx["a"]:get("proc"), "proc service unavailable for plugin a")
+            local cmd = "sleep 30 & echo $! > " .. DIR .. "/reload-caller-child.pid; echo $$ > " .. DIR .. "/reload-caller-root.pid; exec sleep 30"
+            p:spawn({ process_id = "p-reload-caller", command = { "sh", "-c", cmd } })
+            return "spawned"
+            "#,
+        )
+        .await;
+        assert_eq!(pids_a, "spawned");
+        let root_a = read_pid("reload-caller-root").await;
+        let child_a = read_pid("reload-caller-child").await;
+        assert!(pid_alive(root_a) && pid_alive(child_a));
+
+        // Non-owner cannot control another owner's process_id.
+        let non_owner_err: String = eval(
+            &h,
+            r#"
+            local pb = assert(mare._pctx["b"]:get("proc"))
+            local ok, err = pcall(function() pb:kill({ process_id = "p-reload-caller" }) end)
+            return ok and "" or tostring(err)
+            "#,
+        )
+        .await;
+        assert!(!non_owner_err.is_empty(), "non-owner kill must be refused");
+
+        h.kernel.reload(Some("ctx-a")).await.unwrap();
+        wait_until(10, "caller-reload root and descendant reaped", || async move {
+            !pid_alive(root_a) && !pid_alive(child_a)
+        })
+        .await;
+
+        // 2. Service plugin (`proc`) reloads: processes owned by surviving callers are also reaped.
+        exec(
+            &h,
+            r#"
+            local p = assert(mare._pctx["b"]:get("proc"))
+            local cmd = "sleep 30 & echo $! > " .. DIR .. "/reload-svc-child.pid; echo $$ > " .. DIR .. "/reload-svc-root.pid; exec sleep 30"
+            p:spawn({ process_id = "p-reload-svc", command = { "sh", "-c", cmd } })
+            "#,
+        )
+        .await;
+        let root_b = read_pid("reload-svc-root").await;
+        let child_b = read_pid("reload-svc-child").await;
+        assert!(pid_alive(root_b) && pid_alive(child_b));
+
+        h.kernel.reload(Some("proc")).await.unwrap();
+        wait_until(10, "proc-reload root and descendant reaped", || async move {
+            !pid_alive(root_b) && !pid_alive(child_b)
+        })
+        .await;
+
+        // 3. Connection context disconnect (`rpc:connect` -> spawn -> `rpc:disconnect`): reaped with 0 orphans.
+        exec(
+            &h,
+            r#"
+            local rpc = assert(C.cordis:get("rpc"))
+            rpc:connect("test-conn-1")
+            local conn_ctx = assert(rpc:context("test-conn-1"))
+            local p = assert(conn_ctx:get("proc"))
+            local cmd = "sleep 30 & echo $! > " .. DIR .. "/dc-child.pid; echo $$ > " .. DIR .. "/dc-root.pid; exec sleep 30"
+            p:spawn({ process_id = "p-dc", command = { "sh", "-c", cmd } })
+            "#,
+        )
+        .await;
+        let root_c = read_pid("dc-root").await;
+        let child_c = read_pid("dc-child").await;
+        assert!(pid_alive(root_c) && pid_alive(child_c));
+
+        exec(
+            &h,
+            r#"
+            local r = C.cordis:get("rpc"):disconnect("test-conn-1")
+            local ok, cordis = pcall(require, "cordis")
+            if ok and cordis.future.isThenable(r) then cordis.await(r) end
+            "#,
+        )
+        .await;
+        wait_until(10, "disconnect root and descendant reaped", || async move {
+            !pid_alive(root_c) && !pid_alive(child_c)
+        })
+        .await;
+
+        h.shutdown().await;
+    })
+    .await
+}

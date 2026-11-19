@@ -31,6 +31,7 @@ macro_rules! builtins {
             "tools",
             "sandbox",
             "tools-apply-patch",
+            "proc",
             "terminal",
             "jobs",
             "fs",

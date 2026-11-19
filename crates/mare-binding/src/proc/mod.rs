@@ -3,6 +3,7 @@
 //! [`crate::ossandbox`] (SPEC §5.9).
 
 mod build;
+mod manager;
 mod run;
 
 use std::time::Duration;
@@ -18,6 +19,7 @@ use mare_shared::lua::rt_err;
 
 pub use build::{LingeringProcess, RawProcess, spawn_confined};
 pub(crate) use build::{SpawnOpts, build, parse_opts};
+pub use manager::{MAX_PROCS_PER_OWNER, active_lingering_tree_count, active_proc_count, last_spawned_pid};
 
 pub(crate) fn signal_num(s: &str) -> Signal {
     Signal::parse(s)
@@ -355,6 +357,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             Ok(which_path(&name, std::env::var_os("PATH"), std::path::Path::new(&which_cwd)))
         })?,
     )?;
+    manager::install(lua, &t, cwd.clone())?;
     super::ossandbox::install(lua, &t, cwd)?;
     super::shell::install(lua, &t)?;
     mare.set("proc", t)?;
