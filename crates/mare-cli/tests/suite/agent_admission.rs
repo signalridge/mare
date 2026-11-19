@@ -171,16 +171,17 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
     let info = rpc.call("session.new", json!({}), |_| json!(null));
     let owner = &info["result"];
-    assert!(owner["generation"].is_string(), "{info}");
+    assert!(owner.get("generation").is_none(), "{info}");
+    assert!(owner["session_epoch"].is_string(), "{info}");
     let stale =
-        rpc.call("prompt.try", json!({"text":"old","sessionId":owner["id"],"generation":"old"}), |_| json!(null));
+        rpc.call("prompt.try", json!({"text":"old","sessionId":owner["id"],"expected_epoch":"old"}), |_| json!(null));
     assert_eq!(stale["result"]["status"], "stale");
     let invalid_opt = rpc.call(
         "prompt.try",
         json!({
             "text": "bad opt",
             "sessionId": owner["id"],
-            "generation": owner["generation"],
+            "expected_epoch": owner["session_epoch"],
             "options": { "turnId": "forged" }
         }),
         |_| json!(null),
@@ -189,7 +190,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     let params = json!({
         "text": "start",
         "sessionId": owner["id"],
-        "generation": owner["generation"],
+        "expected_epoch": owner["session_epoch"],
         "options": { "source": "rpc-test", "system": "be brief" }
     });
     let started = rpc.call("prompt.try", params.clone(), |_| json!(null));
@@ -626,7 +627,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     );
     let id = rpc.request(
         "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
+        json!({ "text": "during compact", "sessionId": owner["id"], "expected_epoch": owner["session_epoch"] }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(

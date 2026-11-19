@@ -183,6 +183,7 @@ pub(super) async fn serve_inner<R, W>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
+        session_id: RefCell::new(None),
         peer_pid,
         idle_waiters: Cell::new(0),
         idle_subscriptions: RefCell::new(std::collections::HashSet::new()),

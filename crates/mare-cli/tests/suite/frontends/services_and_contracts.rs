@@ -2547,3 +2547,90 @@ fn contract_callbacks_stream_partial_updates_via_callback_update() {
 
     client.shutdown_and_wait();
 }
+
+#[test]
+fn workspace_scoped_service_contract_requires_and_validates_cwd() {
+    use std::collections::BTreeMap;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let ws = root.path().join("ws");
+    let other_ws = root.path().join("other-ws");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&other_ws).unwrap();
+    #[cfg(unix)]
+    let ws_alias = {
+        let link = root.path().join("ws-link");
+        std::os::unix::fs::symlink(&ws, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let ws_alias = ws.clone();
+
+    std::fs::write(
+        home.join("config/plugins/ws-probe.lua"),
+        r#"return {
+  name = "ws-probe",
+  provide = { "ws-probe" },
+  contracts = {
+    ["ws-probe"] = {
+      methods = {
+        echo = {
+          doc = "workspace scoped probe",
+          expose = "both",
+          scope = "workspace",
+          params = { type = "object", properties = { msg = { type = "string" } }, required = { "msg" }, additionalProperties = false },
+          order = { "msg" },
+          result = { type = "string" },
+        },
+      },
+    },
+  },
+  apply = function(ctx)
+    local S = require("cordis").class("WsProbe", mare.Service)
+    function S:constructor(c) S.super.constructor(self, c, "ws-probe") end
+    function S:echo(msg) return "ws:" .. msg end
+    ctx:plugin(S)
+  end,
+}
+"#,
+    )
+    .unwrap();
+
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &ws);
+    let _ = client.call("initialize", json!({ "capabilities": {} }));
+
+    // Wire schema injects required `cwd` for `Scope::Workspace`.
+    let listed = client.call("services.list", json!({}));
+    let entry = listed.as_array().unwrap().iter().find(|r| r["name"] == "ws-probe").expect("ws-probe listed");
+    assert_eq!(entry["methods"]["echo"]["scope"], "workspace", "{entry}");
+    let required = entry["methods"]["echo"]["parameters"]["required"].as_array().unwrap();
+    assert!(required.iter().any(|v| v == "cwd"), "expected cwd in required: {entry}");
+
+    // Missing `cwd` fails invalid_arguments; non-open `cwd` fails unknown_session; canonical alias succeeds.
+    let missing = client
+        .call_err("services.call", json!({ "service": "ws-probe", "method": "echo", "arguments": { "msg": "hi" } }));
+    assert!(missing.to_string().contains("cwd") || missing.to_string().contains("invalid"), "{missing}");
+
+    let wrong = client.call_err(
+        "services.call",
+        json!({ "service": "ws-probe", "method": "echo", "arguments": { "cwd": other_ws, "msg": "hi" } }),
+    );
+    assert!(wrong.to_string().contains("unknown_session"), "{wrong}");
+
+    let ok = client.call(
+        "services.call",
+        json!({ "service": "ws-probe", "method": "echo", "arguments": { "cwd": ws_alias, "msg": "hi" } }),
+    );
+    assert_eq!(ok, json!("ws:hi"), "{ok}");
+
+    client.shutdown_and_wait();
+}

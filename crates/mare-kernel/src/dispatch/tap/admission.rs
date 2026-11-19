@@ -184,7 +184,7 @@ impl EventLog {
                 let limit_bytes = st.limits.max_bytes;
                 if encoded_bytes > limit_bytes {
                     record_drop_for_matching_locked(&mut st, event);
-                    return Ok(());
+                    return Ok(None);
                 }
                 evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
                 if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {

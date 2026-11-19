@@ -137,6 +137,26 @@ impl Host {
         &self.cwd
     }
 
+    /// Canonical project resource root for this host's workspace.
+    pub fn workspace_root(&self) -> PathBuf {
+        let rr = mare_shared::project::resource_root(&self.cwd);
+        let subject = mare_shared::project::trust_subject(&rr);
+        dunce::canonicalize(subject).unwrap_or_else(|_| subject.to_path_buf())
+    }
+
+    /// Whether project-level resources in this workspace are trusted for this host.
+    pub fn is_project_trusted(&self) -> bool {
+        self.workspace.is_trusted()
+    }
+
+    /// Directories in this host's workspace (`mare.workspace.dirs()`).
+    pub fn workspace_dirs(&self) -> mlua::Result<Vec<String>> {
+        let mare: Table = self.lua().globals().get("mare")?;
+        let ws: Table = mare.get("workspace")?;
+        let dirs: mlua::Function = ws.get("dirs")?;
+        dirs.call(())
+    }
+
     /// Current effective host config JSON.
     pub fn config(&self) -> serde_json::Value {
         self.kernel.config()

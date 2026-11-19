@@ -28,32 +28,59 @@ impl Host {
     /// templates, SYSTEM.md / APPEND_SYSTEM.md). The permission preset keeps the untrusted start
     /// for this session (SPEC §5.9). Emits `trust/changed {trusted, saved}`.
     pub async fn answer_trust(self: &Arc<Self>, choice: TrustChoice) -> Result<()> {
+        match choice {
+            TrustChoice::NotNow => {
+                self.kernel.emit_json("trust/changed", serde_json::json!({ "trusted": false, "saved": false })).await;
+            }
+            TrustChoice::DontTrust => {
+                self.apply_trust_change(false, true, None).await?;
+            }
+            TrustChoice::Trust => {
+                self.apply_trust_change(true, true, None).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Record or apply a workspace trust decision from RPC (`workspace.set_trust`, SPEC §5.8.1).
+    pub async fn set_workspace_trust(self: &Arc<Self>, trusted: bool, save: bool) -> Result<()> {
+        self.apply_trust_change(trusted, save, (!save).then_some("rpc")).await
+    }
+
+    async fn apply_trust_change(self: &Arc<Self>, trusted: bool, save: bool, source: Option<&str>) -> Result<()> {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
         let args: Option<Table> = mare.get("args")?;
-        match choice {
-            TrustChoice::NotNow => {}
-            TrustChoice::DontTrust => {
-                self.workspace.save_trust(false)?;
-                if let Some(a) = &args {
-                    a.set("trust", "untrusted")?;
-                }
-            }
-            TrustChoice::Trust => {
-                self.workspace.save_trust(true)?;
-                // --no-plugins / --clean: nothing project-level loads this session
-                if !self.reload.no_user_plugins {
+        if save {
+            self.workspace.save_trust(trusted)?;
+        }
+        let was = self.workspace.is_trusted();
+        let effective = if trusted {
+            if !self.reload.no_user_plugins {
+                if !was {
                     self.load_trusted_project().await?;
                 }
+                true
+            } else {
+                false
             }
+        } else {
+            if was {
+                self.workspace.set_trusted(false);
+                mare.set("trusted", false)?;
+                self.reload_all().await?;
+            }
+            false
+        };
+        if let Some(a) = &args {
+            a.set("trust", if effective { "trusted" } else { "untrusted" })?;
+            a.set("trust_pending", false)?;
         }
-        let trusted = choice == TrustChoice::Trust && !self.reload.no_user_plugins;
-        self.kernel
-            .emit_json(
-                "trust/changed",
-                serde_json::json!({ "trusted": trusted, "saved": choice != TrustChoice::NotNow }),
-            )
-            .await;
+        let mut payload = serde_json::json!({ "trusted": effective, "saved": save });
+        if let Some(src) = source {
+            payload["source"] = serde_json::json!(src);
+        }
+        self.kernel.emit_json("trust/changed", payload).await;
         Ok(())
     }
 
@@ -179,23 +206,6 @@ impl Host {
 
     /// A decision by a plugin or the default for this session only (nothing saved).
     async fn apply_trust(self: &Arc<Self>, trusted: bool, source: &str) -> Result<()> {
-        let mare: Table = self.lua().globals().get("mare")?;
-        let was = self.workspace.is_trusted();
-        if trusted && !was {
-            self.load_trusted_project().await?;
-        } else if !trusted && was {
-            // loaded already (a saved decision or the default): reload without the project
-            self.workspace.set_trusted(false);
-            mare.set("trusted", false)?;
-            self.reload_all().await?;
-        }
-        if let Some(a) = mare.get::<Option<Table>>("args")? {
-            a.set("trust", if trusted { "trusted" } else { "untrusted" })?;
-            a.set("trust_pending", false)?;
-        }
-        self.kernel
-            .emit_json("trust/changed", serde_json::json!({ "trusted": trusted, "saved": false, "source": source }))
-            .await;
-        Ok(())
+        self.apply_trust_change(trusted, false, Some(source)).await
     }
 }

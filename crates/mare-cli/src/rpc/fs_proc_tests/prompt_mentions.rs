@@ -41,7 +41,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
 
             let owner = super::call_service(&host, "session", "info", vec![]).await.unwrap();
             let sid = owner["id"].as_str().unwrap().to_string();
-            let generation = owner["generation"].as_str().unwrap().to_string();
+            let (_, session_epoch) = host.kernel.event_log().session_identity();
 
             // Peer connection cannot attach image paths on `prompt` or `prompt.try`
             let (p_client, p_server) = tokio::io::duplex(65536);
@@ -73,7 +73,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 json!({
                     "text": "hi",
                     "sessionId": sid,
-                    "generation": generation,
+                    "expected_epoch": session_epoch,
                     "attachments": [{"path": "allowed.png"}]
                 }),
             )
@@ -156,7 +156,7 @@ async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks(
                 json!({
                     "text": "hi",
                     "sessionId": sid,
-                    "generation": generation,
+                    "expected_epoch": session_epoch,
                     "attachments": [{"path": outside_img}]
                 }),
             )

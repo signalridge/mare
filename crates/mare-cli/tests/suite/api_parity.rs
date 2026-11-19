@@ -112,6 +112,8 @@ const PROTOCOL_LAYER: &[&str] = &[
     "flags.get",
     "state.snapshot",
     "state.compare_exchange",
+    "workspace.get",
+    "workspace.set_trust",
 ];
 
 /// Domain methods that still have their own RPC code. Each leaves this list when its domain

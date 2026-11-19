@@ -1617,7 +1617,6 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
         .await;
 }
 
-<<<<<<< HEAD
 #[tokio::test]
 async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
     use mlua::ObjectLike;
@@ -2010,6 +2009,250 @@ async fn contract_events_drive_hooks_subscribe_and_policy_points() {
             drop(cw);
             drop(cr);
             let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let root = tempfile::tempdir().unwrap();
+            let ws_real = root.path().join("ws-real");
+            let ws_other = root.path().join("ws-other");
+            std::fs::create_dir_all(&ws_real).unwrap();
+            std::fs::create_dir_all(&ws_other).unwrap();
+            #[cfg(unix)]
+            let ws_alias = {
+                let link = root.path().join("ws-link");
+                std::os::unix::fs::symlink(&ws_real, &link).unwrap();
+                link
+            };
+            #[cfg(not(unix))]
+            let ws_alias = ws_real.clone();
+
+            let mare_home = root.path().join("mare-home");
+            std::fs::create_dir_all(&mare_home).unwrap();
+            struct EnvRestore(Option<std::ffi::OsString>);
+            impl Drop for EnvRestore {
+                fn drop(&mut self) {
+                    match &self.0 {
+                        Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                        None => unsafe { std::env::remove_var("MARE_HOME") },
+                    }
+                }
+            }
+            let _env_restore = EnvRestore(std::env::var_os("MARE_HOME"));
+            unsafe { std::env::set_var("MARE_HOME", &mare_home) };
+
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws_real.clone(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": {
+                        "allow": [
+                            "tools.register",
+                            "hooks.subscribe",
+                            "commands.register",
+                            "events.subscribe",
+                            "services.*",
+                            "workspace.*"
+                        ]
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            })
+            .await
+            .unwrap();
+
+            // Primary connection
+            let (p_client, p_server) = tokio::io::duplex(65536);
+            let (p_sr, p_sw) = tokio::io::split(p_server);
+            let _p_task = tokio::task::spawn_local(serve(host.clone(), p_sr, p_sw, true, std::future::pending()));
+            let (p_cr, mut p_cw) = tokio::io::split(p_client);
+            let mut p_cr = BufReader::new(p_cr);
+
+            // Secondary / peer connection
+            let (s_client, s_server) = tokio::io::duplex(65536);
+            let (s_sr, s_sw) = tokio::io::split(s_server);
+            let _s_task = tokio::task::spawn_local(serve(host.clone(), s_sr, s_sw, false, std::future::pending()));
+            let (s_cr, mut s_cw) = tokio::io::split(s_client);
+            let mut s_cr = BufReader::new(s_cr);
+
+            async fn call(
+                cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+                cw: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+                id: i64,
+                method: &str,
+                params: J,
+            ) -> J {
+                rpc_send(cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+                rpc_read_reply(cr, id).await
+            }
+
+            let p_init = call(
+                &mut p_cr,
+                &mut p_cw,
+                1,
+                "initialize",
+                json!({ "capabilities": { "tools": true, "hooks": true } }),
+            )
+            .await;
+            assert!(p_init["result"]["session"]["session_epoch"].as_str().is_some(), "{p_init}");
+            assert!(p_init["result"].get("generation").is_none(), "wire generation must be removed: {p_init}");
+            assert!(p_init["result"]["session"].get("generation").is_none(), "wire generation must be removed: {p_init}");
+
+            let s_init = call(
+                &mut s_cr,
+                &mut s_cw,
+                1,
+                "initialize",
+                json!({ "capabilities": { "tools": true, "hooks": true } }),
+            )
+            .await;
+            assert!(s_init["result"].get("generation").is_none(), "{s_init}");
+            assert!(s_init["result"]["session"].get("generation").is_none(), "{s_init}");
+
+            // initialize.session carries session_epoch (no generation); session-targeted methods
+            // honor session_id + expected_epoch and reject missing/stale sessions.
+            let sid = p_init["result"]["session"]["id"].as_str().unwrap().to_string();
+            let epoch = p_init["result"]["session"]["session_epoch"].as_str().unwrap().to_string();
+
+            let addressed = call(
+                &mut p_cr,
+                &mut p_cw,
+                3,
+                "session.records",
+                json!({ "kind": "probe", "session_id": sid, "expected_epoch": epoch }),
+            )
+            .await;
+            assert!(addressed.get("result").is_some(), "{addressed}");
+
+            let stale = call(
+                &mut p_cr,
+                &mut p_cw,
+                4,
+                "session.records",
+                json!({ "kind": "probe", "session_id": sid, "expected_epoch": "wrong-epoch" }),
+            )
+            .await;
+            assert_eq!(stale["error"]["data"]["code"], "stale_session", "{stale}");
+
+            for (idx, (method, params)) in [
+                ("session.records", json!({ "kind": "probe", "session_id": "missing-session" })),
+                ("session.rename", json!({ "name": "nope", "session_id": "missing-session" })),
+                ("events.subscribe", json!({ "events": ["turn/*"], "scope": "session", "session_id": "missing-session" })),
+                ("commands.register", json!({ "name": "p4cmd", "scope": "session", "session_id": "missing-session" })),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let res = call(&mut p_cr, &mut p_cw, 10 + idx as i64, method, params).await;
+                assert_eq!(res["error"]["data"]["code"], "unknown_session", "{method}: {res}");
+            }
+
+            // Scope::All vs Scope::Session validation on primary and secondary connections.
+            let p_all = call(
+                &mut p_cr,
+                &mut p_cw,
+                20,
+                "hooks.subscribe",
+                json!({ "hooks": [{ "event": "net/approval", "mode": "policy" }], "scope": "all" }),
+            )
+            .await;
+            assert!(p_all.get("result").is_some(), "primary scope=all must succeed: {p_all}");
+
+            let p_all_with_sid = call(
+                &mut p_cr,
+                &mut p_cw,
+                21,
+                "hooks.subscribe",
+                json!({ "hooks": [{ "event": "net/approval", "mode": "policy" }], "scope": "all", "session_id": sid }),
+            )
+            .await;
+            assert!(p_all_with_sid.get("error").is_some(), "scope=all with session_id must fail: {p_all_with_sid}");
+
+            let p_sess_missing_sid = call(
+                &mut p_cr,
+                &mut p_cw,
+                22,
+                "tools.register",
+                json!({ "tools": [{ "name": "p4_t", "description": "d", "parameters": { "type": "object", "properties": {} } }], "scope": "session" }),
+            )
+            .await;
+            assert!(p_sess_missing_sid.get("error").is_some(), "scope=session without session_id must fail: {p_sess_missing_sid}");
+
+            let s_all_denied = call(
+                &mut s_cr,
+                &mut s_cw,
+                23,
+                "events.subscribe",
+                json!({ "events": ["turn/*"], "scope": "all" }),
+            )
+            .await;
+            assert_eq!(s_all_denied["error"]["data"]["code"], "denied", "secondary scope=all must deny: {s_all_denied}");
+
+            let s_sess_ok = call(
+                &mut s_cr,
+                &mut s_cw,
+                24,
+                "events.subscribe",
+                json!({ "events": ["turn/*"], "scope": "session", "session_id": sid }),
+            )
+            .await;
+            assert!(s_sess_ok.get("result").is_some(), "secondary scope=session with valid sid must succeed: {s_sess_ok}");
+
+            // workspace.get & workspace.set_trust across canonical path alias and secondary rejection.
+            let ws_get = call(&mut p_cr, &mut p_cw, 30, "workspace.get", json!({ "cwd": ws_alias })).await;
+            assert_eq!(ws_get["result"]["root"].as_str(), dunce::canonicalize(&ws_real).unwrap().to_str(), "{ws_get}");
+            assert_eq!(ws_get["result"]["trusted"], false, "{ws_get}");
+            assert!(ws_get["result"]["dirs"].is_array(), "{ws_get}");
+
+            let ws_wrong = call(&mut p_cr, &mut p_cw, 31, "workspace.get", json!({ "cwd": ws_other })).await;
+            assert_eq!(ws_wrong["error"]["data"]["code"], "unknown_session", "{ws_wrong}");
+
+            let s_trust_denied = call(
+                &mut s_cr,
+                &mut s_cw,
+                32,
+                "workspace.set_trust",
+                json!({ "cwd": ws_real, "trusted": true, "save": false }),
+            )
+            .await;
+            assert!(s_trust_denied.get("error").is_some(), "secondary cannot set_trust: {s_trust_denied}");
+
+            let set_true = call(
+                &mut p_cr,
+                &mut p_cw,
+                33,
+                "workspace.set_trust",
+                json!({ "cwd": ws_alias, "trusted": true, "save": false }),
+            )
+            .await;
+            assert!(set_true.get("result").is_some(), "{set_true}");
+            assert!(host.is_project_trusted());
+
+            let ws_after_true = call(&mut p_cr, &mut p_cw, 34, "workspace.get", json!({ "cwd": ws_real })).await;
+            assert_eq!(ws_after_true["result"]["trusted"], true, "{ws_after_true}");
+
+            let set_false = call(
+                &mut p_cr,
+                &mut p_cw,
+                35,
+                "workspace.set_trust",
+                json!({ "cwd": ws_real, "trusted": false, "save": false }),
+            )
+            .await;
+            assert!(set_false.get("result").is_some(), "{set_false}");
+            assert!(!host.is_project_trusted());
+
             host.shutdown().await;
         })
         .await;

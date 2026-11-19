@@ -32,6 +32,10 @@ pub enum MarkdownMessageType {
 #[serde(rename_all = "camelCase")]
 pub struct EntryRendererParams {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::RegistrationScopeKind>,
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +58,10 @@ pub struct RenderCallbackResult {
 pub struct MarkdownRegisterTransformParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_types: Option<Vec<MarkdownMessageType>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::RegistrationScopeKind>,
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

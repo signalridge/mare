@@ -8,7 +8,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub struct TransitionSource {
     pub session_id: String,
-    pub generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

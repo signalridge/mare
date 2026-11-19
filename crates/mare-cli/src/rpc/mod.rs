@@ -787,28 +787,151 @@ pub(crate) async fn call_service_checked(host: &Host, service: &str, method: &st
     call_service_inner(host, service, method, args, true).await
 }
 
-/// Active session identity `(id, generation?)` from `session.info`.
+/// Active session identity `(id, session_epoch, internal generation)` from `EventLog` + `session.info`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionIdentity {
     pub id: String,
+    pub session_epoch: String,
+    /// Internal-only generation token passed to Lua `expected_session` guards; never sent on wire.
     pub generation: Option<String>,
 }
 
 impl SessionIdentity {
-    pub(super) fn from_info(info: Option<&J>) -> Option<Self> {
-        let info = info?;
-        let id = info.get("id").and_then(J::as_str).filter(|s| !s.is_empty())?.to_string();
-        let generation = info.get("generation").and_then(J::as_str).map(str::to_string);
-        Some(Self { id, generation })
-    }
-
     pub(super) async fn current(host: &Host) -> Option<Self> {
+        let (ev_id, ev_epoch) = host.kernel.event_log().session_identity();
         let info = call_service(host, "session", "info", vec![]).await.ok();
-        Self::from_info(info.as_ref())
+        let info_id = info.as_ref().and_then(|v| v.get("id")).and_then(J::as_str).filter(|s| !s.is_empty());
+        let id = ev_id.or_else(|| info_id.map(str::to_string))?;
+        let generation = info.as_ref().and_then(|v| v.get("generation")).and_then(J::as_str).map(str::to_string);
+        Some(Self { id, session_epoch: ev_epoch, generation })
     }
 
     pub(super) fn expected_session(&self) -> Option<J> {
         self.generation.as_deref().map(|generation| json!({ "session_id": self.id, "generation": generation }))
+    }
+}
+
+/// Strip internal `generation` from a session JSON payload and attach current `session_epoch`.
+pub(super) fn wire_session_json(host: &Host, mut value: J) -> J {
+    let (ev_id, ev_epoch) = host.kernel.event_log().session_identity();
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("generation");
+        let id = obj.get("id").and_then(J::as_str);
+        if id.is_some() && id == ev_id.as_deref() {
+            obj.insert("session_epoch".into(), J::String(ev_epoch));
+        }
+    }
+    value
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ResolvedRegistrationScope {
+    All,
+    Session(String),
+}
+
+async fn resolve_session_target(
+    conn: &Conn,
+    session_id: Option<&str>,
+    expected_epoch: Option<&str>,
+) -> Result<Option<SessionIdentity>, proto::RpcError> {
+    if let Some(sid) = session_id
+        && sid.trim().is_empty()
+    {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "session_id must not be empty"));
+    }
+    if let Some(epoch) = expected_epoch
+        && epoch.trim().is_empty()
+    {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "expected_epoch must not be empty"));
+    }
+    let current = SessionIdentity::current(&conn.host).await;
+    if let Some(sid) = session_id
+        && current.as_ref().map(|c| c.id.as_str()) != Some(sid)
+    {
+        return Err(proto::RpcError::coded("unknown_session", format!("session `{sid}` is not open in this process")));
+    }
+    if let Some(epoch) = expected_epoch
+        && current.as_ref().map(|c| c.session_epoch.as_str()) != Some(epoch)
+    {
+        return Err(proto::RpcError::coded("stale_session", "the session changed since expected_epoch was obtained"));
+    }
+    Ok(current)
+}
+
+async fn require_session_target(
+    conn: &Conn,
+    session_id: &str,
+    expected_epoch: Option<&str>,
+) -> Result<SessionIdentity, proto::RpcError> {
+    resolve_session_target(conn, Some(session_id), expected_epoch).await?.ok_or_else(|| {
+        proto::RpcError::coded("unknown_session", format!("session `{session_id}` is not open in this process"))
+    })
+}
+
+fn error_pair(e: proto::RpcError) -> (&'static str, String) {
+    let code = match e.error_code() {
+        Some("unknown_session") => "unknown_session",
+        Some("stale_session") => "stale_session",
+        Some("denied") => "denied",
+        Some("unavailable") => "unavailable",
+        Some("busy") => "busy",
+        _ => "invalid_arguments",
+    };
+    (code, e.message().to_owned())
+}
+
+fn resolve_workspace_host<'a>(conn: &'a Conn, cwd: &str) -> Result<&'a Arc<Host>, proto::RpcError> {
+    if cwd.trim().is_empty() {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "cwd must not be empty"));
+    }
+    let req = dunce::canonicalize(std::path::Path::new(cwd)).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
+    let host_cwd = dunce::canonicalize(&conn.host.cwd).unwrap_or_else(|_| conn.host.cwd.clone());
+    let host_root = conn.host.workspace_root();
+    if req == host_cwd || req == host_root {
+        Ok(&conn.host)
+    } else {
+        Err(proto::RpcError::coded("unknown_session", format!("workspace `{cwd}` is not open in this process")))
+    }
+}
+
+async fn validate_registration_scope(
+    conn: &Conn,
+    scope: Option<proto::RegistrationScopeKind>,
+    session_id: Option<&str>,
+) -> Result<ResolvedRegistrationScope, proto::RpcError> {
+    match scope {
+        Some(proto::RegistrationScopeKind::All) => {
+            if !conn.is_owner() {
+                return Err(proto::RpcError::coded("denied", "scope `all` is only allowed on the primary connection"));
+            }
+            if session_id.is_some() {
+                return Err(proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    "session_id cannot be set when scope is `all`",
+                ));
+            }
+            Ok(ResolvedRegistrationScope::All)
+        }
+        Some(proto::RegistrationScopeKind::Session) => {
+            let sid = session_id.ok_or_else(|| {
+                proto::RpcError::core(proto::ErrorCode::InvalidArguments, "session_id is required when scope is `session`")
+            })?;
+            require_session_target(conn, sid, None).await?;
+            Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+        }
+        None => {
+            if let Some(sid) = session_id {
+                require_session_target(conn, sid, None).await?;
+                Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+            } else if conn.is_owner() {
+                Ok(ResolvedRegistrationScope::All)
+            } else if let Some(current) = SessionIdentity::current(&conn.host).await {
+                Ok(ResolvedRegistrationScope::Session(current.id))
+            } else {
+                Ok(ResolvedRegistrationScope::All)
+            }
+        }
     }
 }
 
@@ -851,7 +974,8 @@ pub(crate) async fn call_service_committing(
 
 /// After a committed switch: the session that is now active, read without a cancellation race.
 pub(crate) async fn committed_session_info(host: &Host) -> Result<J, proto::RpcError> {
-    call_service(host, "session", "info", vec![]).await.map_err(failure)
+    let info = call_service(host, "session", "info", vec![]).await.map_err(failure)?;
+    Ok(wire_session_json(host, info))
 }
 
 fn ok() -> J {

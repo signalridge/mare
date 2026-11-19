@@ -419,7 +419,8 @@ fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
     let id = rpc.request("session.resume", json!({ "session": s1["id"] }));
     let back = seen.wait(&mut rpc, id);
     assert_eq!(back["result"]["id"], s1["id"], "{back}");
-    assert_ne!(back["result"]["generation"], s1["generation"], "a reload is a new incarnation: {back}");
+    assert!(back["result"].get("generation").is_none(), "{back}");
+    assert_ne!(back["result"]["session_epoch"], s1["session_epoch"], "a reload is a new incarnation: {back}");
     seen.starts = 0;
     release(barrier);
 

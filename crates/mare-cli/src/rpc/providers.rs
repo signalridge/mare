@@ -97,6 +97,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
     match method {
         methods::PROVIDERS_REGISTER => {
             let def: proto::ProviderRegisterParams = params_req(params).map_err(invalid)?;
+            validate_registration_scope(conn, def.scope, def.session_id.as_deref()).await.map_err(error_pair)?;
             register(conn, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
         }
         methods::PROVIDERS_UNREGISTER => {

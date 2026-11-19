@@ -25,9 +25,9 @@ pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
-/// Protocol methods never granted to a peer: `session.transition` / `session.record` are
-/// `access = "primary"` in SPEC §5.8.1, so running them is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::SESSION_TRANSITION, methods::SESSION_RECORD];
+/// Protocol methods never granted to a peer: `session.transition` / `session.record` /
+/// `workspace.set_trust` are `access = "primary"` in SPEC §5.8.1, so running them is the primary's.
+const PRIMARY_ONLY: &[&str] = &[methods::SESSION_TRANSITION, methods::SESSION_RECORD, methods::WORKSPACE_SET_TRUST];
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
@@ -57,6 +57,8 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::SESSION_TRACE_EVENT,
     methods::SESSION_TRANSITION,
     methods::SESSION_REWIND,
+    methods::WORKSPACE_GET,
+    methods::WORKSPACE_SET_TRUST,
     methods::PROMPT,
     methods::PROMPT_TRY,
     methods::STEER,

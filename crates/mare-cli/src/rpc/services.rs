@@ -82,20 +82,21 @@ pub(super) fn operations(conn: &Conn) -> Vec<String> {
     names
 }
 
-async fn invoke_export(
+async fn invoke_export_on(
+    target: &Arc<Host>,
     conn: &Rc<Conn>,
     service: &str,
     method: &str,
     arguments: J,
     confined: bool,
 ) -> Result<J, mare_kernel::ServiceCallError> {
-    let cancel = request_cancel();
     let reader = super::tree_hooks::connection_ctx(conn);
+    let cancel = request_cancel();
     if !confined {
-        return conn.host.kernel.call_service_export(conn.ctx_id, reader, service, method, arguments, cancel).await;
+        return target.kernel.call_service_export(conn.ctx_id, reader, service, method, arguments, cancel).await;
     }
-    let lua = conn.host.lua();
-    let host = conn.host.clone();
+    let lua = target.lua();
+    let host = target.clone();
     let ctx_id = conn.ctx_id;
     let service = service.to_owned();
     let method = method.to_owned();
@@ -118,10 +119,20 @@ async fn invoke_export(
             }
         })
         .map_err(mare_kernel::ServiceCallError::from)?;
-    mare_binding::exec_ctx::run_host_query(lua, &conn.host.cwd, call_fn, mlua::MultiValue::new())
+    mare_binding::exec_ctx::run_host_query(lua, &target.cwd, call_fn, mlua::MultiValue::new())
         .await
         .map_err(mare_kernel::ServiceCallError::from)?;
     slot.borrow_mut().take().unwrap_or_else(|| Err(mare_kernel::ServiceCallError::Cancelled))
+}
+
+async fn invoke_export(
+    conn: &Rc<Conn>,
+    service: &str,
+    method: &str,
+    arguments: J,
+    confined: bool,
+) -> Result<J, mare_kernel::ServiceCallError> {
+    invoke_export_on(&conn.host, conn, service, method, arguments, confined).await
 }
 
 /// Call one contract method for a JSON caller. Both `service.method` and `services.call`
@@ -137,65 +148,55 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
-    if spec.scope != mare_kernel::contracts::Scope::Session {
-        let value = invoke_export(conn, service, method, arguments, spec.confined).await.map_err(error)?;
-        if service == "fs" && method == "write" {
-            conn.watch_wake.notify_waiters();
+    match spec.scope {
+        mare_kernel::contracts::Scope::Host => {
+            let value = invoke_export(conn, service, method, arguments, spec.confined).await.map_err(error)?;
+            if service == "fs" && method == "write" {
+                conn.watch_wake.notify_waiters();
+            }
+            Ok(value)
         }
-        return Ok(value);
-    }
-    // There is no current session on the wire: the caller names it. The call is bound to that
-    // session instance (id and generation) and holds it: no switch starts until the call ends,
-    // so it never acts on or reports another session (a racing switch is refused, retry).
-    let named = object.remove("session_id");
-    let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?.to_owned();
-    let unknown = || failure("unknown_session", format!("session `{named}` is not open in this process"));
-    // hold first, then read the instance: no switch can fall between the check and the call
-    let hold = SessionHold::take(conn)?;
-    let instance = open_session(conn).await;
-    if instance.as_ref().map(|(id, _)| id.as_str()) != Some(named.as_str()) {
-        return Err(unknown());
-    }
-    let session_cancel = conn.host.session_cancel_token();
-    let call = invoke_export(conn, service, method, arguments, spec.confined);
-    let value =
-        match mare_shared::cancel::OrCancelExt::or_cancel(CALL_SESSION.scope(named.clone(), call), &session_cancel)
+        mare_kernel::contracts::Scope::Workspace => {
+            let cwd =
+                object.remove("cwd").as_ref().and_then(J::as_str).ok_or_else(|| invalid("cwd is required"))?.to_owned();
+            let target = resolve_workspace_host(conn, &cwd)?;
+            let value =
+                invoke_export_on(target, conn, service, method, arguments, spec.confined).await.map_err(error)?;
+            if service == "fs" && method == "write" {
+                conn.watch_wake.notify_waiters();
+            }
+            Ok(value)
+        }
+        mare_kernel::contracts::Scope::Session => {
+            // There is no current session on the wire: the caller names it. The call is bound to
+            // that session instance `(id, session_epoch)` and cancelled/rejected if it switches.
+            let named = object
+                .remove("session_id")
+                .as_ref()
+                .and_then(J::as_str)
+                .ok_or_else(|| invalid("session_id is required"))?
+                .to_owned();
+            let instance = require_session_target(conn, &named, None).await?;
+            let before = (instance.id, instance.session_epoch);
+            let session_cancel = conn.host.session_cancel_token();
+            let call = invoke_export(conn, service, method, arguments, spec.confined);
+            let value = match mare_shared::cancel::OrCancelExt::or_cancel(
+                CALL_SESSION.scope(named.clone(), call),
+                &session_cancel,
+            )
             .await
-        {
-            Ok(res) => res.map_err(error),
-            Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
-        };
-    let after = open_session(conn).await;
-    drop(hold);
-    let value = value?;
-    if after != instance {
-        return Err(failure("stale_session", format!("session `{named}` changed while `{service}.{method}` ran")));
-    }
-    Ok(value)
-}
-
-/// A hold on the current session for one bound call; released however the call ends. There is
-/// no unbound way through: without a session provider that can hold, the call is refused.
-struct SessionHold(Option<Function>);
-impl SessionHold {
-    fn take(conn: &Conn) -> Result<Self, proto::RpcError> {
-        let unavailable = |why: String| failure("unavailable", why);
-        let session = conn
-            .host
-            .service_table("session")
-            .ok_or_else(|| unavailable("session-scoped calls need a session service".into()))?;
-        let hold = session
-            .get::<Function>("hold")
-            .map_err(|_| unavailable("the session service cannot bind a call to its session (no `hold`)".into()))?;
-        hold.call::<Function>(session)
-            .map(|release| Self(Some(release)))
-            .map_err(|e| failure("stale_session", e.to_string()))
-    }
-}
-impl Drop for SessionHold {
-    fn drop(&mut self) {
-        if let Some(release) = self.0.take() {
-            let _ = release.call::<()>(());
+            {
+                Ok(res) => res.map_err(error),
+                Err(_) => Err(failure("cancelled", format!("`{service}.{method}` cancelled"))),
+            }?;
+            let after = open_session(conn).await;
+            if after.as_ref() != Some(&before) {
+                return Err(failure(
+                    "stale_session",
+                    format!("session `{named}` changed while `{service}.{method}` ran"),
+                ));
+            }
+            Ok(value)
         }
     }
 }
@@ -205,13 +206,11 @@ tokio::task_local! {
     static CALL_SESSION: String;
 }
 
-/// The current session instance: its id and its generation (new whenever a session is loaded
-/// or replaced, so switching away and back is not the same instance).
+/// The current session instance: its id and in-memory `session_epoch` (rotates on every
+/// session create, load, or switch).
 pub(super) async fn open_session(conn: &Conn) -> Option<(String, String)> {
-    let info = call_service(&conn.host, "session", "info", vec![]).await.ok()?;
-    let id = info.get("id").and_then(J::as_str)?.to_owned();
-    let generation = info.get("generation").map(|g| g.to_string()).unwrap_or_default();
-    Some((id, generation))
+    let identity = SessionIdentity::current(&conn.host).await?;
+    Some((identity.id, identity.session_epoch))
 }
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |message: String| failure("invalid_arguments", message);
@@ -238,6 +237,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
         }
         methods::SERVICES_REGISTER => {
             let definition: proto::services::RegisterParams = params_req(params).map_err(invalid)?;
+            validate_registration_scope(conn, definition.scope, definition.session_id.as_deref()).await?;
             register(conn, definition).await.map_err(|error| invalid(error.to_string()))
         }
         methods::SERVICES_UNREGISTER => {

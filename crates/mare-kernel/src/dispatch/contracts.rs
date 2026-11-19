@@ -182,6 +182,9 @@ impl MethodSpec {
         if self.scope == Scope::Session {
             add_field(&mut params, "session_id", json!({"type":"string"}), true);
         }
+        if self.scope == Scope::Workspace {
+            add_field(&mut params, "cwd", json!({"type":"string"}), true);
+        }
         params
     }
     /// The catalog entry (`services.list`, docs, generated types).
@@ -248,6 +251,7 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "steer",
     "stream",
     "tool",
+    "workspace",
 ];
 
 /// Lowercase service names never contain the `.` separating service and method, so the
@@ -480,6 +484,9 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     let properties = validate_order_schema(service, &what, &params, &order, rest, &lua_names, true)?;
     if scope == Scope::Session && properties.contains("session_id") {
         return Err(error(service, format!("`{method}`: session_id is added by the RPC adapter")));
+    }
+    if scope == Scope::Workspace && properties.contains("cwd") {
+        return Err(error(service, format!("`{method}`: cwd is added by the RPC adapter")));
     }
     compile(service, &format!("`{method}` params"), &params)?;
     // a result may be any JSON value; validation wraps it the way calls do
@@ -1317,5 +1324,38 @@ mod tests {
             let err = parse_contracts(&lua, value).expect_err(label).to_string();
             assert!(!err.is_empty(), "{label}");
         }
+    }
+
+    #[test]
+    fn workspace_scope_adds_required_cwd_and_rejects_declared_cwd() {
+        let lua = Lua::new();
+        let valid: Value = lua
+            .load(
+                r#"return { ws = { methods = { get = {
+                    doc = "read workspace", expose = "both", scope = "workspace",
+                    params = { type = "object", properties = {}, additionalProperties = false },
+                    result = { type = "object" },
+                } } } }"#,
+            )
+            .eval()
+            .unwrap();
+        let parsed = parse_contracts(&lua, valid).unwrap();
+        let wire = parsed["ws"].methods["get"].wire_params();
+        assert_eq!(wire["properties"]["cwd"], json!({ "type": "string" }));
+        assert!(wire["required"].as_array().unwrap().contains(&json!("cwd")));
+
+        let dup: Value = lua
+            .load(
+                r#"return { ws = { methods = { get = {
+                    doc = "conflict", expose = "both", scope = "workspace",
+                    params = { type = "object", properties = { cwd = { type = "string" } }, additionalProperties = false },
+                    order = { "cwd" },
+                    result = { type = "object" },
+                } } } }"#,
+            )
+            .eval()
+            .unwrap();
+        let err = parse_contracts(&lua, dup).unwrap_err().to_string();
+        assert!(err.contains("cwd"), "{err}");
     }
 }

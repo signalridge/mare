@@ -169,7 +169,8 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     assert!(methods.contains(&json!("session.records")), "{init}");
 
     let session = request("session.new", json!({}), &mut notifications)["result"].clone();
-    let owner = json!({"kind":"probe","sessionId":session["id"],"generation":session["generation"]});
+    assert!(session.get("generation").is_none(), "{session}");
+    let owner = json!({"kind":"probe","sessionId":session["id"],"expected_epoch":session["session_epoch"]});
     let mut write = owner.clone();
     write["data"] = json!({"revision":1});
     write["sync"] = json!(true);
@@ -177,7 +178,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     assert_eq!(result["result"]["durable"], true, "{result}");
     let read = request("session.records", owner.clone(), &mut notifications);
     assert_eq!(read["result"][0]["revision"], 1, "{read}");
-    write["generation"] = json!("stale");
+    write["expected_epoch"] = json!("stale");
     assert!(request("session.record", write, &mut notifications).get("error").is_some());
     for reserved in ["permission/preset", "sandbox/mode", "agent/queue", "session/transition-initial"] {
         let mut forged = owner.clone();
@@ -187,7 +188,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
         assert!(resp.get("error").is_some(), "RPC session.record must reject reserved kind {reserved}: {resp}");
     }
     let mut stale = owner;
-    stale["generation"] = json!("stale");
+    stale["expected_epoch"] = json!("stale");
     assert!(request("session.records", stale, &mut notifications).get("error").is_some());
 
     let prompt_res = request("prompt", json!({ "text": "hello", "wait": true }), &mut notifications);

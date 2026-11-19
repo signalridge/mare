@@ -152,7 +152,6 @@ pub struct HistoryHit {
 pub struct HistoryPage {
     pub hits: Vec<HistoryHit>,
     pub cursor: Option<String>,
-    pub generation: String,
     pub incomplete: bool,
 }
 
@@ -171,7 +170,6 @@ pub struct HistoryNeighbor {
 pub struct HistoryEvent {
     #[serde(alias = "session_id")]
     pub session_id: String,
-    pub generation: String,
     pub seq: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,

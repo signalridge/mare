@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase")]
 pub struct ToolsRegisterParams {
     pub tools: Vec<ToolSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::RegistrationScopeKind>,
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// A tool implemented by the host; equal to built-in tools (same truncation, timeout, display).

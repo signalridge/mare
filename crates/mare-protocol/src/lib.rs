@@ -378,6 +378,8 @@ pub mod methods {
     pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
     pub const SESSION_TRANSITION: &str = "session.transition";
     pub const SESSION_REWIND: &str = "session.rewind";
+    pub const WORKSPACE_GET: &str = "workspace.get";
+    pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
     pub const PROMPT: &str = "prompt";
     pub const PROMPT_TRY: &str = "prompt.try";
     pub const STEER: &str = "steer";
@@ -598,9 +600,54 @@ pub struct SessionResumeParams {
     pub subscribe: Option<bool>,
 }
 
+/// Connection registration / subscription scope (`SPEC §5.13.1` #3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationScopeKind {
+    /// Scoped to a single open session (`session_id` required).
+    Session,
+    /// Host-wide across sessions (primary connection only).
+    All,
+}
+
+/// Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionTargetParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// `workspace.get` params (`SPEC §5.8.1`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceGetParams {
+    pub cwd: String,
+}
+
+/// `workspace.get` result (`{ root, trusted, dirs }`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceGetResult {
+    pub root: String,
+    pub trusted: bool,
+    pub dirs: Vec<String>,
+}
+
+/// `workspace.set_trust` params (`SPEC §5.8.1`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSetTrustParams {
+    pub cwd: String,
+    pub trusted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForkParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// fork the path before this entry id (default: copy the whole current path)
     #[serde(default)]
     pub before_entry: Option<String>,
@@ -615,8 +662,8 @@ pub struct SessionForkParams {
 pub struct SessionInfo {
     #[serde(default)]
     pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generation: Option<String>,
+    #[serde(default, rename = "session_epoch", alias = "sessionEpoch", skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -628,6 +675,8 @@ pub struct SessionInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRewindParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub before_entry: Option<String>,
     #[serde(default)]
@@ -643,6 +692,8 @@ pub struct SessionRewindParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -685,6 +736,8 @@ pub struct PromptResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueInputParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -704,6 +757,8 @@ pub struct EmptyParams {}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
 }
@@ -712,6 +767,8 @@ pub struct CompactParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AbortParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// Idempotency key: a repeated `abort` with the same `requestId` in the same session
     /// returns the original cancelled inputs without cancelling a newer turn or clearing
     /// newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`.
@@ -857,6 +914,8 @@ pub struct EventsSubscribeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<RegistrationScopeKind>,
+    #[serde(default)]
     pub include: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
@@ -1084,6 +1143,8 @@ pub struct UiSelectCloseParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectHighlightParams {
+    #[serde(default, rename = "session_id", alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub select_id: String,
     /// 0-based item index
     pub index: usize,

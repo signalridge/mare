@@ -46,6 +46,7 @@ pub(super) async fn register_entry_renderer(
     if p.kind.trim().is_empty() {
         return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "entry kind must be a non-empty string"));
     }
+    validate_registration_scope(conn, p.scope, p.session_id.as_deref()).await?;
     let host = &conn.host;
     let lua = host.lua();
     let kind = p.kind.clone();
@@ -74,6 +75,7 @@ pub(super) async fn register_markdown_transform(
     conn: &Rc<Conn>,
     p: proto::MarkdownRegisterTransformParams,
 ) -> Result<String, proto::RpcError> {
+    validate_registration_scope(conn, p.scope, p.session_id.as_deref()).await?;
     let host = &conn.host;
     let lua = host.lua();
 
