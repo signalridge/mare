@@ -47,10 +47,16 @@ impl App {
                 }
             }
             UiCmd::Status { id, align, order, node, keep } => {
-                self.status.retain(|k, _| k.2 != id);
+                let prev_seq = self.status.keys().find(|k| k.0 == align && k.1 == order && k.3 == id).map(|k| k.2);
+                self.status.retain(|k, _| k.3 != id);
                 if let Some(n) = node {
+                    let seq = prev_seq.unwrap_or_else(|| {
+                        let s = self.status_seq;
+                        self.status_seq = self.status_seq.saturating_add(1);
+                        s
+                    });
                     let has_anim = n.has_animation();
-                    self.status.insert((align, order, id), StatusSegment { node: n, keep, has_anim });
+                    self.status.insert((align, order, seq, id), StatusSegment { node: n, keep, has_anim });
                 }
             }
             UiCmd::Working { label, detail, background } => match label {
@@ -168,6 +174,14 @@ impl App {
         self.transcript.invalidate_anim();
     }
 
+    fn push_overlay_under_modal(&mut self) {
+        if matches!(self.modal, Some(Modal::Info { .. }))
+            && let Some(m) = self.modal.take()
+        {
+            self.modal_stack.push(m);
+        }
+    }
+
     fn handle_modal_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::Select {
@@ -201,6 +215,7 @@ impl App {
                 selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
                 self.modal_body_scroll_max = usize::MAX;
                 self.modal_preview_scroll_max = usize::MAX;
+                self.push_overlay_under_modal();
                 self.modal = Some(Modal::Select {
                     title,
                     title_right,
@@ -250,6 +265,7 @@ impl App {
                 if !default.is_empty() {
                     editor.set_text(&default);
                 }
+                self.push_overlay_under_modal();
                 self.modal = Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id });
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
@@ -265,9 +281,16 @@ impl App {
                 }
             }
             UiCmd::CancelModal { .. } => {}
-            UiCmd::Overlay { title, node } => {
-                self.info_scroll_max = usize::MAX;
-                self.modal = Some(Modal::Info { title, node, scroll: 0 });
+            UiCmd::Overlay { title, node, context, cursor } => {
+                let info = Modal::Info { title, node, scroll: 0, context, cursor };
+                if self.modal.is_none() || matches!(self.modal, Some(Modal::Info { .. })) {
+                    self.info_scroll_max = usize::MAX;
+                    self.modal = Some(info);
+                } else if let Some(slot) = self.modal_stack.iter_mut().rev().find(|m| matches!(m, Modal::Info { .. })) {
+                    *slot = info;
+                } else {
+                    self.modal_stack.insert(0, info);
+                }
             }
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),

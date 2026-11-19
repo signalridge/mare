@@ -396,6 +396,8 @@ pub enum UiCmd {
     Overlay {
         title: String,
         node: Node,
+        context: Option<String>,
+        cursor: Option<(usize, usize)>,
     },
     /// full-screen transcript viewer with plugin-supplied content (e.g. a sub-session file);
     /// sending the same title again refreshes it in place, keeping the scroll position

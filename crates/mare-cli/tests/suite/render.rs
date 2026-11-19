@@ -63,13 +63,13 @@ snap!(
 snap!(
     status_segments_nerd_font,
     60,
-    r#"ui.set_icons("nerd")"#,
+    r#"ui.set_theme_data({ icons = "nerd" })"#,
     r#"ui.Line(ui.Segments({ { text = "auto", style = "MareModeAuto" }, { text = "opus" } }, "left"))"#
 );
 snap!(
     status_segments_ascii,
     60,
-    r#"ui.set_icons("ascii")"#,
+    r#"ui.set_theme_data({ icons = "ascii" })"#,
     r#"ui.Line(ui.Segments({ { text = "auto", style = "MareModeAuto" }, { text = "opus" } }, "left"))"#
 );
 
@@ -312,20 +312,32 @@ async fn the_rust_fallback_palette_matches_theme_default_dark() {
     .await
 }
 
-/// N6: the core-drawn spinner's glyphs are theme data (`mare.o.spinner` → `ui.set_spinner`): the
-/// default is the braille set, an override takes effect, and unsetting restores the default.
+/// N6: the core-drawn spinner's glyphs are theme data (`mare.o.spinner` → `ui.set_theme_data`):
+/// the default is the braille set, an override takes effect, and resetting restores the default.
 #[tokio::test]
 async fn the_spinner_glyphs_are_theme_data_with_a_braille_default() {
     local(async {
         let env = TestEnv::new().await;
         let spin = r#"ui.Spinner(ui.Line({ ui.Span("work") }))"#;
         assert_eq!(render(&env, 40, "", spin).await, "⠋ work", "default unchanged");
-        assert_eq!(render(&env, 40, r#"mare.ui.set_spinner({ "-", "+" }, "o")"#, spin).await, "- work");
+        assert_eq!(
+            render(&env, 40, r#"mare.ui.set_theme_data({ glyphs = { frames = { "-", "+" }, still = "o" } })"#, spin)
+                .await,
+            "- work"
+        );
         // the next section of a run: back to the built-in glyphs
-        let reset = r#"mare.ui.set_spinner({ "-" }); mare.ui.set_spinner(nil)"#;
+        let reset =
+            r#"mare.ui.set_theme_data({ glyphs = { frames = { "-" } } }); mare.ui.set_theme_data({ glyphs = false })"#;
         assert_eq!(render(&env, 40, reset, spin).await, "⠋ work");
         // an empty list or an empty glyph is not a spinner: the built-in stays
-        assert_eq!(render(&env, 40, r#"mare.ui.set_spinner({})"#, spin).await, "⠋ work");
+        assert_eq!(render(&env, 40, r#"mare.ui.set_theme_data({ glyphs = {} })"#, spin).await, "⠋ work");
+        // four independent fields: changing border/markdown leaves icons/glyphs untouched
+        let check_indep = r#"
+            mare.ui.set_theme_data({ icons = "ascii", glyphs = { frames = { "*", "+" }, still = "!" } })
+            mare.ui.set_theme_data({ border = "double", markdown = { code_line_numbers = true } })
+            assert(mare.ui.icon_set() == "ascii")
+        "#;
+        assert_eq!(render(&env, 40, check_indep, spin).await, "* work");
         // the option reaches the theme through the `ui` plugin
         let h = env.host().config(serde_json::json!({ "spinner": ["a", "b", "c"] })).no_session().build().await;
         assert_eq!(h.ui.theme.read().unwrap().spinner, ["a", "b", "c"]);
@@ -562,4 +574,100 @@ async fn a_reload_drops_a_deleted_theme_file_and_its_choice() {
         h.shutdown().await;
     })
     .await;
+}
+
+/// V5 theme hierarchy & validation: `defaults < theme palette < cfg.colors < plugin layers < user
+/// theme.colors / theme.styles.<name>.<field>` field-by-field merge, diagnostics for unknown
+/// names/fields/colors and `Mare*` namespace protection, live redraw + `terminal.ambiwidth`.
+#[tokio::test]
+async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r##"
+            mare.setup {
+                model = "faux/echo",
+                flavor = "merge-test",
+                terminal = { ambiwidth = "single" },
+                theme = {
+                    MareToolName = { fg = "#7aa2f7" },
+                    styles = { MareDim = { fg = "#5c6370", italic = true } },
+                    colors = { dark = { accent = "#ff5500" } },
+                    MareUnknownCore = { fg = "#123456" },
+                    MareToolOk = { fg = "not-a-color", nope_field = true },
+                },
+                plugins = {
+                    ["theme-default"] = {
+                        colors = { dark = { green = "#00cc66" } },
+                    },
+                },
+            }
+            "##,
+        )
+        .unwrap();
+        let themes_dir = env.config_dir().join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        std::fs::write(
+            themes_dir.join("merge-test.lua"),
+            r##"return {
+                base = "dark",
+                palette = { accent = "#112233", green = "#223344" },
+            }"##,
+        )
+        .unwrap();
+
+        let h = env.host().user_config(true).user_plugins().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r##"
+            local st = mare.ui.style("MareToolName")
+            assert(st.fg == "#7aa2f7" and st.bold == true, "user theme field override must preserve bold=true: " .. mare.json.encode(st))
+            local dim = mare.ui.style("MareDim")
+            assert(dim.fg == "#5c6370" and dim.italic == true, "user theme.styles merge failed")
+            -- cfg.colors overrides theme palette, and theme.colors overrides cfg.colors
+            assert(mare.ui.style("MareAccent").fg == "#ff5500", "theme.colors must beat theme palette")
+            assert(mare.ui.style("MareToolOk").fg == "#00cc66", "cfg.colors must beat theme palette and ignore invalid color")
+            assert(mare.ui.style("MareUnknownCore").fg == nil, "Mare* namespace must be protected from unknown names")
+
+            -- Plugin custom style name (non-Mare) succeeds via theme override.
+            local th = C.cordis:get("theme")
+            local rem = th:override("p-custom", { CustomPluginBadge = { fg = "#abcdef", bold = true } })
+            assert(mare.ui.style("CustomPluginBadge").fg == "#abcdef")
+            rem()
+
+            -- terminal.ambiwidth switches width calculation live.
+            assert(mare.text.width("•") == 1, "default ambiwidth should be single")
+            mare.o.terminal.ambiwidth = "double"
+            mare.task.sleep(20)
+            assert(mare.text.width("•") == 2, "live terminal.ambiwidth=double should take effect")
+            mare.o.terminal.ambiwidth = "single"
+            mare.task.sleep(20)
+            assert(mare.text.width("•") == 1, "live terminal.ambiwidth=single should restore width")
+
+            -- Hook mare.log to capture theme diagnostic warnings on runtime theme update.
+            local orig_log = mare.log
+            local logs = {}
+            mare.log = function(lvl, msg)
+                logs[#logs + 1] = tostring(lvl) .. ":" .. tostring(msg)
+                return orig_log(lvl, msg)
+            end
+            mare.o.theme = {
+                MareUnknownRuntime = { fg = "#123456" },
+                MareToolOk = { fg = "bad-color", extra_nope = true },
+            }
+            mare.task.sleep(20)
+            mare.log = orig_log
+            local joined = table.concat(logs, "\n")
+            assert(joined:find("MareUnknownRuntime", 1, true), "missing reserved Mare* diagnostic: " .. joined)
+            assert(joined:find("extra_nope", 1, true), "missing invalid field diagnostic: " .. joined)
+            assert(joined:find("bad%-color"), "missing invalid color diagnostic: " .. joined)
+            "##,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
 }

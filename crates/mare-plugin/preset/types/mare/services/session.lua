@@ -262,7 +262,8 @@ local UiService = {}
 ---@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer, max_height: integer): mare.Node}
 function UiService:widget(id, def) end
 ---@param id string
----@param def {align?: "left"|"right", order?: integer, render: fun(width: integer): mare.Node}
+---@param def {align?: "left"|"right", order?: number, keep?: boolean, render: fun(width: integer): mare.Node|nil}
+---@return fun() release
 function UiService:status(id, def) end
 ---@param id string
 function UiService:invalidate(id) end
@@ -318,7 +319,8 @@ function UiService:input(t) end
 function UiService:confirm(prompt, default, opts) end
 ---@param title string
 ---@param node mare.Node
-function UiService:overlay(title, node) end
+---@param opts? {context?: mare.KeyContext, cursor?: {row: integer, col: integer}}
+function UiService:overlay(title, node, opts) end
 ---@param node mare.Node
 function UiService:print(node) end
 ---@param title string

@@ -171,7 +171,7 @@ impl<W: Write> Plain<'_, W> {
                 let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
                 self.print_lines(&lines);
             }
-            UiCmd::Overlay { title, node } | UiCmd::TranscriptView { title, node, .. } => {
+            UiCmd::Overlay { title, node, .. } | UiCmd::TranscriptView { title, node, .. } => {
                 self.say(&format!("── {title} ──"));
                 let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
                 self.print_lines(&lines);

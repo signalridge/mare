@@ -585,7 +585,7 @@
 | `ctx.ui:select(t)` |  |
 | `ctx.ui:input(t)` |  |
 | `ctx.ui:confirm(prompt, default, opts)` |  |
-| `ctx.ui:overlay(title, node)` |  |
+| `ctx.ui:overlay(title, node, opts)` |  |
 | `ctx.ui:print(node)` |  |
 | `ctx.ui:transcript(title, node, opts)` |  |
 | `ctx.ui:transcript_title()` |  |

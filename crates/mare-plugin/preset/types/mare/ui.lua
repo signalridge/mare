@@ -238,16 +238,10 @@ function ui.Logo:render(info) end
 function ui.Logo:compact(info) end
 ---@return string
 function ui.icon_set() end
----@param name "nerd"|"unicode"|"ascii"
-function ui.set_icons(name) end
----@param name "rounded"|"single"|"double"|"thick"|"hidden"
-function ui.set_border(name) end
---- Glyphs of the core-drawn spinners (`mare.o.spinner`): `frames` one per step, `still` the
---- marker under reduce_motion; nil restores the built-in braille / `•`. Read once here; the
---- render path only reads the theme.
----@param frames? string[]
----@param still? string
-function ui.set_spinner(frames, still) end
+--- Update interface-shell theme & glyph data (omitted fields stay unchanged; `glyphs = false`
+--- restores the built-in spinner glyphs).
+---@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean}}
+function ui.set_theme_data(opts) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
 --- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
 --- "truecolor"|"256"|"none", still } (`still`: reduce_motion — only the still frame of each
@@ -258,14 +252,6 @@ ui.Working = {}
 ---@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean}
 ---@return mare.Node|nil
 function ui.Working:render(info) end
---- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph
---- overrides by key (bullet1/2/3, rule, quote, code_top, code_bottom, streaming, task_done,
---- task_todo, table_rule, note, tip, important, warning, caution) and code line numbers.
----@param opts {glyphs?: table<string, string>, code_line_numbers?: boolean}
-function ui.set_markdown(opts) end
---- Width of East Asian ambiguous characters (`mare.o.ambiwidth`, like Vim's `ambiwidth`).
----@param name "single"|"double"
-function ui.set_ambiwidth(name) end
 --- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
 --- placeholder; fitted into max_rows × max_cols cells (defaults 16 × 80).
 ---@param opts {resource?:table, fallback?:mare.Node, path?: string, bytes?: string, image_id?: integer, max_rows?: integer, max_cols?: integer}
@@ -428,7 +414,8 @@ function ui.editor(t) end
 function ui.questions(t) end
 ---@param title string
 ---@param node mare.Node
-function ui.overlay(title, node) end
+---@param opts? {context?: mare.KeyContext, cursor?: {row: integer, col: integer}}
+function ui.overlay(title, node, opts) end
 --- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
 --- title while open refreshes it in place (keeps the scroll position, follows the end).
 --- `opts.keys`: the view's own keys for its header, e.g. `{ { action = "agents.back", label =
@@ -754,28 +741,14 @@ function ui.ToolCall:running(label) end
 ---@return boolean
 function ui.ToolCall:has_diff(node) end
 
----@class mare.ui.Status
----@field LEFT integer
----@field RIGHT integer
----@field sep string
-ui.Status = {}
----@param fn fun(self): mare.Node
----@param order? integer
----@param side? integer ui.Status.LEFT|ui.Status.RIGHT
----@return integer id
-function ui.Status:children_add(fn, order, side) end
----@param id integer
----@param side? integer
-function ui.Status:children_remove(id, side) end
----@return mare.Line left, mare.Line right
-function ui.Status:render() end
---- The spans one side (`self.LEFT` or `self.RIGHT`) of the status line draws now.
----@param side any
----@return mare.Span[]
-function ui.Status:children_redraw(side) end
---- Install the function that pushes the rendered status bar to the core (UI plugins).
----@param fn fun()
-function ui.Status.set_redraw(fn) end
+--- Register or update a status bar segment; returns a release function.
+---@param id string
+---@param spec {align?: "left"|"right", order?: number, keep?: boolean, render: fun(width: integer): mare.Node|nil}
+---@return fun() release
+function ui.status(id, spec) end
+--- Redraw one registered status segment (`id`) or all of them (`nil`).
+---@param id? string
+function ui.status_redraw(id) end
 
 ---@class mare.ui.Editor
 ---@field prompt string

@@ -64,6 +64,14 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
         ui.notify("hello")
         ui.notify("warn", "warning")
         ui.overlay("Help", "body")
+        ui._keymap_context("info.panel", "info")
+        ui.overlay("Panel", "line0\nline1", { context = "info.panel", cursor = { row = 1, col = 2 } })
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "info.unregistered" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "editor" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "global" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = "bad" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = { row = -1, col = 0 } }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = { row = 0 } }))
         ui.transcript("Log", "content", {
             keys = {
                 { action = "close", label = "Close" },
@@ -175,16 +183,17 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
     lua.load(
         r##"
         local ui = mare.ui
-        ui.set_border("rounded")
-        ui.set_spinner({ "-", "\\" }, "*")
-        ui.set_spinner({}, "")
-        ui.set_spinner(nil, nil)
-        ui.set_icons("nerd")
-        assert(ui.icon_set() == "nerd")
-        ui.set_markdown(nil)
-        ui.set_markdown({ glyphs = { h1 = "#" }, code_line_numbers = true })
-        ui.set_ambiwidth("double")
-        ui.set_ambiwidth("single")
+        assert(ui.set_border == nil and ui.set_spinner == nil and ui.set_icons == nil and ui.set_markdown == nil and ui.set_ambiwidth == nil)
+        assert(ui.set_theme_data ~= nil, "set_theme_data must exist")
+        ui.set_theme_data({ border = "double", icons = "ascii", glyphs = { frames = { "|", "/" }, still = "o" }, markdown = { glyphs = { h1 = "#h1" }, code_line_numbers = true } })
+        assert(ui.icon_set() == "ascii")
+        -- Independent 4-field update preserves untouched fields.
+        ui.set_theme_data({ border = "single" })
+        assert(ui.icon_set() == "ascii")
+        ui.set_theme_data({ glyphs = false })
+        ui.set_theme_data(nil)
+        ui._set_ambiwidth("double")
+        ui._set_ambiwidth("single")
         ui.set_title("Mare")
 
         ui.set_editor("draft", {

@@ -9,7 +9,7 @@
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
-| `ambiwidth` | string |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
+| `ambiwidth` | enum |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
 | `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
 | `cache_retention` | string | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
@@ -47,6 +47,7 @@
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
 | `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
+| `terminal` | object | `{ ambiwidth = "single" }` | terminal configuration: { ambiwidth = "single"\|"double" } |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask\|trust\|distrust |

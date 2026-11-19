@@ -119,7 +119,8 @@ struct App {
     blocks: Vec<Block>,
     committed: usize,
     widgets: BTreeMap<(String, i64, String), Widget>,
-    status: BTreeMap<(String, i64, String), StatusSegment>,
+    status: BTreeMap<(String, i64, u64, String), StatusSegment>,
+    status_seq: u64,
     working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards, auto-dismissed (SPEC §6.3.1)
     notices: Notices,

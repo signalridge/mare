@@ -633,7 +633,7 @@ impl App {
         let mut right: Vec<Span> = vec![];
         // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
-        for ((align, _, _), seg) in &self.status {
+        for ((align, _, _, _), seg) in &self.status {
             let (n, keep) = (&seg.node, seg.keep);
             if drop_non_keep && !keep {
                 continue;

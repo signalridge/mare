@@ -78,8 +78,26 @@ mare.options = mare.options
 		},
 		icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
 		ambiwidth = {
-			type = "string",
+			type = "enum",
+			luals_type = '"single"|"double"',
+			choices = { "single", "double" },
+			apply = "live",
 			desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
+		},
+		terminal = {
+			type = "object",
+			luals_type = '{ ambiwidth?: "single"|"double" }',
+			default = { ambiwidth = "single" },
+			fields = {
+				ambiwidth = {
+					type = "enum",
+					choices = { "single", "double" },
+					default = "single",
+					apply = "live",
+					desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
+				},
+			},
+			desc = 'terminal configuration: { ambiwidth = "single"|"double" }',
 		},
 		spinner = {
 			type = "table",
@@ -541,6 +559,13 @@ mare._key_set = key_set
 --- A table option the user hasn't set reads through a proxy (defaults are never handed out, so
 --- they can't be changed by accident); a dotted write (`mare.o.pkg.url_format = …`) creates the
 --- user's table, records the source as `pkg.url_format` and reports the option as changed.
+local function validate_runtime_table(tbl)
+	local problems = mare._validate_options(tbl)
+	if #problems > 0 then
+		error(table.concat(problems, "; "), 3)
+	end
+end
+
 local option_proxy
 option_proxy = function(name, path)
 	local function default_at(p)
@@ -580,6 +605,12 @@ option_proxy = function(name, path)
 				p[#p + 1] = k
 				key_set(cand, p, v)
 				validate_ui_config(cand)
+			elseif mare.options[name] and mare.options[name].type == "object" and runtime_write() then
+				local cand = type(C[name]) == "table" and deepcopy(C[name]) or {}
+				local p = { table.unpack(path) }
+				p[#p + 1] = k
+				key_set(cand, p, v)
+				validate_runtime_table({ [name] = cand })
 			end
 			if type(C[name]) ~= "table" then
 				C[name] = {}
@@ -613,7 +644,7 @@ end
 mare.o = setmetatable({}, {
 	__index = function(_, name)
 		local o, own = mare.options[name], C[name]
-		if o and o.type == "table" then
+		if o and (o.type == "table" or o.type == "object") then
 			-- a table option reads own fields over the default's and takes dotted writes; with
 			-- nothing to merge (no default) the user's own table is handed out as it is
 			if type(o.default) == "table" and (own == nil or type(own) == "table") then
@@ -640,10 +671,7 @@ mare.o = setmetatable({}, {
 			end
 		else
 			-- a runtime write commits only a valid candidate; the old value stays otherwise
-			local problems = mare._validate_options({ [name] = value })
-			if #problems > 0 then
-				error(table.concat(problems, "; "), 2)
-			end
+			validate_runtime_table({ [name] = value })
 			if mare._remember_base then
 				mare._remember_base(name, C[name] ~= nil, C[name], sources_at(name))
 			end

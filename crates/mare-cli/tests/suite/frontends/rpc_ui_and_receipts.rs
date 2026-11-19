@@ -197,7 +197,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
             .any(|(m, p)| m == "ui.widget" && p["id"] == "w1" && p["slot"] == "above-editor" && p["text"] == "wid")
     );
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.status"
-        && p["id"] == "left"
+        && p["id"] == "s1"
         && p["align"] == "left"
         && p["text"].as_str().is_some_and(|t| t.contains("stat"))));
 

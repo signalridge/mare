@@ -5,7 +5,7 @@
 --   function mare.ui.ToolCall:header(call, state) ... end          -- override
 --   local old = mare.ui.UserMessage.render                         -- wrap
 --   function mare.ui.UserMessage:render(text) return ui.Lines({ old(self, text), ui.Gap() }) end
---   mare.ui.Status:children_add(function() return ui.Span("hi") end, 500, mare.ui.Status.RIGHT)
+--   mare.ui.status("hi", { align = "right", order = 500, render = function() return ui.Span("hi") end })
 --   mare.ui.renderer("tool:bash", { compact = fn(call, result), expanded = fn(call, result) })
 --   mare.ui.select = my_fuzzy_select                                -- like dressing.nvim
 --   mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })  -- like nvim_set_hl
@@ -475,114 +475,100 @@ function ui.ToolCall:render(call, result, expanded, info)
 end
 
 ---------------------------------------------------------------------------
--- status bar (Yazi Status with children_add / children_remove)
+-- status bar: single status-segment registration surface (SPEC §6.3.1 / §6.6)
 ---------------------------------------------------------------------------
-ui.Status = { LEFT = 0, RIGHT = 1, _inc = 1000, _left = {}, _right = {}, sep = " · " }
+local status_entries = {}
+local status_seq = 0
 
---- children_add(fn, order, side) -> id.  fn() returns a node/Line/Span or nil to hide.
-function ui.Status:children_add(fn, order, side)
-	self._inc = self._inc + 1
-	local id = self._inc
+local function render_status_entry(entry)
+	local width = ui.width and ui.width() or 80
+	local ok, node = pcall(entry.render, width)
+	if ok then
+		ui.set_status(entry.id, entry.align, node, entry.order, entry.keep)
+	elseif mare.log then
+		pcall(mare.log, "warn", "status " .. tostring(entry.id) .. ": " .. tostring(node))
+	end
+end
+
+--- status(id, { align?, order?, keep?, render }) -> release
+function ui.status(id, spec)
+	assert(type(id) == "string" and id ~= "", "ui.status: id must be a non-empty string")
+	assert(type(spec) == "table", "ui.status: spec must be a table")
+	assert(
+		spec.align == nil or spec.align == "left" or spec.align == "right",
+		'ui.status: align must be "left" or "right"'
+	)
+	assert(spec.order == nil or type(spec.order) == "number", "ui.status: order must be a number")
+	assert(spec.keep == nil or type(spec.keep) == "boolean", "ui.status: keep must be a boolean")
+	assert(type(spec.render) == "function", "ui.status: render must be a function")
+
+	local align = spec.align or "left"
+	local order = spec.order or 1000
+	local keep = spec.keep == true
 	local cancelled = false
+	local entry
+
 	local function commit()
 		if cancelled then
 			return
 		end
-		local list = side == self.RIGHT and self._right or self._left
-		list[#list + 1] = { fn, id = id, order = order or 1000 }
-		table.sort(list, function(a, b)
+		local prev = status_entries[id]
+		local seq = prev and prev.seq
+		if not seq or prev.align ~= align or prev.order ~= order then
+			status_seq = status_seq + 1
+			seq = status_seq
+		end
+		entry = {
+			id = id,
+			align = align,
+			order = order,
+			keep = keep,
+			render = spec.render,
+			seq = seq,
+		}
+		status_entries[id] = entry
+		render_status_entry(entry)
+	end
+
+	local function remove()
+		if cancelled then
+			return
+		end
+		cancelled = true
+		if entry and status_entries[id] == entry then
+			status_entries[id] = nil
+			ui.set_status(id, entry.align, nil)
+		end
+	end
+
+	return stage_registration(commit, remove)
+end
+
+--- status_redraw(id?): re-render one registered status segment or all of them.
+function ui.status_redraw(id)
+	if id ~= nil then
+		local entry = status_entries[id]
+		if entry then
+			render_status_entry(entry)
+		end
+		return
+	end
+	local list = {}
+	for _, entry in pairs(status_entries) do
+		list[#list + 1] = entry
+	end
+	table.sort(list, function(a, b)
+		if a.align ~= b.align then
+			return a.align < b.align
+		end
+		if a.order ~= b.order then
 			return a.order < b.order
-		end)
-		if ui.Status._redraw then
-			ui.Status._redraw()
 		end
+		return a.seq < b.seq
+	end)
+	for _, entry in ipairs(list) do
+		render_status_entry(entry)
 	end
-	if in_config() and rawget(mare, "_config_components") then
-		table.insert(mare._config_components, function()
-			cancelled = true
-			self:children_remove(id, side)
-		end)
-	end
-	if in_config() and rawget(mare, "_config_stage") then
-		table.insert(mare._config_stage, {
-			commit = commit,
-			status_id = id,
-			status_side = side == self.RIGHT and self.RIGHT or self.LEFT,
-			cancel = function()
-				cancelled = true
-			end,
-		})
-	else
-		commit()
-	end
-	return id
-end
-
---- Status.set_redraw(fn): the function that pushes the rendered status bar to the core
---- (installed by the ui plugin; a replacement UI plugin installs its own)
-function ui.Status.set_redraw(fn)
-	ui.Status._redraw = fn
-end
-
-function ui.Status:children_remove(id, side)
-	if in_config() and rawget(mare, "_config_stage") then
-		for _, item in ipairs(mare._config_stage) do
-			if item.status_id == id and (side == nil or item.status_side == side) then
-				item.cancel()
-			end
-		end
-	end
-	for _, list in ipairs({ self._left, self._right }) do
-		if side == nil or list == (side == self.RIGHT and self._right or self._left) then
-			for i, c in ipairs(list) do
-				if c.id == id then
-					table.remove(list, i)
-					break
-				end
-			end
-		end
-	end
-	if ui.Status._redraw then
-		ui.Status._redraw()
-	end
-end
-
-local function as_spans(v)
-	if v == nil then
-		return nil
-	end
-	if type(v) == "string" then
-		return { ui.Span(v) }
-	end
-	if v.type == "span" then
-		return { v }
-	end
-	if v.type == "line" then
-		return v.spans
-	end
-	return nil
-end
-
-function ui.Status:children_redraw(side)
-	local spans = {}
-	for _, c in ipairs(side == self.RIGHT and self._right or self._left) do
-		local ok, v = pcall(c[1], self)
-		local s = ok and as_spans(v)
-		if s and #s > 0 then
-			if #spans > 0 then
-				spans[#spans + 1] = ui.Span(self.sep):hl("MareSubtle")
-			end
-			for _, x in ipairs(s) do
-				spans[#spans + 1] = x
-			end
-		end
-	end
-	return ui.Line(spans)
-end
-
---- render() -> left line, right line
-function ui.Status:render()
-	return self:children_redraw(self.LEFT), self:children_redraw(self.RIGHT)
 end
 
 ---------------------------------------------------------------------------

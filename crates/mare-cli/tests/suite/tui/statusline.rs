@@ -367,3 +367,83 @@ async fn a_statusline_layout_from_config_is_honoured() {
     })
     .await
 }
+
+/// V2 status registration surface (`mare.ui.status` / `mare.ui.status_redraw`): add, update in
+/// place, left/right alignment, equal-order registration order, `keep`, redraw, early init.lua
+/// registration before `ui` plugin, reload rollback, and owner dispose; `ui.Status` is removed.
+#[tokio::test]
+async fn status_single_surface_lifecycle_ordering_keep_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            mare.setup { model = "faux/echo", logo = false, plugins = { onboarding = { extras = false }, statusline = { enabled = false } } }
+            assert(mare.ui.Status == nil, "ui.Status must be deleted")
+            mare._v2_rel = mare.ui.status("early_a", {
+                align = "left", order = 10, keep = true,
+                render = function() return mare.ui.Span("EARLY_KEEP") end,
+            })
+            mare.ui.status("early_b", {
+                align = "left", order = 10,
+                render = function() return mare.ui.Span("EARLY_SECOND") end,
+            })
+            mare._v2_tick = 1
+            mare.ui.status("right_dyn", {
+                align = "right", order = 5,
+                render = function() return mare.ui.Span("R_" .. tostring(mare._v2_tick)) end,
+            })
+            "#,
+        )
+        .unwrap();
+        let mut b = env.host().user_config(true).no_session();
+        b.opts.mode = Mode::Tui;
+        let vt = OwnedVt::new(env, b.opts, 100, 16).await;
+        let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(16), nz(100), 2000), ended: 0 };
+        t.step().await;
+        expose(&t.vt.host);
+
+        t.until("initial early status segments", |s| {
+            s.contains("EARLY_KEEP · EARLY_SECOND") && s.contains("R_1")
+        })
+        .await;
+
+        // status_redraw(id) updates only the target dynamic segment; status_redraw() updates all.
+        exec(&t.vt.host, r#"mare._v2_tick = 2; mare.ui.status_redraw("right_dyn")"#).await;
+        t.until("targeted redraw", |s| s.contains("R_2")).await;
+
+        // Releasing removes the segment.
+        exec(&t.vt.host, r#"mare._v2_rel()"#).await;
+        t.until("released segment gone", |s| !s.contains("EARLY_KEEP") && s.contains("EARLY_SECOND")).await;
+
+        // Failed config reload preserves previously committed segments.
+        let init_path = t._env.config_dir().join("init.lua");
+        let prev_init = std::fs::read_to_string(&init_path).unwrap();
+        std::fs::write(
+            &init_path,
+            r#"
+            mare.ui.status("rolled_back", { align = "left", order = 1, render = function() return "BAD" end })
+            error("broken init")
+            "#,
+        )
+        .unwrap();
+        assert!(t.vt.host.reload_config().await.is_err());
+        t.step().await;
+        assert!(t.screen().contains("EARLY_SECOND") && !t.screen().contains("BAD"), "{}", t.screen());
+
+        // Successful reload removes the prior round's config status registrations.
+        std::fs::write(
+            &init_path,
+            r#"
+            mare.setup { model = "faux/echo", logo = false, plugins = { onboarding = { extras = false }, statusline = { enabled = false } } }
+            mare.ui.status("after_reload", { align = "left", order = 1, keep = true, render = function() return mare.ui.Span("AFTER_OK") end })
+            "#,
+        )
+        .unwrap();
+        t.vt.host.reload_config().await.unwrap();
+        t.until("reload replaced config status", |s| s.contains("AFTER_OK") && !s.contains("EARLY_SECOND")).await;
+        let _ = prev_init;
+    })
+    .await
+}

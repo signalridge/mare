@@ -101,9 +101,8 @@ return {
 		local run_external = require("statusline.external").setup(ctx, cfg, S)
 
 		local function refresh()
-			for _, id in ipairs({ "right", "cost" }) do
-				ctx.ui:invalidate(id)
-			end
+			ctx.ui:invalidate("left")
+			ctx.ui:invalidate("right")
 			run_external()
 		end
 		ctx:on("llm/model-changed", refresh)
@@ -120,34 +119,38 @@ return {
 		end)
 
 		local look = require("statusline.looks").resolve(cfg)
-		if look then
-			require("statusline.layout").install(ctx, cfg, {
-				shown = S.shown,
-				fmt_k = helpers.fmt_k,
-				MODE_TEXT = helpers.MODE_TEXT,
-				MODE_STYLE = helpers.MODE_STYLE,
-				mode = function()
-					return ctx:get("permissions") and S.mode or "full-access", S.partial
-				end,
-				ephemeral = function()
-					return S.ephemeral
-				end,
-				readonly = function()
-					return S.readonly_view
-				end,
-				mcp_connecting = helpers.mcp_connecting,
-				jobs = helpers.count_jobs,
-				branch = function()
-					return S.branch
-				end,
-				changed = function()
-					return S.changed
-				end,
-				pr = function()
-					return S.pr_branch == S.branch and S.pr or nil
-				end,
-				quota = helpers.quota_text,
-			}, look)
-		end
+		require("statusline.layout").install(ctx, cfg, {
+			shown = S.shown,
+			fmt_k = helpers.fmt_k,
+			MODE_TEXT = helpers.MODE_TEXT,
+			MODE_STYLE = helpers.MODE_STYLE,
+			cwd_width = cfg.cwd_width,
+			cwd_min_terminal_width = cfg.cwd_min_terminal_width,
+			mode = function()
+				return ctx:get("permissions") and S.mode or "full-access", S.partial
+			end,
+			ephemeral = function()
+				return S.ephemeral
+			end,
+			readonly = function()
+				return S.readonly_view
+			end,
+			workflow = function()
+				return S.workflow
+			end,
+			peer_allow = helpers.peer_allow,
+			mcp_connecting = helpers.mcp_connecting,
+			jobs = helpers.count_jobs,
+			branch = function()
+				return S.branch
+			end,
+			changed = function()
+				return S.changed
+			end,
+			pr = function()
+				return S.pr_branch == S.branch and S.pr or nil
+			end,
+			quota = helpers.quota_text,
+		}, look)
 	end,
 }

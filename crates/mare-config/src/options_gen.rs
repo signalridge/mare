@@ -43,6 +43,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "slow_callback_record_ms",
     "slow_callback_table_rows",
     "spinner",
+    "terminal",
     "terminal_caps",
     "theme",
     "trust_default",

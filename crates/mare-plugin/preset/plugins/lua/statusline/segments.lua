@@ -91,14 +91,31 @@ return function(ctx, P, L)
 		end
 		local failed = mare.plugins.failures()
 		if #failed > 0 then
-			add((#failed > 1 and (#failed .. " startup errors") or "startup error") .. " · /reload")
+			local text = #failed > 1 and (#failed .. " startup errors")
+				or failed[1].kind == "config" and "config error"
+				or ("plugin " .. failed[1].plugin .. " failed")
+			add(text .. " · /reload")
 		end
 		return #out > 0 and { full = out } or nil
 	end
 
 	S.mcp = function()
 		local n = P.mcp_connecting()
-		return n > 0 and { full = { { "MCP " .. n .. "…", "MareDim" } }, short = { { "MCP…", "MareDim" } } } or nil
+		return n > 0
+				and {
+					full = { { "MCP connecting " .. n, L.model == "muted" and "MareStatus" or "MareDim" } },
+					short = { { "MCP " .. n .. "…", "MareDim" } },
+				}
+			or nil
+	end
+
+	S.workflow = function()
+		return P.workflow() and one(ui.icon("workflow") .. " workflow", "MareAccent") or nil
+	end
+
+	S.peer_allow = function()
+		local a = P.peer_allow and P.peer_allow()
+		return a and one("peer: " .. table.concat(a, ","), "MareWarning") or nil
 	end
 
 	S.jobs = function()
@@ -141,6 +158,12 @@ return function(ctx, P, L)
 		if not P.shown("cwd") then
 			return nil
 		end
+		if L.cwd_mode == "display_path" then
+			if ui.width() < (P.cwd_min_terminal_width or 100) then
+				return nil
+			end
+			return one(ui.display_path(mare.cwd, P.cwd_width or 24), "MareDim")
+		end
 		local p = ui.display_path(mare.cwd, 0)
 		local parts = {}
 		for seg in string.gmatch(p, "[^/]+") do
@@ -166,7 +189,7 @@ return function(ctx, P, L)
 		if not pr or not P.shown("pr") then
 			return nil
 		end
-		return one(ui.icon("pr") .. " #" .. tostring(pr.number), "MareAccent")
+		return { full = { { ui.icon("pr") .. " #" .. tostring(pr.number), "MareAccent", false, nil, pr.url } } }
 	end
 
 	S.changes = function()

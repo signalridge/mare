@@ -204,7 +204,7 @@ async fn model_picker_tab_edits_effort_and_alt_m_cycles_favorites() {
         t.until("the effort picker", |s| s.contains("Reasoning effort · faux/echo")).await;
         t.key(KeyCode::End, Modifiers::NONE);
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("effort high", |s| s.contains("Faux Echo high")).await;
+        t.until("effort high", |s| s.contains("Faux Echo thinking: high")).await;
         t.key(KeyCode::Char('m'), Modifiers::ALT);
         t.until("the next favorite", |s| s.contains("Model: faux/echo2 (2/2)")).await;
         t.key(KeyCode::Char('m'), Modifiers::ALT);
@@ -329,6 +329,158 @@ async fn modal_hint_bar_and_help_follow_bindings() {
         )
         .await;
         t.until("hint shows Ctrl+O select", |s| s.contains("HintAccept") && s.contains("Ctrl+O select")).await;
+    })
+    .await
+}
+
+/// Focused custom overlay resolves `opts.context -> info` without falling through to `global`,
+/// positions the terminal cursor at `opts.cursor`, and restores focus + cursor to the editor.
+#[tokio::test]
+async fn custom_overlay_resolves_context_chain_without_global_and_places_cursor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        t.vt.type_str("hi");
+        t.until("editor text", |s| s.contains("❯ hi")).await;
+        let ed_cur = t.parser.screen().cursor_position();
+
+        exec(
+            &t.vt.host,
+            r#"PANEL_ACT = 0
+               GLOBAL_ACT = 0
+               mare.keymap.context("info.custom", { parent = "info" })
+               mare.keymap.action("info.custom_act", function() PANEL_ACT = PANEL_ACT + 1 end, {
+                 desc = "panel action",
+                 contexts = { "info.custom" },
+               })
+               mare.keymap.set("info.custom", "a", "info.custom_act")
+               mare.keymap.action("global.never", function() GLOBAL_ACT = GLOBAL_ACT + 1 end, {
+                 desc = "global action",
+                 contexts = { "global" },
+               })
+               mare.keymap.set("global", "<C-g>", "global.never")
+               mare.ui.overlay("FocusedPanel", "zero_line\none_line\ntwo_line", {
+                 context = "info.custom",
+                 cursor = { row = 1, col = 3 },
+               })"#,
+        )
+        .await;
+        t.until("focused overlay open", |s| s.contains("FocusedPanel") && s.contains("one_line")).await;
+
+        let sc = t.screen();
+        let (exp_r, exp_c) = sc
+            .lines()
+            .enumerate()
+            .find_map(|(r, line)| {
+                line.find("one_line").map(|c| (r as u16, (mare_shared::style::str_width(&line[..c]) + 3) as u16))
+            })
+            .expect("one_line visible");
+        assert!(!t.parser.screen().hide_cursor(), "overlay cursor must be visible");
+        assert_eq!(t.parser.screen().cursor_position(), (exp_r, exp_c));
+
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return PANEL_ACT").await, 1);
+
+        // Unbound non-Esc key and a `global` binding must stay absorbed without closing or hitting global.
+        t.key(KeyCode::Char('z'), Modifiers::NONE);
+        t.key(KeyCode::Char('g'), Modifiers::CONTROL);
+        t.step().await;
+        assert!(t.screen().contains("FocusedPanel"), "focused overlay stays open on unbound/global keys");
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ACT").await, 0, "must not fall through to global");
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("overlay closed", |s| !s.contains("FocusedPanel")).await;
+        assert_eq!(t.parser.screen().cursor_position(), ed_cur, "editor cursor restored");
+        t.key(KeyCode::Char('!'), Modifiers::NONE);
+        t.until("editor has focus again", |s| s.contains("❯ hi!")).await;
+    })
+    .await
+}
+
+/// Real modals always stack above custom overlays and take keys first; closing the modal returns
+/// focus + cursor to the overlay, and closing the overlay returns to prior `transcript` or `editor`.
+#[tokio::test]
+async fn modal_stacks_above_custom_overlay_and_restores_focus_and_cursor() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "hello transcript" }]), 90, 26).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"UNDER_ACT = 0
+               PICKED = nil
+               mare.keymap.context("info.under", { parent = "info" })
+               mare.keymap.action("info.under_act", function() UNDER_ACT = UNDER_ACT + 1 end, {
+                 desc = "under action",
+                 contexts = { "info.under" },
+               })
+               mare.keymap.set("info.under", "a", "info.under_act")
+               mare.ui.overlay("PanelUnder", "u_row0\nu_row1", {
+                 context = "info.under",
+                 cursor = { row = 1, col = 2 },
+               })"#,
+        )
+        .await;
+        t.until("custom overlay open", |s| s.contains("PanelUnder") && s.contains("u_row1")).await;
+        let ov_cur = t.parser.screen().cursor_position();
+
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 PICKED = mare.ui.select({ title = "TopSelect", items = { "choice_alpha", "choice_beta" } })
+               end)"#,
+        )
+        .await;
+        t.until("select stacked over overlay", |s| s.contains("TopSelect") && s.contains("choice_alpha")).await;
+
+        // Calling overlay() while a real modal is open must keep the modal on top taking keys.
+        exec(
+            &t.vt.host,
+            r#"mare.ui.overlay("PanelUnderUpdated", "n_row0\nn_row1", {
+                 context = "info.under",
+                 cursor = { row = 1, col = 4 },
+               })"#,
+        )
+        .await;
+        t.step().await;
+        assert!(t.screen().contains("TopSelect"), "modal stays on top of updated overlay");
+
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("modal closed, updated overlay restored", |s| {
+            !s.contains("TopSelect") && s.contains("PanelUnderUpdated") && s.contains("n_row1")
+        })
+        .await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return UNDER_ACT").await, 0, "modal took keys first");
+
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return UNDER_ACT").await, 1, "overlay regained key focus");
+        assert!(!t.parser.screen().hide_cursor());
+        assert_eq!(t.parser.screen().cursor_position().1, ov_cur.1 + 2, "updated overlay cursor active");
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("overlay closed", |s| !s.contains("PanelUnderUpdated")).await;
+
+        // Also verify return to Ctrl+T transcript overlay and cursor hiding.
+        t.submit("ping").await;
+        t.idle().await;
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("hello transcript")).await;
+        exec(
+            &t.vt.host,
+            r#"mare.ui.overlay("OverTranscript", "tr_row0\ntr_row1", {
+                 context = "info.under",
+                 cursor = { row = 0, col = 2 },
+               })"#,
+        )
+        .await;
+        t.until("custom overlay over transcript", |s| s.contains("OverTranscript") && s.contains("tr_row0")).await;
+        assert!(!t.parser.screen().hide_cursor(), "overlay cursor shown over transcript");
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("back to transcript", |s| !s.contains("OverTranscript") && s.contains("hello transcript")).await;
+        assert!(t.parser.screen().hide_cursor(), "transcript restores hidden cursor");
     })
     .await
 }

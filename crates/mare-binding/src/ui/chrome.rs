@@ -66,77 +66,80 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         };
     }
 
-    // set_border(name) / set_icons(name): interface-shell theme fields (SPEC §6.3.1)
+    // set_theme_data({ border?, glyphs?, icons?, markdown? }): interface-shell theme & glyph data
+    // (SPEC §6.3.1 / §6.5.3). Omitted (nil) fields stay unchanged; passing `glyphs = false` or `{}`
+    // restores the built-in spinner glyphs.
     let s = sh!();
     ui.set(
-        "set_border",
-        lua.create_function(move |_, name: String| {
-            s.theme.write().unwrap().border = name;
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
-        })?,
-    )?;
-    // set_spinner(frames?, still?): the core-drawn spinner's glyphs (`mare.o.spinner`); nil, an
-    // empty list or a non-string element restores the built-in braille. Written once here; the
-    // renderer only reads the theme.
-    let s = sh!();
-    ui.set(
-        "set_spinner",
-        lua.create_function(move |_, (frames, still): (Option<Vec<String>>, Option<String>)| {
-            let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|g| !g.is_empty()));
-            {
-                let mut t = s.theme.write().unwrap();
-                t.spinner = frames
-                    .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect());
-                t.spinner_still =
-                    still.filter(|g| !g.is_empty()).unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+        "set_theme_data",
+        lua.create_function(move |_, opts: Option<Table>| {
+            let Some(o) = opts else {
+                return Ok(());
+            };
+            let mut changed = false;
+            let mut t = s.theme.write().unwrap();
+            if let Some(name) = o.get::<Option<String>>("border")? {
+                t.border = name;
+                changed = true;
             }
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
-        })?,
-    )?;
-    let s = sh!();
-    ui.set(
-        "set_icons",
-        lua.create_function(move |_, name: String| {
-            s.theme.write().unwrap().icons = name;
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
+            if let Some(name) = o.get::<Option<String>>("icons")? {
+                t.icons = name;
+                changed = true;
+            }
+            match o.get::<Value>("glyphs")? {
+                Value::Nil => {}
+                Value::Boolean(false) => {
+                    t.spinner = mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect();
+                    t.spinner_still = mare_shared::style::SPINNER_STILL.to_string();
+                    changed = true;
+                }
+                Value::Table(g) => {
+                    let frames: Option<Vec<String>> = match g.get::<Value>("frames")? {
+                        Value::Table(ft) => Some(ft.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?),
+                        Value::Nil if g.raw_len() > 0 => {
+                            Some(g.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?)
+                        }
+                        _ => None,
+                    };
+                    let still = g.get::<Option<String>>("still")?;
+                    let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|x| !x.is_empty()));
+                    t.spinner = frames
+                        .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|x| x.to_string()).collect());
+                    t.spinner_still = still
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+                    changed = true;
+                }
+                _ => {
+                    return Err(mlua::Error::RuntimeError("ui.set_theme_data: glyphs must be a table or false".into()));
+                }
+            }
+            if let Some(md) = o.get::<Option<Table>>("markdown")? {
+                let mut glyphs = HashMap::new();
+                if let Ok(Some(g)) = md.get::<Option<Table>>("glyphs") {
+                    for (k, v) in g.pairs::<String, String>().flatten() {
+                        glyphs.insert(k, v);
+                    }
+                }
+                let numbers = md.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
+                t.md.glyphs = glyphs;
+                t.md.code_line_numbers = numbers;
+                changed = true;
+            }
+            drop(t);
+            if changed {
+                mare_shared::style::theme_changed();
+                s.send(UiCmd::ThemeChanged);
+            }
             Ok(())
         })?,
     )?;
     let s = sh!();
     ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
-    // set_markdown{glyphs, code_line_numbers} (SPEC §6.5.3) / set_ambiwidth("single"|"double")
+    // _set_ambiwidth("single"|"double"): internal applier driven by `terminal.ambiwidth` / `ambiwidth`.
     let s = sh!();
     ui.set(
-        "set_markdown",
-        lua.create_function(move |_, opts: Option<Table>| {
-            let mut glyphs = std::collections::HashMap::new();
-            let mut numbers = false;
-            if let Some(o) = opts {
-                if let Ok(Some(g)) = o.get::<Option<Table>>("glyphs") {
-                    for (k, v) in g.pairs::<String, String>().flatten() {
-                        glyphs.insert(k, v);
-                    }
-                }
-                numbers = o.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
-            }
-            {
-                let mut t = s.theme.write().unwrap();
-                t.md.glyphs = glyphs;
-                t.md.code_line_numbers = numbers;
-            }
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
-        })?,
-    )?;
-    let s = sh!();
-    ui.set(
-        "set_ambiwidth",
+        "_set_ambiwidth",
         lua.create_function(move |_, name: String| {
             mare_shared::style::set_ambiwidth_double(name == "double");
             mare_shared::style::theme_changed();

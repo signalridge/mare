@@ -59,6 +59,8 @@ pub(in crate::app) enum Modal {
         title: String,
         node: Node,
         scroll: usize,
+        context: Option<String>,
+        cursor: Option<(usize, usize)>,
     },
 }
 
@@ -169,9 +171,19 @@ impl App {
                     }
                 }
             }
-            Some(Modal::Info { .. }) => {
-                push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &["info"], "scroll"));
-                h.push(("any key".to_string(), "close"));
+            Some(Modal::Info { context, .. }) => {
+                let owned: Vec<String> = context
+                    .as_deref()
+                    .and_then(|c| self.keymap.chain_for(c).ok())
+                    .map(|v| v.into_iter().map(str::to_owned).collect())
+                    .unwrap_or_else(|| vec!["info".to_string()]);
+                let chain: Vec<&str> = owned.iter().map(String::as_str).collect();
+                push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &chain, "scroll"));
+                if context.is_some() {
+                    push(&mut h, self.modal_hint_entry(&["info.close"], &chain, "close"));
+                } else {
+                    h.push(("any key".to_string(), "close"));
+                }
             }
             None if self.select.active() => {
                 h.push(("drag".to_string(), "select text"));
@@ -451,7 +463,7 @@ impl App {
                 o.title = vec![Span::styled(title.clone(), theme.style("MareTitle"))];
                 boxed = frame::boxed(&r.lines, pop_w, &o);
             }
-            Some(Modal::Info { title, node, scroll }) => {
+            Some(Modal::Info { title, node, scroll, cursor, .. }) => {
                 let lines = render_node(node, pop_w - 4, theme, frame);
                 let max = self.height.saturating_sub(8).max(5).min(max_h.saturating_sub(2).max(1));
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
@@ -466,6 +478,13 @@ impl App {
                 }
                 let shown: Vec<Line> = lines.iter().skip(sc).take(max).cloned().collect();
                 boxed = frame::boxed(&shown, pop_w, &o);
+                if let Some((cr, cc)) = cursor
+                    && !shown.is_empty()
+                {
+                    let inner_w = pop_w.saturating_sub(4);
+                    let max_r = shown.len().saturating_sub(1);
+                    pop_cursor = Some((cr.saturating_sub(sc).min(max_r), (*cc).min(inner_w)));
+                }
             }
             None => {}
         }

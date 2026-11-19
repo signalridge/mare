@@ -8,7 +8,7 @@
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
----@field ambiwidth? string width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
+---@field ambiwidth? "single"|"double" width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
@@ -46,6 +46,7 @@
 ---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile
 ---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table
 ---@field spinner? table spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille
+---@field terminal? { ambiwidth?: "single"|"double" } terminal configuration: { ambiwidth = "single"|"double" }
 ---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
 ---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
 ---@field trust_default? string project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust

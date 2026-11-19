@@ -24,6 +24,7 @@ impl App {
             committed: 0,
             widgets: BTreeMap::new(),
             status: BTreeMap::new(),
+            status_seq: 0,
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
             notices: Notices::new(startup_hint),

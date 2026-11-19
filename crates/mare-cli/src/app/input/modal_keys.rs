@@ -87,11 +87,34 @@ impl App {
 
     fn handle_info_key(&mut self, key: KeyEvent) {
         let ks = key_to_string(&key);
-        if self.dispatch_bindings_stops(&["info"], &ks, false) {
+        let ctx = match &self.modal {
+            Some(Modal::Info { context: Some(ctx), .. }) => Some(ctx.clone()),
+            _ => None,
+        };
+        let custom = ctx.is_some();
+        let handled = if let Some(ctx) = ctx {
+            match self.keymap.chain_for(&ctx) {
+                Ok(chain) => {
+                    let owned: Vec<String> = chain.into_iter().map(str::to_owned).collect();
+                    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                    self.dispatch_bindings_stops(&refs, &ks, false)
+                }
+                Err(_) => self.dispatch_bindings_stops(&["info"], &ks, false),
+            }
+        } else {
+            self.dispatch_bindings_stops(&["info"], &ks, false)
+        };
+        if handled {
             return;
         }
-        // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6); any other unbound key closes it.
-        if ks != "ctrl+d" {
+        if custom {
+            // Focused custom overlays resolve along `opts.context -> info` without falling through
+            // to `global` and stay open on unbound non-Esc keys; Esc closes them.
+            if ks == "esc" {
+                self.modal = self.modal_stack.pop();
+            }
+        } else if ks != "ctrl+d" {
+            // Plain info overlays close on any unbound key other than Ctrl+D (SPEC §6.8.1 row 6).
             self.modal = self.modal_stack.pop();
         }
     }
@@ -442,6 +465,13 @@ impl App {
     }
 
     fn run_info_action(&mut self, op: &str) -> Option<bool> {
+        if op == "close" {
+            if matches!(self.modal, Some(Modal::Info { .. })) {
+                self.modal = self.modal_stack.pop();
+                return Some(true);
+            }
+            return Some(false);
+        }
         if !is_scroll_op(op) {
             return None;
         }

@@ -37,44 +37,34 @@ return function(D)
 		end, "ui widget " .. tostring(id))
 	end
 
-	-- status bar = mare.ui.Status (children_add / children_remove); redraw pushes it to the core
-	local function redraw_status()
-		local ok, left, right = pcall(U.Status.render, U.Status)
-		if ok then
-			U.set_status("left", "left", left, 0, true)
-			U.set_status("right", "right", right, 0)
-		end
-	end
-	U.Status.set_redraw(redraw_status)
-
-	--- status(id, {align="left"|"right", order=, render=function() -> node}) — a Status child
-	local status_ids = {}
+	--- status(id, {align="left"|"right", order=, keep=, render=function(width) -> node}) -> release
+	local caller_id = require("mare_lib").caller_id
+	local status_owners = {}
 	function service.status(_, caller, id, def)
-		U._validate_status_align(def.align)
-		local side = def.align == "right" and U.Status.RIGHT or U.Status.LEFT
-		if status_ids[id] then
-			U.Status:children_remove(status_ids[id].cid)
-		end
-		local cid = U.Status:children_add(function()
-			return def.render(U.width())
-		end, def.order or 1000, side)
-		status_ids[id] = { cid = cid, def = def }
-		caller:effect(function()
-			return function()
-				if status_ids[id] and status_ids[id].cid == cid then
-					U.Status:children_remove(cid)
-					status_ids[id] = nil
-				end
+		U._validate_status_align(def and def.align)
+		local owner = caller_id(caller) or caller
+		local cur = status_owners[id]
+		assert(not cur or cur == owner, "ui.status: segment '" .. tostring(id) .. "' is owned by another caller")
+		status_owners[id] = owner
+		local inner = U.status(id, def)
+		local function release()
+			if status_owners[id] == owner then
+				status_owners[id] = nil
 			end
+			inner()
+		end
+		caller:effect(function()
+			return release
 		end, "ui status " .. tostring(id))
+		return release
 	end
 
 	--- invalidate(id): re-run render() once and cache the result in the core
 	function service.invalidate(_, _, id)
 		if widgets[id] then
 			widgets[id].draw()
-		elseif status_ids[id] then
-			redraw_status()
+		else
+			U.status_redraw(id)
 		end
 	end
 
@@ -331,28 +321,32 @@ return function(D)
 		for _, d in pairs(widgets) do
 			d.draw()
 		end
-		redraw_status()
+		U.status_redraw()
 	end
 	ctx:on("ui/resize", redraw_all)
+	ctx:on("theme/changed", redraw_all)
 
-	-- interface shell options (SPEC §6.3.1): border charset and icon set
+	-- interface shell options (SPEC §6.3.1): border charset, icon set, glyphs, markdown
 	local function apply_shell()
 		local o = mare.o or mare.config or {}
-		U.set_border(o.border or "rounded")
 		local icons = o.icons
 		if icons == nil or icons == "auto" then
 			icons = U.detect_icons()
 		end
-		U.set_icons(icons)
-		-- glyphs of the core-drawn spinners (data in the theme; nil restores the braille)
 		local sp = o.spinner
-		if type(sp) == "table" and sp.frames == nil then
+		if sp == nil then
+			sp = false
+		elseif type(sp) == "table" and sp.frames == nil then
 			sp = { frames = sp }
 		end
-		U.set_spinner(sp and sp.frames, sp and sp.still)
-		-- Markdown glyphs / line numbers and ambiguous-width characters (SPEC §6.5.3)
-		U.set_markdown(o.markdown or {})
-		U.set_ambiwidth(o.ambiwidth or "single")
+		U.set_theme_data({
+			border = o.border or "rounded",
+			icons = icons,
+			glyphs = sp,
+			markdown = o.markdown or {},
+		})
+		local term = type(o.terminal) == "table" and o.terminal or nil
+		U._set_ambiwidth((term and term.ambiwidth) or o.ambiwidth or "single")
 		-- no spinner animation: a static marker and static status text (SPEC §6.5)
 		U.flag("reduce_motion", o.reduce_motion == true)
 		-- the working line's style (`mare.o.working_indicator`, ui.working; default the spinner),
@@ -383,6 +377,7 @@ return function(D)
 		icons = true,
 		markdown = true,
 		ambiwidth = true,
+		terminal = true,
 		spinner = true,
 		reduce_motion = true,
 		working_indicator = true,
@@ -406,7 +401,7 @@ return function(D)
 		if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then
 			local icons = U.detect_icons(caps)
 			if icons ~= U.icon_set() then
-				U.set_icons(icons)
+				U.set_theme_data({ icons = icons })
 				redraw_all()
 			end
 		end
@@ -460,5 +455,10 @@ return function(D)
 		end
 	end
 
-	return { service = service, redraw_status = redraw_status }
+	return {
+		service = service,
+		redraw_status = function()
+			U.status_redraw()
+		end,
+	}
 end
