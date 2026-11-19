@@ -5,15 +5,12 @@
 //! `timeout_ms` only end the *wait* — once acquired the guard is held until `guard:release()` or
 //! until it is garbage-collected.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
 
 use mare_shared::lua::rt_err;
 use mare_shared::private::{LockError, LockGuard, lock_file_async};
-
-pub(crate) type FileGuard = LockGuard;
 
 struct Guard(std::sync::Mutex<Option<LockGuard>>);
 
@@ -28,52 +25,6 @@ impl UserData for Guard {
             Ok(())
         });
     }
-}
-
-pub(crate) fn canonical_lock_path(p: &Path) -> PathBuf {
-    if let Ok(c) = dunce::canonicalize(p) {
-        return c;
-    }
-    if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
-        && let Ok(cp) = dunce::canonicalize(parent)
-    {
-        return cp.join(name);
-    }
-    p.to_path_buf()
-}
-
-/// Ensure parent directory exists privately and canonicalize the lock/credential key off the async executor.
-pub(crate) async fn canonicalize_lock_key(path: PathBuf) -> PathBuf {
-    tokio::task::spawn_blocking(move || {
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            let _ = mare_shared::private::create_dir_all(dir);
-        }
-        canonical_lock_path(&path)
-    })
-    .await
-    .unwrap_or_default()
-}
-
-#[derive(Debug)]
-pub(crate) enum AcquireError {
-    Timeout,
-    Cancelled,
-    Io(String),
-}
-
-pub(crate) async fn acquire_file(
-    p: &Path,
-    timeout: Option<Duration>,
-    poll: Duration,
-    cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<FileGuard, AcquireError> {
-    lock_file_async(p, timeout, poll, true, cancel).await.map_err(|err| match err {
-        LockError::Cancelled => AcquireError::Cancelled,
-        LockError::TimedOut => AcquireError::Timeout,
-        LockError::Io(e) => AcquireError::Io(e.to_string()),
-    })
 }
 
 async fn acquire(

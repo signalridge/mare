@@ -99,7 +99,7 @@ fn oauth_lock_path(cred_path: &Path) -> PathBuf {
 
 async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
-    let key = crate::filelock::canonicalize_lock_key(cred_path.to_path_buf()).await;
+    let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, v| v.strong_count() > 0);
@@ -113,7 +113,7 @@ async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
 
 struct RefreshLockGuard {
     // Drop OS file lock before releasing the in-process mutex.
-    _file: crate::filelock::FileGuard,
+    _file: mare_shared::private::LockGuard,
     _in_process: OwnedMutexGuard<()>,
 }
 
@@ -154,22 +154,24 @@ impl FileCredentialStore {
             ))
         })?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let file_guard = crate::filelock::acquire_file(&lock_path, Some(remaining), REFRESH_LOCK_POLL, None)
-            .await
-            .map_err(|err| match err {
-                crate::filelock::AcquireError::Timeout => AuthError::CredentialStoreError(format!(
-                    "timed out waiting for OAuth refresh lock {} after {}ms",
-                    lock_path.display(),
-                    timeout.as_millis()
-                )),
-                crate::filelock::AcquireError::Cancelled => {
-                    AuthError::CredentialStoreError(format!("OAuth refresh lock cancelled for {}", lock_path.display()))
-                }
-                crate::filelock::AcquireError::Io(e) => AuthError::CredentialStoreError(format!(
-                    "cannot lock OAuth refresh lock {}: {e}",
-                    lock_path.display()
-                )),
-            })?;
+        let file_guard =
+            mare_shared::private::lock_file_async(&lock_path, Some(remaining), REFRESH_LOCK_POLL, true, None)
+                .await
+                .map_err(|err| match err {
+                    mare_shared::private::LockError::TimedOut => AuthError::CredentialStoreError(format!(
+                        "timed out waiting for OAuth refresh lock {} after {}ms",
+                        lock_path.display(),
+                        timeout.as_millis()
+                    )),
+                    mare_shared::private::LockError::Cancelled => AuthError::CredentialStoreError(format!(
+                        "OAuth refresh lock cancelled for {}",
+                        lock_path.display()
+                    )),
+                    mare_shared::private::LockError::Io(e) => AuthError::CredentialStoreError(format!(
+                        "cannot lock OAuth refresh lock {}: {e}",
+                        lock_path.display()
+                    )),
+                })?;
         Ok(CredentialRefreshGuard::new(RefreshLockGuard { _file: file_guard, _in_process: in_process }))
     }
 }

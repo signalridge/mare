@@ -15,7 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -203,6 +203,33 @@ pub async fn lock_file_async(
     }
 }
 
+/// Canonicalize `p` (or its parent + filename when `p` does not exist yet) as a stable lock key.
+pub fn canonical_lock_path(p: &Path) -> PathBuf {
+    if let Ok(c) = dunce::canonicalize(p) {
+        return c;
+    }
+    if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
+        && let Ok(cp) = dunce::canonicalize(parent)
+    {
+        return cp.join(name);
+    }
+    p.to_path_buf()
+}
+
+/// Ensure parent directory exists privately and canonicalize the lock/credential key off the async executor.
+pub async fn canonicalize_lock_key(path: PathBuf) -> PathBuf {
+    tokio::task::spawn_blocking(move || {
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            let _ = create_dir_all(dir);
+        }
+        canonical_lock_path(&path)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 #[cfg(any(debug_assertions, test))]
 pub mod testing {
     use std::collections::HashMap;
@@ -220,18 +247,6 @@ pub mod testing {
 
     fn hooks() -> &'static Mutex<HashMap<PathBuf, Arc<ContendedSignal>>> {
         HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
-    }
-
-    fn canonical_lock_path(p: &Path) -> PathBuf {
-        if let Ok(c) = dunce::canonicalize(p) {
-            return c;
-        }
-        if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
-            && let Ok(cp) = dunce::canonicalize(parent)
-        {
-            return cp.join(name);
-        }
-        p.to_path_buf()
     }
 
     /// Drop guard that unregisters the contended-wait hook for a lock path.
@@ -275,14 +290,14 @@ pub mod testing {
 
     /// Observe when a lock acquisition hits `WouldBlock` and enters contended wait for `path`.
     pub fn watch_contended(path: &Path) -> ContendedWait {
-        let key = canonical_lock_path(path);
+        let key = super::canonical_lock_path(path);
         let signal = Arc::new(ContendedSignal { notify: Notify::new(), state: (Mutex::new(false), Condvar::new()) });
         hooks().lock().expect("filelock hooks poisoned").insert(key.clone(), signal.clone());
         ContendedWait { key, signal }
     }
 
     pub(super) fn notify_contended(path: &Path) {
-        let key = canonical_lock_path(path);
+        let key = super::canonical_lock_path(path);
         if let Ok(map) = hooks().lock()
             && let Some(signal) = map.get(&key)
         {
