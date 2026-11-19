@@ -99,6 +99,28 @@ pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result
         })?,
     )?;
     t.set("is_image", lua.create_function(|_, p: String| Ok(is_image_path(Path::new(&p))))?)?;
+    // to_png(base64_data) -> { mime = "image/png", data = base64 } | nil, err
+    t.set(
+        "to_png",
+        lua.create_function(|lua, data_b64: String| {
+            let bytes = match STANDARD.decode(data_b64.trim()) {
+                Ok(b) => b,
+                Err(e) => return nil_err(lua, e),
+            };
+            let img = match image::load_from_memory(&bytes) {
+                Ok(i) => i,
+                Err(e) => return nil_err(lua, e),
+            };
+            let mut buf = Vec::new();
+            if let Err(e) = img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Png) {
+                return nil_err(lua, e);
+            }
+            let out = lua.create_table()?;
+            out.set("mime", "image/png")?;
+            out.set("data", STANDARD.encode(&buf))?;
+            Ok(MultiValue::from_vec(vec![Value::Table(out)]))
+        })?,
+    )?;
     mare.set("image", t)?;
     Ok(())
 }

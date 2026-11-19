@@ -721,6 +721,10 @@ function mare.image.clipboard(opts) end
 ---@param path string
 ---@return boolean
 function mare.image.is_image(path) end
+--- Decode base64-encoded image bytes and re-encode them as PNG.
+---@param data string
+---@return {mime: string, data: string}|nil, string|nil err
+function mare.image.to_png(data) end
 
 --- Desktop notification (OSC 9 / 777 / kitty 99, tmux & screen passthrough, BEL fallback);
 --- returns false when suppressed.

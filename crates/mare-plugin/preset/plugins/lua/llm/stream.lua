@@ -620,22 +620,56 @@ return function(D)
 		if k == "retry_delay_too_long" and res.original_error_kind then
 			k = res.original_error_kind
 		end
-		if k == "overloaded" or k == "quota" or k == "usage_limit" or k == "model_not_found" then
+		if
+			k == "overloaded"
+			or k == "quota"
+			or k == "usage_limit"
+			or k == "model_not_found"
+			or k == "rate_limit"
+			or k == "server"
+			or k == "transport"
+			or k == "stream_closed"
+		then
 			return true
 		end
 		local e = string.lower(tostring(res.error or ""))
-		return (k == "invalid" or k == "fatal" or k == nil)
+		return (k == "invalid" or k == "auth" or k == "fatal" or k == nil)
 			and (
 				e:find("model_not_found", 1, true) ~= nil
 				or e:find("model not found", 1, true) ~= nil
 				or (e:find("model", 1, true) ~= nil and e:find("does not exist", 1, true) ~= nil)
 				or e:find("unknown model", 1, true) ~= nil
 				or e:find(" 404:", 1, true) ~= nil
+				or e:find("token plan", 1, true) ~= nil
+				or e:find("in your plan", 1, true) ~= nil
+				or e:find("current plan", 1, true) ~= nil
+				or e:find("model_unserved", 1, true) ~= nil
+				or (
+					e:find("model", 1, true) ~= nil
+					and (e:find("not subscribed", 1, true) ~= nil or e:find("not available in", 1, true) ~= nil)
+				)
 			)
 	end
 	local stream_one = llm.stream
 	local function stream_with_fallback(self, caller, req, sink)
-		local res = stream_one(self, caller, req, sink)
+		local emitted = false
+		local function tracked_sink(ev)
+			if
+				type(ev) == "table"
+				and (
+					ev.type == "text_delta"
+					or ev.type == "thinking_delta"
+					or ev.type == "tool_call_start"
+					or ev.type == "tool_call_delta"
+				)
+			then
+				emitted = true
+			end
+			if sink then
+				sink(ev)
+			end
+		end
+		local res = stream_one(self, caller, req, tracked_sink)
 		if req.no_fallback and not (req.cancel and req.cancel:is_cancelled()) and fallback_worthy(res) then
 			-- the caller opted out of `fallback_models` to run its own chain: tell it this error
 			-- is one they would have answered (overloaded, missing model, quota)
@@ -681,7 +715,17 @@ return function(D)
 				if r2.effort ~= nil then
 					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
 				end
-				local res2 = stream_one(self, caller, r2, sink)
+				if emitted then
+					ctx.bus:emit("llm/retry", {
+						attempt = 1,
+						delay_ms = 0,
+						error = tostring(res.error or ""),
+						kind = why,
+						reset = true,
+					})
+					emitted = false
+				end
+				local res2 = stream_one(self, caller, r2, tracked_sink)
 				res2.fallback_from = first and first.ref
 				res2.fallback_reason = why
 				if not fallback_worthy(res2) then

@@ -45,6 +45,31 @@ return function(M)
 		["image/webp"] = true,
 	}
 
+	local GEMINI_IMAGE_MIMES = {
+		["image/png"] = true,
+		["image/jpeg"] = true,
+		["image/webp"] = true,
+		["image/heic"] = true,
+		["image/heif"] = true,
+	}
+
+	local function sanitize_gemini_image(b)
+		local raw_mime = type(b.mime) == "string" and b.mime or "image/png"
+		local mt = raw_mime:lower():match("^%s*(.-)%s*$")
+		mt = (mt:match("^([^;]+)") or mt):match("^%s*(.-)%s*$")
+		if GEMINI_IMAGE_MIMES[mt] then
+			return { inlineData = { mimeType = mt, data = b.data } }
+		end
+		if type(b.data) == "string" then
+			local png = mare.image.to_png(b.data)
+			if png then
+				return { inlineData = { mimeType = "image/png", data = png.data } }
+			end
+		end
+		local label = mt ~= "" and mt or "unknown"
+		return { text = "[An image of type " .. label .. " was left out: Gemini reads PNG, JPEG, WebP, HEIC and HEIF.]" }
+	end
+
 	local function supports_multimodal_function_response(model_id)
 		local major = gemini_major_version(model_id)
 		if major ~= nil then
@@ -119,7 +144,7 @@ return function(M)
 						local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
 						parts[#parts + 1] = { text = label }
 					elseif b.type == "image" then
-						parts[#parts + 1] = { inlineData = { mimeType = b.mime or "image/png", data = b.data } }
+						parts[#parts + 1] = sanitize_gemini_image(b)
 					end
 				end
 				push("user", parts)
@@ -173,12 +198,16 @@ return function(M)
 						texts[#texts + 1] = b.text
 					elseif b.type == "image" then
 						saw_image = true
-						local mime = b.mime or "image/png"
-						local part = { inlineData = { mimeType = mime, data = b.data } }
-						if can_nest and FUNCTION_RESPONSE_IMAGE_MIMES[string.lower(mime)] then
-							nested_images[#nested_images + 1] = part
-						else
-							pending_tool_images[#pending_tool_images + 1] = part
+						local part = sanitize_gemini_image(b)
+						if part.inlineData then
+							local norm_mime = part.inlineData.mimeType
+							if can_nest and FUNCTION_RESPONSE_IMAGE_MIMES[norm_mime] then
+								nested_images[#nested_images + 1] = part
+							else
+								pending_tool_images[#pending_tool_images + 1] = part
+							end
+						elseif part.text then
+							texts[#texts + 1] = part.text
 						end
 					end
 				end

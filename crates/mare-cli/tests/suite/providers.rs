@@ -28,6 +28,7 @@ mod openrouter_cache;
 mod params;
 mod pi_port;
 mod protocol_quirks;
+mod prov_misc;
 mod reasoning;
 mod request_shape;
 mod retry;
