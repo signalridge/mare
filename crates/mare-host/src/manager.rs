@@ -476,6 +476,12 @@ impl HostManager {
         let ws_id = WorkspaceId::local(&opts.cwd);
         if let Some(trusted) = self.workspaces.trusted_override(&ws_id) {
             opts.project_trusted = trusted;
+            if let Some(obj) = opts.args.as_object_mut() {
+                obj.insert(
+                    "trust".into(),
+                    serde_json::Value::String(if trusted { "trusted" } else { "untrusted" }.to_string()),
+                );
+            }
         }
         opts
     }
@@ -1823,6 +1829,90 @@ mod tests {
 
                 let _ = r1_tx.send(());
                 let _ = r2_tx.send(());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn persisted_session_with_sandbox_mode_downgrades_when_resumed_after_trust_revocation() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new();
+                let write_target = d1.path().join("probe.txt");
+                let persisted_opts = |trusted: bool, resume_path: Option<&str>| {
+                    let mut args = serde_json::json!({ "no_session": false });
+                    if let Some(path) = resume_path {
+                        args["resume"] = serde_json::Value::String(path.to_string());
+                    }
+                    HostOptions {
+                        cwd: d1.path().to_path_buf(),
+                        mode: Mode::Print,
+                        config: serde_json::json!({
+                            "model": "faux/echo",
+                            "shutdown_grace_ms": 50,
+                            "plugins": {
+                                "permissions": { "preset": "auto" },
+                                "provider-faux": { "script_json": r#"[{"text":"saved"}]"# }
+                            }
+                        }),
+                        load_init: true,
+                        project_trusted: trusted,
+                        args,
+                        no_user_plugins: false,
+                    }
+                };
+
+                let sandbox_level = |host: &Host| -> String {
+                    host.lua().load("return mare.proc.sandbox.current().level").eval().unwrap()
+                };
+                let can_write = |host: &Host| -> bool {
+                    host.lua()
+                        .load(format!("return mare.proc.sandbox.check('write', {:?})", write_target.to_string_lossy()))
+                        .eval()
+                        .unwrap()
+                };
+
+                let mgr = HostManager::new();
+                let s1 = mgr.create_session(persisted_opts(true, None)).await.unwrap();
+                let sid1 = s1.session_id.clone();
+                let ws_id = s1.workspace.clone();
+                assert_eq!(sandbox_level(&s1.host), "workspace-write");
+                assert!(can_write(&s1.host));
+
+                // Persist the session, explicitly write a `sandbox/mode: workspace-write` record
+                // via the session service, and confirm it landed on disk before revoking trust.
+                s1.host.prompt("persist-sandbox", serde_json::json!({})).await.unwrap();
+                {
+                    let lua = s1.host.lua();
+                    let sess_tbl = s1.host.service_table("session").unwrap();
+                    lua.globals().set("S_TRUST_TEST", sess_tbl).unwrap();
+                    lua.load("assert(S_TRUST_TEST:set_sandbox_mode('workspace-write'))").exec().unwrap();
+                }
+                let path1 = host_session_info_field(&s1.host, "path").await.expect("persisted path1");
+                let contents = std::fs::read_to_string(&path1).unwrap();
+                assert!(contents.contains("sandbox/mode"), "persisted session must record sandbox/mode");
+
+                // Close s1, keep an active anchor session on the same workspace to revoke trust
+                // runtime-wide, then resume the persisted session even if caller opts pass trusted=true.
+                drop(s1);
+                let _ = mgr.close_session(&sid1).await.unwrap();
+                let _s_anchor = mgr.create_session(persisted_opts(true, None)).await.unwrap();
+                assert!(mgr.set_workspace_trust(&ws_id, false, true).await.unwrap());
+
+                let resumed = mgr.load_session(Some(&sid1), persisted_opts(true, Some(&path1))).await.unwrap();
+                assert!(!resumed.host.workspace.is_trusted());
+                assert_eq!(
+                    sandbox_level(&resumed.host),
+                    "read-only",
+                    "untrusted resume must override persisted sandbox/mode down to read-only"
+                );
+                assert!(!can_write(&resumed.host), "untrusted resumed sandbox must deny workspace writes");
+
+                // Verify workspace trust lookup also reflects false.
+                assert!(!mgr.workspaces().get(&ws_id).unwrap().trusted);
+
+                mgr.shutdown_all().await;
             })
             .await;
     }

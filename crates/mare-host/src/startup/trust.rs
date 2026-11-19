@@ -48,7 +48,7 @@ impl Host {
                 if !self.reload.no_user_plugins {
                     self.load_trusted_project().await?;
                 }
-                self.workspace.sync_siblings(!self.reload.no_user_plugins).await?;
+                self.workspace.sync_siblings(true).await?;
             }
         }
         let trusted = choice == TrustChoice::Trust && !self.reload.no_user_plugins;

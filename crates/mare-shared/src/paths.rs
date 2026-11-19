@@ -482,11 +482,13 @@ mod tests {
 
         #[cfg(target_os = "linux")]
         {
-            // Linux WSL /mnt/<drive> paths normalize ASCII case when pointing to Windows mounts.
+            // Linux WSL /mnt/<drive> paths normalize ASCII case when pointing to Windows mounts,
+            // while non-drive /mnt/<dir> names remain case-sensitive.
             assert_eq!(
                 normalize_workspace_path(Path::new("/mnt/Z/Nonexistent-Ws/Sub/../Proj")),
                 PathBuf::from("/mnt/z/nonexistent-ws/proj")
             );
+            assert_ne!(normalize_workspace_path(Path::new("/mnt/cc/UpperDir")), PathBuf::from("/mnt/cc/upperdir"));
         }
     }
 }
