@@ -853,6 +853,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                                     required = {{ "command" }},
                                     additionalProperties = false,
                                 }},
+                                order = {{ "..." }},
                                 result = {{ type = "object", additionalProperties = true }},
                             }},
                             write_split = {{
@@ -864,6 +865,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                                     required = {{ "data_base64" }},
                                     additionalProperties = false,
                                 }},
+                                order = {{ "..." }},
                                 result = {{ type = "object", additionalProperties = true }},
                             }},
                             next_split = {{
