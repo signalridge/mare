@@ -166,6 +166,7 @@ async fn serve_inner<R, W>(
         approval_timeout: Cell::new(None),
         event_filter: Arc::new(std::sync::RwLock::new(EventFilter::default())),
         ctx_id,
+        fiber_uid: Cell::new(None),
         saved_ui: RefCell::new(vec![]),
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
@@ -217,10 +218,11 @@ async fn serve_inner<R, W>(
         let extra = proto::headless::extract_public_extra(&cfg);
         drop(cfg);
         // A peer's `include` narrows, never widens: it only ever selects public events.
-        let selected = allowed
+        let selected = name != "ui/markdown-changed"
+            && allowed
             && (primary || proto::headless::is_public_with(name, &extra))
             && filter.read().expect("event filter poisoned").wants(name, &extra);
-        let tracking = matches!(name, "status/changed" | "app/shutdown");
+        let tracking = matches!(name, "status/changed" | "ui/markdown-changed" | "app/shutdown");
         (selected || tracking).then_some(selected)
     }));
     let mut tap_failure = cursor.failure();
@@ -243,6 +245,14 @@ async fn serve_inner<R, W>(
                 true
             }
             mare_kernel::CursorRecord::Event { event: ev, selected } => {
+                if ev.name == "ui/markdown-changed" {
+                    if ev_conn.fiber_uid.get().is_some_and(|uid| ev.payload.get("owner").and_then(J::as_u64) == Some(uid))
+                        && let Some(presentation) = ev.payload.get("presentation")
+                    {
+                        ev_conn.notify(methods::MARKDOWN_CHANGED, presentation.clone());
+                    }
+                    return true;
+                }
                 if (selected || ev.name == methods::STATUS_CHANGED)
                     && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
                 {

@@ -90,22 +90,6 @@ pub enum MarkdownMessageType {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct MarkdownTransformParams {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_type: Option<MarkdownMessageType>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub is_streaming: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub available_width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timestamp: Option<u64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct MessageRegisterTypeParams {
     #[serde(rename = "type")]
     pub r#type: String,

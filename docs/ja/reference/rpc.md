@@ -476,19 +476,6 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 
 結果: `MarkdownRegisterTransformResult`
 
-#### `markdown.transform`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `text` | `string` | はい |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-結果: `MarkdownTransformResult`
-
 ### mcp
 
 #### `mcp.connect`
@@ -1640,46 +1627,51 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
-#### `ui.markdown.cancel`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `OkResult`
-
-#### `ui.markdown.present`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `source` | `string` | はい |  |
-| `viewport` | `MarkdownViewport \| null` |  |  |
-| `replay` | `boolean` |  | (default `false`) |
-
-結果: `MarkdownPresentation`
-
-#### `ui.markdown.presenters`
+#### `ui.list_markdown_presenters`
 
 パラメーターなし。
 
-結果: `Array_of_MarkdownPresenter`
+結果: `object`
 
-#### `ui.markdown.release`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `OkResult`
-
-#### `ui.markdown.snapshot`
+#### `ui.markdown_cancel`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
-結果: `Nullable_MarkdownPresentation`
+結果: `object`
+
+#### `ui.markdown_document`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `id` | `string` | はい |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | はい |  |
+| `viewport` | `object` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.MarkdownSnapshot`
+
+#### `ui.markdown_forget`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `ui.markdown_snapshot`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1690,6 +1682,19 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 結果: `UiSelectHighlightResult`
+
+#### `ui.transform_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available_width` | `integer` |  |  |
+| `is_streaming` | `boolean` |  |  |
+| `message_id` | `string` |  |  |
+| `message_type` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"` |  |  |
+| `text` | `string` | はい |  |
+| `timestamp` | `integer` |  |  |
+
+結果: `object`
 
 ### usage
 
@@ -1898,7 +1903,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `text` | `string` | はい |  |
 
-### `ui.markdown.changed`
+### `ui.markdown_changed`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1906,12 +1911,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |
-| `sessionId` | `string \| null` |  |  |
-| `sessionGeneration` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+| `session_generation` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | はい |  |
 | `enhanced` | `boolean` | はい |  |
+| `supports_artifact_images` | `boolean` | はい |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | はい | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+| `expanded_node` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

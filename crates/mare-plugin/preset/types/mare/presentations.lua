@@ -37,6 +37,8 @@
 ---@field session_generation? string
 ---@field pending integer In-flight occurrence requests
 ---@field enhanced boolean At least one cached presentation is available
+---@field supports_artifact_images boolean Consumer accepts artifact image descriptors
+---@field diagnostic? string Consumer compatibility diagnostic, if any
 ---@field node mare.Node Existing node description; RPC converts inline image bytes to canonical base64
 ---@field expanded_node mare.Node Same Markdown with each enhanced fence followed by its complete source
 ---@class mare.UiService
@@ -50,28 +52,3 @@ local Ui = {}
 ---@param def {render: async fun(request:mare.MarkdownRequest):(mare.Node|{compact:mare.Node,expanded?:mare.Node})?,preview?:boolean,timeout_ms?:integer,requires_artifact_images?:boolean}
 ---@return fun() dispose Idempotent, registration-specific
 function Ui:markdown_presenter(language, def) end
---- id is caller-scoped (nonempty printable text, <=256 bytes), source <=8MiB. Replacing source
---- cancels obsolete work; unchanged occurrences can retain their in-flight request/result.
---- base_node preserves custom message wrappers: only Markdown children matching source gain
---- presentations. The expanded transcript retains the original Markdown source.
----@param id string
----@param source string
----@param opts? {replay?:boolean,base_node?:mare.Node,viewport?:mare.MarkdownViewport,on_update?:fun(node:mare.Node,revision:integer,snapshot:mare.MarkdownSnapshot)}
----@return mare.Node, mare.MarkdownSnapshot
-function Ui:markdown_document(id, source, opts) end
----@param id string
----@return mare.MarkdownSnapshot?
-function Ui:markdown_snapshot(id) end
---- Cancel outstanding work and display source. Resize/theme changes do not restart a cancelled
---- document; an explicit markdown_document call starts a new request. Does not claim that an
---- external process tree or remote effect has stopped.
----@param id string
----@return boolean
-function Ui:markdown_cancel(id) end
---- Remove a document and reject all late results. Caller disposal removes all its documents;
---- session replacement forgets the previous generation. Cancellation is cooperative.
----@param id string
----@return boolean
-function Ui:markdown_forget(id) end
----@return {language:string,preview:boolean,timeout_ms:integer,requires_artifact_images:boolean}[] Sorted active registrations
-function Ui:markdown_presenters() end

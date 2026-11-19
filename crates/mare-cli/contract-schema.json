@@ -2739,6 +2739,334 @@
       "type": "object"
     }
   },
+  "ui.list_markdown_presenters": {
+    "description": "Active fenced-code presenter registrations, sorted by language.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "preview": {
+                "type": "boolean"
+              },
+              "requires_artifact_images": {
+                "type": "boolean"
+              },
+              "timeout_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "language",
+              "preview",
+              "timeout_ms",
+              "requires_artifact_images"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "ui.markdown_cancel": {
+    "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.markdown_document": {
+    "description": "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "base_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "replay": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "viewport": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "type": "integer"
+            },
+            "supports_artifact_images": {
+              "type": "boolean"
+            },
+            "supports_images": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostic": {
+          "type": "string"
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "expanded_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "session_generation": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supports_artifact_images": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
+      ],
+      "title": "mare.MarkdownSnapshot",
+      "type": "object"
+    }
+  },
+  "ui.markdown_forget": {
+    "description": "Remove a caller-owned Markdown document and cancel its pending work.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.markdown_snapshot": {
+    "description": "Latest rendered snapshot for a caller-owned Markdown document.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostic": {
+          "type": "string"
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "expanded_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "session_generation": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supports_artifact_images": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
+      ],
+      "title": "mare.MarkdownSnapshot",
+      "type": "object"
+    }
+  },
+  "ui.transform_markdown": {
+    "description": "Run registered Markdown transformers for a message surface.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "available_width": {
+          "type": "integer"
+        },
+        "is_streaming": {
+          "type": "boolean"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "message_type": {
+          "enum": [
+            "user",
+            "assistant",
+            "assistant-thinking",
+            "custom",
+            "summary",
+            "changelog"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  },
   "usage.get": {
     "description": "Totals, context tokens and rate limits of the session in one object.",
     "params": {

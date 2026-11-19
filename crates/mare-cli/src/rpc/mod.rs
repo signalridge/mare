@@ -51,7 +51,6 @@ mod options;
 mod output;
 mod packages;
 mod peer_client;
-mod presentations;
 mod proc_rpc;
 mod providers;
 mod records;
@@ -166,6 +165,8 @@ struct Conn {
     /// the connection's owner record (Kernel::open_owner): what it provides, registers and holds
     /// is attributed to it; disposed on disconnect (CK-3 step 3: no Ctx userdata)
     ctx_id: u64,
+    /// uid of the connection's cordis fiber (`rpc:<ctx_id>`), matching `mare_lib.caller_id`
+    fiber_uid: Cell<Option<u64>>,
     /// original mare.ui functions while UI calls are forwarded to the host
     saved_ui: RefCell<Vec<(&'static str, Value)>>,
     /// true after a successful `initialize` handshake (admission gate for other methods)

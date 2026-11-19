@@ -476,19 +476,6 @@ Result:
 
 Result: `MarkdownRegisterTransformResult`
 
-#### `markdown.transform`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `text` | `string` | yes |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-Result: `MarkdownTransformResult`
-
 ### mcp
 
 #### `mcp.connect`
@@ -1640,46 +1627,51 @@ Result: `ToolsUnregisterResult`
 
 ### ui
 
-#### `ui.markdown.cancel`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `OkResult`
-
-#### `ui.markdown.present`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `source` | `string` | yes |  |
-| `viewport` | `MarkdownViewport \| null` |  |  |
-| `replay` | `boolean` |  | (default `false`) |
-
-Result: `MarkdownPresentation`
-
-#### `ui.markdown.presenters`
+#### `ui.list_markdown_presenters`
 
 No parameters.
 
-Result: `Array_of_MarkdownPresenter`
+Result: `object`
 
-#### `ui.markdown.release`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `OkResult`
-
-#### `ui.markdown.snapshot`
+#### `ui.markdown_cancel`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
-Result: `Nullable_MarkdownPresentation`
+Result: `object`
+
+#### `ui.markdown_document`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `id` | `string` | yes |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | yes |  |
+| `viewport` | `object` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.MarkdownSnapshot`
+
+#### `ui.markdown_forget`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `ui.markdown_snapshot`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1690,6 +1682,19 @@ Result: `Nullable_MarkdownPresentation`
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 Result: `UiSelectHighlightResult`
+
+#### `ui.transform_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available_width` | `integer` |  |  |
+| `is_streaming` | `boolean` |  |  |
+| `message_id` | `string` |  |  |
+| `message_type` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"` |  |  |
+| `text` | `string` | yes |  |
+| `timestamp` | `integer` |  |  |
+
+Result: `object`
 
 ### usage
 
@@ -1898,7 +1903,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `text` | `string` | yes |  |
 
-### `ui.markdown.changed`
+### `ui.markdown_changed`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1906,12 +1911,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |
-| `sessionId` | `string \| null` |  |  |
-| `sessionGeneration` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+| `session_generation` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | yes |  |
 | `enhanced` | `boolean` | yes |  |
+| `supports_artifact_images` | `boolean` | yes |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | yes | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+| `expanded_node` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

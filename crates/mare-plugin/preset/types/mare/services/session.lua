@@ -412,10 +412,6 @@ function UiService:markdown_transform(fn, opts) end
 ---@param fn fun(ev: table): boolean?
 ---@return fun() remove
 function UiService:handler(kind, name, opts, fn) end
----@param text string
----@param context? mare.MarkdownTransformContext
----@return string
-function UiService:transform_markdown(text, context) end
 -- context service: the system-prompt section registry (dsh-style, SPEC §5.5). Each plugin
 -- registers its own sections; they are withdrawn when it is disposed. Layers, farthest first:
 -- global (plugins), user (`scope = "user"`: mare.prompt.section), agent (a sub-agent's own,

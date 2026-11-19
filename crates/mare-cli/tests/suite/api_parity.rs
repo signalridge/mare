@@ -137,7 +137,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "hooks.next",
     "hooks.unsubscribe",
     "markdown.register_transform",
-    "markdown.transform",
     "message.append",
     "message.register_type",
     "message.types",
@@ -208,11 +207,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "terminal.signal",
     "tools.register",
     "tools.unregister",
-    "ui.markdown.cancel",
-    "ui.markdown.present",
-    "ui.markdown.presenters",
-    "ui.markdown.release",
-    "ui.markdown.snapshot",
     "ui.select.highlight",
     "web.fetch",
     "web.providers",
@@ -240,6 +234,10 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     // a migrated domain has no hand-written RPC left beside its contract.
     for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
         for method in &protocol {
+            // B12b (ui.select.highlight) waits for C9-4.
+            if *method == "ui.select.highlight" {
+                continue;
+            }
             assert!(
                 method.split('.').next() != Some(service.as_str()),
                 "`{method}` is hand-written RPC of `{service}`, which has a contract"

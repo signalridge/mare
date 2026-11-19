@@ -42,15 +42,14 @@ return function(D)
 				view.projected = true
 			end
 		end
-		local ok, node, snapshot =
-			pcall(presentation_service.markdown_document, presentation_service, ctx, key, source, {
-				replay = replay == true,
-				base_node = source_node(source),
-				on_update = update,
-			})
+		local ok, snapshot = pcall(presentation_service.markdown_document, presentation_service, ctx, key, source, {
+			replay = replay == true,
+			base_node = source_node(source),
+			on_update = update,
+		})
 		if not ok then
 			if not view.warned then
-				ctx.logger:warn("Markdown presentation unavailable: " .. tostring(node))
+				ctx.logger:warn("Markdown presentation unavailable: " .. tostring(snapshot))
 				view.warned = true
 			end
 			if view.projected then
@@ -61,7 +60,7 @@ return function(D)
 		if base_node then
 			view.projected = true
 		end
-		update(node, snapshot.revision, snapshot)
+		update(snapshot.node, snapshot.revision, snapshot)
 	end
 
 	local function user_text(m)

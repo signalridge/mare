@@ -434,8 +434,6 @@ pub mod methods {
     pub const ENTRY_RENDERER: &str = "entry.renderer";
     /// register a host Markdown transformer for selected UI surfaces
     pub const MARKDOWN_REGISTER_TRANSFORM: &str = "markdown.register_transform";
-    /// run registered Markdown transformers on text for a given UI surface
-    pub const MARKDOWN_TRANSFORM: &str = "markdown.transform";
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_CLIENT_LIST: &str = "peer.client_list";
     pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
@@ -482,12 +480,7 @@ pub mod methods {
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";
-    pub const MARKDOWN_PRESENT: &str = "ui.markdown.present";
-    pub const MARKDOWN_SNAPSHOT: &str = "ui.markdown.snapshot";
-    pub const MARKDOWN_CANCEL: &str = "ui.markdown.cancel";
-    pub const MARKDOWN_RELEASE: &str = "ui.markdown.release";
-    pub const MARKDOWN_PRESENTERS: &str = "ui.markdown.presenters";
-    pub const MARKDOWN_CHANGED: &str = "ui.markdown.changed";
+    pub const MARKDOWN_CHANGED: &str = "ui.markdown_changed";
 
     /// mare → host notifications
     pub const EVENT: &str = "event";

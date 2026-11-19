@@ -105,8 +105,11 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
             assert(doc_wait(D,"same-id", D_REV_BEFORE_DISPOSE + 1).node.blocks[1].node.code:find("lower:",1,true))
             low()
             assert(#O.ui:markdown_snapshot("same-id").node.child.blocks == 0)
+            local presenters = O.ui:list_markdown_presenters()
+            assert(#presenters.data >= 1 and presenters.data[1].language)
             assert(O.ui:markdown_forget("same-id"))
-            assert(not O.ui:markdown_snapshot("same-id"))
+            local ok_missing, err_missing = pcall(function() return O.ui:markdown_snapshot("same-id") end)
+            assert(not ok_missing and err_missing.code == "ui.unknown_document", tostring(err_missing))
             assert(D.ui:markdown_snapshot("same-id"))
             return true
         "##).await;
@@ -197,7 +200,10 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
             assert(old_token:is_cancelled())
             release_tx:send(true)
             assert(done_rx:recv())
-            assert(O.ui:markdown_snapshot("edit") == nil and O.ui:markdown_snapshot("old-session") == nil)
+            for _, dropped in ipairs({"edit", "old-session"}) do
+                local ok_drop, err_drop = pcall(function() return O.ui:markdown_snapshot(dropped) end)
+                assert(not ok_drop and err_drop.code == "ui.unknown_document", tostring(err_drop))
+            end
             O.ui:markdown_document("new-session", "```delayed\nnew\n```", {on_update=watch_doc()})
             assert(wait("new-session").generation > old_generation)
             assert(late_updates == 0, "old-session delivered late update after session/new")
@@ -370,16 +376,19 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     let presentations: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
     let pres_clone = presentations.clone();
     client.on_method = Some(Box::new(move |_, msg| {
-        if msg.get("method").and_then(Value::as_str) == Some("ui.markdown.changed") {
+        if msg.get("method").and_then(Value::as_str) == Some("ui.markdown_changed") {
             pres_clone.borrow_mut().push(msg["params"].clone());
             return true;
         }
         false
     }));
 
+    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let session_id = init["session_id"].as_str().expect("initialize must include session_id").to_string();
+
     let settled = |c: &mut crate::common::rpc::RpcClient, identity: &str| -> Value {
-        let is_settled = |v: &Value| !v["pending"].as_bool().unwrap_or(false);
-        let result = c.call("ui.markdown.snapshot", json!({ "id": identity }));
+        let is_settled = |v: &Value| v["pending"].as_u64() == Some(0);
+        let result = c.call("ui.markdown_snapshot", json!({ "session_id": session_id, "id": identity }));
         if !result.is_null() && is_settled(&result) {
             return result;
         }
@@ -391,20 +400,28 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
             };
             c.dispatch(msg);
             if presentations.borrow().iter().rev().any(|note| note["id"] == identity && is_settled(note)) {
-                return c.call("ui.markdown.snapshot", json!({ "id": identity }));
+                return c.call("ui.markdown_snapshot", json!({ "session_id": session_id, "id": identity }));
             }
         }
         panic!(
             "presentation did not settle: {identity}; last snapshot: {:?}; presentations: {:?}",
-            c.call("ui.markdown.snapshot", json!({ "id": identity })),
+            c.call("ui.markdown_snapshot", json!({ "session_id": session_id, "id": identity })),
             presentations.borrow()
         );
     };
 
-    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    for legacy in [
+        "ui.markdown.present",
+        "ui.markdown.snapshot",
+        "ui.markdown.cancel",
+        "ui.markdown.release",
+        "ui.markdown.presenters",
+    ] {
+        let err = client.call_err(legacy, json!({}));
+        assert_eq!(err["code"], -32601, "legacy method {legacy} must be removed: {err}");
+    }
     assert!(
-        client
-            .call("ui.markdown.presenters", json!({}))
+        client.call("ui.list_markdown_presenters", json!({}))["data"]
             .as_array()
             .unwrap()
             .iter()
@@ -412,10 +429,16 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     );
     let source = "前置\n\n> ~~~DRAWING info\n> same\n> ~~~\n\n```drawing\nsame\n```\n\nafter";
     let result = client.call(
-        "ui.markdown.present",
-        json!({ "id": "document", "source": source, "viewport": { "supportsImages": true, "width": 50 } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "document",
+            "source": source,
+            "viewport": { "supports_images": true, "width": 50 }
+        }),
     );
     assert_eq!(result["source"], source);
+    assert_eq!(result["session_id"], session_id);
     let result = settled(&mut client, "document");
     assert!(result["enhanced"] == true && result["node"]["blocks"].as_array().unwrap().len() == 2, "{result}");
     let document = component_html(&result["node"], &expected_png);
@@ -424,13 +447,22 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
             && document.contains("前置")
             && document.contains("after")
     );
-    assert!(presentations.borrow().last().is_some_and(|p| p["id"] == "document"));
+    assert!(
+        presentations.borrow().last().is_some_and(|p| p["id"] == "document" && p["session_id"] == session_id),
+        "ui.markdown_changed must carry session_id: {:?}",
+        presentations.borrow().last()
+    );
     let result_json = serde_json::to_string(&result).unwrap();
     assert!(!result_json.contains("cancel") && !result_json.contains("userdata"));
 
     client.call(
-        "ui.markdown.present",
-        json!({ "id": "document", "source": source, "viewport": { "supportsImages": true, "width": 30 } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "document",
+            "source": source,
+            "viewport": { "supports_images": true, "width": 30 }
+        }),
     );
     let resized = settled(&mut client, "document");
     assert!(resized["revision"].as_u64().unwrap() > result["revision"].as_u64().unwrap());
@@ -442,34 +474,63 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     assert_eq!(resized["node"]["blocks"][0]["node"]["items"][0]["code"], "viewport:30");
 
     client.call(
-        "ui.markdown.present",
-        json!({ "id": "plain", "source": source, "viewport": { "supportsImages": false } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "plain",
+            "source": source,
+            "viewport": { "supports_images": false }
+        }),
     );
     let plain = settled(&mut client, "plain");
     assert!(plain["source"] == source && plain["enhanced"] == false && plain["node"]["blocks"] == json!([]));
 
     client.call(
-        "ui.markdown.present",
-        json!({ "id": "open", "source": "```drawing\nopen", "viewport": { "supportsImages": true } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "open",
+            "source": "```drawing\nopen",
+            "viewport": { "supports_images": true }
+        }),
     );
     assert_eq!(settled(&mut client, "open")["enhanced"], false);
 
     client.call(
-        "ui.markdown.present",
-        json!({ "id": "cancel", "source": "```drawing\nrpc-cancel\n```", "viewport": { "supportsImages": true } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "cancel",
+            "source": "```drawing\nrpc-cancel\n```",
+            "viewport": { "supports_images": true }
+        }),
     );
-    assert_eq!(client.call("ui.markdown.cancel", json!({ "id": "cancel" }))["ok"], true);
+    assert_eq!(client.call("ui.markdown_cancel", json!({ "session_id": session_id, "id": "cancel" })), json!({}));
     client.call(
-        "ui.markdown.present",
-        json!({ "id": "fence-wait", "source": "```drawing\nfence\n```", "viewport": { "supportsImages": true } }),
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "fence-wait",
+            "source": "```drawing\nfence\n```",
+            "viewport": { "supports_images": true }
+        }),
     );
     settled(&mut client, "fence-wait");
     assert_eq!(settled(&mut client, "cancel")["enhanced"], false);
-    assert_eq!(client.call("ui.markdown.release", json!({ "id": "cancel" }))["ok"], true);
-    assert_eq!(client.call("ui.markdown.snapshot", json!({ "id": "cancel" })), Value::Null);
+    assert_eq!(client.call("ui.markdown_forget", json!({ "session_id": session_id, "id": "cancel" })), json!({}));
+    let err = client.call_err("ui.markdown_snapshot", json!({ "session_id": session_id, "id": "cancel" }));
+    assert_eq!(err["data"]["code"], "ui.unknown_document", "{err}");
 
-    client.call_err("ui.markdown.present", json!({ "id": "bad", "source": "x", "viewport": { "width": 0 } }));
-    client.call_err("ui.markdown.present", json!({ "id": "bad", "source": "x", "extra": true }));
+    let missing_sess = client.call_err("ui.markdown_snapshot", json!({ "id": "document" }));
+    assert_eq!(missing_sess["data"]["code"], "invalid_arguments", "{missing_sess}");
+    client.call_err(
+        "ui.markdown_document",
+        json!({ "session_id": session_id, "id": "bad", "source": "x", "viewport": { "width": 0 } }),
+    );
+    client.call_err(
+        "ui.markdown_document",
+        json!({ "session_id": session_id, "id": "bad", "source": "x", "extra": true }),
+    );
     client.shutdown_and_wait();
 }
 

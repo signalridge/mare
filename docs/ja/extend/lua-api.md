@@ -500,16 +500,11 @@
 
 ## ctx.ui
 
-定義元 `types/mare/presentations.lua`, `types/mare/services/session.lua`, `types/mare/ui.lua`.
+定義元 `types/mare/presentations.lua`, `types/mare/services/session.lua`, `types/mare/services/ui.gen.lua`, `types/mare/ui.lua`.
 
 | | |
 |---|---|
 | `ctx.ui:markdown_presenter(language, def)` | Topmost registration for a language wins. Removing it restores the previous provider. Disposing the registering caller removes it and cancels its work. Callback results are bounded immutable snapshots. nil/invalid/error/timeout leaves original code. Opening fences keep source unless preview=true; closed blocks are scheduled once per source/profile. This service grants no permission to execute helpers: use the public guarded tools pipeline. |
-| `ctx.ui:markdown_document(id, source, opts)` | id is caller-scoped (nonempty printable text, &lt;=256 bytes), source &lt;=8MiB. Replacing source cancels obsolete work; unchanged occurrences can retain their in-flight request/result. base_node preserves custom message wrappers: only Markdown children matching source gain presentations. The expanded transcript retains the original Markdown source. |
-| `ctx.ui:markdown_snapshot(id)` |  |
-| `ctx.ui:markdown_cancel(id)` | Cancel outstanding work and display source. Resize/theme changes do not restart a cancelled document; an explicit markdown_document call starts a new request. Does not claim that an external process tree or remote effect has stopped. |
-| `ctx.ui:markdown_forget(id)` | Remove a document and reject all late results. Caller disposal removes all its documents; session replacement forgets the previous generation. Cancellation is cooperative. |
-| `ctx.ui:markdown_presenters()` |  |
 | `ctx.ui:widget(id, def)` | `render(width, max_height)`: max_height = rows the widget area may currently use. |
 | `ctx.ui:status(id, def)` |  |
 | `ctx.ui:invalidate(id)` |  |
@@ -547,7 +542,12 @@
 | `ctx.ui:entry_renderer(kind, r)` |  |
 | `ctx.ui:markdown_transform(fn, opts)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
-| `ctx.ui:transform_markdown(text, context)` |  |
+| `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
+| `ctx.ui:markdown_cancel(id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
+| `ctx.ui:markdown_document(id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
+| `ctx.ui:markdown_forget(id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:markdown_snapshot(id)` | Latest rendered snapshot for a caller-owned Markdown document. |
+| `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 
 ## ctx.usage

@@ -419,9 +419,9 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
         exec(
             &h,
             r#"
-            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "summary" }) == "CUSTOM_OK")
-            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "changelog" }) == "CUSTOM_OK")
-            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "assistant" }) == "CUSTOM_TAG")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "summary" }).text == "CUSTOM_OK")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "changelog" }).text == "CUSTOM_OK")
+            assert(U:transform_markdown("CUSTOM_TAG", { message_type = "assistant" }).text == "CUSTOM_TAG")
             -- Thinking text was transformed at finish_thinking: check recorded contexts
             local saw_thinking, saw_streaming = false, false
             for _, c in ipairs(SEEN_CTX) do
@@ -432,7 +432,7 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             assert(saw_streaming, "streaming assistant text must trigger transformer with is_streaming=true")
             REM1()
             REM2()
-            assert(U:transform_markdown("ANS_TAG", { message_type = "assistant" }) == "ANS_TAG")
+            assert(U:transform_markdown("ANS_TAG", { message_type = "assistant" }).text == "ANS_TAG")
             "#,
         )
         .await;
@@ -512,9 +512,13 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             });
         assert!(init["error"].is_null(), "{init}");
         let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
-        for name in ["message.append", "message.types", "session.record", "markdown.transform"] {
+        for name in ["message.append", "message.types", "session.record", "ui.transform_markdown"] {
             assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
         }
+        assert!(
+            !advertised.iter().any(|m| m == "markdown.transform"),
+            "legacy markdown.transform must not be advertised: {advertised:?}"
+        );
 
         let mut events = vec![];
         let sub = rpc_call_collecting(&mut rpc, "events.subscribe", json!({}), &mut events);
@@ -564,10 +568,18 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         assert_eq!(app["result"]["ok"], true, "{app}");
         assert_eq!(app["result"]["status"], "appended", "{app}");
 
-        let xform = rpc_call_collecting(
+        let legacy_xform = rpc_call_collecting(
             &mut rpc,
             "markdown.transform",
-            json!({ "text": "hello RAW", "messageType": "custom" }),
+            json!({ "text": "hello RAW", "message_type": "custom" }),
+            &mut events,
+        );
+        assert_eq!(legacy_xform["error"]["code"], -32601, "legacy markdown.transform must be removed: {legacy_xform}");
+
+        let xform = rpc_call_collecting(
+            &mut rpc,
+            "ui.transform_markdown",
+            json!({ "text": "hello RAW", "message_type": "custom" }),
             &mut events,
         );
         assert_eq!(xform["result"]["text"], "hello TRANSFORMED", "{xform}");
@@ -692,24 +704,26 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let xform_id = reg_xform["result"]["id"].as_str().unwrap().to_string();
 
         let mut xform_calls = vec![];
-        let xformed = rpc.call("markdown.transform", json!({ "text": "hello RAW", "messageType": "custom" }), |cb| {
-            if cb["method"] == "markdown.transform_call" {
-                xform_calls.push(cb.clone());
-                let text = cb["params"]["text"].as_str().unwrap_or("");
-                return json!({ "text": text.replace("RAW", "CLIENT_TRANSFORMED") });
-            }
-            json!(null)
-        });
+        let xformed =
+            rpc.call("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
+                if cb["method"] == "markdown.transform_call" {
+                    xform_calls.push(cb.clone());
+                    let text = cb["params"]["text"].as_str().unwrap_or("");
+                    return json!({ "text": text.replace("RAW", "CLIENT_TRANSFORMED") });
+                }
+                json!(null)
+            });
         assert_eq!(xformed["result"]["text"], "hello CLIENT_TRANSFORMED", "{xformed}");
         assert_eq!(xform_calls.len(), 1, "{xform_calls:?}");
         assert_eq!(xform_calls[0]["params"]["id"], xform_id);
 
-        let untouched = rpc.call("markdown.transform", json!({ "text": "hello RAW", "messageType": "user" }), |cb| {
-            if cb["method"] == "markdown.transform_call" {
-                xform_calls.push(cb.clone());
-            }
-            json!(null)
-        });
+        let untouched =
+            rpc.call("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "user" }), |cb| {
+                if cb["method"] == "markdown.transform_call" {
+                    xform_calls.push(cb.clone());
+                }
+                json!(null)
+            });
         assert_eq!(untouched["result"]["text"], "hello RAW", "{untouched}");
         assert_eq!(xform_calls.len(), 1, "user surface should not invoke custom-only transform");
 

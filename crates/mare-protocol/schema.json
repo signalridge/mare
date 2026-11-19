@@ -933,351 +933,6 @@
         }
       }
     },
-    "ui.markdown.present": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownPresentParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "source": {
-            "type": "string",
-            "maxLength": 8388608
-          },
-          "viewport": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/ui.markdown.present/params/$defs/MarkdownViewport"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "replay": {
-            "type": "boolean",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "source"
-        ],
-        "$defs": {
-          "MarkdownViewport": {
-            "type": "object",
-            "properties": {
-              "width": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint16",
-                "minimum": 1,
-                "maximum": 10000
-              },
-              "height": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint16",
-                "minimum": 1,
-                "maximum": 10000
-              },
-              "supportsImages": {
-                "description": "This consumer can display image data. Does not alter native terminal capabilities.",
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "supportsArtifactImages": {
-                "description": "This consumer resolves output-backed image references through the same connection.",
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownPresentation",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "generation": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "sessionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sessionGeneration": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "pending": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          },
-          "enhanced": {
-            "type": "boolean"
-          },
-          "diagnostic": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "node": {
-            "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
-          }
-        },
-        "required": [
-          "id",
-          "source",
-          "revision",
-          "generation",
-          "pending",
-          "enhanced",
-          "node"
-        ]
-      }
-    },
-    "ui.markdown.snapshot": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownIdParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Nullable_MarkdownPresentation",
-        "anyOf": [
-          {
-            "$ref": "#/methods/ui.markdown.snapshot/result/$defs/MarkdownPresentation"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "$defs": {
-          "MarkdownPresentation": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "source": {
-                "type": "string"
-              },
-              "revision": {
-                "type": "integer",
-                "format": "uint64",
-                "minimum": 0
-              },
-              "generation": {
-                "type": "integer",
-                "format": "uint64",
-                "minimum": 0
-              },
-              "sessionId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "sessionGeneration": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "pending": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "enhanced": {
-                "type": "boolean"
-              },
-              "diagnostic": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "node": {
-                "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
-              }
-            },
-            "required": [
-              "id",
-              "source",
-              "revision",
-              "generation",
-              "pending",
-              "enhanced",
-              "node"
-            ]
-          }
-        }
-      }
-    },
-    "ui.markdown.cancel": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownIdParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
-      }
-    },
-    "ui.markdown.release": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownIdParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
-      }
-    },
-    "ui.markdown.presenters": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Array_of_MarkdownPresenter",
-        "type": "array",
-        "items": {
-          "$ref": "#/methods/ui.markdown.presenters/result/$defs/MarkdownPresenter"
-        },
-        "$defs": {
-          "MarkdownPresenter": {
-            "type": "object",
-            "properties": {
-              "language": {
-                "type": "string"
-              },
-              "requiresArtifactImages": {
-                "type": "boolean"
-              },
-              "preview": {
-                "type": "boolean"
-              },
-              "timeoutMs": {
-                "type": "integer",
-                "format": "uint64",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "language",
-              "requiresArtifactImages",
-              "preview",
-              "timeoutMs"
-            ]
-          }
-        }
-      }
-    },
     "session.new": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8555,86 +8210,6 @@
         ]
       }
     },
-    "markdown.transform": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownTransformParams",
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          },
-          "messageType": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/markdown.transform/params/$defs/MarkdownMessageType"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "isStreaming": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "availableWidth": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint32",
-            "minimum": 0
-          },
-          "messageId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "timestamp": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "$defs": {
-          "MarkdownMessageType": {
-            "description": "UI Markdown surface being rendered.",
-            "type": "string",
-            "enum": [
-              "user",
-              "assistant",
-              "assistant-thinking",
-              "custom",
-              "summary",
-              "changelog"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownTransformResult",
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ]
-      }
-    },
     "peer.idle_subscribe": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12395,7 +11970,7 @@
         "align"
       ]
     },
-    "ui.markdown.changed": {
+    "ui.markdown_changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "MarkdownPresentation",
       "type": "object",
@@ -12416,13 +11991,13 @@
           "format": "uint64",
           "minimum": 0
         },
-        "sessionId": {
+        "session_id": {
           "type": [
             "string",
             "null"
           ]
         },
-        "sessionGeneration": {
+        "session_generation": {
           "type": [
             "string",
             "null"
@@ -12436,6 +12011,9 @@
         "enhanced": {
           "type": "boolean"
         },
+        "supports_artifact_images": {
+          "type": "boolean"
+        },
         "diagnostic": {
           "type": [
             "string",
@@ -12444,6 +12022,9 @@
         },
         "node": {
           "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
+        },
+        "expanded_node": {
+          "description": "Same Markdown document with each enhanced fence followed by its complete source."
         }
       },
       "required": [
@@ -12453,7 +12034,9 @@
         "generation",
         "pending",
         "enhanced",
-        "node"
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
       ]
     },
     "status/changed": {

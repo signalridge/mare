@@ -476,19 +476,6 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 
 结果: `MarkdownRegisterTransformResult`
 
-#### `markdown.transform`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `text` | `string` | 是 |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-结果: `MarkdownTransformResult`
-
 ### mcp
 
 #### `mcp.connect`
@@ -1640,46 +1627,51 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
-#### `ui.markdown.cancel`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `OkResult`
-
-#### `ui.markdown.present`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `source` | `string` | 是 |  |
-| `viewport` | `MarkdownViewport \| null` |  |  |
-| `replay` | `boolean` |  | (default `false`) |
-
-结果: `MarkdownPresentation`
-
-#### `ui.markdown.presenters`
+#### `ui.list_markdown_presenters`
 
 无参数。
 
-结果: `Array_of_MarkdownPresenter`
+结果: `object`
 
-#### `ui.markdown.release`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `OkResult`
-
-#### `ui.markdown.snapshot`
+#### `ui.markdown_cancel`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `Nullable_MarkdownPresentation`
+结果: `object`
+
+#### `ui.markdown_document`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `base_node` | `mare.Node` |  |  |
+| `id` | `string` | 是 |  |
+| `replay` | `boolean` |  |  |
+| `source` | `string` | 是 |  |
+| `viewport` | `object` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.MarkdownSnapshot`
+
+#### `ui.markdown_forget`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `ui.markdown_snapshot`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.MarkdownSnapshot`
 
 #### `ui.select.highlight`
 
@@ -1690,6 +1682,19 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 结果: `UiSelectHighlightResult`
+
+#### `ui.transform_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `available_width` | `integer` |  |  |
+| `is_streaming` | `boolean` |  |  |
+| `message_id` | `string` |  |  |
+| `message_type` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"` |  |  |
+| `text` | `string` | 是 |  |
+| `timestamp` | `integer` |  |  |
+
+结果: `object`
 
 ### usage
 
@@ -1898,7 +1903,7 @@ An event stream is incomplete and this connection will close.
 |---|---|---|---|
 | `text` | `string` | 是 |  |
 
-### `ui.markdown.changed`
+### `ui.markdown_changed`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1906,12 +1911,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |
-| `sessionId` | `string \| null` |  |  |
-| `sessionGeneration` | `string \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
+| `session_generation` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | 是 |  |
 | `enhanced` | `boolean` | 是 |  |
+| `supports_artifact_images` | `boolean` | 是 |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | 是 | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+| `expanded_node` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

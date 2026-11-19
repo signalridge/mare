@@ -101,9 +101,16 @@ pub(super) async fn connect(conn: &Rc<Conn>) {
     kernel.set_remote_channel(conn.ctx_id, Some(Rc::new(ConnRemote(Rc::downgrade(conn)))));
     if let Some(rpc) = rpc_service(conn)
         && let Ok(invoke) = invoker(conn)
-        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "connect", conn.ctx_id)).await
     {
-        tracing::warn!("rpc connection fiber: {error}");
+        match invoke.call_async::<mlua::Value>((rpc, "connect", conn.ctx_id)).await {
+            Ok(mlua::Value::Table(fiber)) => {
+                if let Ok(uid) = fiber.get::<u64>("uid") {
+                    conn.fiber_uid.set(Some(uid));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("rpc connection fiber: {error}"),
+        }
     }
 }
 

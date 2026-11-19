@@ -85,6 +85,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
             mare_macro::preset_text!("types/mare/services/contracts/subagent.lua"),
         ),
         ("mare/services/contracts/theme.lua", mare_macro::preset_text!("types/mare/services/contracts/theme.lua")),
+        ("mare/services/contracts/ui.lua", mare_macro::preset_text!("types/mare/services/contracts/ui.lua")),
         ("mare/services/contracts/usage.lua", mare_macro::preset_text!("types/mare/services/contracts/usage.lua")),
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/jobs.gen.lua", mare_macro::preset_text!("types/mare/services/jobs.gen.lua")),
@@ -105,6 +106,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/terminal.lua", mare_macro::preset_text!("types/mare/services/terminal.lua")),
         ("mare/services/theme.lua", mare_macro::preset_text!("types/mare/services/theme.lua")),
         ("mare/services/theme.gen.lua", mare_macro::preset_text!("types/mare/services/theme.gen.lua")),
+        ("mare/services/ui.gen.lua", mare_macro::preset_text!("types/mare/services/ui.gen.lua")),
         ("mare/services/usage.gen.lua", mare_macro::preset_text!("types/mare/services/usage.gen.lua")),
         ("mare/services/web.lua", mare_macro::preset_text!("types/mare/services/web.lua")),
         ("mare/stream.lua", mare_macro::preset_text!("types/mare/stream.lua")),
@@ -135,6 +137,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/theme.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/mcp.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/ui.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/usage.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/subagent.lua"),
     ];

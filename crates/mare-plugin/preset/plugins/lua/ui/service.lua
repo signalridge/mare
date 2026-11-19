@@ -137,7 +137,7 @@ return function(D)
 
 	--- transform_markdown(text, context?) — run registered markdown transformers
 	function service.transform_markdown(_, _, text, context)
-		return U.transform_markdown(text, context)
+		return { text = U.transform_markdown(text, context) }
 	end
 
 	--- style(name, spec) — plugin-scoped mare.ui.style; the previous value returns on dispose

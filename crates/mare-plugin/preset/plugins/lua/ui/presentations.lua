@@ -86,20 +86,48 @@ return function(D, service)
 			session_generation = doc.session.generation,
 			pending = pending,
 			enhanced = next(doc.blocks) ~= nil,
-			supports_artifact_images = doc.viewport and doc.viewport.supports_artifact_images == true,
+			supports_artifact_images = (doc.viewport and doc.viewport.supports_artifact_images == true) or false,
 			diagnostic = doc.diagnostic,
 			node = U.snapshot_node(node(doc)),
 			expanded_node = U.snapshot_node(node(doc, true)),
 		}
 	end
 
+	local function wire_snapshot(doc)
+		local pending = 0
+		for _, request in pairs(doc.requests) do
+			if not request.done then
+				pending = pending + 1
+			end
+		end
+		return {
+			id = doc.id,
+			source = doc.source,
+			revision = doc.revision,
+			generation = generation,
+			session_id = doc.session.id,
+			session_generation = doc.session.generation,
+			pending = pending,
+			enhanced = next(doc.blocks) ~= nil,
+			supports_artifact_images = (doc.viewport and doc.viewport.supports_artifact_images == true) or false,
+			diagnostic = doc.diagnostic,
+			node = U.node_to_wire(node(doc)),
+			expanded_node = U.node_to_wire(node(doc, true)),
+		}
+	end
+
 	local function deliver(doc)
-		local state = snapshot(doc)
 		if doc.update then
+			local state = snapshot(doc)
 			local ok, err = pcall(doc.update, state.node, state.revision, state)
 			if not ok then
 				ctx.logger:warn("Markdown presentation update: " .. tostring(err))
 			end
+		elseif doc.remote then
+			ctx.bus:emit("ui/markdown-changed", {
+				owner = doc.owner,
+				presentation = wire_snapshot(doc),
+			})
 		end
 	end
 
@@ -473,31 +501,37 @@ return function(D, service)
 		local info = session_service and session_service:info() or {}
 		doc.session = { id = info.id, generation = info.generation }
 		doc.source, doc.replay, doc.update = source, opts.replay == true, opts.on_update
+		doc.remote = tostring(require("mare_lib").caller_name(caller) or ""):sub(1, 4) == "rpc:" and doc.update == nil
 		doc.base, doc.viewport = base, viewport
 		refresh(doc, true)
-		local state = snapshot(doc)
-		return state.node, state
+		return wire_snapshot(doc)
 	end
 
 	function service.markdown_forget(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
 		if not doc then
-			return false
+			return {}
 		end
 		assert(doc.owner == owner, "document belongs to another plugin")
 		cancel(doc)
 		documents[doc], owners[owner][id] = nil, nil
-		return true
+		return {}
 	end
 
 	function service.markdown_snapshot(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
-		return doc and snapshot(doc) or nil
+		if not doc then
+			error(
+				{ code = "ui.unknown_document", message = ("unknown markdown document `%s`"):format(tostring(id)) },
+				0
+			)
+		end
+		return wire_snapshot(doc)
 	end
 
-	function service.markdown_presenters()
+	function service.list_markdown_presenters()
 		local out = {}
 		for language, stack in pairs(stacks) do
 			local top = stack[#stack]
@@ -511,14 +545,14 @@ return function(D, service)
 		table.sort(out, function(a, b)
 			return a.language < b.language
 		end)
-		return out
+		return { data = mare.json.array(out) }
 	end
 
 	function service.markdown_cancel(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
 		if not doc then
-			return false
+			return {}
 		end
 		cancel(doc)
 		doc.cancelled = true
@@ -526,7 +560,7 @@ return function(D, service)
 		doc.expanded_blocks = {}
 		doc.revision = doc.revision + 1
 		deliver(doc)
-		return true
+		return {}
 	end
 
 	local function reset()

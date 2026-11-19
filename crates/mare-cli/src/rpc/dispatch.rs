@@ -1581,31 +1581,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let id = register_markdown_transform(conn, tp).await.map_err(|(c, m)| rpc_err(c, m))?;
             Ok(serde_json::to_value(proto::MarkdownRegisterTransformResult { ok: true, id }).unwrap_or(J::Null))
         }
-        methods::MARKDOWN_TRANSFORM => {
-            let tp: proto::MarkdownTransformParams = params_req(p).map_err(invalid)?;
-            let mut ctx_obj = serde_json::Map::new();
-            if let Some(mt) = tp.message_type {
-                ctx_obj.insert("message_type".into(), serde_json::to_value(mt).unwrap_or(J::Null));
-            }
-            if let Some(streaming) = tp.is_streaming {
-                ctx_obj.insert("is_streaming".into(), J::Bool(streaming));
-            }
-            if let Some(width) = tp.available_width {
-                ctx_obj.insert("available_width".into(), json!(width));
-            }
-            if let Some(id) = tp.message_id {
-                ctx_obj.insert("message_id".into(), J::String(id));
-            }
-            if let Some(ts) = tp.timestamp {
-                ctx_obj.insert("timestamp".into(), json!(ts));
-            }
-            let transformed =
-                call_service(host, "ui", "transform_markdown", vec![J::String(tp.text), J::Object(ctx_obj)])
-                    .await
-                    .map_err(internal)?;
-            let text = transformed.as_str().unwrap_or_default().to_string();
-            Ok(serde_json::to_value(proto::MarkdownTransformResult { text }).unwrap_or(J::Null))
-        }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
             if host.is_busy().await {
@@ -1728,13 +1703,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::OUTPUT_READ_BYTES => {
             let request = super::output::parse(method, p).map_err(invalid)?;
             super::output::output(conn, request).await.map_err(internal)
-        }
-        methods::MARKDOWN_PRESENT
-        | methods::MARKDOWN_SNAPSHOT
-        | methods::MARKDOWN_CANCEL
-        | methods::MARKDOWN_RELEASE
-        | methods::MARKDOWN_PRESENTERS => {
-            super::presentations::handle(conn, method, p).await.map_err(|e| invalid(e.to_string()))
         }
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;

@@ -226,8 +226,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut cr,
                 &mut cw,
                 7,
-                "markdown.transform",
-                json!({ "text": "RAW", "messageType": "custom" }),
+                "ui.transform_markdown",
+                json!({ "text": "RAW", "message_type": "custom" }),
                 &mut callbacks,
             )
             .await;
@@ -256,8 +256,12 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let ui_svc = host.service_table("ui").unwrap();
             let xform_fn: Function = ui_svc.get("transform_markdown").unwrap();
             let ctx_lua = json_to_lua(host.lua(), &json!({ "message_type": "custom" })).unwrap();
-            let out: String = xform_fn.call_async((ui_svc, "RAW", ctx_lua)).await.unwrap();
-            assert_eq!(out, "RAW", "markdown transform must be cleaned up on disconnect");
+            let out: mlua::Table = xform_fn.call_async((ui_svc, "RAW", ctx_lua)).await.unwrap();
+            assert_eq!(
+                out.get::<String>("text").unwrap(),
+                "RAW",
+                "markdown transform must be cleaned up on disconnect"
+            );
 
             drop(pcw);
             drop(pcr);
