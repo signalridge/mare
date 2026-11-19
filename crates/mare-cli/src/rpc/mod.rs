@@ -57,7 +57,6 @@ mod records;
 mod sandbox;
 mod serve;
 mod services;
-mod terminal;
 mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;

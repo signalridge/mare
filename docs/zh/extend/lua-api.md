@@ -437,17 +437,17 @@
 
 ## ctx.terminal
 
-定义于 `types/mare/services/terminal.lua`.
+定义于 `types/mare/services/terminal.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.terminal:open(opts)` |  |
-| `ctx.terminal:send(opts)` |  |
-| `ctx.terminal:read(opts)` |  |
-| `ctx.terminal:signal(opts)` |  |
-| `ctx.terminal:resize(opts)` |  |
-| `ctx.terminal:close(opts)` |  |
-| `ctx.terminal:list()` |  |
+| `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly. |
+| `ctx.terminal:list()` | List PTY sessions owned by the caller connection or plugin. |
+| `ctx.terminal:open(opts)` | Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
+| `ctx.terminal:read(opts)` | Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
+| `ctx.terminal:resize(opts)` | Resize an owned PTY window. |
+| `ctx.terminal:send(opts)` | Send input bytes/text to an owned PTY and optionally wait for output/exit, capped at `max_bytes` bytes. |
+| `ctx.terminal:signal(opts)` | Deliver a signal to the foreground process group of an owned PTY. |
 
 ## ctx.theme
 

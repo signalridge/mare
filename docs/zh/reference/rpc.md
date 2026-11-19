@@ -1462,79 +1462,79 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-| `graceMs` | `integer \| null` |  |  |
+| `grace_ms` | `integer` |  |  |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `TerminalCloseResult`
+结果: `object`
 
 #### `terminal.list`
 
 无参数。
 
-结果: `TerminalListResult`
+结果: `object`
 
 #### `terminal.open`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `name` | `string \| null` |  |  |
-| `cmd` | `string \| null` |  |  |
-| `args` | `string[] \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-| `env` | `map&lt;string, string&gt; \| null` |  |  |
-| `cols` | `integer \| null` |  |  |
-| `rows` | `integer \| null` |  |  |
-| `bufferBytes` | `integer \| null` |  |  |
-| `scrollbackLines` | `integer \| null` |  |  |
-| `emulate` | `boolean \| null` |  |  |
+| `args` | `string[]` |  |  |
+| `buffer_bytes` | `integer` |  |  |
+| `cmd` | `string` |  |  |
+| `cols` | `integer` |  | Terminal columns (1..500, default 80). |
+| `cwd` | `string` |  |  |
+| `emulate` | `boolean` |  |  |
+| `env` | `map&lt;string, string&gt;` |  |  |
+| `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
+| `rows` | `integer` |  | Terminal rows (1..200, default 24). |
+| `scrollback_lines` | `integer` |  |  |
 
-结果: `TerminalSessionSnapshot`
+结果: `mare.TerminalSessionSnapshot`
 
 #### `terminal.read`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-| `offset` | `integer \| null` |  |  |
-| `count` | `integer \| null` |  |  |
-| `cursor` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
-| `screen` | `boolean \| null` |  |  |
-| `waitMs` | `integer \| null` |  |  |
+| `count` | `integer` |  |  |
+| `cursor` | `integer` |  |  |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `offset` | `integer` |  |  |
+| `screen` | `boolean` |  |  |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-结果: `TerminalReadResult`
+结果: `object`
 
 #### `terminal.resize`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-| `cols` | `integer ≥ 0` | 是 |  |
-| `rows` | `integer ≥ 0` | 是 |  |
+| `cols` | `integer` | 是 | Terminal columns (1..500, default 80). |
+| `rows` | `integer` | 是 | Terminal rows (1..200, default 24). |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `TerminalResizeResult`
+结果: `object`
 
 #### `terminal.send`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-| `text` | `string \| null` |  |  |
-| `submit` | `boolean \| null` |  |  |
-| `waitMs` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
-| `screen` | `boolean \| null` |  |  |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Output and rendered screen are truncated at a UTF-8 boundary (always returning at least one character if non-empty) and `truncated` is set true. |
+| `screen` | `boolean` |  |  |
+| `submit` | `boolean` |  |  |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `text` | `string` |  |  |
+| `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-结果: `TerminalSendResult`
+结果: `object`
 
 #### `terminal.signal`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-| `signal` | `TerminalSignal` | 是 |  |
+| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `TerminalSignalResult`
+结果: `object`
 
 ### theme
 

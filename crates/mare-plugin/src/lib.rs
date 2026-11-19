@@ -84,6 +84,10 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
             "mare/services/contracts/subagent.lua",
             mare_macro::preset_text!("types/mare/services/contracts/subagent.lua"),
         ),
+        (
+            "mare/services/contracts/terminal.lua",
+            mare_macro::preset_text!("types/mare/services/contracts/terminal.lua"),
+        ),
         ("mare/services/contracts/theme.lua", mare_macro::preset_text!("types/mare/services/contracts/theme.lua")),
         ("mare/services/contracts/ui.lua", mare_macro::preset_text!("types/mare/services/contracts/ui.lua")),
         ("mare/services/contracts/usage.lua", mare_macro::preset_text!("types/mare/services/contracts/usage.lua")),
@@ -104,6 +108,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/status.gen.lua", mare_macro::preset_text!("types/mare/services/status.gen.lua")),
         ("mare/services/subagent.gen.lua", mare_macro::preset_text!("types/mare/services/subagent.gen.lua")),
         ("mare/services/terminal.lua", mare_macro::preset_text!("types/mare/services/terminal.lua")),
+        ("mare/services/terminal.gen.lua", mare_macro::preset_text!("types/mare/services/terminal.gen.lua")),
         ("mare/services/theme.lua", mare_macro::preset_text!("types/mare/services/theme.lua")),
         ("mare/services/theme.gen.lua", mare_macro::preset_text!("types/mare/services/theme.gen.lua")),
         ("mare/services/ui.gen.lua", mare_macro::preset_text!("types/mare/services/ui.gen.lua")),
@@ -138,6 +143,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/llm.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/mcp.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/ui.lua"),
+        mare_macro::preset_text!("types/mare/services/contracts/terminal.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/usage.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/subagent.lua"),
     ];

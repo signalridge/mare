@@ -104,7 +104,7 @@ return {
 
 		local function snapshot(session, opts)
 			local out = {
-				session_id = session.id,
+				terminal_id = session.id,
 				name = session.name,
 				pid = session.pid,
 				cols = session.cols,
@@ -162,7 +162,7 @@ return {
 				session.reader:abort()
 			end
 			return {
-				session_id = session.id,
+				terminal_id = session.id,
 				stopped = res.stopped,
 				stop_unconfirmed = res.stop_unconfirmed,
 				exit_code = session.exit_code,
@@ -201,11 +201,13 @@ return {
 			return bucket, owner_id
 		end
 
-		local function expect_owned(caller, session_id)
-			assert(type(session_id) == "string" and session_id ~= "", "terminal session_id is required")
+		local function expect_owned(caller, terminal_id)
+			assert(type(terminal_id) == "string" and terminal_id ~= "", "terminal_id is required")
 			local bucket = owner_bucket(caller, false)
-			local session = bucket and bucket.sessions[session_id]
-			assert(session ~= nil, "unknown terminal session: " .. session_id)
+			local session = bucket and bucket.sessions[terminal_id]
+			if session == nil then
+				lib.fail("terminal.unknown_terminal", "unknown terminal: " .. terminal_id)
+			end
 			return bucket, session
 		end
 
@@ -220,11 +222,15 @@ return {
 			for _ in pairs(bucket.sessions) do
 				count = count + 1
 			end
-			assert(count < MAX_SESSIONS_PER_OWNER, "terminal session limit reached")
+			if count >= MAX_SESSIONS_PER_OWNER then
+				lib.fail("terminal.session_limit", "terminal session limit reached")
+			end
 			local name = opts.name
 			if name ~= nil then
 				assert(type(name) == "string" and #name > 0 and #name <= 128, "invalid terminal session name")
-				assert(bucket.by_name[name] == nil, "terminal session name already exists: " .. name)
+				if bucket.by_name[name] ~= nil then
+					lib.fail("terminal.duplicate_name", "terminal session name already exists: " .. name)
+				end
 			end
 			local cmd = opts.cmd or mare.env.get("SHELL") or (mare.env.os == "windows" and "cmd.exe" or "sh")
 			local cols = opts.cols or DEFAULT_COLS
@@ -296,7 +302,7 @@ return {
 		function service.send(_, caller, opts)
 			mare.exec.check_mutation("terminal.send")
 			assert(type(opts) == "table", "terminal.send expects an options table")
-			local _, session = expect_owned(caller, opts.session_id)
+			local _, session = expect_owned(caller, opts.terminal_id)
 			local text = opts.text or ""
 			assert(type(text) == "string", "terminal.send text must be a string")
 			if opts.submit == true then
@@ -334,7 +340,7 @@ return {
 
 		function service.read(_, caller, opts)
 			assert(type(opts) == "table", "terminal.read expects an options table")
-			local _, session = expect_owned(caller, opts.session_id)
+			local _, session = expect_owned(caller, opts.terminal_id)
 			local max_bytes = math.max(1, math.floor(opts.max_bytes or DEFAULT_MAX_BYTES))
 			if (opts.wait_ms or 0) > 0 then
 				local target_cursor = opts.cursor or session.cursor
@@ -380,11 +386,11 @@ return {
 		function service.signal(_, caller, opts)
 			mare.exec.check_mutation("terminal.signal")
 			assert(type(opts) == "table", "terminal.signal expects an options table")
-			local _, session = expect_owned(caller, opts.session_id)
+			local _, session = expect_owned(caller, opts.terminal_id)
 			assert(type(opts.signal) == "string", "terminal.signal requires signal")
 			local pgid = session.pty:signal(opts.signal)
 			return {
-				session_id = session.id,
+				terminal_id = session.id,
 				signal = opts.signal,
 				target_pgid = pgid,
 				delivered = true,
@@ -394,13 +400,13 @@ return {
 		function service.resize(_, caller, opts)
 			mare.exec.check_mutation("terminal.resize")
 			assert(type(opts) == "table", "terminal.resize expects an options table")
-			local _, session = expect_owned(caller, opts.session_id)
+			local _, session = expect_owned(caller, opts.terminal_id)
 			assert(type(opts.cols) == "number" and type(opts.rows) == "number", "cols and rows are required")
 			session.pty:resize(opts.cols, opts.rows)
 			session.cols = opts.cols
 			session.rows = opts.rows
 			return {
-				session_id = session.id,
+				terminal_id = session.id,
 				cols = session.cols,
 				rows = session.rows,
 				ok = true,
@@ -410,7 +416,7 @@ return {
 		function service.close(_, caller, opts)
 			mare.exec.check_mutation("terminal.close")
 			assert(type(opts) == "table", "terminal.close expects an options table")
-			local bucket, session = expect_owned(caller, opts.session_id)
+			local bucket, session = expect_owned(caller, opts.terminal_id)
 			return close_session(bucket, session, opts.grace_ms)
 		end
 
@@ -418,15 +424,15 @@ return {
 			local bucket = owner_bucket(caller, false)
 			local list = {}
 			if not bucket then
-				return list
+				return { data = mare.json.array(list) }
 			end
 			for _, session in pairs(bucket.sessions) do
 				list[#list + 1] = snapshot(session, { screen = false })
 			end
 			table.sort(list, function(a, b)
-				return a.session_id < b.session_id
+				return a.terminal_id < b.terminal_id
 			end)
-			return list
+			return { data = mare.json.array(list) }
 		end
 
 		ctx:effect(function()

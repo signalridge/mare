@@ -1462,79 +1462,79 @@ Result: `mare.SubagentWaitResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `graceMs` | `integer \| null` |  |  |
+| `grace_ms` | `integer` |  |  |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `TerminalCloseResult`
+Result: `object`
 
 #### `terminal.list`
 
 No parameters.
 
-Result: `TerminalListResult`
+Result: `object`
 
 #### `terminal.open`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | `string \| null` |  |  |
-| `cmd` | `string \| null` |  |  |
-| `args` | `string[] \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-| `env` | `map&lt;string, string&gt; \| null` |  |  |
-| `cols` | `integer \| null` |  |  |
-| `rows` | `integer \| null` |  |  |
-| `bufferBytes` | `integer \| null` |  |  |
-| `scrollbackLines` | `integer \| null` |  |  |
-| `emulate` | `boolean \| null` |  |  |
+| `args` | `string[]` |  |  |
+| `buffer_bytes` | `integer` |  |  |
+| `cmd` | `string` |  |  |
+| `cols` | `integer` |  | Terminal columns (1..500, default 80). |
+| `cwd` | `string` |  |  |
+| `emulate` | `boolean` |  |  |
+| `env` | `map&lt;string, string&gt;` |  |  |
+| `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
+| `rows` | `integer` |  | Terminal rows (1..200, default 24). |
+| `scrollback_lines` | `integer` |  |  |
 
-Result: `TerminalSessionSnapshot`
+Result: `mare.TerminalSessionSnapshot`
 
 #### `terminal.read`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `offset` | `integer \| null` |  |  |
-| `count` | `integer \| null` |  |  |
-| `cursor` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
-| `screen` | `boolean \| null` |  |  |
-| `waitMs` | `integer \| null` |  |  |
+| `count` | `integer` |  |  |
+| `cursor` | `integer` |  |  |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `offset` | `integer` |  |  |
+| `screen` | `boolean` |  |  |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-Result: `TerminalReadResult`
+Result: `object`
 
 #### `terminal.resize`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `cols` | `integer ≥ 0` | yes |  |
-| `rows` | `integer ≥ 0` | yes |  |
+| `cols` | `integer` | yes | Terminal columns (1..500, default 80). |
+| `rows` | `integer` | yes | Terminal rows (1..200, default 24). |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `TerminalResizeResult`
+Result: `object`
 
 #### `terminal.send`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `text` | `string \| null` |  |  |
-| `submit` | `boolean \| null` |  |  |
-| `waitMs` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
-| `screen` | `boolean \| null` |  |  |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (&gt;= 1, default 262144). Output and rendered screen are truncated at a UTF-8 boundary (always returning at least one character if non-empty) and `truncated` is set true. |
+| `screen` | `boolean` |  |  |
+| `submit` | `boolean` |  |  |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `text` | `string` |  |  |
+| `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-Result: `TerminalSendResult`
+Result: `object`
 
 #### `terminal.signal`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string` | yes |  |
-| `signal` | `TerminalSignal` | yes |  |
+| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `TerminalSignalResult`
+Result: `object`
 
 ### theme
 

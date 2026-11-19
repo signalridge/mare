@@ -37,13 +37,19 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
         opts.set("cmd", "sh").unwrap();
         opts.set("args", vec!["-c", "printf 'READY\\n'; exec tail -f /dev/null"]).unwrap();
         let opened = call_proxy(&proxy_a, "open", Some(opts)).await.unwrap();
-        let sid: String = opened.get("session_id").unwrap();
+        let sid: String = opened.get("terminal_id").unwrap();
         let pid: u32 = opened.get("pid").unwrap();
         assert_eq!(opened.get::<String>("status").unwrap(), "running");
         assert!(pid_alive(pid));
 
-        assert_eq!(call_proxy(&proxy_a, "list", None).await.unwrap().len().unwrap(), 1);
-        assert_eq!(call_proxy(&proxy_b, "list", None).await.unwrap().len().unwrap(), 0);
+        assert_eq!(
+            call_proxy(&proxy_a, "list", None).await.unwrap().get::<mlua::Table>("data").unwrap().len().unwrap(),
+            1
+        );
+        assert_eq!(
+            call_proxy(&proxy_b, "list", None).await.unwrap().get::<mlua::Table>("data").unwrap().len().unwrap(),
+            0
+        );
 
         for (method, extra) in [
             ("read", vec![]),
@@ -52,15 +58,15 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
             ("close", vec![]),
         ] {
             let arg = lua.create_table().unwrap();
-            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("terminal_id", sid.as_str()).unwrap();
             for (k, v) in extra {
                 arg.set(k, v).unwrap();
             }
             let err = call_proxy(&proxy_b, method, Some(arg)).await.unwrap_err().to_string();
-            assert!(err.contains("unknown terminal session"), "{method}: {err}");
+            assert!(err.contains("unknown terminal"), "{method}: {err}");
         }
         let resize_arg = lua.create_table().unwrap();
-        resize_arg.set("session_id", sid.as_str()).unwrap();
+        resize_arg.set("terminal_id", sid.as_str()).unwrap();
         resize_arg.set("cols", 90).unwrap();
         resize_arg.set("rows", 30).unwrap();
         assert!(
@@ -68,7 +74,7 @@ fn lua_terminal_service_owner_isolation_and_dispose_cleanup() {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("unknown terminal session")
+                .contains("unknown terminal")
         );
 
         // the owner plugin goes: its terminals with it
@@ -91,7 +97,7 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
         opts.set("cmd", "sh").unwrap();
         opts.set("args", vec!["-c", "printf 'line1\\nline2\\nline3\\nline4\\nline5\\n'; exit 7"]).unwrap();
         let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
-        let sid: String = opened.get("session_id").unwrap();
+        let sid: String = opened.get("terminal_id").unwrap();
 
         let mut last = opened;
         for _ in 0..32 {
@@ -99,7 +105,7 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
                 break;
             }
             let arg = lua.create_table().unwrap();
-            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("terminal_id", sid.as_str()).unwrap();
             arg.set("wait_ms", 5000).unwrap();
             last = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
         }
@@ -109,7 +115,7 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
 
         // Line-offset pagination via VT page
         let page_arg = lua.create_table().unwrap();
-        page_arg.set("session_id", sid.as_str()).unwrap();
+        page_arg.set("terminal_id", sid.as_str()).unwrap();
         page_arg.set("offset", 1).unwrap();
         page_arg.set("count", 2).unwrap();
         let paged = call_proxy(&proxy, "read", Some(page_arg)).await.unwrap();
@@ -118,7 +124,7 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
 
         // Byte cap truncation
         let cap_arg = lua.create_table().unwrap();
-        cap_arg.set("session_id", sid.as_str()).unwrap();
+        cap_arg.set("terminal_id", sid.as_str()).unwrap();
         cap_arg.set("cursor", 0).unwrap();
         cap_arg.set("max_bytes", 6).unwrap();
         let capped = call_proxy(&proxy, "read", Some(cap_arg)).await.unwrap();
@@ -129,13 +135,13 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
         assert_eq!(next_cursor, 6);
 
         let rest_arg = lua.create_table().unwrap();
-        rest_arg.set("session_id", sid.as_str()).unwrap();
+        rest_arg.set("terminal_id", sid.as_str()).unwrap();
         rest_arg.set("cursor", next_cursor).unwrap();
         let rest = call_proxy(&proxy, "read", Some(rest_arg)).await.unwrap();
         assert!(rest.get::<String>("text").unwrap().contains("line5"));
 
         let close_arg = lua.create_table().unwrap();
-        close_arg.set("session_id", sid.as_str()).unwrap();
+        close_arg.set("terminal_id", sid.as_str()).unwrap();
         let closed = call_proxy(&proxy, "close", Some(close_arg)).await.unwrap();
         assert!(closed.get::<bool>("stopped").unwrap());
     }));
@@ -157,7 +163,7 @@ fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
         opts.set("args", vec!["-c", "python3 -c 'import sys; sys.stdout.write(\"A\" * 2000 + \"TAIL_MARKER\\n\")'"])
             .unwrap();
         let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
-        let sid: String = opened.get("session_id").unwrap();
+        let sid: String = opened.get("terminal_id").unwrap();
 
         let mut last = opened;
         for _ in 0..32 {
@@ -165,14 +171,14 @@ fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
                 break;
             }
             let arg = lua.create_table().unwrap();
-            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("terminal_id", sid.as_str()).unwrap();
             arg.set("wait_ms", 5000).unwrap();
             last = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
         }
         assert_eq!(last.get::<String>("status").unwrap(), "exited");
 
         let read_arg = lua.create_table().unwrap();
-        read_arg.set("session_id", sid.as_str()).unwrap();
+        read_arg.set("terminal_id", sid.as_str()).unwrap();
         read_arg.set("cursor", 0).unwrap();
         let res = call_proxy(&proxy, "read", Some(read_arg)).await.unwrap();
         assert!(res.get::<bool>("truncated").unwrap());
@@ -198,7 +204,7 @@ fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
         opts.set("emulate", false).unwrap();
         opts.set("args", vec!["-c", "printf '你好world\\n'"]).unwrap();
         let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
-        let sid: String = opened.get("session_id").unwrap();
+        let sid: String = opened.get("terminal_id").unwrap();
 
         let mut last = opened;
         for _ in 0..32 {
@@ -206,7 +212,7 @@ fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
                 break;
             }
             let arg = lua.create_table().unwrap();
-            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("terminal_id", sid.as_str()).unwrap();
             arg.set("wait_ms", 5000).unwrap();
             last = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
         }
@@ -221,7 +227,7 @@ fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
                 break;
             }
             let arg = lua.create_table().unwrap();
-            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("terminal_id", sid.as_str()).unwrap();
             arg.set("cursor", cursor).unwrap();
             arg.set("max_bytes", 1).unwrap();
             let page = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
@@ -279,48 +285,51 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
         }),
         |_| J::Null,
     );
-    let sid = open["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{open}")).to_string();
+    let sid = open["result"]["terminal_id"].as_str().unwrap_or_else(|| panic!("{open}")).to_string();
     assert_eq!(open["result"]["status"], "running");
 
     let list = rpc.call("terminal.list", json!({}), |_| J::Null);
-    assert_eq!(list["result"]["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["result"]["data"].as_array().unwrap().len(), 1);
 
-    let resized = rpc.call("terminal.resize", json!({ "sessionId": sid, "cols": 100, "rows": 30 }), |_| J::Null);
+    let resized = rpc.call("terminal.resize", json!({ "terminal_id": sid, "cols": 100, "rows": 30 }), |_| J::Null);
     assert_eq!(resized["result"]["ok"], true);
     assert_eq!(resized["result"]["cols"], 100);
     assert_eq!(resized["result"]["rows"], 30);
 
-    let mut sent =
-        rpc.call("terminal.send", json!({ "sessionId": sid, "text": "hello", "submit": true, "waitMs": 5000 }), |_| {
-            J::Null
-        });
+    let mut sent = rpc.call(
+        "terminal.send",
+        json!({ "terminal_id": sid, "text": "hello", "submit": true, "wait_ms": 5000 }),
+        |_| J::Null,
+    );
     let mut seen = sent["result"]["output"].as_str().unwrap_or("").to_string();
-    let mut cursor = sent["result"]["nextCursor"].as_u64().unwrap();
+    let mut cursor = sent["result"]["next_cursor"].as_u64().unwrap();
     while !seen.contains("ECHO:hello") {
-        let r = rpc.call("terminal.read", json!({ "sessionId": sid, "cursor": cursor, "waitMs": 5000 }), |_| J::Null);
+        let r =
+            rpc.call("terminal.read", json!({ "terminal_id": sid, "cursor": cursor, "wait_ms": 5000 }), |_| J::Null);
         seen.push_str(r["result"]["text"].as_str().unwrap_or(""));
-        cursor = r["result"]["nextCursor"].as_u64().unwrap();
+        cursor = r["result"]["next_cursor"].as_u64().unwrap();
     }
 
     let capped = rpc.call(
         "terminal.read",
-        json!({ "sessionId": sid, "offset": 0, "count": 5, "maxBytes": 8, "screen": true }),
+        json!({ "terminal_id": sid, "offset": 0, "count": 5, "max_bytes": 8, "screen": true }),
         |_| J::Null,
     );
     assert_eq!(capped["result"]["truncated"], true, "{capped}");
     assert!(capped["result"]["text"].as_str().unwrap().len() <= 8);
     assert!(capped["result"]["screen"].is_string());
 
-    sent =
-        rpc.call("terminal.send", json!({ "sessionId": sid, "text": "quit", "submit": true, "waitMs": 5000 }), |_| {
-            J::Null
-        });
+    sent = rpc.call(
+        "terminal.send",
+        json!({ "terminal_id": sid, "text": "quit", "submit": true, "wait_ms": 5000 }),
+        |_| J::Null,
+    );
     while sent["result"]["status"] != "exited" {
-        sent = rpc.call("terminal.read", json!({ "sessionId": sid, "waitMs": 5000 }), |_| J::Null);
+        sent = rpc.call("terminal.read", json!({ "terminal_id": sid, "wait_ms": 5000 }), |_| J::Null);
     }
-    assert_eq!(sent["result"]["exitCode"], 42, "{sent}");
+    assert_eq!(sent["result"]["exit_code"], 42, "{sent}");
 
-    let closed = rpc.call("terminal.close", json!({ "sessionId": sid }), |_| J::Null);
+    let closed = rpc.call("terminal.close", json!({ "terminal_id": sid }), |_| J::Null);
     assert_eq!(closed["result"]["stopped"], true);
 
     // Signal foreground command & verify cleanup on disconnect/shutdown
@@ -329,18 +338,18 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
         json!({ "cmd": "sh", "args": ["-c", "printf 'SIG_READY\\n'; exec tail -f /dev/null"] }),
         |_| J::Null,
     );
-    let sid2 = open2["result"]["sessionId"].as_str().unwrap().to_string();
+    let sid2 = open2["result"]["terminal_id"].as_str().unwrap().to_string();
     let pid2 = open2["result"]["pid"].as_u64().unwrap() as u32;
     let mut ready = String::new();
     let mut c2 = 0u64;
     while !ready.contains("SIG_READY") {
-        let r = rpc.call("terminal.read", json!({ "sessionId": sid2, "cursor": c2, "waitMs": 5000 }), |_| J::Null);
+        let r = rpc.call("terminal.read", json!({ "terminal_id": sid2, "cursor": c2, "wait_ms": 5000 }), |_| J::Null);
         ready.push_str(r["result"]["text"].as_str().unwrap_or(""));
-        c2 = r["result"]["nextCursor"].as_u64().unwrap();
+        c2 = r["result"]["next_cursor"].as_u64().unwrap();
     }
-    let sig = rpc.call("terminal.signal", json!({ "sessionId": sid2, "signal": "SIGTERM" }), |_| J::Null);
+    let sig = rpc.call("terminal.signal", json!({ "terminal_id": sid2, "signal": "SIGTERM" }), |_| J::Null);
     assert_eq!(sig["result"]["delivered"], true, "{sig}");
-    assert!(sig["result"]["targetPgid"].as_u64().unwrap() > 0);
+    assert!(sig["result"]["target_pgid"].as_u64().unwrap() > 0);
 
     // Leave open3 running and verify shutdown disposes connection ctx and kills it
     let open3 = rpc.call("terminal.open", json!({ "cmd": "tail", "args": ["-f", "/dev/null"] }), |_| J::Null);
@@ -353,4 +362,172 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
     assert!(status.success(), "{status:?}");
     assert!(!pid_alive(pid2));
     assert!(!pid_alive(pid3), "RPC shutdown/disconnect must stop owner-bound terminal processes");
+}
+
+#[test]
+fn rpc_terminal_disconnect_closes_pty_without_orphan_process() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| J::Null);
+
+    let open = rpc.call("terminal.open", json!({ "cmd": "tail", "args": ["-f", "/dev/null"] }), |_| J::Null);
+    let tid =
+        open["result"]["terminal_id"].as_str().unwrap_or_else(|| panic!("expected terminal_id: {open}")).to_string();
+    assert!(tid.starts_with("term-"), "{open}");
+    let pid = open["result"]["pid"].as_u64().unwrap() as u32;
+    assert!(pid_alive(pid), "opened PTY process must be alive");
+
+    // Disconnect immediately via stdin EOF without calling terminal.close or shutdown.
+    drop(rpc);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(!pid_alive(pid), "PTY process must be closed when connection disconnects without leaving an orphan");
+}
+
+#[test]
+fn rpc_terminal_peer_cannot_operate_other_connections_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("init.lua"), "mare.setup { peer = { allow = { 'terminal.*' } } }\n").unwrap();
+
+    let env = std::collections::BTreeMap::from([("MARE_HOME".to_string(), home.path().display().to_string())]);
+    let mut primary = crate::common::rpc::RpcClient::spawn(
+        &["--rpc", "--peer", "--model", "faux/echo", "--no-session"],
+        &env,
+        root.path(),
+    );
+    let _ = primary.call("initialize", json!({ "capabilities": {} }));
+
+    let open = primary.call(
+        "terminal.open",
+        json!({ "cmd": "sh", "args": ["-c", "printf 'PRIMARY_READY\\n'; exec tail -f /dev/null"] }),
+    );
+    let tid = open["terminal_id"].as_str().unwrap_or_else(|| panic!("expected terminal_id: {open}")).to_string();
+
+    let mut ready = String::new();
+    let mut cursor = 0u64;
+    while !ready.contains("PRIMARY_READY") {
+        let r = primary.call("terminal.read", json!({ "terminal_id": tid, "cursor": cursor, "wait_ms": 5000 }));
+        ready.push_str(r["text"].as_str().unwrap_or(""));
+        cursor = r["next_cursor"].as_u64().unwrap();
+    }
+
+    let mut peer = crate::common::rpc::PeerClient::connect(home.path(), primary.pid());
+    let _ = peer.call("initialize", json!({}));
+
+    let peer_list = peer.call("terminal.list", json!({}));
+    assert_eq!(peer_list["result"]["data"], json!([]), "peer must not list primary's terminals: {peer_list}");
+
+    let peer_read = peer.call("terminal.read", json!({ "terminal_id": tid }));
+    assert_eq!(
+        peer_read["error"]["data"]["code"], "terminal.unknown_terminal",
+        "peer must not read another connection's terminal: {peer_read}"
+    );
+
+    for (method, params) in [
+        ("terminal.open", json!({ "cmd": "true" })),
+        ("terminal.send", json!({ "terminal_id": tid, "text": "x" })),
+        ("terminal.signal", json!({ "terminal_id": tid, "signal": "SIGTERM" })),
+        ("terminal.resize", json!({ "terminal_id": tid, "cols": 80, "rows": 24 })),
+        ("terminal.close", json!({ "terminal_id": tid })),
+    ] {
+        let res = peer.call(method, params);
+        assert_eq!(res["error"]["data"]["code"], "denied", "peer must be denied {method}: {res}");
+    }
+
+    drop(peer);
+    let closed = primary.call("terminal.close", json!({ "terminal_id": tid }));
+    assert_eq!(closed["stopped"], true, "{closed}");
+}
+
+#[test]
+fn rpc_terminal_truncates_output_by_max_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({}), |_| J::Null);
+
+    let open = rpc.call(
+        "terminal.open",
+        json!({
+            "cmd": "sh",
+            "emulate": false,
+            "args": ["-c", "printf '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\\n'"]
+        }),
+        |_| J::Null,
+    );
+    let tid =
+        open["result"]["terminal_id"].as_str().unwrap_or_else(|| panic!("expected terminal_id: {open}")).to_string();
+
+    let mut cur = open;
+    while cur["result"]["status"] != "exited" {
+        cur = rpc.call("terminal.read", json!({ "terminal_id": tid, "wait_ms": 5000 }), |_| J::Null);
+    }
+
+    let first = rpc.call("terminal.read", json!({ "terminal_id": tid, "cursor": 0, "max_bytes": 10 }), |_| J::Null);
+    assert_eq!(first["result"]["truncated"], true, "{first}");
+    let head = first["result"]["text"].as_str().unwrap();
+    assert_eq!(head.len(), 10, "{first}");
+    let next_cursor = first["result"]["next_cursor"].as_u64().unwrap();
+    assert_eq!(next_cursor, 10, "{first}");
+
+    let rest = rpc.call("terminal.read", json!({ "terminal_id": tid, "cursor": next_cursor }), |_| J::Null);
+    let combined = format!("{head}{}", rest["result"]["text"].as_str().unwrap());
+    assert!(combined.contains("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "{combined:?}");
+
+    // Also verify terminal.send caps returned output by max_bytes.
+    let open2 = rpc.call(
+        "terminal.open",
+        json!({
+            "cmd": "sh",
+            "emulate": false,
+            "args": ["-c", "while IFS= read -r l; do printf '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\\n'; done"]
+        }),
+        |_| J::Null,
+    );
+    let tid2 = open2["result"]["terminal_id"].as_str().unwrap().to_string();
+    let sent = rpc.call(
+        "terminal.send",
+        json!({ "terminal_id": tid2, "text": "go", "submit": true, "wait_ms": 5000, "max_bytes": 8 }),
+        |_| J::Null,
+    );
+    assert_eq!(sent["result"]["truncated"], true, "{sent}");
+    let out = sent["result"]["output"].as_str().unwrap();
+    assert!(out.len() <= 8 && !out.is_empty(), "{sent}");
+
+    let _ = rpc.call("terminal.close", json!({ "terminal_id": tid2 }), |_| J::Null);
+    let _ = rpc.call("shutdown", json!({}), |_| J::Null);
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
 }

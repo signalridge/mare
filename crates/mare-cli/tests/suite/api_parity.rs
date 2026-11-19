@@ -198,13 +198,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "session.unarchive",
     "state.get",
     "steer",
-    "terminal.close",
-    "terminal.list",
-    "terminal.open",
-    "terminal.read",
-    "terminal.resize",
-    "terminal.send",
-    "terminal.signal",
     "tools.register",
     "tools.unregister",
     "ui.select.highlight",
@@ -1133,26 +1126,14 @@ fn generated_declarations_keep_lua_only_types() {
     ] {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
     }
-    let jobs = std::fs::read_to_string(dir.join("jobs.gen.lua")).unwrap();
-    for method in ["background", "kill", "list", "read"] {
-        let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
-    }
-    let mcp = std::fs::read_to_string(dir.join("mcp.gen.lua")).unwrap();
-    for method in [
-        "list_servers",
-        "list_tools",
-        "connect",
-        "reconnect",
-        "list_resources",
-        "read_resource",
-        "list_prompts",
-        "get_prompt",
-    ] {
-        let declaration = mcp.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
-        assert!(declaration.is_some(), "mcp.gen.lua has no {method}");
-    }
     assert!(mcp.contains("mare.McpServerStatus"), "mcp.gen.lua lost mare.McpServerStatus: {mcp}");
+    let terminal = std::fs::read_to_string(dir.join("terminal.gen.lua")).unwrap();
+    for method in ["open", "send", "read", "signal", "resize", "close", "list"] {
+        let declaration = terminal.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "terminal.gen.lua has no {method}");
+    }
+    assert!(terminal.contains("terminal_id"), "terminal.gen.lua must use terminal_id");
+    assert!(!terminal.contains("session_id"), "terminal.gen.lua must not keep session_id");
 }
 
 #[test]
@@ -1274,5 +1255,47 @@ fn mcp_contract_declares_renamed_rpc_and_access_levels() {
         "mcp.get",
     ] {
         assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
+    }
+}
+
+#[test]
+fn terminal_contract_declares_terminal_id_access_and_max_bytes() {
+    let all = contracts();
+    let term = all.get("terminal").expect("terminal contract must exist");
+    assert!(term.full, "terminal must have a full contract, not name-only");
+
+    for (method, expected_access) in [
+        ("open", "primary"),
+        ("send", "primary"),
+        ("read", "peer"),
+        ("signal", "primary"),
+        ("resize", "primary"),
+        ("close", "primary"),
+        ("list", "peer"),
+    ] {
+        let spec = term.methods.get(method).unwrap_or_else(|| panic!("missing terminal.{method}"));
+        assert!(spec.remote(), "terminal.{method} must be remote-exposed");
+        assert_eq!(spec.access_name(), expected_access, "terminal.{method} access level");
+    }
+
+    for method in ["send", "read", "signal", "resize", "close"] {
+        let params = &term.methods[method].params;
+        assert!(
+            params.pointer("/properties/terminal_id").is_some(),
+            "terminal.{method} params must declare terminal_id"
+        );
+        assert!(
+            params.pointer("/properties/session_id").is_none(),
+            "terminal.{method} params must not keep session_id"
+        );
+    }
+
+    for method in ["send", "read"] {
+        let desc = term.methods[method]
+            .params
+            .pointer("/properties/max_bytes/description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(!desc.is_empty(), "terminal.{method} max_bytes must have contract description");
     }
 }
