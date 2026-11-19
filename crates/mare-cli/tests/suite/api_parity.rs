@@ -143,11 +143,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "output.release",
     "output.spill",
     "output.spillBytes",
-    "packages.dirs",
-    "packages.install",
-    "packages.remove",
-    "packages.status",
-    "packages.update",
     "peer.client_close",
     "peer.client_connect",
     "peer.client_info",
@@ -1122,6 +1117,7 @@ fn generated_declarations_keep_lua_only_types() {
     assert!(status.contains("---@return mare.Status\nfunction M:get() end"), "status.gen.lua: {status}");
     let usage = std::fs::read_to_string(dir.join("usage.gen.lua")).unwrap();
     let window = "{reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}";
+    assert!(usage.contains("reached?: string"), "usage.gen.lua lost `reached?: string`");
     for field in [
         format!("primary?: {window}"),
         format!("secondary?: {window}"),
@@ -1353,4 +1349,29 @@ fn fs_contract_is_full_and_derived() {
     let generated =
         std::fs::read_to_string(preset().join("types/mare/services/fs.gen.lua")).expect("fs.gen.lua missing");
     assert!(generated.contains("---@class mare.FsService"), "{generated}");
+}
+
+#[test]
+fn pkg_contract_is_full_and_derived() {
+    let contracts = contracts();
+    let pkg = contracts.get("pkg").expect("pkg contract missing");
+    assert!(pkg.full, "pkg must be a full contract");
+    for method in ["list", "install", "update", "remove"] {
+        let spec = pkg.methods.get(method).unwrap_or_else(|| panic!("pkg.{method} missing"));
+        assert!(spec.remote(), "pkg.{method} must be remote");
+        assert!(spec.typed, "pkg.{method} must be typed");
+    }
+    assert!(pkg.methods.contains_key("news"), "pkg.news must be declared");
+    assert!(pkg.methods.contains_key("choose_extras"), "pkg.choose_extras must be declared");
+    assert!(pkg.errors.contains_key("failed"), "pkg contract must declare `failed` error");
+    assert!(!mare_kernel::contracts::PROTOCOL_ROOTS.contains(&"packages"), "`packages` must leave PROTOCOL_ROOTS");
+
+    let schema = rpc_schema();
+    let methods = schema["methods"].as_object().unwrap();
+    for removed in ["packages.status", "packages.install", "packages.update", "packages.remove", "packages.dirs"] {
+        assert!(!methods.contains_key(removed), "{removed} must be removed from mare rpc schema");
+    }
+    for added in ["pkg.list", "pkg.install", "pkg.update", "pkg.remove"] {
+        assert!(methods.contains_key(added), "{added} missing from mare rpc schema");
+    }
 }

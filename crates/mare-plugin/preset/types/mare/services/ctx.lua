@@ -26,7 +26,7 @@
 ---@field review ReviewService
 ---@field changes ChangesService
 ---@field copy CopyService
----@field pkg PkgService
+---@field pkg mare.PkgService
 ---@field commands mare.CommandsService
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
@@ -71,7 +71,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "message"): mare.MessageService|nil
 ---@overload fun(self: mare.Ctx, name: "output"): mare.OutputService|nil
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
----@overload fun(self: mare.Ctx, name: "pkg"): PkgService|nil
+---@overload fun(self: mare.Ctx, name: "pkg"): mare.PkgService|nil
 ---@overload fun(self: mare.Ctx, name: "policy"): mare.PolicyService|nil
 ---@overload fun(self: mare.Ctx, name: "query"): mare.QueryService|nil
 ---@overload fun(self: mare.Ctx, name: "review"): ReviewService|nil

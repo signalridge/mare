@@ -77,7 +77,6 @@ return {
 		},
 		optional = {},
 	},
-	["pkg"] = { required = { "news" }, optional = { "choose_extras" } },
 	["review"] = { required = { "run", "viewer" }, optional = {} },
 	["session"] = {
 		essential = true,

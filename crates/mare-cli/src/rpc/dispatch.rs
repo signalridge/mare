@@ -1744,17 +1744,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PROCESS_RESIZE => {
             proc_rpc::handle_resize(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m))
         }
-        methods::PACKAGES_STATUS => super::packages::packages_status(host, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::PACKAGES_INSTALL => super::packages::packages_action(host, super::packages::PkgOp::Install, p)
-            .await
-            .map_err(|(c, m)| rpc_err(c, m)),
-        methods::PACKAGES_UPDATE => super::packages::packages_action(host, super::packages::PkgOp::Update, p)
-            .await
-            .map_err(|(c, m)| rpc_err(c, m)),
-        methods::PACKAGES_REMOVE => super::packages::packages_action(host, super::packages::PkgOp::Remove, p)
-            .await
-            .map_err(|(c, m)| rpc_err(c, m)),
-        methods::PACKAGES_DIRS => super::packages::packages_dirs(host, p).await.map_err(|(c, m)| rpc_err(c, m)),
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
         methods::FLAGS_GET => super::packages::flags_get(host, p).map_err(|(c, m)| rpc_err(c, m)),
         methods::UI_SELECT_HIGHLIGHT => {

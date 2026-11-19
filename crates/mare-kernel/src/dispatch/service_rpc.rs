@@ -1,6 +1,9 @@
 //! JSON exports live on the existing service entry, never on a parallel RPC registry.
 use std::collections::BTreeMap;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use mlua::{Function, Lua, Table, Thread, Value};
 use serde_json::{Value as Json, json};
@@ -8,11 +11,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Kernel, ServiceContract};
 
+#[derive(Default)]
+struct ExportCallState {
+    target: Option<(String, String)>,
+    allow_provider_reload: Rc<Cell<bool>>,
+}
+
 tokio::task_local! {
     /// The target of the JSON export running now (Kernel::call_service_export): `(service,
-    /// method)`, until that method's wrapper takes it. A mare.Service's remote-only method answers
-    /// only with it (service.lua); a Lua caller, and anything the method itself calls, is refused.
-    static EXPORT_CALL: RefCell<Option<(String, String)>>;
+    /// method)`, until that method's wrapper takes it, and whether it requested a full reload.
+    /// A mare.Service's remote-only method answers only with it (service.lua); a Lua caller,
+    /// and anything the method itself calls, is refused.
+    static EXPORT_CALL: RefCell<ExportCallState>;
 }
 
 /// Take the export permit for `service.method`: true once, for the export's own target.
@@ -20,13 +30,20 @@ pub(crate) fn take_export(service: &str, method: &str) -> bool {
     EXPORT_CALL
         .try_with(|slot| {
             let mut slot = slot.borrow_mut();
-            let hit = slot.as_ref().is_some_and(|(s, m)| s == service && m == method);
+            let hit = slot.target.as_ref().is_some_and(|(s, m)| s == service && m == method);
             if hit {
-                *slot = None;
+                slot.target = None;
             }
             hit
         })
         .unwrap_or(false)
+}
+
+/// Mark the running export call as having initiated a full reload (`mare.reload()`), so
+/// restarting the provider fiber as part of that reload does not abort the call with
+/// `Unavailable`. Caller disposal and explicit request cancellation still abort it.
+pub fn allow_provider_reload() {
+    let _ = EXPORT_CALL.try_with(|slot| slot.borrow().allow_provider_reload.set(true));
 }
 
 pub use super::contracts::SERVICE_SCHEMA_MAX_BYTES;
@@ -527,12 +544,28 @@ impl Kernel {
             *thread.borrow_mut() = Some(current);
             Ok(())
         })?;
+        let reloading = Rc::new(Cell::new(false));
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
-            _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = EXPORT_CALL.scope(RefCell::new(Some((name.to_string(), method.to_string()))), mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,arguments))) => result?,
+            _ = async {
+                provider_cancel.cancelled().await;
+                if reloading.get() {
+                    std::future::pending::<()>().await;
+                }
+            } => return Err(ServiceCallError::Unavailable),
+            result = EXPORT_CALL.scope(
+                RefCell::new(ExportCallState {
+                    target: Some((name.to_string(), method.to_string())),
+                    allow_provider_reload: reloading.clone(),
+                }),
+                mare_shared::lua::call_async::<(bool, Value)>(
+                    self.lua(),
+                    &definition.invoke,
+                    (bind, definition.handler, implementation, arguments),
+                ),
+            ) => result?,
         };
         let result = match result {
             (true, value) => value,
@@ -544,7 +577,7 @@ impl Kernel {
             Some(ServiceCallError::Cancelled)
         } else if caller_cancel.is_cancelled() {
             Some(ServiceCallError::CallerDisposed)
-        } else if provider_cancel.is_cancelled() {
+        } else if provider_cancel.is_cancelled() && !reloading.get() {
             Some(ServiceCallError::Unavailable)
         } else {
             None

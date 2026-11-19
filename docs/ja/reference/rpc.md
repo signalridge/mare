@@ -704,61 +704,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 結果: `OutputSpillResult`
 
-### packages
-
-#### `packages.dirs`
-
-`packages.dirs` params.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `string \| null` |  | Content kind (`skills \| extensions \| prompts \| themes \| types`), or omitted for installed package roots. |
-
-結果: `PackagesDirsResult`
-
-#### `packages.install`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-結果: `PackagesActionResult`
-
-#### `packages.remove`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-結果: `PackagesActionResult`
-
-#### `packages.status`
-
-`packages.status` params.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `string \| null` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
-
-結果: `PackagesStatusResult`
-
-#### `packages.update`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-結果: `PackagesActionResult`
-
 ### peer
 
 #### `peer.client_close`
@@ -882,6 +827,43 @@ take it over via the `peer/inbound` event. Never an approval.
 パラメーターなし。
 
 結果: `OkResult`
+
+### pkg
+
+#### `pkg.install`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+結果: `object`
+
+#### `pkg.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `"skills" \| "extensions" \| "prompts" \| "themes" \| "types"` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
+
+結果: `object`
+
+#### `pkg.remove`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+結果: `object`
+
+#### `pkg.update`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+結果: `object`
 
 ### process
 

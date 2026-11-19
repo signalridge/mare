@@ -342,10 +342,14 @@
 
 ## ctx.pkg
 
-定義元 `types/mare/services/extras.lua`.
+定義元 `types/mare/services/pkg.gen.lua`, `types/mare/services/pkg.lua`.
 
 | | |
 |---|---|
+| `ctx.pkg:install(name, opts)` | Install missing declared git packages (`sync`); raises `pkg.failed` on error. |
+| `ctx.pkg:list(kind)` | Declared/installed packages, parsed `mare-pkg.toml` manifests, and resource directories. |
+| `ctx.pkg:remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error. |
+| `ctx.pkg:update(name, opts)` | Update declared git packages to their newest allowed revision (`upgrade`); raises `pkg.failed` on error. |
 | `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
 | `ctx.pkg:choose_extras()` | Offer the optional extras, install selected packages, and return the outcome; nil when the offer is not due (answered already, or an extras.json shows extras were chosen: recorded as chosen). |
 
@@ -868,7 +872,7 @@
 
 | | |
 |---|---|
-| `mare.pkg.status()` |  |
+| `mare.pkg.status(opts)` |  |
 | `mare.pkg.run(action, name, opts)` |  |
 | `mare.pkg.install(name, opts)` | Install missing declared packages (`sync`). |
 | `mare.pkg.update(name, opts)` | Update declared packages to their newest allowed revision (`upgrade`). |

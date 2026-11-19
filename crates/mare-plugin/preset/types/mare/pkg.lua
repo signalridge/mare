@@ -19,31 +19,32 @@
 ---@class mare.pkg
 mare.pkg = {}
 ---@async
----@return {name: string, display: string, url: string, dir: string, local: boolean, installed: boolean, disabled: boolean, commit?: string, locked?: string, branch?: string, dirty: boolean, problem?: string, constraint?: string}[] commit: what is checked out (HEAD); locked: the lock's
-function mare.pkg.status() end
+---@param opts? {cancel?: mare.Token, manifest?: boolean}
+---@return {name: string, display: string, url: string, dir: string, local: boolean, installed: boolean, disabled: boolean, commit?: string, locked?: string, branch?: string, dirty: boolean, problem?: string, constraint?: string, manifest?: mare.PkgManifest}[] commit: what is checked out (HEAD); locked: the lock's
+function mare.pkg.status(opts) end
 ---@async
 ---@param action "sync"|"upgrade"|"restore"|"clean"|"log"|"diff"
 ---@param name? string only this package (log / diff need it)
 ---@param opts? {on_line?: fun(line: string), cancel?: mare.Token} on_line: the log as it comes; cancel stops git
----@return {ok: boolean, log: string[], error?: string}
+---@return {ok: boolean, log: string[], error?: string, cancelled?: boolean}
 function mare.pkg.run(action, name, opts) end
 --- Install missing declared packages (`sync`).
 ---@async
 ---@param name? string
 ---@param opts? {on_line?: fun(line: string), cancel?: mare.Token}
----@return {ok: boolean, log: string[], error?: string}
+---@return {ok: boolean, log: string[], error?: string, cancelled?: boolean}
 function mare.pkg.install(name, opts) end
 --- Update declared packages to their newest allowed revision (`upgrade`).
 ---@async
 ---@param name? string
 ---@param opts? {on_line?: fun(line: string), cancel?: mare.Token}
----@return {ok: boolean, log: string[], error?: string}
+---@return {ok: boolean, log: string[], error?: string, cancelled?: boolean}
 function mare.pkg.update(name, opts) end
 --- Remove disabled or undeclared package checkouts (`clean`).
 ---@async
 ---@param name? string
 ---@param opts? {on_line?: fun(line: string), cancel?: mare.Token}
----@return {ok: boolean, log: string[], error?: string}
+---@return {ok: boolean, log: string[], error?: string, cancelled?: boolean}
 function mare.pkg.remove(name, opts) end
 --- Read `mare-pkg.toml` for an installed, enabled package.
 ---@async

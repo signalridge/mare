@@ -36,16 +36,42 @@ return {
 		local choose = require("pkg.choose").create(ctx, panel, run)
 		local news = require("pkg.news")
 
+		local function pkg_action(action, name, opts)
+			local res = mare.pkg[action](name)
+			if not res.ok then
+				if res.cancelled then
+					error(mare.error("cancelled", res.error or "cancelled"), 0)
+				end
+				error(
+					mare.error("pkg.failed", res.error or ("pkg." .. action .. " failed"), { log = res.log or {} }),
+					0
+				)
+			end
+			if opts and opts.reload then
+				return { log = res.log or {}, reload = mare.reload() }
+			end
+			return { log = res.log or {} }
+		end
+
 		local pkg = {}
+		function pkg.list(_, _, kind)
+			local dirs = mare.pkg.dirs(kind)
+			local packages = mare.pkg.status({ manifest = true })
+			return { packages = packages, dirs = dirs }
+		end
+		function pkg.install(_, _, name, opts)
+			return pkg_action("install", name, opts)
+		end
+		function pkg.update(_, _, name, opts)
+			return pkg_action("update", name, opts)
+		end
+		function pkg.remove(_, _, name, opts)
+			return pkg_action("remove", name, opts)
+		end
 		--- news() -> titles shown: NEWS.md sections for mare and enabled extras whose version
 		--- changed since last seen; a fresh install only records the versions
 		function pkg.news(_, _)
 			return news.news()
-		end
-		--- all_news() -> { {title, body} }: the current versions' sections again (`/news`, LazyVim
-		--- `util/news.lua`), whether seen or not
-		function pkg.all_news(_)
-			return news.all_news()
 		end
 		function pkg.choose_extras(_, _)
 			return choose()
@@ -66,7 +92,7 @@ return {
 				description = "Show the update notes of mare and the enabled extras again",
 				auto_execute = true,
 				run = function()
-					local all = pkg.all_news(pkg)
+					local all = news.all_news()
 					if #all == 0 then
 						ui.notify("No update notes for this version")
 						return

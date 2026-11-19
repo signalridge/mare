@@ -400,16 +400,6 @@ pub mod methods {
     pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
-    /// declared packages' status, manifests, and resource directories
-    pub const PACKAGES_STATUS: &str = "packages.status";
-    /// install missing declared git packages (`sync` / `sync_only`)
-    pub const PACKAGES_INSTALL: &str = "packages.install";
-    /// update declared git packages (`upgrade`)
-    pub const PACKAGES_UPDATE: &str = "packages.update";
-    /// remove disabled or undeclared package checkouts (`clean`)
-    pub const PACKAGES_REMOVE: &str = "packages.remove";
-    /// query installed package roots or resource subdirectories (`skills|prompts|themes|types`)
-    pub const PACKAGES_DIRS: &str = "packages.dirs";
     /// list registered extension CLI flags and their resolved values
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value

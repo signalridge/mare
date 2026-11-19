@@ -29,12 +29,31 @@ fn current_config(lua: &Lua) -> mlua::Result<J> {
     config_to_json(lua, mare.get::<Value>("config")?)
 }
 
-fn outcome(lua: &Lua, r: anyhow::Result<()>, log: Vec<String>) -> mlua::Result<Value> {
+fn outcome(lua: &Lua, r: anyhow::Result<()>, log: Vec<String>, cancelled: bool) -> mlua::Result<Value> {
     let v = match r {
-        Ok(()) => json!({ "ok": true, "log": log }),
+        Ok(()) if !cancelled => json!({ "ok": true, "log": log }),
+        Ok(()) => json!({ "ok": false, "log": log, "error": "cancelled", "cancelled": true }),
+        Err(e) if cancelled => json!({ "ok": false, "log": log, "error": format!("{e:#}"), "cancelled": true }),
         Err(e) => json!({ "ok": false, "log": log, "error": format!("{e:#}") }),
     };
     json_to_lua(lua, &v)
+}
+
+fn manifest_info(m: mare_pkg::Manifest) -> J {
+    json!({
+        "name": m.name,
+        "description": m.description,
+        "version": m.version,
+        "requires": m.requires,
+        "dependencies": m.dependencies,
+        "skills": m.skills,
+        "extensions": m.extensions,
+        "prompts": m.prompts,
+        "themes": m.themes,
+        "category": m.category,
+        "conflicts": m.conflicts,
+        "extras": m.extras,
+    })
 }
 
 /// A token for one blocking package operation: cancelled by the caller's `opts.cancel`, and when
@@ -56,7 +75,7 @@ async fn run_logged<F>(
 where
     F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
 {
-    let _guard = token.clone().drop_guard();
+    let guard = token.clone().drop_guard();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut job = tokio::task::spawn_blocking(move || {
         mare_pkg::with_cancel(&token, || {
@@ -83,6 +102,7 @@ where
         }
         log.push(l);
     }
+    guard.disarm();
     Ok((r, log))
 }
 
@@ -145,6 +165,7 @@ where
 async fn run_pkg_action(lua: &Lua, action: String, name: Option<String>, opts: Option<Table>) -> mlua::Result<Value> {
     let cfg = current_config(lua)?;
     let token = op_token(&opts);
+    let check = token.clone();
     let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
     let (r, log) = run_logged(token, on_line, move |sink| {
         let need = |n: &Option<String>| n.clone().ok_or_else(|| anyhow::anyhow!("{action} needs a package name"));
@@ -159,18 +180,42 @@ async fn run_pkg_action(lua: &Lua, action: String, name: Option<String>, opts: O
         }
     })
     .await?;
-    outcome(lua, r, log)
+    outcome(lua, r, log, check.is_cancelled())
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
         "status",
-        lua.create_async_function(|lua, ()| async move {
+        lua.create_async_function(|lua, opts: Option<Table>| async move {
             let cfg = current_config(&lua)?;
-            let rows = tokio::task::spawn_blocking(move || mare_pkg::status(&cfg)).await.map_err(rt_err)?;
+            let with_manifest =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("manifest").ok().flatten()).unwrap_or(false);
+            let token = op_token(&opts);
+            let guard = token.clone().drop_guard();
+            let rows = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<J>> {
+                let list = mare_pkg::with_cancel(&token, || mare_pkg::status(&cfg))?;
+                Ok(list
+                    .into_iter()
+                    .map(|s| {
+                        let manifest = if with_manifest && s.installed && !s.disabled {
+                            mare_pkg::manifest(std::path::Path::new(&s.dir)).ok().flatten().map(manifest_info)
+                        } else {
+                            None
+                        };
+                        let mut row = serde_json::to_value(&s).unwrap_or(J::Null);
+                        if let (Some(map), Some(m)) = (row.as_object_mut(), manifest) {
+                            map.insert("manifest".into(), m);
+                        }
+                        row
+                    })
+                    .collect())
+            })
+            .await
+            .map_err(rt_err)?;
+            guard.disarm();
             match rows {
-                Ok(r) => json_to_lua(&lua, &serde_json::to_value(r).map_err(rt_err)?),
+                Ok(r) => json_to_lua(&lua, &J::Array(r)),
                 Err(e) => Err(mlua::Error::runtime(format!("{e:#}"))),
             }
         })?,
@@ -243,9 +288,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         lua.create_async_function(|lua, opts: Option<Table>| async move {
             let cfg = current_config(&lua)?;
             let token = op_token(&opts);
+            let check = token.clone();
             let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
             let (r, log) = run_logged(token, on_line, move |sink| mare_pkg::fetch_catalog_for(&cfg, sink)).await?;
-            outcome(&lua, r, log)
+            outcome(&lua, r, log, check.is_cancelled())
         })?,
     )?;
     t.set(

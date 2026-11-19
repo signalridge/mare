@@ -229,7 +229,6 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "markdown",
     "models",
     "options",
-    "packages",
     "peer",
     "process",
     "prompt",

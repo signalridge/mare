@@ -704,61 +704,6 @@ Result: `OutputSpillResult`
 
 Result: `OutputSpillResult`
 
-### packages
-
-#### `packages.dirs`
-
-`packages.dirs` params.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string \| null` |  | Content kind (`skills \| extensions \| prompts \| themes \| types`), or omitted for installed package roots. |
-
-Result: `PackagesDirsResult`
-
-#### `packages.install`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-Result: `PackagesActionResult`
-
-#### `packages.remove`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-Result: `PackagesActionResult`
-
-#### `packages.status`
-
-`packages.status` params.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string \| null` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
-
-Result: `PackagesStatusResult`
-
-#### `packages.update`
-
-`packages.install`, `packages.update`, and `packages.remove` params.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
-| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
-
-Result: `PackagesActionResult`
-
 ### peer
 
 #### `peer.client_close`
@@ -882,6 +827,43 @@ Result: `PeerMessageResult`
 No parameters.
 
 Result: `OkResult`
+
+### pkg
+
+#### `pkg.install`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+Result: `object`
+
+#### `pkg.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"skills" \| "extensions" \| "prompts" \| "themes" \| "types"` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
+
+Result: `object`
+
+#### `pkg.remove`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+Result: `object`
+
+#### `pkg.update`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload. |
+
+Result: `object`
 
 ### process
 
