@@ -2,7 +2,7 @@
 //! dsh storage-domain isolation / schedule revision CAS inform the contract; API names are
 //! Mare adaptations. Legacy state.json never participates in a namespace transaction.
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mare_protocol::{
     StateCompareExchangeRequest, StateCompareExchangeResult, StateErrorCode, StateFailure, StateSnapshot,
@@ -86,27 +86,25 @@ fn cancelled(token: &CancellationToken) -> Result<(), StateFailure> {
     }
 }
 
-fn acquire(path: &Path, token: &CancellationToken) -> Result<std::fs::File, StateFailure> {
+fn acquire(path: &Path, token: &CancellationToken) -> Result<mare_shared::private::LockGuard, StateFailure> {
     cancelled(token)?;
-    if let Some(parent) = path.parent() {
-        mare_shared::private::create_dir_all(parent).map_err(|e| failure(StateErrorCode::Io, e))?;
-    }
     let lock = path.with_extension("lock");
-    let file = mare_shared::private::open(std::fs::OpenOptions::new().create(true).write(true).truncate(false), &lock)
-        .map_err(|e| failure(StateErrorCode::Io, e))?;
-    let start = Instant::now();
-    loop {
-        cancelled(token)?;
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(failure(StateErrorCode::Io, e)),
+    mare_shared::private::lock_file_blocking(
+        &lock,
+        Some(Duration::from_secs(5)),
+        Duration::from_millis(10),
+        true,
+        Some(token),
+    )
+    .map_err(|e| match e {
+        mare_shared::private::LockError::Cancelled => {
+            failure(StateErrorCode::Cancelled, "namespace operation cancelled before publication")
         }
-        if start.elapsed() >= Duration::from_secs(5) {
-            return Err(failure(StateErrorCode::LockTimeout, "namespace lock was not available within five seconds"));
+        mare_shared::private::LockError::TimedOut => {
+            failure(StateErrorCode::LockTimeout, "namespace lock was not available within five seconds")
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        mare_shared::private::LockError::Io(io) => failure(StateErrorCode::Io, io),
+    })
 }
 
 fn exchange_at(

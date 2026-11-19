@@ -5,21 +5,22 @@
 //! `timeout_ms` only end the *wait* — once acquired the guard is held until `guard:release()` or
 //! until it is garbage-collected.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
 
 use mare_shared::lua::rt_err;
+use mare_shared::private::{LockError, LockGuard, lock_file_async};
 
-struct Guard(std::sync::Mutex<Option<std::fs::File>>);
+struct Guard(std::sync::Mutex<Option<LockGuard>>);
 
 impl UserData for Guard {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("release", |_, this, ()| {
             if let Ok(mut g) = this.0.lock()
-                && let Some(f) = g.take()
+                && let Some(mut guard) = g.take()
             {
-                let _ = f.unlock();
+                let _ = guard.release();
             }
             Ok(())
         });
@@ -32,97 +33,17 @@ async fn acquire(
     cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> mlua::Result<Guard> {
     let p = std::path::PathBuf::from(&path);
-    if let Some(dir) = p.parent()
-        && !dir.exists()
-    {
-        // lock files sit next to credentials and state: a directory mare creates is private
-        // (0700) and the lock file itself 0600, whatever the umask (pi auth-storage.ts:71,
-        // Codex login/src/auth/storage.rs:213; Windows: private DACLs, `mare_shared::private`)
-        mare_shared::private::create_dir_all(dir).map_err(rt_err)?;
-    }
-    let f = mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &p)
-        .map_err(rt_err)?;
-    let start = Instant::now();
-    loop {
-        match f.try_lock() {
-            Ok(()) => return Ok(Guard(std::sync::Mutex::new(Some(f)))),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(rt_err(e)),
-        }
-        if cancel.as_ref().is_some_and(|t| t.is_cancelled()) {
-            return Err(rt_err("aborted"));
-        }
-        if timeout.is_some_and(|t| start.elapsed() >= t) {
-            return Err(rt_err(format!("timed out waiting for the lock on {path}")));
-        }
-        #[cfg(any(debug_assertions, test))]
-        testing::notify_contended(&p);
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    match lock_file_async(&p, timeout, Duration::from_millis(25), true, cancel.as_ref()).await {
+        Ok(guard) => Ok(Guard(std::sync::Mutex::new(Some(guard)))),
+        Err(LockError::Cancelled) => Err(rt_err("aborted")),
+        Err(LockError::TimedOut) => Err(rt_err(format!("timed out waiting for the lock on {path}"))),
+        Err(LockError::Io(e)) => Err(rt_err(e)),
     }
 }
 
 #[cfg(any(debug_assertions, test))]
 pub mod testing {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, OnceLock};
-    use tokio::sync::Notify;
-
-    static HOOKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Notify>>>> = OnceLock::new();
-
-    fn hooks() -> &'static Mutex<HashMap<PathBuf, Arc<Notify>>> {
-        HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
-    }
-
-    fn canonical_lock_path(p: &Path) -> PathBuf {
-        if let Ok(c) = dunce::canonicalize(p) {
-            return c;
-        }
-        if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
-            && let Ok(cp) = dunce::canonicalize(parent)
-        {
-            return cp.join(name);
-        }
-        p.to_path_buf()
-    }
-
-    /// Drop guard that unregisters the contended-wait hook for a lock path.
-    pub struct ContendedWait {
-        key: PathBuf,
-        notify: Arc<Notify>,
-    }
-
-    impl ContendedWait {
-        /// Wait until a caller hits `WouldBlock` and enters the contended retry sleep.
-        pub async fn wait(&self) {
-            self.notify.notified().await;
-        }
-    }
-
-    impl Drop for ContendedWait {
-        fn drop(&mut self) {
-            if let Ok(mut map) = hooks().lock() {
-                map.remove(&self.key);
-            }
-        }
-    }
-
-    /// Observe when `acquire` hits `WouldBlock` and enters the contended wait for `path`.
-    pub fn watch_contended(path: &Path) -> ContendedWait {
-        let key = canonical_lock_path(path);
-        let notify = Arc::new(Notify::new());
-        hooks().lock().expect("filelock hooks poisoned").insert(key.clone(), notify.clone());
-        ContendedWait { key, notify }
-    }
-
-    pub(super) fn notify_contended(path: &Path) {
-        let key = canonical_lock_path(path);
-        if let Ok(map) = hooks().lock()
-            && let Some(notify) = map.get(&key)
-        {
-            notify.notify_one();
-        }
-    }
+    pub use mare_shared::private::testing::{ContendedWait, watch_contended};
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -154,7 +75,7 @@ mod tests {
         let g = acquire(p.clone(), None, None).await.unwrap();
         let busy = acquire(p.clone(), Some(Duration::from_millis(80)), None).await;
         assert!(busy.is_err(), "held elsewhere: the wait times out");
-        g.0.lock().unwrap().take().unwrap().unlock().unwrap();
+        g.0.lock().unwrap().take().unwrap().release().unwrap();
         assert!(acquire(p, Some(Duration::from_millis(500)), None).await.is_ok());
     }
 

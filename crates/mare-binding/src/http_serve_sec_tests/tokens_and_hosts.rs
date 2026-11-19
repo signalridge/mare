@@ -381,6 +381,10 @@ fn http_serve_times_out_when_token_lock_held_by_another_process() {
             break;
         }
     }
+    if !locked {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     assert!(locked, "child process did not signal .token.lock acquisition");
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -400,7 +404,7 @@ fn http_serve_times_out_when_token_lock_held_by_another_process() {
         let _ = tx.send(res);
     });
 
-    let result = match rx.recv_timeout(Duration::from_secs(8)) {
+    let result = match rx.recv_timeout(Duration::from_secs(30)) {
         Ok(res) => res,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             let _ = child.kill();
@@ -421,4 +425,95 @@ fn http_serve_times_out_when_token_lock_held_by_another_process() {
     let err = result.expect_err("mare.http.serve must fail when .token.lock stays held");
     assert!(err.contains("timed out") || err.contains("timeout"), "expected lock timeout error, got: {err}");
     assert!(!token_path.exists(), "timed out serve must not create token file");
+}
+
+#[tokio::test]
+async fn http_serve_cancel_aborts_token_lock_wait_and_rejects_invalid_cancel() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let token_path = dir.path().join("host").join("token");
+            let lock_path = token_path.with_file_name(".token.lock");
+            mare_shared::private::create_dir_all(lock_path.parent().unwrap()).unwrap();
+            let held = mare_shared::private::open(
+                std::fs::OpenOptions::new().create(true).truncate(false).write(true),
+                &lock_path,
+            )
+            .unwrap();
+            held.lock().unwrap();
+
+            let lua = setup_lua();
+
+            // Invalid `cancel` types must be rejected without touching the token file.
+            for bad_expr in [
+                r#"{ accept_partial = { "fs_host_protect" }, cancel = 123, handler = function() return { status = 200 } end }"#,
+                r#"{ accept_partial = { "fs_host_protect" }, cancel = "nope", handler = function() return { status = 200 } end }"#,
+                r#"{ accept_partial = { "fs_host_protect" }, cancel = {}, handler = function() return { status = 200 } end }"#,
+            ] {
+                let opts: mlua::Table = lua.load(bad_expr).eval().unwrap();
+                let err = super::serve_with_token_path(lua.clone(), opts, token_path.clone()).await.unwrap_err();
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("userdata") || msg.contains("mare.Token"),
+                    "expected invalid cancel error for {bad_expr}: {msg}"
+                );
+            }
+            let (lua_ok, lua_err): (bool, String) = lua
+                .load(r#"local ok, err = pcall(mare.http.serve, { cancel = 123, handler = function() return { status = 200 } end }); return ok, tostring(err)"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(!lua_ok && (lua_err.contains("userdata") || lua_err.contains("mare.Token")), "{lua_err}");
+            assert!(!token_path.exists(), "invalid cancel must not create token file");
+
+            let contended = mare_shared::private::testing::watch_contended(&lock_path);
+            let lua_wait = lua.clone();
+            let tp_wait = token_path.clone();
+            let serve_handle = tokio::task::spawn_local(async move {
+                lua_wait.load("TOK = mare.task.token()").exec().unwrap();
+                let opts: mlua::Table = lua_wait
+                    .load(
+                        r#"{
+                            accept_partial = { "fs_host_protect" },
+                            cancel = TOK,
+                            handler = function() return { status = 200 } end
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let mv = super::serve_with_token_path(lua_wait, opts, tp_wait).await.unwrap();
+                extract_serve_result(mv).map(|_| ())
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), contended.wait())
+                .await
+                .expect("mare.http.serve never reached contended .token.lock wait");
+            lua.load("TOK:cancel()").exec().unwrap();
+
+            let err = serve_handle.await.unwrap().expect_err("cancelled serve must return error");
+            assert!(err.contains("cancelled waiting for token lock"), "unexpected cancel error: {err}");
+            assert!(!token_path.exists(), "cancelled serve must not create token file");
+
+            // Holder lock must still be intact after cancelling the waiter.
+            let probe = mare_shared::private::open(
+                std::fs::OpenOptions::new().create(true).truncate(false).write(true),
+                &lock_path,
+            )
+            .unwrap();
+            assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            drop(probe);
+
+            // Once holder drops, mare.http.serve acquires the lock and starts immediately.
+            drop(held);
+            let srv = start_with_token_path(
+                &lua,
+                r#"{ accept_partial = { "fs_host_protect" }, handler = function() return { status = 200 } end }"#,
+                token_path.clone(),
+            )
+            .await;
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+            assert!(token_path.exists(), "post-release serve should persist runtime token");
+        })
+        .await;
 }

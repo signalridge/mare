@@ -97,50 +97,29 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct TokenLockGuard(Option<std::fs::File>);
-
-impl Drop for TokenLockGuard {
-    fn drop(&mut self) {
-        if let Some(f) = self.0.take() {
-            let _ = f.unlock();
-        }
-    }
-}
-
-fn acquire_token_lock_with(
+fn prepare_and_lock(
     path: &Path,
     timeout: Duration,
     cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<TokenLockGuard, String> {
+) -> Result<mare_shared::private::LockGuard, String> {
     let lock_path = path.with_file_name(".token.lock");
     if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
         return Err(format!("cancelled waiting for token lock {}", lock_path.display()));
     }
-    let file =
-        mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock_path)
-            .map_err(|e| format!("cannot open token lock {}: {e}", lock_path.display()))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-            return Err(format!("cancelled waiting for token lock {}", lock_path.display()));
-        }
-        match file.try_lock() {
-            Ok(()) => return Ok(TokenLockGuard(Some(file))),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-                    return Err(format!(
-                        "timed out waiting for token lock {} after {}ms",
-                        lock_path.display(),
-                        timeout.as_millis()
-                    ));
-                };
-                std::thread::sleep(TOKEN_LOCK_POLL.min(remaining));
+    ensure_private_parent(path)?;
+    mare_shared::private::lock_file_blocking(&lock_path, Some(timeout), TOKEN_LOCK_POLL, false, cancel).map_err(|e| {
+        match e {
+            mare_shared::private::LockError::Cancelled => {
+                format!("cancelled waiting for token lock {}", lock_path.display())
             }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("cannot lock token lock {}: {e}", lock_path.display()));
+            mare_shared::private::LockError::TimedOut => {
+                format!("timed out waiting for token lock {} after {}ms", lock_path.display(), timeout.as_millis())
+            }
+            mare_shared::private::LockError::Io(io) => {
+                format!("cannot open/lock token lock {}: {io}", lock_path.display())
             }
         }
-    }
+    })
 }
 
 /// Whether `token` is a canonical unpadded 32-byte base64url string (43 chars).
@@ -162,8 +141,7 @@ pub(super) fn ensure_host_token_at_with(
     timeout: Duration,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<String, String> {
-    ensure_private_parent(path)?;
-    let _lock = acquire_token_lock_with(path, timeout, cancel)?;
+    let _lock = prepare_and_lock(path, timeout, cancel)?;
     match std::fs::read_to_string(path) {
         Ok(raw) => {
             let trimmed = raw.trim();
@@ -195,8 +173,7 @@ pub(super) fn rotate_host_token_at_with(
     timeout: Duration,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<String, String> {
-    ensure_private_parent(path)?;
-    let _lock = acquire_token_lock_with(path, timeout, cancel)?;
+    let _lock = prepare_and_lock(path, timeout, cancel)?;
     let token = generate_token();
     mare_shared::paths::write_atomic(path, token.as_bytes(), mare_shared::paths::WriteMode::Private)
         .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;
@@ -760,23 +737,45 @@ mod tests {
 
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
+        let uncreated_path = dir.path().join("uncreated_host").join("token");
         let started = Instant::now();
-        let err_cancel = ensure_host_token_at_with(&token_path, Duration::from_secs(5), Some(&cancel)).unwrap_err();
+        let err_cancel = ensure_host_token_at_with(&uncreated_path, Duration::from_secs(5), Some(&cancel)).unwrap_err();
         assert!(err_cancel.contains("cancelled waiting for token lock"), "unexpected cancel error: {err_cancel}");
         assert!(started.elapsed() < Duration::from_secs(1), "pre-cancelled lock wait should return immediately");
+        assert!(!uncreated_path.parent().unwrap().exists(), "pre-cancelled call must not create parent directory");
 
         let cancel_mid = tokio_util::sync::CancellationToken::new();
         let trigger = cancel_mid.clone();
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let contended = mare_shared::private::testing::watch_contended(&lock_path);
+        let waiter_path = token_path.clone();
         let waiter = std::thread::spawn(move || {
-            entered_tx.send(()).unwrap();
-            rotate_host_token_at_with(&token_path, Duration::from_secs(5), Some(&cancel_mid))
+            rotate_host_token_at_with(&waiter_path, Duration::from_secs(5), Some(&cancel_mid))
         });
-        entered_rx.recv().unwrap();
+        assert!(
+            contended.wait_blocking(Duration::from_secs(5)),
+            "waiter did not enter contended WouldBlock loop within 5s"
+        );
         trigger.cancel();
         let err_mid = waiter.join().unwrap().unwrap_err();
         assert!(err_mid.contains("cancelled waiting for token lock"), "unexpected mid-wait cancel error: {err_mid}");
 
+        // Cancelling the waiter must not release the holder's lock.
+        let probe = mare_shared::private::open(
+            std::fs::OpenOptions::new().create(true).truncate(false).write(true),
+            &lock_path,
+        )
+        .unwrap();
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(probe);
+        let still_held = ensure_host_token_at_with(&token_path, Duration::from_millis(30), None).unwrap_err();
+        assert!(still_held.contains("timed out waiting for token lock"), "unexpected error while held: {still_held}");
+        assert_eq!(std::fs::read_to_string(&token_path).unwrap(), existing);
+
+        // Once the holder releases, subsequent callers acquire the lock immediately.
         drop(held);
+        let recovered = ensure_host_token_at_with(&token_path, Duration::from_millis(50), None).unwrap();
+        assert_eq!(recovered, existing);
+        let rotated = rotate_host_token_at_with(&token_path, Duration::from_millis(50), None).unwrap();
+        assert_ne!(rotated, existing);
     }
 }

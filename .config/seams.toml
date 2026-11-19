@@ -47,6 +47,11 @@ symbol = "require"
 condition = "#[cfg(any(debug_assertions, test))]"
 
 [[seam]]
+file = "crates/mare-shared/src/private.rs"
+symbol = "testing"
+condition = "#[cfg(any(debug_assertions, test))]"
+
+[[seam]]
 file = "crates/mare-binding/src/filelock.rs"
 symbol = "testing"
 condition = "#[cfg(any(debug_assertions, test))]"

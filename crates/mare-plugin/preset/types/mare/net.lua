@@ -298,6 +298,7 @@ function HttpServer:close() end
 --- `max_concurrency` and `max_connections` must be at least 1 and are clamped to Tokio's `Semaphore::MAX_PERMITS`.
 --- `close_grace_ms` sets the WebSocket close grace period in milliseconds (default `5000`, non-negative) before aborting a non-draining handler.
 --- `body_stall_ms` bounds how long a request body may stay unread while the client keeps sending, and how long a WebSocket may stay backpressured by a full, unconsumed inbound queue (default `60000`, non-negative); the connection is then cancelled and closed. Cancellation happens early when a disconnect is observable; otherwise the stall timeout is the backstop.
+--- `cancel` (optional `mare.Token`) only cancels waiting for the startup `.token.lock` (within the 5000 ms lock acquisition timeout when using the default runtime token); once `mare.http.serve` has started, cancelling it does not stop the server (call `HttpServer:close()` to shut down).
 ---@async
 ---@param opts {host?: string, port?: integer, token?: string|false, allowed_origins?: string[], trusted_hosts?: string[], accept_partial?: mare.SandboxCap[], header_read_timeout_ms?: integer, ws_max_message_bytes?: integer, ws_max_frame_bytes?: integer, max_body_bytes?: integer, max_concurrency?: integer, max_connections?: integer, close_grace_ms?: integer, body_stall_ms?: integer, cancel?: mare.Token, handler: async fun(req: mare.HttpRequest): mare.HttpResponse|nil}
 ---@return mare.HttpServer|nil server, string|nil err
