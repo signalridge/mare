@@ -1699,7 +1699,6 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
 /// start without a boot nonce): `initialize -> session.new` in process 1 produces `<sid>#3`, and
 /// `initialize -> session.resume` in process 2 ALSO produces `<sid>#3`, causing silent epoch collision.
 #[cfg(unix)]
-#[ignore = "BUG(M4-2): EventLogState starts epoch_counter at 1 per process without a boot nonce, colliding at <sid>#3"]
 #[test]
 fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
     use serde_json::json;

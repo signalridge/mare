@@ -54,6 +54,7 @@ pub(super) struct EventLogState {
     pub(super) limits: EventLogLimits,
     pub(super) public_extra: Vec<String>,
     pub(super) wire_projector: mare_shared::wire_projection::WireProjectorSlot,
+    pub(super) epoch_nonce: String,
     pub(super) epoch_counter: u64,
     pub(super) session_id: Option<String>,
     pub(super) session_epoch: String,
@@ -69,15 +70,30 @@ pub(super) struct EventLogState {
     pub(super) consumers: Vec<ConsumerSlot>,
 }
 
+fn new_epoch_nonce() -> String {
+    use std::hash::BuildHasher as _;
+    let a = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let b = std::collections::hash_map::RandomState::new().hash_one(nanos);
+    format!("{a:08x}{b:08x}")
+}
+
+pub(super) fn format_session_epoch(session_id: Option<&str>, nonce: &str, counter: u64) -> String {
+    format!("{}#{nonce}:{counter}", session_id.unwrap_or(""))
+}
+
 impl Default for EventLogState {
     fn default() -> Self {
+        let epoch_nonce = new_epoch_nonce();
+        let session_epoch = format_session_epoch(None, &epoch_nonce, 1);
         Self {
             limits: EventLogLimits::default(),
             public_extra: Vec::new(),
             wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
+            epoch_nonce,
             epoch_counter: 1,
             session_id: None,
-            session_epoch: "#1".to_string(),
+            session_epoch,
             next_seq: 1,
             active_turn_id: None,
             tail_offset: 0,
@@ -195,7 +211,7 @@ pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -
 pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
     st.epoch_counter += 1;
     st.session_id = next_session_id;
-    st.session_epoch = format!("{}#{}", st.session_id.as_deref().unwrap_or(""), st.epoch_counter);
+    st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
     st.next_seq = 1;
     st.active_turn_id = None;
     st.pending_retained.clear();

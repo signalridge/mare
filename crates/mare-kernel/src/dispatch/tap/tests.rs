@@ -46,7 +46,11 @@ async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch()
     assert_eq!(e1.session_id.as_deref(), Some("sess-1"));
     assert_eq!(e1.turn_id.as_deref(), Some("t-1"));
     assert_eq!(e2.turn_id.as_deref(), Some("t-1"));
-    assert_eq!(e1.session_epoch, "sess-1#1");
+    assert!(
+        e1.session_epoch.starts_with("sess-1#") && e1.session_epoch.ends_with(":1"),
+        "expected nonce-scoped initial epoch, got {}",
+        e1.session_epoch
+    );
 
     let Some(CursorRecord::Event { selected: s1, .. }) = only_end.try_recv().unwrap() else { panic!() };
     let Some(CursorRecord::Event { event: s2, selected: sel2 }) = only_end.try_recv().unwrap() else { panic!() };
@@ -59,6 +63,10 @@ async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch()
     assert_ne!(e3.session_epoch, e1.session_epoch);
     assert_eq!(e3.seq, 1);
     assert_eq!(e3.session_id.as_deref(), Some("sess-2"));
+
+    let log_b = EventLog::new();
+    log_b.set_session(Some("sess-1".into()));
+    assert_ne!(log_b.session_identity().1, e1.session_epoch);
 }
 
 #[tokio::test]
