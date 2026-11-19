@@ -213,6 +213,8 @@ function M.policy_binding(call, info)
 			idempotent = info.idempotent,
 			unconfined = info.unconfined,
 			permission_request = info.permission_request == true,
+			command_tool = info.command_tool == true,
+			command = info.command,
 		},
 	}))
 end

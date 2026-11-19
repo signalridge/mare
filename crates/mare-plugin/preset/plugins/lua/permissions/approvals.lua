@@ -28,6 +28,7 @@ return function(D)
 		shared.refresh() -- rules another session or this session's parent saved since
 		local v = vote(call, info or {})
 		v.tool_version = info and info.tool_version
+		v.info = info
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 		-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)
@@ -39,7 +40,7 @@ return function(D)
 			v = { decision = "deny", reason = extra.reason or extra.block, abort = extra.abort }
 			record("result", {
 				tool = call.name,
-				command = call.arguments and call.arguments.command,
+				command = D.rules.command_text(call, info),
 				decision = "deny",
 				source = "permission/verdict",
 				reason = v.reason,
@@ -54,7 +55,7 @@ return function(D)
 					.. "@"
 					.. tostring(info and info.tool_version or "")
 					.. "|="
-					.. tostring(call.arguments and call.arguments.command or "")
+					.. tostring(D.rules.command_text(call, info) or "")
 				)
 		end
 		if v.key or v.request or v.permissions then
@@ -180,7 +181,7 @@ return function(D)
 		local approved_permissions = v and v.resolved_permissions or ev.permissions
 		record("result", {
 			tool = call and call.name,
-			command = call and call.arguments and call.arguments.command,
+			command = call and D.rules.command_text(call, v and v.info),
 			decision = d,
 			source = ev.source,
 			permissions = ev.permissions,

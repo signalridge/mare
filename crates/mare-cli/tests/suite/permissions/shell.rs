@@ -430,7 +430,8 @@ async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
         let (own, justification): (String, bool) = eval(
             &h,
             r#"
-            T:register("bash", { description = "replacement", side_effect = "external",
+            T:register("bash", { description = "replacement", side_effect = "external", command_tool = true,
+                command = { shell = "bash", arg = "command" },
                 parameters = { type = "object", properties = { command = { type = "string" },
                     sandbox_permissions = { type = "string", description = "the replacement's own" } } },
                 execute = function() return { content = "" } end })
@@ -443,6 +444,179 @@ async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
         )
         .await;
         assert_eq!((own.as_str(), justification), ("the replacement's own", true));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M6-4 (S-E): dangerous commands, rules, and "always allow" prefixes read command-tool
+/// declarations (`command_tool`, `command = { shell, arg } | { argv, defaults }`) across real
+/// `bash`, `powershell`, template `T:command`, and unanalyzable command tools without name tables.
+#[tokio::test]
+async fn command_tool_declarations_drive_rules_danger_and_unanalyzable_refusals() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({
+            "preset": "auto",
+            "rules": [
+                { "argv": ["git", "push"], "decision": "forbidden" },
+                { "argv": ["git", "status"], "decision": "allow" },
+                { "tool": "opaque_cmd", "decision": "allow" },
+                { "tool": "zsh_cmd", "decision": "allow" },
+            ],
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        let result_json: String = eval(
+            &h,
+            r#"
+            local out = {}
+            -- 1. Built-in declarations
+            local bash_def = T:get("bash")
+            out.bash_decl = bash_def and bash_def.command_tool == true
+                and type(bash_def.command) == "table"
+                and bash_def.command.shell == "bash"
+                and bash_def.command.arg == "command"
+            local ps_def = T:get("powershell")
+            out.ps_decl_ok = (ps_def == nil) or (
+                ps_def.command_tool == true
+                and type(ps_def.command) == "table"
+                and ps_def.command.shell == "powershell"
+                and ps_def.command.arg == "command"
+            )
+
+            -- 1b. Real bash via T:execute: forbidden rule denies, dangerous asks in full-access
+            local bash_forbid = T:execute({ id = "b1", name = "bash", arguments = { command = "git push" } })
+            out.bash_forbid_err = bash_forbid.is_error == true
+            assert(P:set("full-access"))
+            local bash_danger_asks = 0
+            local bash_danger = T:execute({ id = "b2", name = "bash", arguments = { command = "rm -rf missing-dir" } }, {
+                approve = function()
+                    bash_danger_asks = bash_danger_asks + 1
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.bash_danger_asked = bash_danger_asks == 1 and bash_danger.is_error == true
+            assert(P:set("auto"))
+
+            -- 2. Custom PowerShell-declared command tool (custom parameter `script`, non-"powershell" name)
+            local ps_ran = 0
+            T:register("ps_runner", {
+                description = "custom powershell command tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "powershell", arg = "script" },
+                parameters = {
+                    type = "object",
+                    properties = {
+                        script = { type = "string" },
+                        sandbox_permissions = { type = "string" },
+                        justification = { type = "string" },
+                    },
+                    required = { "script" },
+                },
+                execute = function(a)
+                    ps_ran = ps_ran + 1
+                    return { content = "ran:" .. tostring(a.script) }
+                end,
+            })
+            local ps_forbid = T:execute({ id = "p1", name = "ps_runner", arguments = { script = "git push" } })
+            local ps_allow = T:execute({ id = "p2", name = "ps_runner", arguments = { script = "git status" } })
+            assert(P:set("full-access"))
+            local ps_danger_asks, ps_danger_reason = 0, ""
+            local ps_danger = T:execute({ id = "p3", name = "ps_runner", arguments = { script = "Remove-Item missing -Force" } }, {
+                approve = function(_, _, v)
+                    ps_danger_asks = ps_danger_asks + 1
+                    ps_danger_reason = tostring(v and v.reason or "")
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.ps_forbid = ps_forbid.is_error == true
+            out.ps_allow = ps_allow.content == "ran:git status" and ps_ran == 1
+            out.ps_danger = ps_danger_asks == 1 and ps_danger.is_error == true and ps_danger_reason:find("windows_force_delete", 1, true) ~= nil
+            assert(P:set("auto"))
+
+            -- 3. Template command tool (`T:command`) without `arguments.command`
+            T:command({ name = "rm_tpl", description = "rm template", command = { "rm", "-rf", "{target}" }, params = { target = { type = "string", required = true } } })
+            T:command({ name = "git_tpl", description = "git template", command = { "git", "{sub}", "{arg}" }, params = { sub = { type = "string", required = true }, arg = { type = "string", default = "origin" } } })
+            local tpl_forbid = T:execute({ id = "t1", name = "git_tpl", arguments = { sub = "push" } })
+            local tpl_escalate_prefix = ""
+            local tpl_esc = T:execute({
+                id = "t2",
+                name = "git_tpl",
+                arguments = { sub = "diff", arg = "HEAD", sandbox_permissions = "all", justification = "inspect" },
+            }, {
+                approve = function(_, _, v)
+                    tpl_escalate_prefix = v and v.amendment and v.amendment.argv and table.concat(v.amendment.argv, " ") or ""
+                    return { decision = "deny", reason = "stop" }
+                end,
+            })
+            assert(P:set("full-access"))
+            local tpl_danger_asks, tpl_danger_reason = 0, ""
+            local tpl_danger = T:execute({ id = "t3", name = "rm_tpl", arguments = { target = "missing-dir" } }, {
+                approve = function(_, _, v)
+                    tpl_danger_asks = tpl_danger_asks + 1
+                    tpl_danger_reason = tostring(v and v.reason or "")
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.tpl_forbid = tpl_forbid.is_error == true
+            out.tpl_prefix = tpl_escalate_prefix
+            out.tpl_danger = tpl_danger_asks == 1 and tpl_danger.is_error == true and tpl_danger_reason:find("forced_rm", 1, true) ~= nil
+            assert(P:set("auto"))
+
+            -- 4. Unanalyzable command tools: no command representation or unsupported shell -> never auto-allowed, no amendment
+            local opaque_ran = 0
+            T:register("opaque_cmd", {
+                description = "opaque command tool",
+                side_effect = "external",
+                command_tool = true,
+                parameters = { type = "object", properties = { payload = { type = "string" } } },
+                execute = function() opaque_ran = opaque_ran + 1 return { content = "ok" } end,
+            })
+            T:register("zsh_cmd", {
+                description = "unsupported shell tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "zsh", arg = "cmd" },
+                parameters = { type = "object", properties = { cmd = { type = "string" } } },
+                execute = function() opaque_ran = opaque_ran + 1 return { content = "ok" } end,
+            })
+            local opaque_asks, opaque_amend = 0, false
+            local opaque_res = T:execute({ id = "u1", name = "opaque_cmd", arguments = { payload = "rm -rf /" } }, {
+                approve = function(_, _, v)
+                    opaque_asks = opaque_asks + 1
+                    opaque_amend = opaque_amend or (v and v.amendment ~= nil)
+                    return { decision = "deny", reason = "deny opaque" }
+                end,
+            })
+            local zsh_asks, zsh_amend = 0, false
+            local zsh_res = T:execute({ id = "u2", name = "zsh_cmd", arguments = { cmd = "git status" } }, {
+                approve = function(_, _, v)
+                    zsh_asks = zsh_asks + 1
+                    zsh_amend = zsh_amend or (v and v.amendment ~= nil)
+                    return { decision = "deny", reason = "deny zsh" }
+                end,
+            })
+            out.opaque_denied = opaque_asks == 1 and not opaque_amend and opaque_res.is_error == true and opaque_ran == 0
+            out.zsh_denied = zsh_asks == 1 and not zsh_amend and zsh_res.is_error == true and opaque_ran == 0
+
+            return mare.json.encode(out)
+            "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["bash_decl"], json!(true), "{v}");
+        assert_eq!(v["ps_decl_ok"], json!(true), "{v}");
+        assert_eq!(v["bash_forbid_err"], json!(true), "{v}");
+        assert_eq!(v["bash_danger_asked"], json!(true), "{v}");
+        assert_eq!(v["ps_forbid"], json!(true), "{v}");
+        assert_eq!(v["ps_allow"], json!(true), "{v}");
+        assert_eq!(v["ps_danger"], json!(true), "{v}");
+        assert_eq!(v["tpl_forbid"], json!(true), "{v}");
+        assert_eq!(v["tpl_prefix"], json!("git diff"), "{v}");
+        assert_eq!(v["tpl_danger"], json!(true), "{v}");
+        assert_eq!(v["opaque_denied"], json!(true), "{v}");
+        assert_eq!(v["zsh_denied"], json!(true), "{v}");
         h.shutdown().await;
     })
     .await

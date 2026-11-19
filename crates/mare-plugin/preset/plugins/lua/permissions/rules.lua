@@ -80,13 +80,137 @@ return function(D)
 		end
 		return out
 	end
+	local function expand_argv_template(spec, args)
+		local tpl = spec.argv
+		if
+			type(tpl) ~= "table"
+			or #tpl == 0
+			or type(tpl[1]) ~= "string"
+			or tpl[1] == ""
+			or tpl[1]:find("{", 1, true)
+		then
+			return nil, "command template executable must be a literal string"
+		end
+		local defaults = type(spec.defaults) == "table" and spec.defaults or nil
+		local argv = { tpl[1] }
+		for i = 2, #tpl do
+			local item = tpl[i]
+			if type(item) ~= "string" then
+				return nil, "command template item must be a string"
+			end
+			local only = string.match(item, "^{([%w_]+)}$")
+			if only then
+				local v = args[only]
+				if v == nil and defaults then
+					v = defaults[only]
+				end
+				if v ~= nil then
+					local vt = type(v)
+					if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
+						return nil, "command template argument is not analyzable"
+					end
+					argv[#argv + 1] = tostring(v)
+				end
+			else
+				local bad = false
+				local replaced = string.gsub(item, "{([%w_]+)}", function(k)
+					local v = args[k]
+					if v == nil and defaults then
+						v = defaults[k]
+					end
+					if v ~= nil then
+						local vt = type(v)
+						if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
+							bad = true
+							return ""
+						end
+					end
+					return v ~= nil and tostring(v) or ""
+				end)
+				if bad then
+					return nil, "command template argument is not analyzable"
+				end
+				argv[#argv + 1] = replaced
+			end
+		end
+		return argv
+	end
+
+	local function resolve_command(call, info)
+		if not (info and info.command_tool == true) then
+			return nil
+		end
+		local args = type(call and call.arguments) == "table" and call.arguments or {}
+		local spec = info.command
+		if type(spec) ~= "table" then
+			return { kind = "unanalyzable", reason = "command representation is not declared" }
+		end
+		if type(spec.shell) == "string" and type(spec.arg) == "string" then
+			local shell = spec.shell
+			local raw = args[spec.arg]
+			local text = type(raw) == "string" and raw or nil
+			if shell ~= "bash" and shell ~= "powershell" and shell ~= "pwsh" then
+				return {
+					kind = "unanalyzable",
+					text = text,
+					reason = ("unsupported command shell `%s`"):format(shell),
+				}
+			end
+			if shell == "pwsh" then
+				shell = "powershell"
+			end
+			if text == nil then
+				return {
+					kind = "unanalyzable",
+					shell = shell,
+					reason = ("command argument `%s` is missing or not a string"):format(spec.arg),
+				}
+			end
+			return { kind = "shell", shell = shell, text = text }
+		end
+		if type(spec.argv) == "table" then
+			local argv, err = expand_argv_template(spec, args)
+			if not argv then
+				return { kind = "unanalyzable", reason = err }
+			end
+			return {
+				kind = "argv",
+				shell = mare.os == "windows" and "powershell" or "bash",
+				argv = argv,
+				text = table.concat(argv, " "),
+			}
+		end
+		return { kind = "unanalyzable", reason = "command representation is not declared" }
+	end
+
+	local function command_text(call, info)
+		local repr = resolve_command(call, info)
+		if repr then
+			return repr.text
+		end
+		local args = type(call and call.arguments) == "table" and call.arguments or nil
+		return args and type(args.command) == "string" and args.command or nil
+	end
+
 	--- Evaluate shell rules on the parsed command. Returns
 	--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 	---   rule = the deciding rule, unmatched = n }
-	local function shell_verdict(call, command)
-		local shell = call.name == "powershell" and "powershell" or "bash"
+	local function shell_verdict(call, repr)
+		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local popt = cfg.parse or {}
-		local parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+		local command = repr.text
+		local parsed
+		if repr.kind == "shell" then
+			parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+		elseif repr.kind == "argv" then
+			parsed = { analyzable = true, segments = { { argv = repr.argv } } }
+		else
+			parsed = {
+				analyzable = false,
+				reason = repr.reason or "command representation is not analyzable",
+				segments = {},
+			}
+		end
 		if parsed.analyzable and popt.deny_commands and #popt.deny_commands > 0 then
 			local deny = {}
 			for _, w in ipairs(popt.deny_commands) do
@@ -109,7 +233,7 @@ return function(D)
 		-- only tighten: mark the command or single segments not analyzable, add deny reasons,
 		-- add notes for the dialog. A different parse (other argv, ops, more segments) or
 		-- turning "not analyzable" into segments is ignored.
-		parsed = tighten_parse(parsed, command, call.name, shell)
+		parsed = tighten_parse(parsed, command or "", call.name, shell)
 		local v = { parsed = parsed, segs = {}, unmatched = 0 }
 		if parsed.deny_reasons and #parsed.deny_reasons > 0 then
 			v.decision = "forbidden"
@@ -121,7 +245,7 @@ return function(D)
 			-- shell) still enforce an exact `forbidden` rule as `deny` instead of downgrading
 			-- it to a word-scan `ask`
 			for _, seg in ipairs(parsed.segments or {}) do
-				local r = rule_for(seg, parsed.script ~= nil, call.cwd)
+				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell)
 				if r and r.decision == "forbidden" then
 					v.decision, v.rule = "forbidden", r
 					return v
@@ -129,17 +253,19 @@ return function(D)
 			end
 			-- allow rules never apply; a forbidden/prompt rule whose command word appears
 			-- anywhere in the text still asks (unanalyzable syntax must not dodge it)
-			local _, commands = mare.text.dangerous(command, { shell = shell })
 			local seen = {}
-			for _, argv in ipairs(commands or {}) do
-				if argv[1] then
-					seen[exe_key(argv[1], shell)] = true
+			if type(command) == "string" and command ~= "" then
+				local _, commands = mare.text.dangerous(command, { shell = shell })
+				for _, argv in ipairs(commands or {}) do
+					if argv[1] then
+						seen[exe_key(argv[1], shell)] = true
+					end
 				end
-			end
-			-- A syntax error or unsupported shell may have no literal parse. Over-reporting
-			-- command-like words is safe for deny/prompt rules; it must never grant an allow.
-			for word in command:gmatch("[^%s;&|()<>\"'`]+") do
-				seen[exe_key(word, shell)] = true
+				-- A syntax error or unsupported shell may have no literal parse. Over-reporting
+				-- command-like words is safe for deny/prompt rules; it must never grant an allow.
+				for word in command:gmatch("[^%s;&|()<>\"'`]+") do
+					seen[exe_key(word, shell)] = true
+				end
 			end
 			for _, r in ipairs(all_rules()) do
 				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
@@ -299,6 +425,8 @@ return function(D)
 		{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 	return {
+		resolve_command = resolve_command,
+		command_text = command_text,
 		tool_rule = tool_rule,
 		shell_verdict = shell_verdict,
 		segments_text = segments_text,

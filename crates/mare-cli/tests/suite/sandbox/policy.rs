@@ -32,26 +32,23 @@ async fn path_checks_share_the_spawn_policy_rules() {
 }
 
 #[tokio::test]
-async fn escalation_is_upward_only_and_extra_roots_are_validated() {
+async fn set_current_round_trips_and_validates_extra_roots() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let (same, up, down, level, marker, bad_root): (bool, bool, String, String, String, String) = eval(
+        let (removed, level, marker, bad_root): (bool, String, String, String) = eval(
             &h,
             r#"local S = mare.proc.sandbox
-               local same = S.escalate("workspace-write", "workspace-write", "rebuild")
-               local up = S.escalate("workspace-write", "danger-full-access", "push the release tag")
-               local _, down = S.escalate("workspace-write", "read-only", "x")
                local cur = S.set_current({ level = "workspace-write", network = false })
                local again = S.set_current(S.current())          -- round trip
                assert(again.level == cur.level and #again.roots == #cur.roots)
                local level = S.current().level
                S.set_current(nil)
                local ok, e = pcall(S.set_current, { writable = { "/definitely/missing/dir" } })
-               return not same.needs_approval, up.needs_approval, down, level, cur.marker, tostring(e)"#,
+               return S.escalate == nil, level, cur.marker, tostring(e)"#,
         )
         .await;
-        assert!(same && up && down.contains("not strictly wider"), "{down}");
+        assert!(removed, "mare.proc.sandbox.escalate must be removed");
         assert_eq!(level, "workspace-write");
         assert_eq!(marker, "[sandbox: file access denied under workspace-write mode]");
         assert!(bad_root.contains("SANDBOX_INVALID_ROOT"), "{bad_root}");

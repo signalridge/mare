@@ -320,13 +320,6 @@ function mare.proc.sandbox.intersect(a, b, cwd) end
 ---@param opts? {stable_roots?: boolean} reject stored roots redirected by a symlink/junction
 ---@return boolean
 function mare.proc.sandbox.within(path, roots, opts) end
---- Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current
---- level passes; only strictly wider levels are valid and they need the user's approval.
----@param current? mare.SandboxLevel default: the current policy's level
----@param sandbox_permissions? mare.SandboxLevel
----@param justification? string
----@return {level: mare.SandboxLevel, needs_approval: boolean}|nil, string|nil err
-function mare.proc.sandbox.escalate(current, sandbox_permissions, justification) end
 --- "[sandbox: file access denied under <level> mode]"
 ---@param level mare.SandboxLevel
 ---@return string

@@ -91,6 +91,53 @@ return function(D)
 			assert(count == #fields, "sensitive_inputs must be a dense string list")
 			def.sensitive_inputs = fields
 		end
+		if def.command ~= nil then
+			assert(type(def.command) == "table", "command declaration must be a table")
+			if def.command.shell ~= nil or def.command.arg ~= nil then
+				assert(
+					type(def.command.shell) == "string"
+						and def.command.shell ~= ""
+						and type(def.command.arg) == "string"
+						and def.command.arg ~= "",
+					"command shell declaration requires non-empty shell and arg strings"
+				)
+				def.command = { shell = def.command.shell, arg = def.command.arg }
+			elseif def.command.argv ~= nil then
+				assert(
+					type(def.command.argv) == "table" and #def.command.argv > 0,
+					"command argv declaration must be a non-empty string list"
+				)
+				local argv, count = {}, 0
+				for index, item in pairs(def.command.argv) do
+					assert(
+						type(index) == "number" and index % 1 == 0 and index > 0 and type(item) == "string",
+						"command.argv must be a dense string list"
+					)
+					argv[index], count = item, count + 1
+				end
+				assert(count == #argv, "command.argv must be a dense string list")
+				local defaults
+				if def.command.defaults ~= nil then
+					assert(type(def.command.defaults) == "table", "command.defaults must be a table")
+					defaults = {}
+					for k, v in pairs(def.command.defaults) do
+						assert(type(k) == "string", "command.defaults keys must be strings")
+						local vt = type(v)
+						assert(
+							vt == "string" or vt == "number" or vt == "boolean",
+							"command.defaults values must be primitive"
+						)
+						defaults[k] = v
+					end
+					if next(defaults) == nil then
+						defaults = nil
+					end
+				end
+				def.command = { argv = argv, defaults = defaults }
+			else
+				error("command declaration requires either {shell, arg} or {argv}")
+			end
+		end
 	end
 
 	local function compile_schema(name, params, param_order)
@@ -237,6 +284,9 @@ return function(D)
 		end
 		if type(def.freeform) == "table" then
 			copy.freeform = table.copy(def.freeform)
+		end
+		if type(def.command) == "table" then
+			copy.command = require("mare_lib").copy_deep(def.command)
 		end
 		return copy
 	end

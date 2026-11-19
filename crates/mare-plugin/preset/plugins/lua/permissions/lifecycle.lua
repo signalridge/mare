@@ -7,12 +7,11 @@ return function(D)
 	local RANK, LEVEL, LABEL, DESC = Pr.RANK, Pr.LEVEL, Pr.LABEL, Pr.DESC
 	local emit, set_preset, initial_preset, win_default = Pr.emit, Pr.set_preset, Pr.initial_preset, Pr.win_default
 	local spec_for = Pr.spec_for
-	local SHELL_TOOLS = D.vote.SHELL_TOOLS
 
 	---------------------------------------------------------------------------
-	-- tool parameters for escalation requests (shell tools)
+	-- tool parameters for escalation requests (command tools)
 	---------------------------------------------------------------------------
-	-- Shadows the shell tools' current definitions with the two parameters, through a `tools`
+	-- Shadows the command tools' current definitions with the two parameters, through a `tools`
 	-- follower (§14.4): the shadows are that follower's effects, so they go with the tools service
 	-- and come back with it. A shadow is revoked with the definition it wraps (a tool re-registered
 	-- by a reload), so after each reload the current definitions are checked again; one that
@@ -20,9 +19,9 @@ return function(D)
 	-- parameter is added on its own: the vote reads them as a pair (vote.lua `scope, why`), so a
 	-- replacement that declares one of them still gets the other.
 	local function augment(tools)
-		for name in pairs(SHELL_TOOLS) do
-			local def = tools:get(name)
-			if def and type(def.parameters) == "table" then
+		for _, def in ipairs(tools:list()) do
+			if def and def.command_tool == true and not def.unconfined and type(def.parameters) == "table" then
+				local name = def.name
 				local props = def.parameters.properties or {}
 				if props.sandbox_permissions == nil or props.justification == nil then
 					def.parameters.properties = props

@@ -999,7 +999,6 @@
 | `mare.proc.sandbox.set_current(spec, cwd)` | Replace the current policy (takes effect from the next call); errors on an invalid spec. Prefer `ctx.session:set_sandbox_mode(spec)`, which also logs it in the session. |
 | `mare.proc.sandbox.intersect(a, b, cwd)` | Per-dimension intersection of two policies (nil = the current policy): each dimension keeps only what both allow. An approval answer narrows the requested policy with this. |
 | `mare.proc.sandbox.within(path, roots, opts)` | Whether `path` (resolved; a dangling symlink counts as outside) lies under one of `roots`. |
-| `mare.proc.sandbox.escalate(current, sandbox_permissions, justification)` | Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current level passes; only strictly wider levels are valid and they need the user's approval. |
 | `mare.proc.sandbox.marker(level)` | "[sandbox: file access denied under &lt;level&gt; mode]" |
 | `mare.proc.sandbox.msys_failure(o)` | SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise. |
 | `mare.proc.sandbox.capabilities(cwd)` |  |

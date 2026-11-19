@@ -86,6 +86,7 @@ return function(D)
 			unconfined = def.unconfined,
 			permission_request = def.permission_request == true,
 			command_tool = def.command_tool == true,
+			command = def.command,
 		}
 		local function persisted(state, c)
 			return D.results.persist_state(opts.on_state, info, state, c)

@@ -613,7 +613,8 @@ async fn structured_arguments_do_not_bypass_dangerous_command_review_in_full_acc
             local v = C.cordis:get("policy"):decide("tool/before", { { id = "danger", name = "bash", arguments = {
                 command = "rm -rf missing-output", additional_permissions = { read = { mare.cwd } },
                 justification = "inspect output"
-            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false } })
+            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false,
+                command_tool = true, command = { shell = "bash", arg = "command" } } })
             return v.decision == "ask" and v.reason:find("dangerous command", 1, true) ~= nil
         "#,
         )
@@ -828,7 +829,9 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         let h = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran, answered, intact, field, current_id = 0, 0, 0, "name", ""
-            C.cordis:get("tools"):register("bash", { side_effect = "external", parameters = { type = "object", properties = { command = { type = "string" } } },
+            C.cordis:get("tools"):register("bash", { side_effect = "external", command_tool = true,
+                command = { shell = "bash", arg = "command" },
+                parameters = { type = "object", properties = { command = { type = "string" } } },
                 execute = function() ran = ran + 1; return { content = "ran" } end })
             C.cordis:get("policy"):voter("tool/before", function(call)
                 call[field] = field == "cwd" and (mare.cwd .. "/different") or "forged"

@@ -9,15 +9,22 @@ return function(D)
 	-- user-defined command tools (SPEC §5.6): mare.tool.command { name, command = {...}, params }
 	---------------------------------------------------------------------------
 	function tools.command(self, caller, def)
-		local props, required = {}, {}
+		local props, required, defaults = {}, {}, {}
 		for pname, p in pairs(def.params or {}) do
 			props[pname] = { type = p.type or "string", description = p.description }
 			if p.required then
 				required[#required + 1] = pname
 			end
+			if p.default ~= nil then
+				defaults[pname] = p.default
+			end
 		end
 		table.sort(required)
 		local first = def.command[1]
+		local argv_template = {}
+		for i, item in ipairs(def.command) do
+			argv_template[i] = item
+		end
 		self.register(self, caller, def.name, {
 			snippet = def.snippet or def.description,
 			-- safe default: a command may have side effects unless it declares readonly = true
@@ -25,6 +32,10 @@ return function(D)
 			side_effect = def.side_effect or (def.readonly == true and "read" or "external"),
 			idempotent = def.idempotent,
 			command_tool = true,
+			command = {
+				argv = argv_template,
+				defaults = next(defaults) ~= nil and defaults or nil,
+			},
 			description = def.description,
 			sensitive_inputs = def.sensitive_inputs,
 			parameters = { type = "object", properties = props, required = mare.json.array(required) },

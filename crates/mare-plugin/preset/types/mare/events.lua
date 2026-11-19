@@ -42,7 +42,7 @@
 -- agent/request-resumed {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
 -- agent/turn-stopping (bail {message, turn, turn_id, cancel}: return a message to keep the loop going;
 --   `cancel` is the run's token, `turn_id` the run's id as in agent/turn-start),
--- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
+-- tool/before (policy: (call, {side_effect, idempotent, unconfined, permission_request, command_tool, command?}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
 ---   tool/approval-host is the separate human RPC answerer. Protected arguments require a

@@ -193,7 +193,7 @@ function mare.text.shell_parse(cmd, opts) end
 --- with a syntax error falls back to a plain word scan, so it fails closed;
 --- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
 --- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
----@param cmd string
+---@param cmd string|string[]
 ---@param opts? {shell?: "bash"|"powershell"}
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end

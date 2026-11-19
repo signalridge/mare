@@ -171,6 +171,11 @@ pub fn dangerous(command: &str, powershell: bool, windows: bool) -> Option<Match
     }
 }
 
+/// Evaluate the built-in dangerous-command rules against an already split `argv` vector.
+pub fn dangerous_argv(argv: &[String], windows: bool) -> Option<Match> {
+    exec_match(argv, 0, windows)
+}
+
 /// Fail-closed fallback for scripts that are too long or don't parse: plain words, split on
 /// whitespace, quotes and shell punctuation, with no grammar. A forced delete is reported when
 /// its pieces appear in the same `;`/`&`/`|`/newline-separated stretch; quoting can only make
