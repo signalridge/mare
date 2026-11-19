@@ -117,6 +117,43 @@ async fn resume_lists_sessions_and_filters_by_text() {
     .await
 }
 
+/// Pasting a search query into `/resume` while highlighted on the last row must clamp `selected`
+/// to the filtered items via `finish_select_key` so Enter immediately switches to the match.
+#[tokio::test]
+async fn resume_picker_paste_filter_clamps_selection_and_enter_switches_session() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        write_two_sessions(&t._env);
+        t.submit("/resume").await;
+        t.until("both sessions listed", |s| s.contains("fix the flaky test") && s.contains("refactor the parser"))
+            .await;
+        let last = std::cell::Cell::new(None::<Instant>);
+        t.until_vt("picker moved to last row (3 of 3)", |t| {
+            let s = t.screen();
+            if s.contains("3 of 3") {
+                return true;
+            }
+            if s.contains("2 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                t.key(KeyCode::Down, Modifiers::NONE);
+                last.set(Some(Instant::now()));
+            }
+            false
+        })
+        .await;
+        t.vt.paste("flaky");
+        t.until("pasted filter shows only matching session", |s| {
+            s.contains("fix the flaky test") && !s.contains("refactor the parser") && s.contains("1 of 1")
+        })
+        .await;
+        // sleep-ok: wait for PasteGuard's 150ms post-paste Enter suppression window before single Enter
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("switched to pasted filtered session", |s| !s.contains(" of 1") && s.contains("fix the flaky test"))
+            .await;
+    })
+    .await
+}
+
 /// SPEC §6.8.1 "界面上不显示这条内部标记": replaying a session (resume, /tree) shows `!cmd`
 /// messages as commands, notifications as one-line notices, and never `<turn_aborted>` — an
 /// interrupted turn reads "⎿ Interrupted" as it did live, once, whether it was cut off mid-answer

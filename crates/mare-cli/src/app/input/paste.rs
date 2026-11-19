@@ -109,8 +109,24 @@ impl App {
         self.paste_guard.pasted(Instant::now());
         match self.modal.as_mut() {
             Some(Modal::Input { editor, .. }) => editor.paste_inline(text.trim_end_matches(['\n', '\r'])),
-            Some(Modal::Select { filter, .. }) | Some(Modal::Help { filter, .. }) => {
-                filter.push_str(text.lines().next().unwrap_or(""))
+            Some(Modal::Select { kind, .. }) if kind == "confirm" => {}
+            Some(Modal::Select { filter, selected, tab, searching, .. }) => {
+                let (prev_selected, prev_tab) = (*selected, *tab);
+                let first_line = text.lines().next().unwrap_or("");
+                if !first_line.is_empty() {
+                    filter.push_str(first_line);
+                    *searching = true;
+                    *selected = 0;
+                }
+                self.finish_select_key(prev_selected, prev_tab, false);
+                self.notify_highlight();
+            }
+            Some(Modal::Help { filter, selected, .. }) => {
+                let first_line = text.lines().next().unwrap_or("");
+                if !first_line.is_empty() {
+                    filter.push_str(first_line);
+                    *selected = 0;
+                }
             }
             Some(Modal::Info { .. }) => {}
             None => {

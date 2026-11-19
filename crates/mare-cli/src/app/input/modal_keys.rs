@@ -200,7 +200,7 @@ impl App {
         self.finish_select_key(prev_selected, prev_tab, keep_count);
     }
 
-    fn finish_select_key(&mut self, prev_selected: usize, prev_tab: usize, keep_count: bool) {
+    pub(super) fn finish_select_key(&mut self, prev_selected: usize, prev_tab: usize, keep_count: bool) {
         if let Some(Modal::Select { kind, items, filter, selected, tab, preview_scroll, count, .. }) = &mut self.modal
             && kind != "confirm"
         {
