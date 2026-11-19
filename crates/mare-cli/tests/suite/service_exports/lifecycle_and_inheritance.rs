@@ -403,6 +403,51 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
     .await
 }
 
+/// A `registration = true` JSON export whose result is not delivered (the call is cancelled before
+/// the result is adopted) releases the returned disposer at once so no registration leaks
+/// (`SPEC.md` §5.8.1).
+#[tokio::test]
+async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        svc_plugins(&env, &["cancel-reg"]);
+        let host = env.host().user_plugins().faux(json!([])).build().await;
+        expose(&host);
+        svc(&host).await;
+        let (_, owner_id) = json_caller_as_owner(&host);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let fire = cancel.clone();
+        let fire_fn = host
+            .lua()
+            .create_function(move |_, ()| {
+                fire.cancel();
+                Ok(())
+            })
+            .unwrap();
+        global(&host, "FIRE_CANCEL", fire_fn);
+        exec(
+            &host,
+            r#"RELEASED = 0
+               PROVIDE('cancel-reg', { reg = function()
+                   FIRE_CANCEL()
+                   return function() RELEASED = RELEASED + 1 end
+               end }, { contract = { methods = { reg = { doc = 'r', expose = 'both', registration = true } } } })"#,
+        )
+        .await;
+        let err =
+            host.kernel.call_service_export(owner_id, None, "cancel-reg", "reg", json!({}), cancel).await.unwrap_err();
+        assert_eq!(err.code(), "cancelled");
+        assert_eq!(
+            eval::<i64>(&host, "return RELEASED").await,
+            1,
+            "returned disposer must run immediately on undelivered cancel"
+        );
+        assert_eq!(host.kernel.retry_releases().await, 0);
+        host.shutdown().await;
+    })
+    .await
+}
+
 /// Every model selection goes through select_model (its contract: authorizes = set_model), so a
 /// replacement provider that overrides set_model but not select_model would leave restoration
 /// and tree navigation unconstrained: such a provider is refused at registration (API2c 8).

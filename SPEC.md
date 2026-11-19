@@ -410,7 +410,7 @@ Rust 每个 fiber 只保留用于归因、计时和 RPC 登记表的 owner 记�
 | 插件树 | 宿主插件 `loader` | 挂载 cordis-lua 的 loader；import 钩子接 Rust 的定义求值；加载前的重复提供检查（第 3.2 节） |
 | 连接 fiber | 宿主插件 `rpc` | 每个 RPC / ACP / peer 连接是一个 fiber，会话是其下的子 fiber；`registration_id → 清理函数` 的表在桥里（第 5.8 节） |
 | 定义表扩展字段 | 定义求值、`loader` | `contracts`、`flags`、`tags`、`wires`、`override`、`required`、`config_schema`、`config_api` |
-| 错误规范化 | 守卫 | 库的错误表映射到 mare 错误码：`CordisError` 的 `INACTIVE_EFFECT` → `inactive_ctx`；重复提供在登记前由契约宿主插件拒为 `already_provided`（cordis 的 `service ... has been registered` 只是后备）；`cannot get property ... without inject`、`cannot get required service ... in inactive context` → `unavailable`；`ValidationError` → `invalid_arguments`；`parallel` 的聚合错误保留 `errors` 列表；其余按第 5.8.1 节归 `internal`。词表是否新增码由契约负责方定（待定） |
+| 错误规范化 | 守卫 | 库的错误表映射到 mare 错误码：`CordisError` 的 `INACTIVE_EFFECT` → `inactive_ctx`；重复提供在登记前由契约宿主插件拒为 `already_provided`（cordis 的 `service ... has been registered` 只是后备）；`cannot get property ... without inject`、`cannot get required service ... in inactive context` → `unavailable`；`ValidationError` → `invalid_arguments`；`parallel` 的聚合错误保留 `errors` 列表；其余按第 5.8.1 节归 `internal` |
 | 命名例外 | — | `cordis` 模块与 Context 上的上游方法保持上游的 camelCase（`getEffects`、`assertActive`、`forEach`、`withResolvers`）；mare 的服务方法、事件名、线上字段继续 snake_case（第 5.8.1 节） |
 
 **五、相对 mare 原插件内核的语义变化（迁移须知）**

@@ -19550,6 +19550,10 @@
       "number": -32800,
       "meaning": "cancelled by the caller, an owner release or a shutdown"
     },
+    "inactive_ctx": {
+      "number": -32000,
+      "meaning": "the caller's context was disposed; it can no longer register anything"
+    },
     "timed_out": {
       "number": -32000,
       "meaning": "a deadline passed before the work finished"

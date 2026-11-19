@@ -206,7 +206,13 @@ fn from_table(lua: &Lua, table: &Table) -> Result<ErrorValue, String> {
     let Ok(Value::String(code)) = table.raw_get::<Value>("code") else {
         return Err("a table error without a string `code`".into());
     };
-    let code = code.to_string_lossy();
+    let mut code = code.to_string_lossy();
+    // SPEC §3.2.2 四: CordisError("INACTIVE_EFFECT") normalizes to core `inactive_ctx`.
+    if code == "INACTIVE_EFFECT"
+        && matches!(table.raw_get::<Value>("name"), Ok(Value::String(ref name)) if name.as_bytes() == b"CordisError")
+    {
+        code = "inactive_ctx".to_owned();
+    }
     let message = match table.raw_get::<Value>("message") {
         Ok(Value::String(message)) => mare_shared::errors::bounded(&message.to_string_lossy()),
         _ => code.clone(),
@@ -232,4 +238,34 @@ pub(crate) fn lua_error(lua: &Lua, meta: &Table, error: &ServiceCallError) -> ml
     }
     table.set_metatable(Some(meta.clone()))?;
     Ok(Value::Table(table))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settle_error_preserves_inactive_ctx_and_maps_cordis_inactive_effect() {
+        let lua = Lua::new();
+        let declared = BTreeMap::new();
+
+        let coded = lua.create_table().unwrap();
+        coded.set("code", "inactive_ctx").unwrap();
+        coded.set("message", "the caller's context was disposed").unwrap();
+        let settled = settle_error(&lua, "rpc", "hook", &declared, Value::Table(coded));
+        assert_eq!(settled.code(), "inactive_ctx");
+
+        let cordis = lua.create_table().unwrap();
+        cordis.set("name", "CordisError").unwrap();
+        cordis.set("code", "INACTIVE_EFFECT").unwrap();
+        cordis.set("message", "cannot create effect on inactive context").unwrap();
+        let mapped = settle_error(&lua, "reg", "add", &declared, Value::Table(cordis));
+        assert_eq!(mapped.code(), "inactive_ctx");
+
+        let unknown = lua.create_table().unwrap();
+        unknown.set("code", "NOT_A_MARE_CODE").unwrap();
+        unknown.set("message", "boom").unwrap();
+        let clamped = settle_error(&lua, "reg", "add", &declared, Value::Table(unknown));
+        assert_eq!(clamped.code(), "internal");
+    }
 }

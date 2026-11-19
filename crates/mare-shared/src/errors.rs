@@ -12,6 +12,7 @@ pub const CORE: &[(&str, &str)] = &[
     ("invalid_result", "the provider's result does not match the method's schema"),
     ("internal", "an unexpected failure; the message is bounded and carries no raw error value"),
     ("cancelled", "cancelled by the caller, an owner release or a shutdown"),
+    ("inactive_ctx", "the caller's context was disposed; it can no longer register anything"),
     ("timed_out", "a deadline passed before the work finished"),
     ("disconnected", "the connection that implements or awaits the call went away"),
     ("denied", "not allowed for the connection this work runs for"),

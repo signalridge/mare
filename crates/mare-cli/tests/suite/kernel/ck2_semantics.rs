@@ -339,6 +339,77 @@ async fn a_release_after_its_provider_is_gone_does_nothing() {
     .await
 }
 
+/// M7-1 (`SPEC.md` §3.2.2 & §5.8.1): a `CordisError("INACTIVE_EFFECT")` raised inside a service
+/// method normalizes to `inactive_ctx`, and `inactive_ctx` stays `inactive_ctx` across both the
+/// Lua guard and the JSON export bridge instead of collapsing to `internal`.
+#[tokio::test]
+async fn inactive_effect_and_inactive_ctx_keep_code_across_lua_and_export_calls() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_plugin(
+            &env,
+            "reg-err-victim",
+            r#"return { name = "reg-err-victim", apply = function(ctx)
+              mare._disposed_ctx = ctx
+            end }"#,
+        );
+        write_plugin(
+            &env,
+            "reg-err-svc",
+            r#"return { name = "reg-err-svc", provide = { "reg_err" },
+              contracts = { reg_err = { methods = {
+                stale = { doc = "raise inactive_ctx", expose = "both", result = { type = "object" } },
+                cordis = { doc = "effect on a disposed ctx", expose = "both", result = { type = "object" } },
+              } } },
+              apply = function(ctx)
+                local S = require("cordis").class("RegErr", mare.Service)
+                function S:constructor(c)
+                  S.super.constructor(self, c, "reg_err")
+                end
+                function S:stale()
+                  error({ code = "inactive_ctx", message = "caller ctx disposed" })
+                end
+                function S:cordis()
+                  mare._disposed_ctx:effect(function() end)
+                  return {}
+                end
+                ctx:plugin(S)
+              end }"#,
+        );
+        let h = host(&env).await;
+        unload_plugin(&h.kernel, "reg-err-victim").await;
+        let caller_id = h.kernel.open_owner("<root>", "root").unwrap();
+        let (lua_stale, lua_cordis): (String, String) = eval(
+            &h,
+            r#"local svc = C.cordis:get("reg_err")
+               local _, e1 = pcall(svc.stale, svc)
+               local _, e2 = pcall(svc.cordis, svc)
+               return tostring(e1 and e1.code or e1), tostring(e2 and e2.code or e2)"#,
+        )
+        .await;
+        let rpc_stale = h
+            .kernel
+            .call_service_export(caller_id, None, "reg_err", "stale", serde_json::json!({}), Default::default())
+            .await
+            .unwrap_err()
+            .code()
+            .to_owned();
+        let rpc_cordis = h
+            .kernel
+            .call_service_export(caller_id, None, "reg_err", "cordis", serde_json::json!({}), Default::default())
+            .await
+            .unwrap_err()
+            .code()
+            .to_owned();
+        h.shutdown().await;
+        assert_eq!(lua_stale, "inactive_ctx");
+        assert_eq!(lua_cordis, "inactive_ctx");
+        assert_eq!(rpc_stale, "inactive_ctx");
+        assert_eq!(rpc_cordis, "inactive_ctx");
+    })
+    .await
+}
+
 const WATCHER: &str = r#"return { name = "watcher", apply = function(ctx)
   mare._errors = mare._errors or {}
   ctx:on("kernel/error", function(ev) table.insert(mare._errors, tostring(ev.message)) end)

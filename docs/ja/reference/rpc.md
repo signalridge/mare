@@ -2194,6 +2194,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `invalid_result` | `-32000` | the provider's result does not match the method's schema |
 | `internal` | `-32603` | an unexpected failure; the message is bounded and carries no raw error value |
 | `cancelled` | `-32800` | cancelled by the caller, an owner release or a shutdown |
+| `inactive_ctx` | `-32000` | the caller's context was disposed; it can no longer register anything |
 | `timed_out` | `-32000` | a deadline passed before the work finished |
 | `disconnected` | `-32000` | the connection that implements or awaits the call went away |
 | `denied` | `-32000` | not allowed for the connection this work runs for |

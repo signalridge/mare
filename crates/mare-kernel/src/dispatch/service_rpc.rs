@@ -501,11 +501,21 @@ impl Kernel {
                 return Err(super::service_error::settle_error(self.lua(), name, method, &errors, raised));
             }
         };
-        if cancel.is_cancelled() || caller_cancel.is_cancelled() || provider_cancel.is_cancelled() {
-            return Err(ServiceCallError::Cancelled);
+        let cancelled = if cancel.is_cancelled() {
+            Some(ServiceCallError::Cancelled)
+        } else if caller_cancel.is_cancelled() {
+            Some(ServiceCallError::CallerDisposed)
+        } else if provider_cancel.is_cancelled() {
+            Some(ServiceCallError::Unavailable)
+        } else {
+            None
+        };
+        if let Some(err) = cancelled {
+            self.release_undelivered_registration(definition.spec.registration, result).await;
+            return Err(err);
         }
         let result = if definition.spec.registration {
-            self.hold_registration(caller, result)?
+            self.hold_registration(caller, result).await?
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
@@ -589,20 +599,40 @@ impl Kernel {
         response.validate(&json!({"value": json})).map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 
+    async fn release_undelivered_registration(&self, registration: bool, value: Value) {
+        if !registration {
+            return;
+        }
+        if let Ok(Value::Function(dispose)) = normalize_callable(self.lua(), value) {
+            let _ = release_disposer(self.lua(), dispose).await;
+        }
+    }
+
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
-    /// calls every disposer it still holds when that ctx is disposed (connection close).
-    fn hold_registration(&self, caller: u64, value: Value) -> Result<Json, ServiceCallError> {
+    /// calls every disposer it still holds when that ctx is disposed (connection close). If the
+    /// caller already disappeared before insertion, the disposer is released immediately.
+    async fn hold_registration(&self, caller: u64, value: Value) -> Result<Json, ServiceCallError> {
         let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
+        match self.insert_registration(caller, dispose.clone()) {
+            Ok(id) => Ok(json!({ "registration_id": id })),
+            Err(err) => {
+                let _ = release_disposer(self.lua(), dispose).await;
+                Err(err)
+            }
+        }
+    }
+
+    fn insert_registration(&self, caller: u64, dispose: Function) -> Result<String, ServiceCallError> {
         let (owner, _) = self.service_caller(caller)?;
         let mut state = self.st();
         let id = format!("registration-{}", state.next_id);
         state.next_id += 1;
         let context = state.ctxs.get_mut(&owner).ok_or(ServiceCallError::CallerDisposed)?;
         context.registrations.insert(id.clone(), std::rc::Rc::new(tokio::sync::Mutex::new(Some(dispose))));
-        Ok(json!({"registration_id": id}))
+        Ok(id)
     }
 
     /// Release one registration held for `caller`. Unknown, foreign or already released ids
