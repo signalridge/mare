@@ -936,50 +936,6 @@ take it over via the `peer/inbound` event. Never an approval.
 | `log` | `string[]` | はい |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### process
-
-#### `process.kill`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-
-結果: `ProcessKillResult`
-
-#### `process.resize`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-| `size` | `ProcessTerminalSize` | はい |  |
-
-結果: `ProcessResizeResult`
-
-#### `process.spawn`
-
-Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-| `command` | `string[]` | はい |  |
-| `cwd` | `string \| null` |  |  |
-| `env` | `map&lt;string, string&gt; \| null` |  |  |
-| `tty` | `boolean` |  | (default `false`) |
-| `size` | `ProcessTerminalSize \| null` |  |  |
-
-結果: `ProcessSpawnResult`
-
-#### `process.write`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-| `dataBase64` | `string` |  | (default `""`) |
-| `closeStdin` | `boolean` |  | (default `false`) |
-
-結果: `ProcessWriteResult`
-
 ### prompt
 
 #### `prompt`
@@ -1991,22 +1947,6 @@ message.
 | `id` | `string` | はい |  |
 | `status` | `string` | はい | "delivered" \| "rejected" |
 | `reason` | `string \| null` |  |  |
-
-### `process/exited`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-| `exitCode` | `integer \| null` |  |  |
-| `outputDrainTimedOut` | `boolean \| null` |  |  |
-
-### `process/outputDelta`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `processHandle` | `string` | はい |  |
-| `stream` | `ProcessOutputStream` | はい |  |
-| `dataBase64` | `string` | はい |  |
 
 ### `status/changed`
 

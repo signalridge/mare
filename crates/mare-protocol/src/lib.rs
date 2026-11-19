@@ -82,9 +82,7 @@ pub use history::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
-pub use fs_proc::{
-    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult,
-};
+pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult};
 
 /// Structured agent run outcomes.
 pub mod outcome;

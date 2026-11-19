@@ -936,50 +936,6 @@ take it over via the `peer/inbound` event. Never an approval.
 | `log` | `string[]` | 是 |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### process
-
-#### `process.kill`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-
-结果: `ProcessKillResult`
-
-#### `process.resize`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-| `size` | `ProcessTerminalSize` | 是 |  |
-
-结果: `ProcessResizeResult`
-
-#### `process.spawn`
-
-Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-| `command` | `string[]` | 是 |  |
-| `cwd` | `string \| null` |  |  |
-| `env` | `map&lt;string, string&gt; \| null` |  |  |
-| `tty` | `boolean` |  | (default `false`) |
-| `size` | `ProcessTerminalSize \| null` |  |  |
-
-结果: `ProcessSpawnResult`
-
-#### `process.write`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-| `dataBase64` | `string` |  | (default `""`) |
-| `closeStdin` | `boolean` |  | (default `false`) |
-
-结果: `ProcessWriteResult`
-
 ### prompt
 
 #### `prompt`
@@ -1991,22 +1947,6 @@ message.
 | `id` | `string` | 是 |  |
 | `status` | `string` | 是 | "delivered" \| "rejected" |
 | `reason` | `string \| null` |  |  |
-
-### `process/exited`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-| `exitCode` | `integer \| null` |  |  |
-| `outputDrainTimedOut` | `boolean \| null` |  |  |
-
-### `process/outputDelta`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `processHandle` | `string` | 是 |  |
-| `stream` | `ProcessOutputStream` | 是 |  |
-| `dataBase64` | `string` | 是 |  |
 
 ### `status/changed`
 

@@ -832,6 +832,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
             return {{
                 name = "exit-paths",
                 provide = {{ "err_probe" }},
+                inject = {{ "proc" }},
                 contracts = {{
                     ["err_probe"] = {{
                         errors = {{ refused = {{ doc = "coded error carrying secret" }} }},
@@ -843,18 +844,66 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
                                 params = {{ type = "object", additionalProperties = false }},
                                 result = {{ type = "null" }},
                             }},
+                            spawn_split = {{
+                                doc = "spawn split secret process via proc service",
+                                expose = "both",
+                                params = {{
+                                    type = "object",
+                                    properties = {{ command = {{ type = "array", items = {{ type = "string" }} }} }},
+                                    required = {{ "command" }},
+                                    additionalProperties = false,
+                                }},
+                                result = {{ type = "object", additionalProperties = true }},
+                            }},
+                            write_split = {{
+                                doc = "write base64 stdin to split secret process",
+                                expose = "both",
+                                params = {{
+                                    type = "object",
+                                    properties = {{ data_base64 = {{ type = "string" }} }},
+                                    required = {{ "data_base64" }},
+                                    additionalProperties = false,
+                                }},
+                                result = {{ type = "object", additionalProperties = true }},
+                            }},
+                            next_split = {{
+                                doc = "receive next proc delta or exit event",
+                                expose = "both",
+                                params = {{ type = "object", additionalProperties = false }},
+                                result = {{ type = "object", additionalProperties = true }},
+                            }},
                         }},
                     }},
                 }},
                 apply = function(ctx)
                     local cordis = require("cordis")
                     local lib = require("mare_lib")
+                    local tx, rx = mare.task.channel()
                     local Svc = cordis.class("ErrProbeService", mare.Service)
                     function Svc:constructor(c)
                         Svc.super.constructor(self, c, "err_probe")
                     end
                     function Svc:boom()
                         lib.fail("err_probe.refused", "failed {ERR_SEC}")
+                    end
+                    function Svc:spawn_split(params)
+                        local proc = ctx:get("proc")
+                        return proc:spawn({{
+                            process_id = "p-split",
+                            command = params.command,
+                            on_output = function(ev)
+                                tx:send({{ kind = "delta", data_base64 = ev.data_base64 }})
+                            end,
+                            on_exit = function(ev)
+                                tx:send({{ kind = "exit", exit_code = ev.exit_code }})
+                            end,
+                        }})
+                    end
+                    function Svc:write_split(params)
+                        return ctx:get("proc"):write({{ process_id = "p-split", data_base64 = params.data_base64 }})
+                    end
+                    function Svc:next_split()
+                        return rx:recv()
                     end
                     KEEP_LEASES = {{
                         mare.projection.register("{ERR_SEC}"),
@@ -873,7 +922,7 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     std::fs::write(&script, serde_json::to_string(&json!([{ "text": format!("reply {PLAIN_SEC}") }])).unwrap())
         .unwrap();
 
-    // 1. Non-contract RPC error response path (`Conn::send`) + chunk-split `proc_rpc` output.
+    // 1. Non-contract RPC error response path (`Conn::send`) + chunk-split `proc` output.
     let mut rpc_child = mare_cmd()
         .args(["--rpc", "--no-session", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
@@ -895,38 +944,48 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     assert!(boom_str.contains("[[mare-value:"), "expected projection placeholder in RPC error: {boom}");
 
     let py = "import sys\nsys.stdout.write('marker-0123456789abcdef SPLIT_SEC_')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdout.write('RET_22 done\\n')\nsys.stdout.flush()\n";
-    let spawn_res =
-        rpc.call("process.spawn", json!({ "processHandle": "p-split", "command": ["python3", "-c", py] }), |_| {
-            json!(null)
-        });
+    let spawn_res = rpc.call(
+        "services.call",
+        json!({ "service": "err_probe", "method": "spawn_split", "arguments": { "command": ["python3", "-c", py] } }),
+        |_| json!(null),
+    );
     assert!(spawn_res.get("error").is_none(), "{spawn_res}");
     let mut combined = String::new();
-    let mut write_id: Option<serde_json::Value> = None;
+    let mut wrote = false;
     loop {
-        let msg = rpc.read();
-        if msg["method"] == "process/outputDelta" {
-            let b64 = msg["params"]["dataBase64"].as_str().unwrap();
+        let ev = rpc.call(
+            "services.call",
+            json!({ "service": "err_probe", "method": "next_split", "arguments": {} }),
+            |_| json!(null),
+        );
+        assert!(ev.get("error").is_none(), "next_split failed: {ev}");
+        let res = &ev["result"];
+        if res["kind"] == "delta" {
+            let b64 = res["data_base64"].as_str().unwrap();
             let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
             assert!(!decoded.contains(PROC_SEC), "chunk leaked raw secret: {decoded:?}");
             combined.push_str(&decoded);
-            if write_id.is_none() && combined.contains("marker-") {
-                let req_id = rpc.request(
-                    "process.write",
+            if !wrote && combined.contains("marker-") {
+                let wr = rpc.call(
+                    "services.call",
                     json!({
-                        "processHandle": "p-split",
-                        "dataBase64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
+                        "service": "err_probe",
+                        "method": "write_split",
+                        "arguments": {
+                            "data_base64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
+                        },
                     }),
+                    |_| json!(null),
                 );
-                write_id = Some(json!(req_id));
+                assert!(wr.get("error").is_none(), "write_split failed: {wr}");
+                wrote = true;
             }
-        } else if msg.get("method").is_none() && Some(&msg["id"]) == write_id.as_ref() {
-            assert!(msg.get("error").is_none(), "process.write failed: {msg}");
-        } else if msg["method"] == "process/exited" {
-            assert_eq!(msg["params"]["exitCode"], 0, "{msg}");
+        } else if res["kind"] == "exit" {
+            assert_eq!(res["exit_code"], 0, "{res}");
             break;
         }
     }
-    assert!(write_id.is_some(), "never observed first chunk before process exited: {combined:?}");
+    assert!(wrote, "never observed first chunk before process exited: {combined:?}");
     assert!(!combined.contains(PROC_SEC), "reconstructed process output leaked secret: {combined:?}");
     assert!(combined.starts_with("marker-0123456789abcdef [[mare-value:"), "unexpected start: {combined:?}");
     assert!(combined.ends_with("]] done\n"), "unexpected end: {combined:?}");

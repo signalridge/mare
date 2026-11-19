@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mare_shared::wire_projection::{WireByteStream, hook as projection_hook};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::ChildStdin;
@@ -270,17 +271,23 @@ async fn pump_pipe(
     stream: &'static str,
     mut reader: impl tokio::io::AsyncRead + Unpin,
 ) {
+    let mut projector = WireByteStream::new(projection_hook(&lua));
     let mut buf = vec![0u8; 8192];
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 if is_cleaned_up(&inner) {
-                    break;
+                    return;
                 }
-                emit_output(&lua, cb.as_ref(), &id, stream, &buf[..n]);
+                let projected = projector.push(&buf[..n]);
+                emit_output(&lua, cb.as_ref(), &id, stream, &projected);
             }
         }
+    }
+    if !is_cleaned_up(&inner) {
+        let tail = projector.finish();
+        emit_output(&lua, cb.as_ref(), &id, stream, &tail);
     }
 }
 
@@ -357,11 +364,17 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         let guard = ProcDropGuard::new();
         let task = mare_shared::authority::spawn_local(async move {
             let _guard = guard;
+            let mut projector = WireByteStream::new(projection_hook(&lua_cb));
             while let Some(chunk) = pty_task.read_chunk().await {
                 if is_cleaned_up(&mgr_weak) {
                     break;
                 }
-                emit_output(&lua_cb, on_output.as_ref(), &id_cb, "pty", &chunk);
+                let projected = projector.push(&chunk);
+                emit_output(&lua_cb, on_output.as_ref(), &id_cb, "pty", &projected);
+            }
+            if !is_cleaned_up(&mgr_weak) {
+                let tail = projector.finish();
+                emit_output(&lua_cb, on_output.as_ref(), &id_cb, "pty", &tail);
             }
             let exit_code = pty_task.wait_exit_after_eof(|| is_cleaned_up(&mgr_weak)).await;
             if let Some(m) = mgr_weak.upgrade() {

@@ -936,50 +936,6 @@ Result:
 | `log` | `string[]` | yes |  |
 | `reload` | `{ added: string[], notices: string[], reloaded: string[], removed: string[], replaced: string[] }` |  |  |
 
-### process
-
-#### `process.kill`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-
-Result: `ProcessKillResult`
-
-#### `process.resize`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-| `size` | `ProcessTerminalSize` | yes |  |
-
-Result: `ProcessResizeResult`
-
-#### `process.spawn`
-
-Spawn a policy-constrained sandboxed child process or PTY (emits `process/outputDelta` and `process/exited`; killed on disconnect).
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-| `command` | `string[]` | yes |  |
-| `cwd` | `string \| null` |  |  |
-| `env` | `map&lt;string, string&gt; \| null` |  |  |
-| `tty` | `boolean` |  | (default `false`) |
-| `size` | `ProcessTerminalSize \| null` |  |  |
-
-Result: `ProcessSpawnResult`
-
-#### `process.write`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-| `dataBase64` | `string` |  | (default `""`) |
-| `closeStdin` | `boolean` |  | (default `false`) |
-
-Result: `ProcessWriteResult`
-
 ### prompt
 
 #### `prompt`
@@ -1991,22 +1947,6 @@ message.
 | `id` | `string` | yes |  |
 | `status` | `string` | yes | "delivered" \| "rejected" |
 | `reason` | `string \| null` |  |  |
-
-### `process/exited`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-| `exitCode` | `integer \| null` |  |  |
-| `outputDrainTimedOut` | `boolean \| null` |  |  |
-
-### `process/outputDelta`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `processHandle` | `string` | yes |  |
-| `stream` | `ProcessOutputStream` | yes |  |
-| `dataBase64` | `string` | yes |  |
 
 ### `status/changed`
 

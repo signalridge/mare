@@ -14,7 +14,7 @@ async fn rpc_initialize_advertises_watch_and_process_capabilities() {
             )
             .await;
 
-            let (cw, cr, server_task, init) = open_rpc_session(&host, true, json!({})).await;
+            let (mut cw, mut cr, server_task, init) = open_rpc_session(&host, true, json!({})).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
             let methods: Vec<&str> =
                 init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(J::as_str).collect();
