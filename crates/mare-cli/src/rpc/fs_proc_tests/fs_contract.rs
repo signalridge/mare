@@ -16,25 +16,11 @@ async fn fs_contract_validates_schema_and_uses_snake_case_payloads() {
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
             set_lua_sandbox(&host, r#"{ level = "workspace-write" }"#);
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
 
             let payload = STANDARD.encode(b"snake-case-b8a");
             let wr = call_rpc(
@@ -92,9 +78,7 @@ async fn fs_contract_validates_schema_and_uses_snake_case_payloads() {
             .await;
             assert_eq!(bad_b64["error"]["data"]["code"], "invalid_arguments", "{bad_b64}");
 
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
         })
         .await;
@@ -122,28 +106,14 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
                     .unwrap();
             }
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
             set_lua_sandbox(
                 &host,
                 r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.txt" } }"#,
             );
 
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
 
             let payload = STANDARD.encode(b"blocked");
             for (id, bad_path) in [
@@ -218,9 +188,7 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
             assert!(rpc_ro.get("error").is_some(), "read-only must deny fs.write: {rpc_ro}");
             assert_eq!(std::fs::read_to_string(ws.path().join("visible.txt")).unwrap(), "ok");
 
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
         })
         .await;
@@ -248,27 +216,12 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
                 std::os::unix::fs::symlink(sub.join(".mcp.json"), deep.join("link_mcp")).unwrap();
             }
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: deep.clone(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": true, "preset": "auto", "writable": [repo.to_string_lossy()], "network": false } }
-                }),
-                load_init: false,
-                project_trusted: true,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let cfg = json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": true, "preset": "auto", "writable": [repo.to_string_lossy()], "network": false } }
+            });
+            let host = make_rpc_host(&deep, cfg, true, true).await;
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
 
             let payload = STANDARD.encode(b"pwned");
             let mut id = 2u64;
@@ -345,9 +298,7 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
             assert_eq!(ok_wr["result"], json!({}), "{ok_wr}");
             assert_eq!(std::fs::read_to_string(sub.join("ok.txt")).unwrap(), "allowed");
 
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
         })
         .await;
@@ -389,24 +340,9 @@ async fn fs_contract_preserves_trust_boundaries() {
             std::fs::write(ws.path().join(".mcp.json"), "{}").unwrap();
 
             // Untrusted project: malicious `.mare/plugins/fs.lua` and `.mare/init.lua` must not load.
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: false,
-            })
-            .await
-            .unwrap();
-
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let cfg = json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } });
+            let host = make_rpc_host(ws.path(), cfg.clone(), false, false).await;
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
 
             std::fs::write(ws.path().join("mcp_probe.txt"), "readable-untrusted").unwrap();
             let payload = STANDARD.encode(b"hijacked");
@@ -426,30 +362,13 @@ async fn fs_contract_preserves_trust_boundaries() {
             assert_eq!(std::fs::read_to_string(ws.path().join(".mcp.json")).unwrap(), "{}");
             assert!(!outside.path().join("escaped.txt").exists());
 
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
 
             // Trusted project under default `auto` still protects `.mare/` and existing `.mcp.json`
             // while allowing ordinary workspace writes.
-            let trusted = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } }),
-                load_init: false,
-                project_trusted: true,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            let (tc, ts) = tokio::io::duplex(65536);
-            let (tsr, tsw) = tokio::io::split(ts);
-            let t_task = tokio::task::spawn_local(serve(trusted.clone(), tsr, tsw, true, std::future::pending()));
-            let (tcr, mut tcw) = tokio::io::split(tc);
-            let mut tcr = BufReader::new(tcr);
-            let _ = call_rpc(&mut tcw, &mut tcr, 1, "initialize", json!({"capabilities": {}})).await;
+            let trusted = make_rpc_host(ws.path(), cfg, true, true).await;
+            let (mut tcw, mut tcr, t_task, _) = open_rpc_session(&trusted, true, json!({})).await;
             for (id, path) in [(2, ".mare/trusted_pwn.txt"), (3, ".mcp.json")] {
                 let wr = call_rpc(&mut tcw, &mut tcr, id, "fs.write", json!({"path": path, "data_base64": payload})).await;
                 assert!(wr.get("error").is_some(), "trusted auto write to {path} must fail: {wr}");
@@ -458,9 +377,7 @@ async fn fs_contract_preserves_trust_boundaries() {
                 call_rpc(&mut tcw, &mut tcr, 4, "fs.write", json!({"path": "safe.txt", "data_base64": payload})).await;
             assert_eq!(ok_wr["result"], json!({}), "benign workspace write must succeed under trusted auto: {ok_wr}");
             assert_eq!(std::fs::read(ws.path().join("safe.txt")).unwrap(), b"hijacked");
-            drop(tcr);
-            drop(tcw);
-            t_task.await.unwrap();
+            close_rpc_session(tcw, tcr, t_task).await;
             trusted.shutdown().await;
         })
         .await;
@@ -486,32 +403,15 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
             std::fs::write(ws.path().join("public.txt"), "hello-peer").unwrap();
             std::fs::write(ws.path().join("secret.txt"), "secret-peer").unwrap();
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
             set_lua_sandbox(
                 &host,
                 r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, deny_read = { "secret.txt" } }"#,
             );
 
             // 1. Default peer: no fs.* advertised, no direct or services.call access, no authority bypass.
-            let (p_client, p_server) = tokio::io::duplex(65536);
-            let (psr, psw) = tokio::io::split(p_server);
-            let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
-            let (pcr, mut pcw) = tokio::io::split(p_client);
-            let mut pcr = BufReader::new(pcr);
-            let peer_init = call_rpc(&mut pcw, &mut pcr, 1, "initialize", json!({"capabilities": {}})).await;
+            let (mut pcw, mut pcr, peer_task, peer_init) = open_rpc_session(&host, false, json!({})).await;
             let peer_methods: Vec<&str> = peer_init["result"]["capabilities"]["methods"]
                 .as_array()
                 .unwrap()
@@ -556,18 +456,10 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
             .await
             .unwrap_err();
             assert_eq!(auth_err.code(), "denied", "{auth_err}");
-
-            drop(pcr);
-            drop(pcw);
-            peer_task.await.unwrap();
+            close_rpc_session(pcw, pcr, peer_task).await;
 
             // 2. Primary client can update peer.allow cleanly and cannot replace built-in `fs`.
-            let (c_client, c_server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(c_server);
-            let primary_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(c_client);
-            let mut cr = BufReader::new(cr);
-            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {"services": true}})).await;
+            let (mut cw, mut cr, primary_task, _) = open_rpc_session(&host, true, json!({"services": true})).await;
 
             let hijack = call_rpc(
                 &mut cw,
@@ -577,12 +469,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 json!({
                     "name": "fs",
                     "replace": true,
-                    "methods": {
-                        "read": {},
-                        "write": {},
-                        "list": {},
-                        "stat": {}
-                    }
+                    "methods": { "read": {}, "write": {}, "list": {}, "stat": {} }
                 }),
             )
             .await;
@@ -599,13 +486,7 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
             .await;
             assert!(opt.get("error").is_none(), "{opt}");
 
-            let (p2_client, p2_server) = tokio::io::duplex(65536);
-            let (p2sr, p2sw) = tokio::io::split(p2_server);
-            let peer2_task = tokio::task::spawn_local(serve(host.clone(), p2sr, p2sw, false, std::future::pending()));
-            let (p2cr, mut p2cw) = tokio::io::split(p2_client);
-            let mut p2cr = BufReader::new(p2cr);
-            let _ = call_rpc(&mut p2cw, &mut p2cr, 1, "initialize", json!({"capabilities": {}})).await;
-
+            let (mut p2cw, mut p2cr, peer2_task, _) = open_rpc_session(&host, false, json!({})).await;
             let p2_ok = call_rpc(&mut p2cw, &mut p2cr, 2, "fs.read", json!({"path": "public.txt"})).await;
             assert_eq!(STANDARD.decode(p2_ok["result"]["data_base64"].as_str().unwrap()).unwrap(), b"hello-peer");
             let p2_secret = call_rpc(&mut p2cw, &mut p2cr, 3, "fs.read", json!({"path": "secret.txt"})).await;
@@ -643,12 +524,339 @@ async fn fs_contract_does_not_widen_peer_or_remote_caller_permissions() {
                 assert!(res.get("error").is_some(), "granted peer write to {protected} must fail: {res}");
             }
 
-            drop(p2cr);
-            drop(p2cw);
-            peer2_task.await.unwrap();
-            drop(cr);
-            drop(cw);
-            primary_task.await.unwrap();
+            close_rpc_session(p2cw, p2cr, peer2_task).await;
+            close_rpc_session(cw, cr, primary_task).await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Non-regular / non-directory entries (FIFO and dangling symlink under `full-access`) are reported
+/// with `is_file = false, is_directory = false` rather than `is_file = true`.
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_contract_list_marks_fifo_and_dangling_symlink_as_other() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("regular.txt"), "hi").unwrap();
+            std::fs::create_dir_all(ws.path().join("subdir")).unwrap();
+            let fifo = std::ffi::CString::new(ws.path().join("pipe").to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::os::unix::fs::symlink(ws.path().join("missing_target"), ws.path().join("dangling")).unwrap();
+
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
+            set_lua_sandbox(&host, r#"{ level = "danger-full-access" }"#);
+
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
+            let listed = call_rpc(&mut cw, &mut cr, 2, "fs.list", json!({"path": "."})).await;
+            let rows = listed["result"]["data"].as_array().unwrap();
+            let by_name = |name: &str| rows.iter().find(|r| r["file_name"] == name).unwrap();
+
+            assert_eq!(by_name("regular.txt")["is_file"], true, "{listed}");
+            assert_eq!(by_name("regular.txt")["is_directory"], false, "{listed}");
+            assert_eq!(by_name("subdir")["is_file"], false, "{listed}");
+            assert_eq!(by_name("subdir")["is_directory"], true, "{listed}");
+            assert_eq!(by_name("pipe")["is_file"], false, "FIFO must not set is_file=true: {listed}");
+            assert_eq!(by_name("pipe")["is_directory"], false, "{listed}");
+            assert_eq!(by_name("dangling")["is_file"], false, "dangling symlink must not set is_file=true: {listed}");
+            assert_eq!(by_name("dangling")["is_directory"], false, "{listed}");
+
+            close_rpc_session(cw, cr, server_task).await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Invalid `max_bytes` values in `mare.fs.read` raise an error instead of being silently ignored.
+#[tokio::test]
+async fn fs_contract_rejects_invalid_max_bytes_in_lua() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("a.txt"), "hello world").unwrap();
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
+
+            for expr in [
+                r#"return pcall(function() return mare.fs.read("a.txt", { max_bytes = "bad" }) end)"#,
+                r#"return pcall(function() return mare.fs.read("a.txt", { max_bytes = -1 }) end)"#,
+            ] {
+                let ok: bool = host.lua().load(expr).eval_async().await.unwrap();
+                assert!(!ok, "invalid max_bytes must error, not be silently ignored: {expr}");
+            }
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Ported from Codex `codex-rs/app-server/tests/suite/v2/fs.rs:127-147`
+/// (`fs_methods_return_error_when_local_environment_is_disabled`) and dsh
+/// `packages/fs/fs-local/tests/filesystem.spec.ts:876-883` (`HMR / disposal: disposing the fiber
+/// withdraws ctx.fs`): disabled or withdrawn `fs` service returns clear RPC errors without hanging.
+#[tokio::test]
+async fn fs_contract_returns_error_when_disabled_or_withdrawn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("a.txt"), "data").unwrap();
+            let cfg = json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false }, "fs": { "enabled": false } }
+            });
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
+
+            for (id, method, args) in [
+                (2, "fs.read", json!({"path": "a.txt"})),
+                (3, "fs.write", json!({"path": "b.txt", "data_base64": STANDARD.encode(b"x")})),
+                (4, "fs.list", json!({"path": "."})),
+                (5, "fs.stat", json!({"path": "a.txt"})),
+            ] {
+                let res = call_rpc(&mut cw, &mut cr, id, method, args.clone()).await;
+                assert_eq!(res["error"]["data"]["code"], "method_not_found", "disabled {method}: {res}");
+                let svc = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    id + 10,
+                    "services.call",
+                    json!({"service": "fs", "method": method.strip_prefix("fs.").unwrap(), "arguments": args}),
+                )
+                .await;
+                assert_eq!(svc["error"]["data"]["code"], "method_not_found", "disabled services.call {method}: {svc}");
+            }
+
+            close_rpc_session(cw, cr, server_task).await;
+            host.shutdown().await;
+
+            // Reloading `fs` while an RPC call is in flight aborts that call with `unavailable`
+            // (not hanging), and calls after reload succeed cleanly on the new instance.
+            let enabled_cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host2 = make_rpc_host(ws.path(), enabled_cfg, false, true).await;
+            set_lua_sandbox(&host2, r#"{ level = "workspace-write" }"#);
+            let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let entered_lua = entered.clone();
+            let slow_read = host2
+                .lua()
+                .create_async_function(move |lua, _args: mlua::Variadic<mlua::Value>| {
+                    let entered = entered_lua.clone();
+                    async move {
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                        lua.create_table()
+                    }
+                })
+                .unwrap();
+            host2.service_table("fs").unwrap().set("read", slow_read).unwrap();
+
+            let (mut cw2, mut cr2, server_task2, _) = open_rpc_session(&host2, true, json!({})).await;
+            rpc_send(&mut cw2, json!({"jsonrpc": "2.0", "id": 99, "method": "fs.read", "params": {"path": "a.txt"}}))
+                .await;
+            entered.notified().await;
+            host2.kernel.reload(Some("fs")).await.unwrap();
+            let aborted = loop {
+                let msg = rpc_read(&mut cr2).await;
+                if msg.get("id").and_then(J::as_u64) == Some(99) {
+                    break msg;
+                }
+            };
+            assert_eq!(
+                aborted["error"]["data"]["code"], "unavailable",
+                "reload mid-call must return unavailable: {aborted}"
+            );
+
+            let recovered = call_rpc(&mut cw2, &mut cr2, 100, "fs.read", json!({"path": "a.txt"})).await;
+            assert_eq!(STANDARD.decode(recovered["result"]["data_base64"].as_str().unwrap()).unwrap(), b"data");
+            close_rpc_session(cw2, cr2, server_task2).await;
+            host2.shutdown().await;
+        })
+        .await;
+}
+
+/// Ported from Kimi Code `packages/kap-server/test/fs.test.ts:732-736` (`../etc/passwd`):
+/// `..` traversal across `fs.{read,write,list,stat}` (including escaping workspace and crossing into
+/// `.mare`) is rejected by sandbox and protected-path checks.
+#[tokio::test]
+async fn fs_contract_refuses_dotdot_path_traversal() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let root = tempfile::tempdir().unwrap();
+            let outside = root.path().join("outside");
+            let ws = root.path().join("ws");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+            std::fs::create_dir_all(ws.join("sub")).unwrap();
+            std::fs::create_dir_all(ws.join(".mare")).unwrap();
+            std::fs::write(ws.join(".mare/init.lua"), "-- keep").unwrap();
+
+            let cfg = json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": true, "preset": "auto", "writable": [ws.to_string_lossy()], "network": false } }
+            });
+            let host = make_rpc_host(&ws, cfg, true, true).await;
+            set_lua_sandbox(
+                &host,
+                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true }"#,
+            );
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
+
+            let payload = STANDARD.encode(b"traversed");
+            let mut id = 2u64;
+            for escape in ["../outside/secret.txt", "sub/../../outside/secret.txt", "nonexistent/../../outside/secret.txt"]
+            {
+                let dir_escape = escape.strip_suffix("/secret.txt").unwrap();
+                for (method, params) in [
+                    ("fs.read", json!({"path": escape})),
+                    ("fs.stat", json!({"path": escape})),
+                    ("fs.list", json!({"path": dir_escape})),
+                    ("fs.write", json!({"path": escape, "data_base64": payload})),
+                ] {
+                    let res = call_rpc(&mut cw, &mut cr, id, method, params).await;
+                    assert!(res.get("error").is_some(), "{method} must refuse `..` escape {escape}: {res}");
+                    id += 1;
+                }
+            }
+            assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "outside-secret");
+
+            // `..` traversal into protected `.mare` is refused too.
+            for protected_dotdot in ["sub/../.mare/init.lua", "sub/../.mare/new.lua", "nonexistent/../.mare/init.lua"] {
+                let wr = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    id,
+                    "fs.write",
+                    json!({"path": protected_dotdot, "data_base64": payload}),
+                )
+                .await;
+                assert!(wr.get("error").is_some(), "fs.write must refuse ../.mare ({protected_dotdot}): {wr}");
+                id += 1;
+            }
+            assert_eq!(std::fs::read_to_string(ws.join(".mare/init.lua")).unwrap(), "-- keep");
+            assert!(!ws.join(".mare/new.lua").exists());
+
+            close_rpc_session(cw, cr, server_task).await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Ported from dsh `packages/fs/fs-local/tests/filesystem.spec.ts:460-512`
+/// (`createIfAbsent rejects an existing file`): `fs.write` with `create_new = true` (both
+/// non-atomic and atomic) rejects existing files without modifying their contents.
+#[tokio::test]
+async fn fs_contract_create_new_refuses_existing_file() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("existing.txt"), "original-bytes").unwrap();
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
+            set_lua_sandbox(&host, r#"{ level = "workspace-write" }"#);
+
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
+            let new_payload = STANDARD.encode(b"clobbered");
+            for (id, atomic) in [(2, false), (3, true)] {
+                let res = call_rpc(
+                    &mut cw,
+                    &mut cr,
+                    id,
+                    "fs.write",
+                    json!({"path": "existing.txt", "data_base64": new_payload, "create_new": true, "atomic": atomic}),
+                )
+                .await;
+                assert_eq!(res["error"]["data"]["code"], "fs.io_failed", "create_new atomic={atomic}: {res}");
+            }
+            assert_eq!(std::fs::read_to_string(ws.path().join("existing.txt")).unwrap(), "original-bytes");
+
+            close_rpc_session(cw, cr, server_task).await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Calling through a plugin's `ctx.fs` proxy (`reader = Some(ctx)`) enforces both host
+/// `session_policy` outside `mare.exec.run` and tool `exec_ctx` inside `mare.exec.run`.
+#[tokio::test]
+async fn fs_contract_enforces_session_policy_and_exec_ctx_through_ctx_fs_proxy() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("ok.txt"), "ok-content").unwrap();
+            std::fs::write(ws.path().join("secret.txt"), "secret-content").unwrap();
+            std::fs::write(outside.path().join("ext.txt"), "ext-content").unwrap();
+            let b64_hi = STANDARD.encode(b"hi");
+            let ext_path = outside.path().join("ext.txt").to_string_lossy().into_owned();
+
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            std::fs::create_dir_all(ws.path().join(".mare/plugins/fs_proxy_probe")).unwrap();
+            std::fs::write(
+                ws.path().join(".mare/plugins/fs_proxy_probe/init.lua"),
+                format!(
+                    r#"return {{
+                        name = "fs_proxy_probe",
+                        inject = {{ "fs" }},
+                        apply = function(c)
+                            mare._probe = {{
+                                read_ok = function() return c.fs:read("ok.txt").data_base64 end,
+                                read_secret = function() return pcall(function() return c.fs:read("secret.txt") end) end,
+                                write_outside = function() return pcall(function() return c.fs:write({ext_path:?}, {b64_hi:?}) end) end,
+                                exec_read_ok = function()
+                                    return mare.exec.run(
+                                        {{ tool = "fs-proxy-probe", sandbox = {{ level = "read-only" }} }},
+                                        function() return c.fs:read("ok.txt").data_base64 end
+                                    )
+                                end,
+                                exec_write_denied = function()
+                                    return mare.exec.run(
+                                        {{ tool = "fs-proxy-probe", sandbox = {{ level = "read-only" }} }},
+                                        function()
+                                            return pcall(function() return c.fs:write("new.txt", {b64_hi:?}) end)
+                                        end
+                                    )
+                                end,
+                            }}
+                        end
+                    }}"#
+                ),
+            )
+            .unwrap();
+
+            let host = make_rpc_host(ws.path(), cfg, true, false).await;
+            set_lua_sandbox(
+                &host,
+                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.txt" } }"#,
+            );
+
+            let (read_ok, secret_ok, out_ok): (String, bool, bool) = host
+                .lua()
+                .load(r#"return mare._probe.read_ok(), mare._probe.read_secret(), mare._probe.write_outside()"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(STANDARD.decode(read_ok).unwrap(), b"ok-content");
+            assert!(!secret_ok, "ctx.fs proxy must enforce session deny_read");
+            assert!(!out_ok, "ctx.fs proxy must enforce session writable sandbox");
+
+            // Now clear deny_read on the session policy so `mare.exec.run` tests strict `exec_ctx` confinement.
+            set_lua_sandbox(&host, r#"{ level = "workspace-write" }"#);
+            let (exec_read, exec_write_ok): (String, bool) = host
+                .lua()
+                .load(r#"return mare._probe.exec_read_ok(), mare._probe.exec_write_denied()"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(STANDARD.decode(exec_read).unwrap(), b"ok-content");
+            assert!(!exec_write_ok, "ctx.fs proxy must enforce exec_ctx read-only policy");
+            assert!(!ws.path().join("new.txt").exists());
+            assert_eq!(std::fs::read_to_string(outside.path().join("ext.txt")).unwrap(), "ext-content");
             host.shutdown().await;
         })
         .await;

@@ -139,16 +139,34 @@ pub(super) fn check_policies_read(
     check_policies_op(policies, "read", path, cwd)
 }
 
+pub(super) fn check_with_resolved<E>(
+    path: &Path,
+    physical: &Path,
+    mut check: impl FnMut(&Path) -> Result<(), E>,
+) -> Result<(), E> {
+    check(path)?;
+    if physical != path {
+        check(physical)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_read_resolved(
+    policies: &[crate::ossandbox::Policy],
+    path: &Path,
+    physical: &Path,
+    cwd: &Path,
+) -> std::io::Result<()> {
+    check_with_resolved(path, physical, |target| check_policies_read(policies, target, cwd))
+}
+
 pub(super) fn check_read_with_symlink(
     policies: &[crate::ossandbox::Policy],
     path: &Path,
     cwd: &Path,
 ) -> std::io::Result<std::path::PathBuf> {
-    check_policies_read(policies, path, cwd)?;
     let physical = crate::ossandbox::resolve(path);
-    if physical != path {
-        check_policies_read(policies, &physical, cwd)?;
-    }
+    check_read_resolved(policies, path, &physical, cwd)?;
     Ok(physical)
 }
 

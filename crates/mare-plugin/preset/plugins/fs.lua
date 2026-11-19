@@ -20,13 +20,13 @@ return {
 		end
 
 		local function fail_io(op, path, err)
-			error(lib.fail("fs.io_failed", ("%s `%s`: %s"):format(op, path, tostring(err))), 0)
+			lib.fail("fs.io_failed", ("%s `%s`: %s"):format(op, path, tostring(err)))
 		end
 
 		function Fs:read(path, opts)
 			opts = opts or {}
 			if opts.max_bytes ~= nil and opts.max_bytes < 0 then
-				error(lib.fail("invalid_arguments", "max_bytes must be non-negative"), 0)
+				lib.fail("invalid_arguments", "max_bytes must be non-negative")
 			end
 			local ok, bytes, err = pcall(fs_read, path, {
 				max_bytes = opts.max_bytes,
@@ -42,11 +42,11 @@ return {
 		function Fs:write(path, data_base64, opts)
 			opts = opts or {}
 			if type(data_base64) ~= "string" or data_base64:find("%s") then
-				error(lib.fail("invalid_arguments", "invalid data_base64"), 0)
+				lib.fail("invalid_arguments", "invalid data_base64")
 			end
 			local bytes = base64_decode(data_base64)
 			if bytes == nil then
-				error(lib.fail("invalid_arguments", "invalid data_base64"), 0)
+				lib.fail("invalid_arguments", "invalid data_base64")
 			end
 			local ok, written, err = pcall(fs_write, path, bytes, {
 				atomic = opts.atomic == true,

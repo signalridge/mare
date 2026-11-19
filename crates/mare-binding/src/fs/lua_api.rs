@@ -24,10 +24,16 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     Ok(())
 }
 
-fn policy_cwd_opt(opts: Option<&Table>, fallback: &Path) -> PathBuf {
-    opts.and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| fallback.to_path_buf())
+fn opt<T: mlua::FromLua>(opts: Option<&Table>, key: &str) -> mlua::Result<Option<T>> {
+    Ok(opts.map(|o| o.get::<Option<T>>(key)).transpose()?.flatten())
+}
+
+fn bool_opt(opts: Option<&Table>, key: &str) -> mlua::Result<bool> {
+    Ok(opt::<bool>(opts, key)?.unwrap_or(false))
+}
+
+fn policy_cwd_opt(opts: Option<&Table>, fallback: &Path) -> mlua::Result<PathBuf> {
+    Ok(opt::<String>(opts, "cwd")?.map(PathBuf::from).unwrap_or_else(|| fallback.to_path_buf()))
 }
 
 fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
@@ -37,12 +43,11 @@ fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
         .unwrap_or(0)
 }
 
-fn check_exec_read_with_symlink(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
-    crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+fn resolve_and_check_exec_read(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
     let physical = crate::ossandbox::resolve(path);
-    if physical != path {
-        crate::exec_ctx::check(lua, "read", &physical.to_string_lossy())?;
-    }
+    super::read::check_with_resolved(path, &physical, |target| {
+        crate::exec_ctx::check(lua, "read", &target.to_string_lossy())
+    })?;
     Ok(physical)
 }
 
@@ -112,23 +117,20 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "stat",
         lua.create_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
-            let strict = opts.as_ref().and_then(|o| o.get::<Option<bool>>("strict").ok().flatten()).unwrap_or(false);
-            let physical = match check_exec_read_with_symlink(lua, &path) {
+            let strict = bool_opt(opts.as_ref(), "strict")?;
+            let physical = match resolve_and_check_exec_read(lua, &path) {
                 Ok(p) => p,
                 Err(e) if strict => return nil_err(lua, e),
                 Err(e) => return Err(e),
             };
-            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c)?;
             let policies = super::read::resolve_policies(lua, opts.as_ref(), &policy_cwd)?;
-            let target = if !policies.is_empty() {
-                match super::read::check_read_with_symlink(&policies, &path, &policy_cwd) {
-                    Ok(phys) => phys,
-                    Err(e) if strict => return nil_err(lua, e),
-                    Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
-                }
-            } else {
-                physical
-            };
+            if !policies.is_empty()
+                && let Err(e) = super::read::check_read_resolved(&policies, &path, &physical, &policy_cwd)
+            {
+                return if strict { nil_err(lua, e) } else { Ok(MultiValue::from_vec(vec![Value::Nil])) };
+            }
+            let target = physical;
             let m = match std::fs::metadata(&target) {
                 Ok(m) => m,
                 Err(e) if strict => return nil_err(lua, e),
@@ -184,15 +186,17 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "read",
         lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
-            let denied = check_exec_read_with_symlink(&lua, &path);
-            let max = opts.as_ref().and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
-            let no_follow =
-                opts.as_ref().and_then(|o| o.get::<Option<bool>>("no_follow").ok().flatten()).unwrap_or(false);
+            let physical = resolve_and_check_exec_read(&lua, &path);
+            let max = opt::<u64>(opts.as_ref(), "max_bytes");
+            let no_follow = bool_opt(opts.as_ref(), "no_follow");
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
-            let policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
+            let policies = policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
             async move {
-                denied?;
-                let policies = policies?;
+                let physical = physical?;
+                let max = max?;
+                let no_follow = no_follow?;
+                let policy_cwd = policy_cwd?;
+                let policies = policies.expect("policy_cwd succeeded")?;
                 let shown = p.clone();
                 // the room for the NUL an external string appends is made here, off the Lua thread
                 let r = tokio::task::spawn_blocking(move || {
@@ -202,7 +206,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         super::read::check_policies_read(&policies, &opened, &policy_cwd)?;
                         super::read::read_file_capped(file, max, &shown)?
                     } else {
-                        let physical = super::read::check_read_with_symlink(&policies, &path, &policy_cwd)?;
+                        super::read::check_read_resolved(&policies, &path, &physical, &policy_cwd)?;
                         read_capped(&physical, max, &shown)?
                     };
                     b.reserve_exact(1);
@@ -309,15 +313,12 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let path = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
             let data = data.as_bytes().to_vec();
-            let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
-            let (append, atomic, create_new, capture_snapshot) =
-                (flag("append"), flag("atomic"), flag("create_new"), flag("capture_snapshot"));
-            let mode = opts.as_ref().and_then(|o| o.get::<Option<u32>>("mode").ok().flatten());
-            let sync_boundary = opts
-                .as_ref()
-                .map(|o| o.get::<Option<String>>("sync_boundary"))
-                .transpose()
-                .map(|boundary| boundary.flatten().map(|p| resolve(&c, &p)));
+            let append = bool_opt(opts.as_ref(), "append");
+            let atomic = bool_opt(opts.as_ref(), "atomic");
+            let create_new = bool_opt(opts.as_ref(), "create_new");
+            let capture_snapshot = bool_opt(opts.as_ref(), "capture_snapshot");
+            let mode = opt::<u32>(opts.as_ref(), "mode");
+            let sync_boundary = opt::<String>(opts.as_ref(), "sync_boundary").map(|b| b.map(|p| resolve(&c, &p)));
             let boundary_denied = sync_boundary
                 .as_ref()
                 .ok()
@@ -327,24 +328,26 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             // the policy the check was made against: preserved in full into the blocking write so
             // protected subpaths (`.git`, `.mare`, `deny_read`) are re-checked after opening the
             // parent directory handle
-            let explicit_root = opts
-                .as_ref()
-                .map(|o| o.get::<Option<String>>("root"))
-                .transpose()
-                .map(|r| r.flatten().map(|p| resolve(&c, &p)));
+            let explicit_root = opt::<String>(opts.as_ref(), "root").map(|r| r.map(|p| resolve(&c, &p)));
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
-            let extra_policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
+            let extra_policies =
+                policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
             let exec_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
             // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal);
             // explicit `capture_snapshot` also covers host/RPC writes outside tool calls
             let tool_snap = crate::snapshot::in_tool(&lua);
-            let host_snap = (capture_snapshot && tool_snap.is_none()).then(|| crate::snapshot::handle(&lua));
+            let host_snap = (capture_snapshot.as_ref().copied().unwrap_or(false) && tool_snap.is_none())
+                .then(|| crate::snapshot::handle(&lua));
             async move {
                 denied?;
+                let (append, atomic, create_new, capture_snapshot) = (append?, atomic?, create_new?, capture_snapshot?);
+                let _ = capture_snapshot;
+                let mode = mode?;
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
                 let explicit_root = explicit_root?;
-                let extra_policies = extra_policies?;
+                let policy_cwd = policy_cwd?;
+                let extra_policies = extra_policies.expect("policy_cwd succeeded")?;
                 let extra_check = super::read::check_policies_op(&extra_policies, "write", &path, &policy_cwd);
                 let active_policy = match exec_policy {
                     Some(pol) => Some(extra_policies.into_iter().fold(pol, |a, b| a.intersect(&b))),
@@ -471,21 +474,19 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "list",
         lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let dir = resolve(&c, &p);
-            let denied = check_exec_read_with_symlink(&lua, &dir);
+            let physical = resolve_and_check_exec_read(&lua, &dir);
             let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|a| a.policy));
-            let bool_opt = |key: &str| {
-                opts.as_ref().map(|o| o.get::<Option<bool>>(key)).transpose().map(|v| v.flatten().unwrap_or(false))
-            };
-            let strict = bool_opt("strict");
-            let no_follow = bool_opt("no_follow");
-            let filter_denied = bool_opt("filter_denied");
-            let max_entries =
-                opts.as_ref().map(|o| o.get::<Option<usize>>("max_entries")).transpose().map(|v| v.flatten());
+            let strict = bool_opt(opts.as_ref(), "strict");
+            let no_follow = bool_opt(opts.as_ref(), "no_follow");
+            let filter_denied = bool_opt(opts.as_ref(), "filter_denied");
+            let max_entries = opt::<usize>(opts.as_ref(), "max_entries");
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
-            let extra_policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
+            let extra_policies =
+                policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
             async move {
-                let _ = denied?;
-                let mut policies = extra_policies?;
+                let physical = physical?;
+                let policy_cwd = policy_cwd?;
+                let mut policies = extra_policies.expect("policy_cwd succeeded")?;
                 if let Some(p) = policy? {
                     policies.push(p);
                 }
@@ -496,12 +497,10 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let r = tokio::task::spawn_blocking(move || {
                     super::dir::list_dir_entries_checked(
                         &dir,
+                        Some(&physical),
                         &policies,
                         &policy_cwd,
-                        strict,
-                        no_follow,
-                        filter_denied,
-                        max_entries,
+                        super::dir::ListDirOpts { strict, no_follow, filter_denied, max_entries },
                     )
                 })
                 .await
@@ -510,10 +509,10 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     Ok((mut v, truncated)) => {
                         v.sort();
                         let t = lua.create_table()?;
-                        for (i, (n, d)) in v.into_iter().enumerate() {
+                        for (i, (n, kind)) in v.into_iter().enumerate() {
                             let e = lua.create_table()?;
                             e.set("name", n)?;
-                            e.set("kind", if d { "dir" } else { "file" })?;
+                            e.set("kind", kind.as_str())?;
                             t.set(i + 1, e)?;
                         }
                         if truncated {

@@ -67,6 +67,48 @@ fn set_lua_sandbox(host: &Host, spec: &str) {
     host.lua().load(format!(r#"mare.proc.sandbox.set_current(mare.proc.sandbox.policy({spec}))"#)).exec().unwrap();
 }
 
+async fn make_rpc_host(
+    cwd: &std::path::Path,
+    config: J,
+    project_trusted: bool,
+    no_user_plugins: bool,
+) -> std::sync::Arc<Host> {
+    Host::new(mare_host::HostOptions {
+        cwd: cwd.to_owned(),
+        mode: mare_plugin::Mode::Print,
+        config,
+        load_init: false,
+        project_trusted,
+        args: json!({"no_session": true}),
+        no_user_plugins,
+    })
+    .await
+    .unwrap()
+}
+
+type RpcReader = BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>;
+type RpcWriter = tokio::io::WriteHalf<tokio::io::DuplexStream>;
+
+async fn open_rpc_session(
+    host: &std::sync::Arc<Host>,
+    primary: bool,
+    caps: J,
+) -> (RpcWriter, RpcReader, tokio::task::JoinHandle<()>, J) {
+    let (client, server) = tokio::io::duplex(65536);
+    let (sr, sw) = tokio::io::split(server);
+    let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, primary, std::future::pending()));
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut cr = BufReader::new(cr);
+    let init = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": caps})).await;
+    (cw, cr, task, init)
+}
+
+async fn close_rpc_session(cw: RpcWriter, cr: RpcReader, task: tokio::task::JoinHandle<()>) {
+    drop(cr);
+    drop(cw);
+    task.await.unwrap();
+}
+
 #[cfg(unix)]
 fn pid_terminated(pid: u32) -> bool {
     if !std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success() {

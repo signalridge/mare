@@ -58,15 +58,39 @@ fn host_protected(policies: &[crate::ossandbox::Policy], path: &Path) -> bool {
     policies.iter().any(|p| p.is_host_protected_path(path))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum EntryKind {
+    Dir,
+    File,
+    Other,
+}
+
+impl EntryKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Dir => "dir",
+            Self::File => "file",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ListDirOpts {
+    pub(super) strict: bool,
+    pub(super) no_follow: bool,
+    pub(super) filter_denied: bool,
+    pub(super) max_entries: Option<usize>,
+}
+
 pub(super) fn list_dir_entries_checked(
     dir: &Path,
+    resolved_dir: Option<&Path>,
     policies: &[crate::ossandbox::Policy],
     policy_cwd: &Path,
-    strict: bool,
-    no_follow: bool,
-    filter_denied: bool,
-    max_entries: Option<usize>,
-) -> std::io::Result<(Vec<(String, bool)>, bool)> {
+    opts: ListDirOpts,
+) -> std::io::Result<(Vec<(String, EntryKind)>, bool)> {
+    let ListDirOpts { strict, no_follow, filter_denied, max_entries } = opts;
     let cap = max_entries.unwrap_or(usize::MAX);
     let mut v = Vec::new();
     let mut truncated = false;
@@ -110,19 +134,35 @@ pub(super) fn list_dir_entries_checked(
                     truncated = true;
                     break;
                 }
-                let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
-                v.push((name, is_dir));
+                let kind = match entry.file_type() {
+                    Ok(ft) if ft.is_dir() => EntryKind::Dir,
+                    Ok(ft) if ft.is_file() => EntryKind::File,
+                    _ => EntryKind::Other,
+                };
+                v.push((name, kind));
             }
             return Ok((v, truncated));
         }
     }
 
     // The directory itself must be readable, as on the no-follow path (including symlink target).
-    let physical_dir = match super::read::check_read_with_symlink(policies, dir, policy_cwd) {
-        Ok(p) => p,
-        Err(e) => return if strict { Err(e) } else { Ok((Vec::new(), false)) },
+    let owned_physical;
+    let physical_dir = match resolved_dir {
+        Some(physical) => {
+            if let Err(e) = super::read::check_read_resolved(policies, dir, physical, policy_cwd) {
+                return if strict { Err(e) } else { Ok((Vec::new(), false)) };
+            }
+            physical
+        }
+        None => match super::read::check_read_with_symlink(policies, dir, policy_cwd) {
+            Ok(p) => {
+                owned_physical = p;
+                &owned_physical
+            }
+            Err(e) => return if strict { Err(e) } else { Ok((Vec::new(), false)) },
+        },
     };
-    let rd = match std::fs::read_dir(&physical_dir) {
+    let rd = match std::fs::read_dir(physical_dir) {
         Ok(rd) => rd,
         Err(e) if strict => return Err(e),
         Err(_) => return Ok((Vec::new(), false)),
@@ -150,7 +190,12 @@ pub(super) fn list_dir_entries_checked(
             truncated = true;
             break;
         }
-        v.push((entry.file_name().to_string_lossy().into_owned(), path.is_dir()));
+        let kind = match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => EntryKind::Dir,
+            Ok(m) if m.is_file() => EntryKind::File,
+            _ => EntryKind::Other,
+        };
+        v.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
     Ok((v, truncated))
 }
@@ -164,7 +209,7 @@ fn list_dir_entries_from_fd(
     strict: bool,
     filter_denied: bool,
     cap: usize,
-) -> std::io::Result<(Vec<(String, bool)>, bool)> {
+) -> std::io::Result<(Vec<(String, EntryKind)>, bool)> {
     use std::ffi::CStr;
     use std::os::fd::IntoRawFd;
 
@@ -223,8 +268,16 @@ fn list_dir_entries_from_fd(
         }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let rc = unsafe { libc::fstatat(libc::dirfd(guard.0), cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
-        let is_dir = rc == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
-        v.push((name, is_dir));
+        let kind = if rc == 0 {
+            match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => EntryKind::Dir,
+                libc::S_IFREG => EntryKind::File,
+                _ => EntryKind::Other,
+            }
+        } else {
+            EntryKind::Other
+        };
+        v.push((name, kind));
     }
     Ok((v, truncated))
 }
@@ -244,7 +297,8 @@ pub(crate) fn list_dir_entries(
     dir: &Path,
     policy: Option<&crate::ossandbox::Policy>,
     strict: bool,
-) -> std::io::Result<Vec<(String, bool)>> {
+) -> std::io::Result<Vec<(String, EntryKind)>> {
     let policies: Vec<crate::ossandbox::Policy> = policy.cloned().into_iter().collect();
-    list_dir_entries_checked(dir, &policies, Path::new("/"), strict, false, false, None).map(|(v, _)| v)
+    list_dir_entries_checked(dir, None, &policies, Path::new("/"), ListDirOpts { strict, ..Default::default() })
+        .map(|(v, _)| v)
 }

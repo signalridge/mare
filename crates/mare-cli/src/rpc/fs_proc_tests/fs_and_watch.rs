@@ -1,57 +1,20 @@
 use super::*;
 
 #[tokio::test]
-async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
+async fn rpc_initialize_advertises_watch_and_process_capabilities() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let ws = tempfile::tempdir().unwrap();
-            let outside = tempfile::tempdir().unwrap();
-            let outside_file = outside.path().join("outside.txt");
-            std::fs::write(&outside_file, "secret-outside").unwrap();
-            std::fs::create_dir_all(ws.path().join("sub")).unwrap();
-            std::fs::create_dir_all(ws.path().join(".git")).unwrap();
-            std::fs::write(ws.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-            std::fs::write(ws.path().join("secret.txt"), "top-secret").unwrap();
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(outside.path(), ws.path().join("escape_link")).unwrap();
+            let host = make_rpc_host(
+                ws.path(),
+                json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                false,
+                true,
+            )
+            .await;
 
-            let host = Host::new(mare_host::HostOptions {
-                cwd: ws.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
-                load_init: false,
-                project_trusted: false,
-                args: json!({"no_session": true}),
-                no_user_plugins: true,
-            })
-            .await
-            .unwrap();
-            set_lua_sandbox(
-                &host,
-                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.txt" } }"#,
-            );
-
-            // Peer connection must not access fs.* or process.* without peer.allow.
-            let (p_client, p_server) = tokio::io::duplex(65536);
-            let (psr, psw) = tokio::io::split(p_server);
-            let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
-            let (pcr, mut pcw) = tokio::io::split(p_client);
-            let mut pcr = BufReader::new(pcr);
-            let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
-            let peer_deny = call_rpc(&mut pcw, &mut pcr, 1, "fs.read", json!({"path": "secret.txt"})).await;
-            assert_eq!(peer_deny["error"]["data"]["code"], "denied", "{peer_deny}");
-            drop(pcr);
-            drop(pcw);
-            peer_task.await.unwrap();
-
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let (cw, cr, server_task, init) = open_rpc_session(&host, true, json!({})).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
             let methods: Vec<&str> =
                 init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(J::as_str).collect();
@@ -59,81 +22,7 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
                 assert!(methods.contains(&m), "missing {m} in {methods:?}");
             }
 
-            // Allowed write + read + stat + max_bytes enforcement.
-            let payload = STANDARD.encode(b"hello-c18");
-            let wr =
-                call_rpc(&mut cw, &mut cr, 2, "fs.write", json!({"path": "sub/a.txt", "data_base64": payload, "atomic": true}))
-                    .await;
-            assert!(wr.get("error").is_none(), "{wr}");
-
-            let rd = call_rpc(&mut cw, &mut cr, 3, "fs.read", json!({"path": "sub/a.txt"})).await;
-            assert_eq!(STANDARD.decode(rd["result"]["data_base64"].as_str().unwrap()).unwrap(), b"hello-c18");
-
-            let capped =
-                call_rpc(&mut cw, &mut cr, 4, "fs.read", json!({"path": "sub/a.txt", "max_bytes": 4})).await;
-            assert!(capped.get("error").is_some(), "oversized read must fail: {capped}");
-
-            let st = call_rpc(&mut cw, &mut cr, 5, "fs.stat", json!({"path": "sub/a.txt"})).await;
-            assert_eq!(st["result"]["is_file"], true);
-            assert_eq!(st["result"]["size"], 9);
-
-            // Denied writes: outside workspace, protected .git, and symlink escape.
-            let bad_out = call_rpc(
-                &mut cw,
-                &mut cr,
-                6,
-                "fs.write",
-                json!({"path": outside.path().join("bad.txt"), "data_base64": payload}),
-            )
-            .await;
-            assert!(bad_out.get("error").is_some(), "{bad_out}");
-            assert!(!outside.path().join("bad.txt").exists());
-
-            let bad_git = call_rpc(
-                &mut cw,
-                &mut cr,
-                7,
-                "fs.write",
-                json!({"path": ".git/HEAD", "data_base64": payload}),
-            )
-            .await;
-            assert!(bad_git.get("error").is_some(), "{bad_git}");
-            assert_eq!(std::fs::read_to_string(ws.path().join(".git/HEAD")).unwrap(), "ref: refs/heads/main\n");
-
-            #[cfg(unix)]
-            {
-                let bad_link = call_rpc(
-                    &mut cw,
-                    &mut cr,
-                    8,
-                    "fs.write",
-                    json!({"path": "escape_link/sym.txt", "data_base64": payload}),
-                )
-                .await;
-                assert!(bad_link.get("error").is_some(), "{bad_link}");
-                assert!(!outside.path().join("sym.txt").exists());
-            }
-
-            // Denied reads: deny_read + outside restrict_read + fs.list filtering.
-            let deny_secret = call_rpc(&mut cw, &mut cr, 9, "fs.read", json!({"path": "secret.txt"})).await;
-            assert!(deny_secret.get("error").is_some(), "{deny_secret}");
-
-            let deny_outside = call_rpc(&mut cw, &mut cr, 10, "fs.read", json!({"path": outside_file})).await;
-            assert!(deny_outside.get("error").is_some(), "{deny_outside}");
-
-            let listed = call_rpc(&mut cw, &mut cr, 11, "fs.list", json!({"path": "."})).await;
-            let names: Vec<&str> = listed["result"]["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|e| e["file_name"].as_str())
-                .collect();
-            assert!(names.contains(&"sub"), "{names:?}");
-            assert!(!names.contains(&"secret.txt"), "deny_read leaked in fs.list: {names:?}");
-
-            drop(cr);
-            drop(cw);
-            server_task.await.unwrap();
+            close_rpc_session(cw, cr, server_task).await;
             host.shutdown().await;
         })
         .await;

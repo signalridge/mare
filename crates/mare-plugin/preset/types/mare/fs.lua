@@ -74,10 +74,10 @@ function mare.fs.remove(p, recursive) end
 ---@param b string
 function mare.fs.rename(a, b) end
 ---@class mare.FsListEntries
----@field [integer] {name: string, kind: "file"|"dir"}
+---@field [integer] {name: string, kind: "file"|"dir"|"other"}
 ---@field truncated? boolean
 
----@overload fun(p: string): {name: string, kind: "file"|"dir"}[]
+---@overload fun(p: string): {name: string, kind: "file"|"dir"|"other"}[]
 ---@param p string
 ---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, session_policy?: boolean, filter_denied?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
 ---@return mare.FsListEntries|nil entries, string|nil err
