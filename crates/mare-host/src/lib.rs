@@ -29,7 +29,9 @@ mod startup;
 mod ui_wait;
 pub mod workspace;
 
-pub use manager::{CloseRetryOutcome, HostManager, SessionError, SessionRuntime};
+pub use manager::{
+    CloseRetryOutcome, HostManager, ManagerShutdownReport, SessionError, SessionRuntime, SessionShutdownEntry,
+};
 pub use session_state::{
     AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PendingPrompt, PendingPromptOutcome,
     PromptRequestCache, SessionPromptReceipts, alloc_conn_id,
@@ -37,7 +39,7 @@ pub use session_state::{
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;
-pub use workspace::{WorkspaceId, WorkspaceState};
+pub use workspace::{WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState};
 
 /// What the interactive frontend gets when startup is about to install packages
 /// ([`Host::with_ui_first_frame`]): answer `shown` once its input frame is on screen; `progress`

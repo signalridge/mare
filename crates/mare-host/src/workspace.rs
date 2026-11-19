@@ -1,9 +1,13 @@
 //! Workspace identity and trust/config state (BD-0c / SPEC §5.13.1).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
+
+use crate::Host;
 
 /// Canonical workspace identity (SPEC §5.13.1, `batch-2/fable-v2.md:514`).
 /// `env_id` is always `"local"` in single-machine deployments.
@@ -65,6 +69,147 @@ impl WorkspaceState {
 
     pub fn summarize_resources(&self) -> Vec<(&'static str, usize)> {
         mare_config::trust::summarize(&self.root)
+    }
+}
+
+/// Snapshot of a loaded workspace tracked by [`WorkspaceRegistry`] (`BD12`).
+#[derive(Clone, Debug)]
+pub struct WorkspaceSnapshot {
+    pub id: WorkspaceId,
+    pub root: PathBuf,
+    pub trusted: bool,
+    pub config_snapshot: serde_json::Value,
+    pub session_ids: Vec<String>,
+}
+
+struct WorkspaceEntry {
+    root: PathBuf,
+    trusted_override: Option<bool>,
+    sessions: BTreeMap<String, Weak<Host>>,
+}
+
+impl WorkspaceEntry {
+    fn prune(&mut self) {
+        self.sessions.retain(|_, w| w.strong_count() > 0);
+    }
+
+    fn snapshot(&mut self, id: &WorkspaceId) -> Option<WorkspaceSnapshot> {
+        self.prune();
+        let live: Vec<(&String, Arc<Host>)> =
+            self.sessions.iter().filter_map(|(sid, w)| w.upgrade().map(|h| (sid, h))).collect();
+        let (trusted, config_snapshot) = {
+            let (_, first) = live.first()?;
+            (
+                self.trusted_override.unwrap_or_else(|| first.workspace.is_trusted()),
+                first.workspace.config_snapshot.borrow().clone(),
+            )
+        };
+        let session_ids = live.into_iter().map(|(sid, _)| sid.clone()).collect();
+        Some(WorkspaceSnapshot { id: id.clone(), root: self.root.clone(), trusted, config_snapshot, session_ids })
+    }
+}
+
+/// Multi-session registry indexing active sessions by canonical [`WorkspaceId`] (`BD12`).
+///
+/// Sessions opened in the same canonical workspace (including via symlinks) share trust updates
+/// without affecting sessions in other workspaces.
+#[derive(Default)]
+pub struct WorkspaceRegistry {
+    entries: RefCell<HashMap<WorkspaceId, WorkspaceEntry>>,
+}
+
+impl WorkspaceRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach a loaded session `Host` to its canonical workspace entry, propagating any active
+    /// trust override set on that workspace.
+    pub fn attach(&self, session_id: &str, host: &Arc<Host>) {
+        let ws_id = host.workspace.id().clone();
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries.entry(ws_id).or_insert_with(|| WorkspaceEntry {
+            root: host.workspace.root.clone(),
+            trusted_override: None,
+            sessions: BTreeMap::new(),
+        });
+        entry.prune();
+        if let Some(trusted) = entry.trusted_override {
+            host.workspace.set_trusted(trusted);
+        }
+        entry.sessions.insert(session_id.to_string(), Arc::downgrade(host));
+    }
+
+    /// Detach `session_id` from `workspace_id`, removing the entry once no live sessions remain.
+    pub fn detach(&self, workspace_id: &WorkspaceId, session_id: &str) {
+        let mut entries = self.entries.borrow_mut();
+        let Some(entry) = entries.get_mut(workspace_id) else { return };
+        entry.sessions.remove(session_id);
+        entry.prune();
+        if entry.sessions.is_empty() {
+            entries.remove(workspace_id);
+        }
+    }
+
+    /// Return a live snapshot for `workspace_id`, if at least one session is loaded there.
+    pub fn get(&self, workspace_id: &WorkspaceId) -> Option<WorkspaceSnapshot> {
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries.get_mut(workspace_id)?;
+        let snap = entry.snapshot(workspace_id);
+        if snap.is_none() {
+            entries.remove(workspace_id);
+        }
+        snap
+    }
+
+    /// Snapshot all currently loaded workspaces sorted by canonical `cwd`.
+    pub fn list(&self) -> Vec<WorkspaceSnapshot> {
+        let mut entries = self.entries.borrow_mut();
+        entries.retain(|_, entry| {
+            entry.prune();
+            !entry.sessions.is_empty()
+        });
+        let mut out: Vec<WorkspaceSnapshot> = entries.iter_mut().filter_map(|(id, e)| e.snapshot(id)).collect();
+        out.sort_by(|a, b| a.id.cwd.cmp(&b.id.cwd));
+        out
+    }
+
+    /// Number of workspaces with at least one active session.
+    pub fn len(&self) -> usize {
+        self.list().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Update trust for every active session in `workspace_id` (optionally persisting via
+    /// [`WorkspaceState::save_trust`]). Returns `Ok(true)` if the workspace is loaded, `Ok(false)`
+    /// otherwise.
+    pub fn set_trust(&self, workspace_id: &WorkspaceId, trusted: bool, persist: bool) -> Result<bool> {
+        let hosts: Vec<Arc<Host>> = {
+            let mut entries = self.entries.borrow_mut();
+            let Some(entry) = entries.get_mut(workspace_id) else {
+                return Ok(false);
+            };
+            entry.prune();
+            if entry.sessions.is_empty() {
+                entries.remove(workspace_id);
+                return Ok(false);
+            }
+            entry.trusted_override = Some(trusted);
+            entry.sessions.values().filter_map(Weak::upgrade).collect()
+        };
+        let Some(first) = hosts.first() else {
+            return Ok(false);
+        };
+        if persist {
+            first.workspace.save_trust(trusted)?;
+        }
+        for host in hosts {
+            host.workspace.set_trusted(trusted);
+        }
+        Ok(true)
     }
 }
 
