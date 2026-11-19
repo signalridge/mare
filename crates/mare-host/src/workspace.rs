@@ -19,7 +19,7 @@ impl WorkspaceId {
     /// Build a canonical local [`WorkspaceId`] by resolving symlinks when possible.
     pub fn local(cwd: impl AsRef<Path>) -> Self {
         let cwd = cwd.as_ref();
-        let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| dunce::simplified(cwd).to_path_buf());
         Self { env_id: Self::LOCAL_ENV_ID, cwd: canonical }
     }
 }
@@ -114,6 +114,12 @@ mod tests {
             let id = WorkspaceId::local(&real);
             assert_eq!(id.env_id, "local");
         }
+
+        // Nonexistent child path falls back via dunce::simplified without panicking.
+        let missing = dir.path().join("does-not-exist-yet");
+        let id_missing = WorkspaceId::local(&missing);
+        assert_eq!(id_missing.env_id, "local");
+        assert_eq!(id_missing.cwd, dunce::simplified(&missing));
     }
 
     #[test]

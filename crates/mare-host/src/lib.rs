@@ -122,16 +122,11 @@ struct ReloadInfo {
 }
 
 impl Host {
-    /// Synchronize the Lua `NetOriginSource` with the kernel's current session identity and
-    /// policy epoch counter so subsequent `approver(lua)` captures freeze the origin (LZ201).
+    /// Synchronize the Lua `NetOriginSource` with the kernel's current session identity so
+    /// subsequent `approver(lua)` captures freeze the origin (LZ201).
     pub fn sync_net_origin(&self) {
         let (session_id, session_epoch) = self.kernel.event_log().session_identity();
-        mare_binding::netauth::set_origin_source(
-            self.lua(),
-            session_id,
-            session_epoch,
-            Some(self.kernel.policy_epoch_counter()),
-        );
+        mare_binding::netauth::set_origin_source(self.lua(), session_id, session_epoch);
     }
     pub fn lua(&self) -> &mlua::Lua {
         self.kernel.lua()

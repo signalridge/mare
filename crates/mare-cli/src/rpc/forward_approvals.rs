@@ -175,8 +175,13 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 } else {
                     conn.flush_events().await
                 };
+                #[cfg(test)]
+                tests::wait_flush_gate().await;
                 if !flushed || cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                     return unavailable("RPC host: no answer to approval.request");
+                }
+                if !conn.is_answerer() || !conn.caps.borrow().approvals {
+                    return unavailable("RPC host withdrew capabilities.approvals");
                 }
                 let request =
                     conn.call_with_timeout(methods::APPROVAL_REQUEST, params_json, conn.approval_timeout.get());
@@ -234,4 +239,37 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
         conn.host.answerer.push_approval_voter(conn.id, release);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use tokio::sync::oneshot;
+
+    std::thread_local! {
+        static FLUSH_GATE: std::cell::RefCell<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) async fn wait_flush_gate() {
+        let pair = FLUSH_GATE.with(|cell| cell.borrow_mut().take());
+        if let Some((entered, release)) = pair {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+    }
+
+    pub(in crate::rpc) fn arm_flush_gate() -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        FLUSH_GATE.with(|cell| {
+            *cell.borrow_mut() = Some((entered_tx, release_rx));
+        });
+        (entered_rx, release_tx)
+    }
+
+    pub(in crate::rpc) fn clear_flush_gate() {
+        FLUSH_GATE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
 }

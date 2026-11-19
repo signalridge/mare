@@ -12,7 +12,6 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use mlua::{Lua, Table};
@@ -58,20 +57,17 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
 pub struct NetAskOrigin {
     pub session_id: Option<String>,
     pub session_epoch: String,
-    pub policy_epoch: u64,
 }
 
 #[derive(Clone)]
 struct NetOriginSource {
     session: Arc<Mutex<(Option<String>, String)>>,
-    policy_epoch: Option<Arc<AtomicU64>>,
 }
 
 impl NetOriginSource {
     fn snapshot(&self) -> NetAskOrigin {
         let (session_id, session_epoch) = self.session.lock().unwrap().clone();
-        let policy_epoch = self.policy_epoch.as_ref().map_or(0, |c| c.load(Ordering::SeqCst));
-        NetAskOrigin { session_id, session_epoch, policy_epoch }
+        NetAskOrigin { session_id, session_epoch }
     }
 }
 
@@ -121,19 +117,14 @@ pub fn set_approver(lua: &Lua, approver: Option<NetApprover>) {
     }
 }
 
-/// Update the live session/policy origin source on `lua` so subsequent [`approver`] captures
-/// freeze the originating session identity (LZ201).
-pub fn set_origin_source(
-    lua: &Lua,
-    session_id: Option<String>,
-    session_epoch: String,
-    policy_epoch: Option<Arc<AtomicU64>>,
-) {
+/// Update the live session origin source on `lua` so subsequent [`approver`] captures freeze the
+/// originating session identity (LZ201).
+pub fn set_origin_source(lua: &Lua, session_id: Option<String>, session_epoch: String) {
     if let Some(src) = lua.app_data_ref::<NetOriginSource>() {
         *src.session.lock().unwrap() = (session_id, session_epoch);
         return;
     }
-    lua.set_app_data(NetOriginSource { session: Arc::new(Mutex::new((session_id, session_epoch))), policy_epoch });
+    lua.set_app_data(NetOriginSource { session: Arc::new(Mutex::new((session_id, session_epoch))) });
 }
 
 /// Read the network approver bound to `lua`'s session/runtime, freezing its originating session

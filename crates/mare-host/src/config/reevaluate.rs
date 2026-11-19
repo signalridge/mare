@@ -324,8 +324,7 @@ impl Host {
                 let _ = f.call::<()>(());
             }
         }
-        self.kernel.set_config(new.clone());
-        self.workspace.update_config(new.clone());
+        super::commit_kernel_config(&self.kernel, &self.workspace, new.clone());
         // Publish config subscriptions in the same non-yielding commit as the other managed
         // registrations; plugin reloads below may suspend for an arbitrary amount of time.
         self.install_config_runtime()?;

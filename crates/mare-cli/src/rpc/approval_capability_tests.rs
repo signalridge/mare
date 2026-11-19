@@ -242,3 +242,231 @@ async fn answerer_lease_replacement_revokes_previous_answerer_and_cancels_pendin
         })
         .await;
 }
+
+#[tokio::test]
+async fn approval_request_aborts_without_sending_when_taken_over_during_flush_events() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
+            let (host, task1, mut cr1, mut cw1) = start(dir.path(), script).await;
+            initialize(&mut cr1, &mut cw1, 1, true).await;
+
+            struct BarrierReset;
+            impl Drop for BarrierReset {
+                fn drop(&mut self) {
+                    super::forward_approvals::tests::clear_flush_gate();
+                }
+            }
+            let _reset = BarrierReset;
+            let (barrier_entered, barrier_release) = super::forward_approvals::tests::arm_flush_gate();
+
+            // Trigger prompt on conn1; conn1 suspends inside flush_events().await after the pre-await check.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            tokio::time::timeout(Duration::from_secs(5), barrier_entered)
+                .await
+                .expect("conn1 must pause inside flush_events()")
+                .unwrap();
+
+            // Connect conn2 (Owner) and take over AnswererSlot while conn1 is inside flush_events().await.
+            let (client2, server2) = tokio::io::duplex(1 << 20);
+            let (sr2, sw2) = tokio::io::split(server2);
+            let task2 = tokio::task::spawn_local(super::serve::serve_inner(
+                host.clone(),
+                sr2,
+                sw2,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr2, mut cw2) = tokio::io::split(client2);
+            let mut cr2 = BufReader::new(cr2);
+            initialize(&mut cr2, &mut cw2, 10, true).await;
+
+            // Release conn1's flush_events() now that conn1 is no longer Answerer and caps.approvals is false.
+            let _ = barrier_release.send(());
+
+            // Drain conn1 through turn end: it must NEVER receive an approval.request after losing Answerer.
+            let mut saw_approval_on_1 = false;
+            loop {
+                let m = next(&mut cr1, "conn1 turn1 end without approval.request").await;
+                if m["method"] == "approval.request" {
+                    saw_approval_on_1 = true;
+                }
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(!saw_approval_on_1, "revoked conn1 must not receive approval.request after flush_events()");
+            assert!(!dir.path().join("first").exists(), "revoked turn must fail closed without executing command");
+
+            // New owner conn2 still handles subsequent approvals normally.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":11,"method":"prompt","params":{"text":"second","wait":true}}),
+            )
+            .await;
+            let mut asked_on_2 = 0;
+            loop {
+                let m = next(&mut cr2, "conn2 approval.request and turn2 response").await;
+                if m["method"] == "approval.request" {
+                    asked_on_2 += 1;
+                    rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
+                }
+                if m["id"] == 11 {
+                    break;
+                }
+            }
+            assert_eq!(asked_on_2, 1);
+            assert!(dir.path().join("second").exists());
+
+            drop(cw1);
+            drop(cw2);
+            task1.abort();
+            task2.abort();
+            let _ = task1.await;
+            let _ = task2.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn answerer_disconnect_fails_pending_approval_closed_without_transferring_to_other_owner() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([turn("first"), {"text": "done"}]);
+            let (host, task_primary, mut cr_primary, mut cw_primary) = start(dir.path(), script).await;
+
+            // Secondary Owner (owns_process_lifecycle = false) acquires AnswererSlot while primary stays
+            // connected as an idle Owner without approvals.
+            initialize(&mut cr_primary, &mut cw_primary, 1, false).await;
+
+            let (client_ans, server_ans) = tokio::io::duplex(1 << 20);
+            let (sr_ans, sw_ans) = tokio::io::split(server_ans);
+            let task_ans = tokio::task::spawn_local(super::serve::serve_inner(
+                host.clone(),
+                sr_ans,
+                sw_ans,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_ans, mut cw_ans) = tokio::io::split(client_ans);
+            let mut cr_ans = BufReader::new(cr_ans);
+            initialize(&mut cr_ans, &mut cw_ans, 10, true).await;
+            assert!(host.answerer.holder().is_some());
+
+            // Start a turn on primary (with wait=false); approval.request lands on secondary Answerer.
+            rpc_send(&mut cw_primary, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            let ask = loop {
+                let m = next(&mut cr_ans, "answerer approval.request").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            assert!(ask["id"].is_number() || ask["id"].is_string());
+
+            // Disconnect the Answerer abruptly without answering; primary stays connected.
+            drop(cw_ans);
+            drop(cr_ans);
+            tokio::time::timeout(Duration::from_secs(2), task_ans)
+                .await
+                .expect("secondary owner task should shut down promptly")
+                .unwrap();
+
+            // Primary Owner stays connected, does NOT silently inherit the pending approval, and
+            // observes the turn finish fail-closed with AnswererSlot released.
+            let mut primary_saw_approval = false;
+            loop {
+                let m = next(&mut cr_primary, "primary turn end after answerer disconnect").await;
+                if m["method"] == "approval.request" {
+                    primary_saw_approval = true;
+                }
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(!primary_saw_approval, "pending approval must not silently transfer to another connected Owner");
+            assert!(host.answerer.holder().is_none(), "disconnected answerer must release AnswererSlot");
+            assert!(!dir.path().join("first").exists(), "disconnected answerer must deny pending command");
+
+            drop(cw_primary);
+            task_primary.abort();
+            let _ = task_primary.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn peer_initialize_cannot_preempt_or_interfere_with_owner_answerer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([turn("first"), {"text": "done"}]);
+            let (host, task_owner, mut cr_owner, mut cw_owner) = start(dir.path(), script).await;
+            initialize(&mut cr_owner, &mut cw_owner, 1, true).await;
+            let holder_before = host.answerer.holder().expect("owner holds AnswererSlot");
+
+            // Connect a Peer and try to claim ui/approvals/elicitation capabilities.
+            let (client_peer, server_peer) = tokio::io::duplex(1 << 20);
+            let (sr_peer, sw_peer) = tokio::io::split(server_peer);
+            let task_peer = tokio::task::spawn_local(serve_peer(host.clone(), sr_peer, sw_peer, None));
+            let (cr_peer, mut cw_peer) = tokio::io::split(client_peer);
+            let mut cr_peer = BufReader::new(cr_peer);
+            rpc_send(
+                &mut cw_peer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "initialize",
+                    "params": {"capabilities": {"ui": true, "approvals": true, "elicitation": true}}
+                }),
+            )
+            .await;
+            let peer_init = loop {
+                let m = next(&mut cr_peer, "peer initialize response").await;
+                if m["id"] == 99 {
+                    break m;
+                }
+            };
+            let caps = &peer_init["result"]["capabilities"]["callbacks"];
+            assert_eq!(caps["ui"], false);
+            assert_eq!(caps["approvals"], false);
+            assert_eq!(caps["elicitation"], false);
+            assert_eq!(host.answerer.holder(), Some(holder_before), "Peer initialize must not touch AnswererSlot");
+
+            // Owner still receives and approves the prompt's approval.request.
+            rpc_send(
+                &mut cw_owner,
+                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go","wait":true}}),
+            )
+            .await;
+            loop {
+                let m = next(&mut cr_owner, "owner approval and turn end").await;
+                if m["method"] == "approval.request" {
+                    rpc_send(&mut cw_owner, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
+                }
+                if m["id"] == 2 {
+                    break;
+                }
+            }
+            assert!(dir.path().join("first").exists());
+
+            drop(cw_peer);
+            drop(cw_owner);
+            task_peer.abort();
+            task_owner.abort();
+            let _ = task_peer.await;
+            let _ = task_owner.await;
+            host.shutdown().await;
+        })
+        .await;
+}

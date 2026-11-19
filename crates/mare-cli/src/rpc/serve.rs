@@ -2,7 +2,6 @@
 //! select loop.
 
 use super::dispatch::handle_with_activations;
-use super::forward_ui::restore_ui;
 use super::inbound::fire_idle;
 use super::*;
 
@@ -124,7 +123,7 @@ async fn write_output<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiv
     Ok(())
 }
 
-async fn serve_inner<R, W>(
+pub(super) async fn serve_inner<R, W>(
     host: Arc<Host>,
     reader: R,
     writer: W,
@@ -620,6 +619,7 @@ async fn serve_inner<R, W>(
     }
     conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");
+    host.answerer.release(host.lua(), conn.id, "disconnected");
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
@@ -689,8 +689,6 @@ async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     fs_rpc::cleanup_watches(&conn).await;
-    host.answerer.release(host.lua(), conn.id, "disconnected");
-    restore_ui(&conn);
     super::tree_hooks::disconnect(&conn).await;
     host.kernel.dispose_ctx(conn.ctx_id).await;
     conn.owned_disposers.borrow_mut().clear();
@@ -1639,6 +1637,94 @@ pub(super) mod tests {
                 let _ = t2.await;
                 h1.shutdown().await;
                 h2.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (c, s) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(s);
+                let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(c);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init = rpc_read_reply(&mut cr, 1).await;
+                let sid_a = init["result"]["session_id"].as_str().unwrap_or_default().to_string();
+                assert!(!sid_a.is_empty());
+
+                // First prompt records receipt under sid_a; exact duplicate returns cached duplicate.
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"first-body","wait":true,"requestId":"r-dup"}}),
+                )
+                .await;
+                let p1 = rpc_read_reply(&mut cr, 2).await;
+                assert!(p1["error"].is_null() && p1["result"]["duplicate"].is_null(), "{p1}");
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"first-body","wait":true,"requestId":"r-dup"}}),
+                )
+                .await;
+                let dup = rpc_read_reply(&mut cr, 3).await;
+                assert_eq!(dup["result"]["duplicate"], true, "same session + same payload must deduplicate: {dup}");
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"text":"mutated-body","wait":true,"requestId":"r-dup"}}),
+                )
+                .await;
+                let conflict = rpc_read_reply(&mut cr, 4).await;
+                assert!(
+                    !conflict["error"].is_null(),
+                    "same requestId with different payload must fail cleanly: {conflict}"
+                );
+
+                // Starting a new session on the same Host yields a fresh session scope so r-dup is free.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.new","params":{}})).await;
+                let sn = rpc_read_reply(&mut cr, 5).await;
+                assert!(sn["error"].is_null(), "session.new failed: {sn}");
+                let sid_b = sn["result"]["id"].as_str().unwrap_or_default().to_string();
+                assert!(!sid_b.is_empty() && sid_b != sid_a, "expected distinct session id, got {sid_b} vs {sid_a}");
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":6,"method":"prompt","params":{"text":"second-body","wait":true,"requestId":"r-dup"}}),
+                )
+                .await;
+                let p2 = rpc_read_reply(&mut cr, 6).await;
+                assert!(
+                    p2["error"].is_null() && p2["result"]["duplicate"].is_null(),
+                    "new session on same Host must isolate prompt receipts from previous session: {p2}"
+                );
+                assert!(host.prompt_receipts.get(&sid_a, "r-dup").is_some());
+                assert!(host.prompt_receipts.get(&sid_b, "r-dup").is_some());
+
+                drop(cw);
+                task.abort();
+                let _ = task.await;
+                host.shutdown().await;
             })
             .await;
     }

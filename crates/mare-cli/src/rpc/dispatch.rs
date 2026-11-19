@@ -573,7 +573,7 @@ async fn handle(
             let withdraw_hooks = conn.caps.borrow().hooks && !caps.hooks;
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
-                super::forward_ui::restore_ui(conn);
+                conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
                 for m in [
                     methods::UI_SELECT,
                     methods::UI_INPUT,
@@ -1420,150 +1420,9 @@ fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mare_host::session_state::{PROMPT_REQUESTS_TOTAL_BYTES_MAX, PromptRequestCache, prompt_entry_bytes};
 
     fn fp(s: &str) -> [u8; 32] {
         prompt_content_fingerprint(s)
-    }
-
-    #[test]
-    fn prompt_request_cache_evicts_per_session_without_touching_other_sessions() {
-        // Total budget 5 is tight enough that filling s1 would exceed it unless s1's own
-        // oldest entry is evicted first.
-        let mut cache = PromptRequestCache::new(3, 8, 5, 1024 * 1024);
-        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-        cache.insert("s2".into(), "r1".into(), fp("other-1"), json!({"turn": 10}));
-        cache.insert("s2".into(), "r2".into(), fp("other-2"), json!({"turn": 11}));
-
-        // Fill s1 past its cap of 3: only s1's oldest entry ("r1") is evicted.
-        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
-        cache.insert("s1".into(), "r3".into(), fp("c3"), json!({"turn": 3}));
-        cache.insert("s1".into(), "r4".into(), fp("c4"), json!({"turn": 4}));
-
-        assert!(cache.get("s1", "r1").is_none(), "oldest s1 entry should be evicted");
-        assert_eq!(cache.get("s1", "r2").unwrap().1, json!({"turn": 2}));
-        assert_eq!(cache.get("s1", "r3").unwrap().1, json!({"turn": 3}));
-        assert_eq!(cache.get("s1", "r4").unwrap().1, json!({"turn": 4}));
-
-        // s2's receipts must remain intact.
-        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
-        assert_eq!(cache.get("s2", "r2").unwrap().1, json!({"turn": 11}));
-        assert_eq!(cache.total_entries(), 5);
-    }
-
-    #[test]
-    fn prompt_request_cache_evicts_lru_session_on_global_session_limit() {
-        let mut cache = PromptRequestCache::new(4, 2, 16, 1024 * 1024);
-        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-        cache.insert("s2".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
-
-        // Touching s1 via get makes s2 the least-recently-used session.
-        assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
-
-        // Adding s3 exceeds max_sessions=2 and must evict s2, keeping s1 intact.
-        cache.insert("s3".into(), "r1".into(), fp("c3"), json!({"turn": 3}));
-        assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted");
-        assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
-        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 3}));
-        assert_eq!(cache.session_count(), 2);
-        assert_eq!(cache.total_entries(), 2);
-    }
-
-    #[test]
-    fn prompt_request_cache_evicts_lru_session_on_global_total_entry_budget() {
-        let mut cache = PromptRequestCache::new(4, 10, 4, 1024 * 1024);
-        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
-        cache.insert("s1".into(), "r3".into(), fp("c3"), json!({"turn": 3}));
-        cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
-        assert_eq!(cache.total_entries(), 4);
-
-        // Inserting into s3 exceeds max_total_entries=4 and must evict LRU session s1 (3 entries),
-        // keeping active session s2 intact.
-        cache.insert("s3".into(), "r1".into(), fp("e1"), json!({"turn": 20}));
-        assert!(cache.get("s1", "r1").is_none(), "LRU session s1 should be evicted");
-        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
-        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
-        assert_eq!(cache.total_entries(), 2);
-    }
-
-    #[test]
-    fn prompt_request_cache_evicts_lru_session_on_global_byte_budget() {
-        let small = json!({"turn": 1});
-        let single_bytes = prompt_entry_bytes("r1", &small);
-        // Allow two small entries, but not a third.
-        let max_bytes = single_bytes * 2 + 16;
-        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
-
-        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
-        cache.insert("s2".into(), "r1".into(), fp("c2"), small.clone());
-        assert_eq!(cache.total_entries(), 2);
-        assert!(cache.total_bytes() <= max_bytes);
-
-        // Touch s1 so s2 becomes the LRU session.
-        assert!(cache.get("s1", "r1").is_some());
-
-        // Inserting into s3 exceeds max_bytes and must evict LRU session s2, keeping s1 intact.
-        cache.insert("s3".into(), "r1".into(), fp("c3"), small);
-        assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted on byte budget");
-        assert!(cache.get("s1", "r1").is_some(), "active session s1 must remain");
-        assert!(cache.get("s3", "r1").is_some(), "new session s3 must be cached");
-        assert!(cache.total_bytes() <= max_bytes);
-    }
-
-    #[test]
-    fn prompt_request_cache_skips_oversized_entry_without_evicting_existing() {
-        let small = json!({"turn": 1});
-        let max_bytes = prompt_entry_bytes("r1", &small) + 32;
-        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
-        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
-
-        let huge_answer = json!({"turn": 2, "note": "x".repeat(max_bytes)});
-        cache.insert("s2".into(), "r2".into(), fp("c2"), huge_answer);
-
-        assert_eq!(cache.get("s1", "r1").unwrap().1, small);
-        assert!(cache.get("s2", "r2").is_none(), "entry larger than max_total_bytes must not be cached");
-        assert!(cache.total_bytes() <= max_bytes);
-    }
-
-    #[test]
-    fn prompt_request_cache_stores_fixed_fingerprint_for_large_content() {
-        let answer = json!({"turnId": "t1", "duplicate": true});
-        let max_bytes = prompt_entry_bytes("r1", &answer) + 64;
-        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
-        let large_prompt = "a".repeat(1024 * 1024);
-        cache.insert("s1".into(), "r1".into(), fp(&large_prompt), answer.clone());
-
-        let (stored_fp, stored_answer) =
-            cache.get("s1", "r1").expect("large prompt fingerprint must fit in small byte budget");
-        assert_eq!(stored_fp, fp(&large_prompt));
-        assert_ne!(stored_fp, fp("different"));
-        assert_eq!(stored_answer, answer);
-        assert_eq!(cache.total_bytes(), prompt_entry_bytes("r1", &answer));
-    }
-
-    #[test]
-    fn prompt_request_cache_remove_session_clears_entries_and_frees_budget() {
-        let mut cache = PromptRequestCache::new(4, 2, 4, 1024 * 1024);
-        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
-        cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
-        assert_eq!(cache.total_entries(), 3);
-        let before_bytes = cache.total_bytes();
-
-        assert!(cache.remove_session("s1"));
-        assert!(!cache.remove_session("s1"));
-        assert!(cache.get("s1", "r1").is_none());
-        assert_eq!(cache.total_entries(), 1);
-        assert!(cache.total_bytes() < before_bytes);
-        assert_eq!(cache.session_count(), 1);
-        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
-
-        // Budget is freed so s3 can be inserted without evicting s2.
-        cache.insert("s3".into(), "r1".into(), fp("e1"), json!({"turn": 20}));
-        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
-        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
-        assert_eq!(cache.total_entries(), 2);
     }
 
     #[test]
@@ -1576,20 +1435,6 @@ mod tests {
 
         assert!(receipts.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
         assert_eq!(receipts.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
-    }
-
-    #[test]
-    fn prompt_entry_bytes_counts_both_key_copies_and_container_overhead() {
-        let answer = json!({"turnId": "t1"});
-        let base = prompt_entry_bytes("", &answer);
-        // the id is held twice: as the `entries` map key and in the `order` queue
-        assert_eq!(prompt_entry_bytes("abcd", &answer) - base, 8);
-        // the longest accepted requestId always fits the global budget, so it is always cached
-        let longest = "r".repeat(PROMPT_REQUEST_ID_MAX_BYTES);
-        let mut cache = PromptRequestCache::new(16, 16, 1024, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
-        cache.insert("s1".into(), longest.clone(), fp("c1"), answer.clone());
-        assert_eq!(cache.get("s1", &longest).unwrap().1, answer);
-        assert_eq!(cache.total_bytes(), prompt_entry_bytes(&longest, &answer));
     }
 
     #[test]

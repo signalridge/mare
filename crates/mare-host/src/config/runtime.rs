@@ -59,6 +59,7 @@ impl Host {
         let notifier = super::txn::install(self, &lua, &mare)?;
         lua.load(mare_config::CONFIG_TXN).set_name("@core/config_txn").call::<()>(mare.clone())?;
         let k = self.kernel.clone();
+        let weak_ws = Arc::downgrade(self);
         mare.set(
             "_option_changed",
             lua.create_function(move |lua, (name, value): (String, Value)| {
@@ -67,7 +68,11 @@ impl Host {
                 let mut cfg = k.config();
                 if let Some(o) = cfg.as_object_mut() {
                     o.insert(name.clone(), mare_shared::lua::lua_to_json(lua, value.clone())?);
-                    k.set_config(cfg);
+                    if let Some(h) = weak_ws.upgrade() {
+                        super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
+                    } else {
+                        k.set_config(cfg);
+                    }
                 }
                 // announced through the one redactor; the kernel copy above keeps the real value
                 let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
@@ -168,6 +173,39 @@ mod tests {
                 let timeouts: Vec<f64> =
                     host_voters[host_voters.len() - 4..].iter().map(|entry| entry.get("timeout_ms").unwrap()).collect();
                 assert_eq!(timeouts, [1.0, 0.0, 2.0, 1.0]);
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn runtime_config_mutations_sync_workspace_config_snapshot() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let host = Host::new(HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                lua.load(
+                    r#"
+                    mare._option_changed("model", "faux/echo")
+                    mare._plugin_kernel_sync("demo", "flag", true)
+                    "#,
+                )
+                .exec()
+                .unwrap();
+                assert_eq!(host.kernel.config()["model"], "faux/echo");
+                assert_eq!(host.workspace.config_snapshot.borrow()["model"], "faux/echo");
+                assert_eq!(host.kernel.config()["plugins"]["demo"]["flag"], true);
+                assert_eq!(host.workspace.config_snapshot.borrow()["plugins"]["demo"]["flag"], true);
                 host.shutdown().await;
             })
             .await;

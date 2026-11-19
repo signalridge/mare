@@ -18,11 +18,6 @@ impl Kernel {
         self.0.policy_epoch.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Shared monotonic policy-epoch counter for cross-crate origin snapshots.
-    pub fn policy_epoch_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        std::sync::Arc::clone(&self.0.policy_epoch)
-    }
-
     pub(crate) fn bump_policy_epoch(&self) {
         self.0.policy_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }

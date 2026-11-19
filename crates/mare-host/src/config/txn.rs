@@ -260,6 +260,7 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
     // the kernel's config copy of `plugins.<name>.<key>` (absent: removed); `json` is converted in
     // the staging step, so this never fails at the publish point
     let k = kernel.clone();
+    let weak_host = Arc::downgrade(host);
     mare.set(
         "_plugin_kernel_sync",
         lua.create_function(move |lua, (name, key, value): (String, String, Value)| {
@@ -280,7 +281,11 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::
                         Some(v) => own.insert(key, v),
                     };
                 }
-                k.set_config(cfg);
+                if let Some(h) = weak_host.upgrade() {
+                    super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
+                } else {
+                    k.set_config(cfg);
+                }
             }
             Ok(())
         })?,

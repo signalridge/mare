@@ -336,18 +336,6 @@ impl PromptRequestCache {
         }
     }
 
-    pub fn total_entries(&self) -> usize {
-        self.total_entries
-    }
-
-    pub fn total_bytes(&self) -> usize {
-        self.total_bytes
-    }
-
-    pub fn session_count(&self) -> usize {
-        self.sessions.len()
-    }
-
     fn touch_session(&mut self, sid: &str) {
         if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
             self.session_order.remove(pos);
@@ -604,6 +592,140 @@ mod tests {
             std::mem::size_of::<PromptRequestEntry>() + PROMPT_REQUEST_ENTRY_OVERHEAD + json_estimated_bytes(&answer)
         );
         assert_eq!(prompt_entry_bytes("abcd", &answer) - base, 8);
+        // The longest accepted requestId always fits the global budget, so it is always cached.
+        let longest = "r".repeat(mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES);
+        let mut cache = PromptRequestCache::new(16, 16, 1024, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
+        cache.insert("s1".into(), longest.clone(), fp("c1"), answer.clone());
+        assert_eq!(cache.get("s1", &longest).unwrap().1, answer);
+        assert_eq!(cache.total_bytes, prompt_entry_bytes(&longest, &answer));
+    }
+
+    fn fp(s: &str) -> [u8; 32] {
+        prompt_content_fingerprint(s)
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_per_session_without_touching_other_sessions() {
+        let mut cache = PromptRequestCache::new(3, 8, 5, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), serde_json::json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), fp("other-1"), serde_json::json!({"turn": 10}));
+        cache.insert("s2".into(), "r2".into(), fp("other-2"), serde_json::json!({"turn": 11}));
+
+        cache.insert("s1".into(), "r2".into(), fp("c2"), serde_json::json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), fp("c3"), serde_json::json!({"turn": 3}));
+        cache.insert("s1".into(), "r4".into(), fp("c4"), serde_json::json!({"turn": 4}));
+
+        assert!(cache.get("s1", "r1").is_none());
+        assert_eq!(cache.get("s1", "r2").unwrap().1, serde_json::json!({"turn": 2}));
+        assert_eq!(cache.get("s1", "r3").unwrap().1, serde_json::json!({"turn": 3}));
+        assert_eq!(cache.get("s1", "r4").unwrap().1, serde_json::json!({"turn": 4}));
+        assert_eq!(cache.get("s2", "r1").unwrap().1, serde_json::json!({"turn": 10}));
+        assert_eq!(cache.get("s2", "r2").unwrap().1, serde_json::json!({"turn": 11}));
+        assert_eq!(cache.total_entries, 5);
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_session_limit() {
+        let mut cache = PromptRequestCache::new(4, 2, 16, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), serde_json::json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), fp("c2"), serde_json::json!({"turn": 2}));
+        assert_eq!(cache.get("s1", "r1").unwrap().1, serde_json::json!({"turn": 1}));
+
+        cache.insert("s3".into(), "r1".into(), fp("c3"), serde_json::json!({"turn": 3}));
+        assert!(cache.get("s2", "r1").is_none());
+        assert_eq!(cache.get("s1", "r1").unwrap().1, serde_json::json!({"turn": 1}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, serde_json::json!({"turn": 3}));
+        assert_eq!(cache.sessions.len(), 2);
+        assert_eq!(cache.total_entries, 2);
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_total_entry_budget() {
+        let mut cache = PromptRequestCache::new(4, 10, 4, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), serde_json::json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), serde_json::json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), fp("c3"), serde_json::json!({"turn": 3}));
+        cache.insert("s2".into(), "r1".into(), fp("d1"), serde_json::json!({"turn": 10}));
+        assert_eq!(cache.total_entries, 4);
+
+        cache.insert("s3".into(), "r1".into(), fp("e1"), serde_json::json!({"turn": 20}));
+        assert!(cache.get("s1", "r1").is_none());
+        assert_eq!(cache.get("s2", "r1").unwrap().1, serde_json::json!({"turn": 10}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, serde_json::json!({"turn": 20}));
+        assert_eq!(cache.total_entries, 2);
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_byte_budget() {
+        let small = serde_json::json!({"turn": 1});
+        let single_bytes = prompt_entry_bytes("r1", &small);
+        let max_bytes = single_bytes * 2 + 16;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+        cache.insert("s2".into(), "r1".into(), fp("c2"), small.clone());
+        assert_eq!(cache.total_entries, 2);
+        assert!(cache.total_bytes <= max_bytes);
+        assert!(cache.get("s1", "r1").is_some());
+
+        cache.insert("s3".into(), "r1".into(), fp("c3"), small);
+        assert!(cache.get("s2", "r1").is_none());
+        assert!(cache.get("s1", "r1").is_some());
+        assert!(cache.get("s3", "r1").is_some());
+        assert!(cache.total_bytes <= max_bytes);
+    }
+
+    #[test]
+    fn prompt_request_cache_skips_oversized_entry_without_evicting_existing() {
+        let small = serde_json::json!({"turn": 1});
+        let max_bytes = prompt_entry_bytes("r1", &small) + 32;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+
+        let huge_answer = serde_json::json!({"turn": 2, "note": "x".repeat(max_bytes)});
+        cache.insert("s2".into(), "r2".into(), fp("c2"), huge_answer);
+
+        assert_eq!(cache.get("s1", "r1").unwrap().1, small);
+        assert!(cache.get("s2", "r2").is_none());
+        assert!(cache.total_bytes <= max_bytes);
+    }
+
+    #[test]
+    fn prompt_request_cache_stores_fixed_fingerprint_for_large_content() {
+        let answer = serde_json::json!({"turnId": "t1", "duplicate": true});
+        let max_bytes = prompt_entry_bytes("r1", &answer) + 64;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+        let large_prompt = "a".repeat(1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp(&large_prompt), answer.clone());
+
+        let (stored_fp, stored_answer) = cache.get("s1", "r1").unwrap();
+        assert_eq!(stored_fp, fp(&large_prompt));
+        assert_ne!(stored_fp, fp("different"));
+        assert_eq!(stored_answer, answer);
+        assert_eq!(cache.total_bytes, prompt_entry_bytes("r1", &answer));
+    }
+
+    #[test]
+    fn prompt_request_cache_remove_session_clears_entries_and_frees_budget() {
+        let mut cache = PromptRequestCache::new(4, 2, 4, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), serde_json::json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), serde_json::json!({"turn": 2}));
+        cache.insert("s2".into(), "r1".into(), fp("d1"), serde_json::json!({"turn": 10}));
+        assert_eq!(cache.total_entries, 3);
+        let before_bytes = cache.total_bytes;
+
+        assert!(cache.remove_session("s1"));
+        assert!(!cache.remove_session("s1"));
+        assert!(cache.get("s1", "r1").is_none());
+        assert_eq!(cache.total_entries, 1);
+        assert!(cache.total_bytes < before_bytes);
+        assert_eq!(cache.sessions.len(), 1);
+        assert_eq!(cache.get("s2", "r1").unwrap().1, serde_json::json!({"turn": 10}));
+
+        cache.insert("s3".into(), "r1".into(), fp("e1"), serde_json::json!({"turn": 20}));
+        assert_eq!(cache.get("s2", "r1").unwrap().1, serde_json::json!({"turn": 10}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, serde_json::json!({"turn": 20}));
+        assert_eq!(cache.total_entries, 2);
     }
 
     #[test]

@@ -664,7 +664,3 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
 
     Ok(())
 }
-
-pub(super) fn restore_ui(conn: &Conn) {
-    conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
-}

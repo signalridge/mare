@@ -5,3 +5,13 @@ pub(crate) mod eval;
 mod reevaluate;
 mod runtime;
 mod txn;
+
+/// Commit effective host config to both the kernel snapshot and workspace snapshot together.
+pub(crate) fn commit_kernel_config(
+    kernel: &mare_kernel::Kernel,
+    workspace: &crate::WorkspaceState,
+    cfg: serde_json::Value,
+) {
+    kernel.set_config(cfg.clone());
+    workspace.update_config(cfg);
+}
