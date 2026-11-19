@@ -106,8 +106,8 @@ pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
-/// Maximum timeout accepted for `initialize.callbackTimeoutMs` (aligned with Codex `600s` hook max).
-pub const MAX_CALLBACK_TIMEOUT_MS: u64 = 600_000;
+/// Maximum timeout accepted for `initialize.callbackTimeoutMs` (aligned with `3_600_000`ms / 1h host & Codex cap).
+pub const MAX_CALLBACK_TIMEOUT_MS: u64 = 3_600_000;
 
 pub const JSONRPC: &str = "2.0";
 
@@ -501,7 +501,7 @@ pub struct InitializeParams {
     /// Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply).
     #[serde(default)]
     pub capabilities: ClientCapabilities,
-    /// Timeout for callbacks into the host (default 30000).
+    /// Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000).
     #[serde(default)]
     pub callback_timeout_ms: Option<u64>,
     /// Optional human approval timeout in milliseconds; absent means wait without a deadline.

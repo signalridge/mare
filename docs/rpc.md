@@ -193,7 +193,7 @@ value the server doesn't know is rejected and treated as `deny` (fail-closed). E
 answer are ignored; `amendment` is opaque to core and passed to the permissions plugin as-is.
 
 Each request runs in its own task, so a long `prompt` never blocks callbacks. Ordinary callbacks
-time out after `callbackTimeoutMs` (default 30 s); human `approval.request` waits indefinitely
+time out after `callbackTimeoutMs` (default 30 s, clamped to `1..=3600000` ms); human `approval.request` waits indefinitely
 unless `approvalTimeoutMs` is explicitly set. Turn cancellation, shutdown, or connection loss ends
 an approval wait immediately and counts as denial. A timeout, a disconnect or an invalid answer is
 handled by the hook's class (SPEC §3.6 part three): host tools return an error; **policy-class hooks**

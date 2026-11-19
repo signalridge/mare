@@ -629,18 +629,48 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             lua.globals().set("win_ctx", ctx).unwrap();
             lua.globals().set("win_policy", policy_tbl).unwrap();
             let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let release_rx = std::rc::Rc::new(tokio::sync::Mutex::new(release_rx));
             lua.globals()
                 .set("notify_win_sub_entered", lua.create_function(move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap())
+                .unwrap();
+            lua.globals()
+                .set(
+                    "wait_win_sub_release",
+                    lua.create_async_function(move |_, ()| {
+                        let rx = release_rx.clone();
+                        async move {
+                            let _ = rx.lock().await.recv().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "cancel_win_sub_request",
+                    lua.create_function(|_, ()| {
+                        crate::rpc::request_cancel().cancel();
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
                 .unwrap();
             lua.load(
                 r#"
                 WAIT_NEXT_REWRITER = true
+                CANCEL_NEXT_REWRITER = false
                 local orig_rewriter = win_policy.rewriter
                 win_policy.rewriter = function(self, ...)
                     local dispose = orig_rewriter(self, ...)
                     if WAIT_NEXT_REWRITER then
                         WAIT_NEXT_REWRITER = false
                         notify_win_sub_entered()
+                        wait_win_sub_release()
+                    elseif CANCEL_NEXT_REWRITER then
+                        CANCEL_NEXT_REWRITER = false
+                        cancel_win_sub_request()
                     end
                     return dispose
                 end
@@ -649,8 +679,8 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             .exec()
             .unwrap();
 
-            // Trigger `tool/rewrite` immediately as soon as `policy:rewriter` attaches, before
-            // the client waits for `hooks.subscribe`'s reply.
+            // `tool/rewrite` rewriter attaches inside `hooks:subscribe`, then yields behind the
+            // sync barrier before `hooks:subscribe` returns its disposer or replies to the client.
             rpc_send(
                 &mut cw,
                 json!({
@@ -681,13 +711,13 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             });
             tokio::pin!(rw_fut);
 
-            let mut sub_reply = None;
             let hook_call = loop {
                 tokio::select! {
                     msg = rpc_read(&mut cr) => {
                         if msg["id"] == 2 {
-                            sub_reply = Some(msg);
-                        } else if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/rewrite" {
+                            panic!("hooks.subscribe replied before sync barrier released: {msg}");
+                        }
+                        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/rewrite" {
                             break msg;
                         }
                     }
@@ -707,23 +737,22 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                 .unwrap();
             assert!(
                 step.as_deref() == Some("from-in-window-hook") && reason.is_none(),
-                "hook failed immediately on attachment: step={step:?}, reason={reason:?}"
+                "hook failed before hooks.subscribe replied: step={step:?}, reason={reason:?}"
             );
 
-            let sub_reply = match sub_reply {
-                Some(reply) => reply,
-                None => loop {
-                    let msg = rpc_read(&mut cr).await;
-                    if msg["id"] == 2 {
-                        break msg;
-                    }
-                },
+            let _ = release_tx.send(());
+            let sub_reply = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    break msg;
+                }
             };
             assert!(sub_reply["error"].is_null(), "{sub_reply}");
             let reg_id = sub_reply["result"]["registration_id"].clone();
             assert!(reg_id.is_string(), "{sub_reply}");
 
-            // Release the registration, then verify an invalid subscribe leaves no active listener.
+            // Release the registration, then cancel a second `tool/rewrite` subscribe AFTER
+            // `orig_rewriter` has already attached (`release_undelivered_registration` rollback).
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":3,"method":"registrations.release","params":{"registration_id":reg_id}}),
@@ -731,13 +760,14 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             .await;
             while rpc_read(&mut cr).await["id"] != 3 {}
 
+            lua.load("CANCEL_NEXT_REWRITER = true").exec().unwrap();
             rpc_send(
                 &mut cw,
                 json!({
                     "jsonrpc":"2.0",
                     "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"event":"not/a/policy/point","callbacks":["handle"]}
+                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -747,7 +777,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
                     break msg;
                 }
             };
-            assert!(!fail_reply["error"].is_null(), "expected subscribe failure: {fail_reply}");
+            assert!(!fail_reply["error"].is_null(), "expected post-attach cancelled subscribe error: {fail_reply}");
 
             let (after_step, after_reason): (Option<String>, Option<String>) = lua
                 .load(

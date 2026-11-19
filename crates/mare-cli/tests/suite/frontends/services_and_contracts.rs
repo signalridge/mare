@@ -2216,7 +2216,10 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
         r#"[
             {"tool_calls":[{"name":"read","arguments":{"path":"secret.txt"}}]},
             {"text":"done"},
-            {"text":"done-2"}
+            {"tool_calls":[{"name":"read","arguments":{"path":"secret.txt"}}]},
+            {"text":"done-rw"},
+            {"text":"done-2"},
+            {"text":"done-bus"}
         ]"#,
     )
     .unwrap();
@@ -2270,13 +2273,63 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest on timeout");
     client.call("registrations.release", json!({ "registration_id": huge_sub }));
 
-    // 2. Short `timeout_ms = 50` on a bus hook expires faster than the large initialize `callbackTimeoutMs`.
+    // 2. Over-large `timeout_ms` on `tool/rewrite` is clamped to `policy_timeout_ms` (120ms) and fails closed.
     seen_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-    let _bus_sub =
-        client.call("hooks.subscribe", json!({ "event": "status/changed", "timeout_ms": 50, "callbacks": ["handle"] }));
+    let rw_sub =
+        client.call(
+            "hooks.subscribe",
+            json!({ "event": "tool/rewrite", "timeout_ms": 999_999, "callbacks": ["handle"] }),
+        )["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let t_rw = std::time::Instant::now();
+    let res_rw = client.call("prompt", json!({ "text": "read rw", "wait": true }));
+    assert!(
+        t_rw.elapsed() < std::time::Duration::from_secs(3),
+        "clamped tool/rewrite timeout took {:?}",
+        t_rw.elapsed()
+    );
+    let rw_tool_err = res_rw["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool_result" && m["tool_name"] == "read")
+        .expect("expected read tool_result in rewrite prompt messages");
+    assert_eq!(rw_tool_err["is_error"], json!(true), "{rw_tool_err}");
+    assert!(!res_rw.to_string().contains("top-secret"), "{res_rw}");
+    assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest on rewrite timeout");
+    client.call("registrations.release", json!({ "registration_id": rw_sub }));
+
+    // 3. Short `timeout_ms = 50` on a bus hook expires faster than the large initialize `callbackTimeoutMs`.
+    seen_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let bus_sub =
+        client.call("hooks.subscribe", json!({ "event": "status/changed", "timeout_ms": 50, "callbacks": ["handle"] }))
+            ["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let t1 = std::time::Instant::now();
     let _ = client.call("prompt", json!({ "text": "trigger status", "wait": true }));
     assert!(t1.elapsed() < std::time::Duration::from_secs(3), "bus timeout_ms took {:?}", t1.elapsed());
     assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest for bus timeout_ms");
+    client.call("registrations.release", json!({ "registration_id": bus_sub }));
+
+    // 4. Omitting `timeout_ms` on a remote bus hook still clamps to `policy_timeout_ms` (120ms),
+    //    not `initialize.callbackTimeoutMs` (`MAX_CALLBACK_TIMEOUT_MS`).
+    seen_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _bus_default_sub =
+        client.call("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }));
+    let t2 = std::time::Instant::now();
+    let _ = client.call("prompt", json!({ "text": "trigger default bus cap", "wait": true }));
+    assert!(
+        t2.elapsed() < std::time::Duration::from_secs(3),
+        "omitted bus timeout_ms bypassed policy_timeout_ms and took {:?}",
+        t2.elapsed()
+    );
+    assert!(
+        seen_cancel.load(std::sync::atomic::Ordering::SeqCst),
+        "expected $/cancelRequest for omitted bus timeout_ms"
+    );
     client.shutdown_and_wait();
 }

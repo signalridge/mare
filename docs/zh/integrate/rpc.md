@@ -99,7 +99,7 @@ proc.wait()
 | `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `unsupported_version` 失败。省略则选用服务器当前的版本（见 [RPC 参考](../reference/rpc.md)）。 |
 | `client` | `{name, version?}`，仅供参考。 |
 | `capabilities` | 你会回答的回调：`tools`、`hooks`、`ui`、`approvals`、`services`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
-| `callbackTimeoutMs` | 普通回调的期限。默认 30000。 |
+| `callbackTimeoutMs` | 普通回调的期限（毫秒）。默认 30000，钳制到 `1..=3600000`。 |
 | `approvalTimeoutMs` | 人工审批的期限。没有它时，审批会无期限地等待。 |
 
 结果包含版本、`server`（`{name, version}`）和 `capabilities`：

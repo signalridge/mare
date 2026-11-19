@@ -145,11 +145,11 @@ return function(prims, Service)
 			if type(timeout_ms) ~= "number" or timeout_ms < 1 or timeout_ms % 1 ~= 0 or timeout_ms >= math.huge then
 				fail("invalid_arguments", "timeout_ms must be a positive integer")
 			end
-			if conn_id then
-				local host_cap = prims.policy and prims.policy.timeout_ms and math.max(1, prims.policy.timeout_ms())
-					or 30000
-				timeout_ms = math.min(timeout_ms, host_cap)
-			end
+		end
+		if conn_id then
+			local host_cap = prims.policy and prims.policy.timeout_ms and math.max(1, prims.policy.timeout_ms())
+				or 30000
+			timeout_ms = math.min(timeout_ms or host_cap, host_cap)
 		end
 		local points = prims.policy and prims.policy.points or {}
 		local rewrite_points = prims.policy and prims.policy.rewrite_points or {}

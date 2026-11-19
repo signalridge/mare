@@ -52,6 +52,9 @@ local function stub(answer)
 	function prims.rpc.restore(_, v)
 		return v
 	end
+	function prims.rpc.with_timeout(_, fn, ...)
+		return fn(...)
+	end
 	local function make_handle()
 		return function(event, mode, args)
 			local params = { event = event, mode = mode, args = args }

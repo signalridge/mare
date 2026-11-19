@@ -27,11 +27,7 @@ fn voters(kernel: &Kernel, list: Table) -> mlua::Result<Vec<Voter>> {
         let timeout = match entry.get::<Option<f64>>("timeout_ms")? {
             None => Some(kernel.policy_timeout()),
             Some(0.0) => None,
-            Some(ms) if ms.is_finite() && ms > 0.0 => {
-                let floored = ms.floor();
-                let ms_u64 = if floored >= u64::MAX as f64 { u64::MAX } else { (floored as u64).max(1) };
-                Some(std::time::Duration::from_millis(ms_u64))
-            }
+            Some(ms) if ms.is_finite() && ms > 0.0 => Some(super::duration_from_positive_ms(ms)),
             Some(bad) => {
                 return Err(mlua::Error::runtime(format!(
                     "invalid_arguments: policy timeout_ms must be 0 or a positive finite number, got {bad}"

@@ -705,7 +705,7 @@
             }
           },
           "callbackTimeoutMs": {
-            "description": "Timeout for callbacks into the host (default 30000).",
+            "description": "Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000).",
             "type": [
               "integer",
               "null"

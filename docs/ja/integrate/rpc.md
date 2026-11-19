@@ -99,7 +99,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | `protocolVersion` | `major.minor`。不正な値や異なるメジャーバージョンは `unsupported_version` で失敗します。省略すると、サーバーの現在のバージョンが選ばれます（[RPC リファレンス](../reference/rpc.md) を参照）。 |
 | `client` | `{name, version?}`。情報提供用。 |
 | `capabilities` | 応答できるコールバック: `tools`、`hooks`、`ui`、`approvals`、`services`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
-| `callbackTimeoutMs` | 通常のコールバックの期限。既定は 30000。 |
+| `callbackTimeoutMs` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
 | `approvalTimeoutMs` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
 結果には、バージョン、`server` (`{name, version}`)、`capabilities` が含まれます。

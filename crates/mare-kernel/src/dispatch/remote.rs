@@ -127,8 +127,8 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     )?;
     t.set(
         "as_host",
-        lua.create_function(|_, f: mlua::Function| {
-            mare_shared::authority::act_for_sync(None, || f.call::<MultiValue>(()))
+        lua.create_async_function(|lua, f: mlua::Function| async move {
+            mare_shared::authority::act_for(None, mare_shared::lua::call_async::<MultiValue>(&lua, &f, ())).await
         })?,
     )?;
     t.set(
@@ -157,13 +157,9 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
                     "timeout_ms must be a positive finite integer".into(),
                 )));
             }
-            let floored = ms.floor();
-            let millis = if floored >= u64::MAX as f64 { u64::MAX } else { (floored as u64).max(1) };
-            tokio::time::timeout(std::time::Duration::from_millis(millis), f.call_async::<MultiValue>(args))
-                .await
-                .map_err(|_| {
-                    mlua::Error::external(ServiceCallError::coded("timed_out", format!("hook timed out after {ms}ms")))
-                })?
+            tokio::time::timeout(super::duration_from_positive_ms(ms), f.call_async::<MultiValue>(args)).await.map_err(
+                |_| mlua::Error::external(ServiceCallError::coded("timed_out", format!("hook timed out after {ms}ms"))),
+            )?
         })?,
     )?;
     let k = kernel;

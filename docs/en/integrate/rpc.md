@@ -99,7 +99,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 | `protocolVersion` | `major.minor`. A malformed value or a different major fails with `unsupported_version`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
 | `client` | `{name, version?}`, informational. |
 | `capabilities` | The callbacks you answer: `tools`, `hooks`, `ui`, `approvals`, `services`. All default to `false`. mare never sends a callback you did not declare. |
-| `callbackTimeoutMs` | Deadline for ordinary callbacks. Default 30000. |
+| `callbackTimeoutMs` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
 | `approvalTimeoutMs` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
 The result has the version, `server` (`{name, version}`) and `capabilities`:
