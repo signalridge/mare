@@ -350,3 +350,22 @@ async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_s
     assert_eq!(event.seq, 1);
     assert_eq!(event.turn_id.as_deref(), Some("t-42"));
 }
+
+#[tokio::test]
+async fn session_scoped_event_does_not_inherit_active_turn_id() {
+    let log = EventLog::new();
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    log.admit_json("turn/started", serde_json::json!({"turn_id": "t-9", "trigger": "prompt"})).await.unwrap();
+    log.admit_json("notice", serde_json::json!({"level": "info", "text": "hi"})).await.unwrap();
+    log.admit_json("turn/completed", serde_json::json!({"turn_id": "t-9", "status": "completed", "usage": {}}))
+        .await
+        .unwrap();
+
+    let _ = cursor.try_recv().unwrap().unwrap();
+    let CursorRecord::Event { event: notice_ev, .. } = cursor.try_recv().unwrap().unwrap() else {
+        panic!("expected notice event");
+    };
+    assert_eq!(notice_ev.name, "notice");
+    assert_eq!(notice_ev.turn_id, None, "session event without payload.turn_id must not inherit active_turn_id");
+}

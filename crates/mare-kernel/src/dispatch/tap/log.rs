@@ -59,7 +59,6 @@ pub(super) struct EventLogState {
     pub(super) session_id: Option<String>,
     pub(super) session_epoch: String,
     pub(super) next_seq: u64,
-    pub(super) active_turn_id: Option<String>,
     pub(super) tail_offset: u64,
     pub(super) total_bytes: usize,
     pub(super) entries: VecDeque<LogEntry>,
@@ -96,7 +95,6 @@ impl Default for EventLogState {
             session_id: None,
             session_epoch,
             next_seq: 1,
-            active_turn_id: None,
             tail_offset: 0,
             total_bytes: 0,
             entries: VecDeque::new(),
@@ -202,13 +200,8 @@ pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &Session
     }
 }
 
-pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -> Option<String> {
-    payload.get("turn_id").and_then(Value::as_str).map(str::to_string).or_else(|| {
-        (event != mare_protocol::event_registry::EVENT_TURN_STARTED
-            && mare_protocol::event_registry::scope_of(event) != Some(mare_protocol::EventScope::Host))
-        .then(|| st.active_turn_id.clone())
-        .flatten()
-    })
+pub(super) fn payload_turn_id(payload: &Value) -> Option<String> {
+    payload.get("turn_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
 pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> Option<String> {
@@ -251,7 +244,6 @@ pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<Strin
     st.session_id = next_session_id;
     st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
     st.next_seq = 1;
-    st.active_turn_id = None;
     st.pending_retained.clear();
     let current_sid = st.session_id.clone();
     st.retained_by_session
@@ -346,12 +338,8 @@ pub(super) fn commit_entry_locked(
     ignorable: bool,
     pre_encoded: Option<Arc<str>>,
 ) {
-    if event == mare_protocol::event_registry::EVENT_TURN_STARTED {
-        st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
-    }
-
     let seq = st.next_seq;
-    let turn_id = derive_turn_id(st, event, payload);
+    let turn_id = payload_turn_id(payload);
     let wire_json = match pre_encoded {
         Some(wire) => wire,
         None => match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload, true) {
@@ -366,9 +354,6 @@ pub(super) fn commit_entry_locked(
     st.next_seq += 1;
     let offset = st.tail_offset;
     st.tail_offset += 1;
-    if event == mare_protocol::event_registry::EVENT_TURN_COMPLETED {
-        st.active_turn_id = None;
-    }
 
     st.total_bytes += wire_json.len();
     st.entries.push_back(LogEntry {

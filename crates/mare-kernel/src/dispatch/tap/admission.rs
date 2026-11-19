@@ -8,9 +8,8 @@ use serde_json::Value;
 
 use super::EventLog;
 use super::log::{
-    PendingRetained, commit_entry_locked, derive_turn_id, encode_wire_event, evict_unpinned,
-    fail_next_blocking_fixed_consumer, flush_retained_locked, has_room, record_drop_for_matching_locked,
-    record_retained_locked,
+    PendingRetained, commit_entry_locked, encode_wire_event, evict_unpinned, fail_next_blocking_fixed_consumer,
+    flush_retained_locked, has_room, payload_turn_id, record_drop_for_matching_locked, record_retained_locked,
 };
 
 impl EventLog {
@@ -74,7 +73,7 @@ impl EventLog {
             if let Some(proj) = st.wire_projector.active() {
                 proj.project_json(&mut payload);
             }
-            let turn_id = derive_turn_id(&st, event, &payload);
+            let turn_id = payload_turn_id(&payload);
             let wire_json =
                 match encode_wire_event(&st, event, st.next_seq, turn_id.as_deref(), ignorable, &payload, false) {
                     Ok(wire_json) => wire_json,
@@ -121,7 +120,7 @@ impl EventLog {
         }
         // Full, pinned, or yielding to Required: never wait and never consume `seq`.
         let session_epoch = st.session_epoch.clone();
-        let turn_id = derive_turn_id(&st, event, &payload);
+        let turn_id = payload_turn_id(&payload);
         if retain {
             if let Some(existing) = st.pending_retained.iter_mut().find(|r| r.name == event) {
                 existing.payload = payload;
