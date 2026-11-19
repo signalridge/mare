@@ -5,9 +5,9 @@
 //!
 //! Credentials are keyed by server name **and** a hash of its URL (Codex `oauth.rs`
 //! `compute_store_key`): when a server's URL changes the old token is never sent to the new
-//! address. Files from before (`<name>.json`, name only) are ignored and removed on logout.
+//! address.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,23 +58,33 @@ fn safe_name(key: &str) -> String {
     key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
-/// `<state>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
-pub fn oauth_file(key: &str, url: &str) -> PathBuf {
+/// `<state_dir>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
+pub(crate) fn oauth_file_in(state_dir: &Path, key: &str, url: &str) -> PathBuf {
     let h = sha2::Sha256::digest(url.trim_end_matches('/').as_bytes());
     let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    mare_shared::paths::state_dir().join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
+    state_dir.join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
 }
 
-/// Forget the tokens of `key` at `url`. True when any existed.
-pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
+/// `<state>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
+pub fn oauth_file(key: &str, url: &str) -> PathBuf {
+    oauth_file_in(&mare_shared::paths::state_dir(), key, url)
+}
+
+/// Forget the tokens of `key` at `url` under `state_dir`. True when any existed.
+pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::io::Result<bool> {
     let Some(u) = url else {
         return Ok(false);
     };
-    match std::fs::remove_file(oauth_file(key, u)) {
+    match std::fs::remove_file(oauth_file_in(state_dir, key, u)) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Forget the tokens of `key` at `url`. True when any existed.
+pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
+    logout_in(&mare_shared::paths::state_dir(), key, url)
 }
 
 pub struct FileCredentialStore(pub PathBuf);
