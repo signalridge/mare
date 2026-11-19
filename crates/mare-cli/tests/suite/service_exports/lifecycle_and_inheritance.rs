@@ -403,9 +403,9 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
     .await
 }
 
-/// A `registration = true` JSON export whose result is not delivered (the call is cancelled before
-/// the result is adopted) releases the returned disposer at once so no registration leaks
-/// (`SPEC.md` §5.8.1).
+/// A `registration = true` JSON export whose result is not delivered (the call is cancelled,
+/// caller disposed, or provider gone before the result is adopted) releases the returned disposer
+/// (function or EffectDisposer callable table) at once so no registration leaks (`SPEC.md` §5.8.1).
 #[tokio::test]
 async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
     local(async {
@@ -428,10 +428,15 @@ async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
         exec(
             &host,
             r#"RELEASED = 0
-               PROVIDE('cancel-reg', { reg = function()
-                   FIRE_CANCEL()
-                   return function() RELEASED = RELEASED + 1 end
-               end }, { contract = { methods = { reg = { doc = 'r', expose = 'both', registration = true } } } })"#,
+               DISPOSABLE = setmetatable({}, { __call = function() RELEASED = RELEASED + 1 end })
+               PROVIDE('cancel-reg', {
+                   reg = function()
+                       FIRE_CANCEL()
+                       return DISPOSABLE
+                   end,
+               }, { contract = { methods = {
+                   reg = { doc = 'r', expose = 'both', registration = true },
+               } } })"#,
         )
         .await;
         let err =
@@ -440,7 +445,7 @@ async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
         assert_eq!(
             eval::<i64>(&host, "return RELEASED").await,
             1,
-            "returned disposer must run immediately on undelivered cancel"
+            "callable-table disposer must run immediately on request cancel"
         );
         assert_eq!(host.kernel.retry_releases().await, 0);
         host.shutdown().await;

@@ -376,6 +376,18 @@ async fn inactive_effect_and_inactive_ctx_keep_code_across_lua_and_export_calls(
                 ctx:plugin(S)
               end }"#,
         );
+        write_plugin(
+            &env,
+            "reg-err-unloading",
+            r#"return { name = "reg-err-unloading", inject = { "reg_err" }, apply = function(ctx)
+              ctx:effect(function()
+                return function()
+                  local ok, e = pcall(ctx.reg_err.cordis, ctx.reg_err)
+                  mare._unloading_err = ok and "ok" or tostring(e and e.code or e)
+                end
+              end, "unloading check")
+            end }"#,
+        );
         let h = host(&env).await;
         unload_plugin(&h.kernel, "reg-err-victim").await;
         let caller_id = h.kernel.open_owner("<root>", "root").unwrap();
@@ -387,6 +399,9 @@ async fn inactive_effect_and_inactive_ctx_keep_code_across_lua_and_export_calls(
                return tostring(e1 and e1.code or e1), tostring(e2 and e2.code or e2)"#,
         )
         .await;
+        // dsh cordis-lifecycle.spec.ts:98-115: UNLOADING cleanup registering an effect sees inactive_ctx.
+        unload_plugin(&h.kernel, "reg-err-unloading").await;
+        let unloading_code: String = eval(&h, "return tostring(mare._unloading_err)").await;
         let rpc_stale = h
             .kernel
             .call_service_export(caller_id, None, "reg_err", "stale", serde_json::json!({}), Default::default())
@@ -404,6 +419,7 @@ async fn inactive_effect_and_inactive_ctx_keep_code_across_lua_and_export_calls(
         h.shutdown().await;
         assert_eq!(lua_stale, "inactive_ctx");
         assert_eq!(lua_cordis, "inactive_ctx");
+        assert_eq!(unloading_code, "inactive_ctx");
         assert_eq!(rpc_stale, "inactive_ctx");
         assert_eq!(rpc_cordis, "inactive_ctx");
     })

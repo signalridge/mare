@@ -1217,3 +1217,76 @@ fn status_get_uses_contract_validation_and_peer_default() {
     drop(peer);
     client.shutdown_and_wait();
 }
+
+/// Wire-level RPC assertion (`error.data.code == "inactive_ctx"`) for `SPEC.md` §3.2.2 / §5.8.1:
+/// both explicit `inactive_ctx` errors and Cordis `CordisError("INACTIVE_EFFECT")` arrive over JSON-RPC
+/// with `error.data.code == "inactive_ctx"` instead of degrading to `internal`.
+#[test]
+fn rpc_wire_error_preserves_inactive_ctx_and_cordis_inactive_effect() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(
+        home.join("config/plugins/wire_inactive_victim.lua"),
+        r#"return { name = "wire-victim", apply = function(ctx) mare._wire_victim = ctx end }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("config/plugins/wire_inactive_svc.lua"),
+        r#"return {
+    name = "wire-inactive-svc",
+    provide = { "wire-inactive" },
+    contracts = {
+        ["wire-inactive"] = {
+            methods = {
+                stale = { doc = "raise inactive_ctx", expose = "both", result = { type = "object" } },
+                cordis = { doc = "effect on inactive ctx", expose = "both", result = { type = "object" } },
+            },
+        },
+    },
+    apply = function(ctx)
+        local S = require("cordis").class("WireInactive", mare.Service)
+        function S:constructor(c)
+            S.super.constructor(self, c, "wire-inactive")
+        end
+        function S:stale()
+            error({ code = "inactive_ctx", message = "caller ctx disposed" })
+        end
+        function S:cordis()
+            mare._wire_victim:effect(function() end)
+            return {}
+        end
+        ctx:plugin(S)
+    end,
+}"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    client.call("initialize", json!({}));
+    client.call("wire-inactive.cordis", json!({}));
+    std::fs::remove_file(home.join("config/plugins/wire_inactive_victim.lua")).unwrap();
+    client.call("command.run", json!({ "text": "/reload" }));
+
+    let send_err = |c: &mut crate::common::rpc::RpcClient, method: &str| -> Value {
+        let req = c.request(method, json!({}));
+        loop {
+            let msg = c.read();
+            if msg.get("id").and_then(Value::as_u64) == Some(req) {
+                return msg;
+            }
+            c.dispatch(msg);
+        }
+    };
+    let stale = send_err(&mut client, "wire-inactive.stale");
+    assert_eq!(stale["error"]["data"]["code"], json!("inactive_ctx"), "{stale}");
+    let cordis = send_err(&mut client, "wire-inactive.cordis");
+    assert_eq!(cordis["error"]["data"]["code"], json!("inactive_ctx"), "{cordis}");
+    client.shutdown_and_wait();
+}

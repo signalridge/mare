@@ -511,11 +511,11 @@ impl Kernel {
             None
         };
         if let Some(err) = cancelled {
-            self.release_undelivered_registration(definition.spec.registration, result).await;
+            self.release_undelivered_registration(name, definition.spec.registration, result).await;
             return Err(err);
         }
         let result = if definition.spec.registration {
-            self.hold_registration(caller, result).await?
+            self.hold_registration(caller, name, result).await?
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
@@ -599,19 +599,25 @@ impl Kernel {
         response.validate(&json!({"value": json})).map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 
-    async fn release_undelivered_registration(&self, registration: bool, value: Value) {
+    async fn release_undelivered_registration(&self, plugin: &str, registration: bool, value: Value) {
         if !registration {
             return;
         }
-        if let Ok(Value::Function(dispose)) = normalize_callable(self.lua(), value) {
-            let _ = release_disposer(self.lua(), dispose).await;
+        match normalize_callable(self.lua(), value) {
+            Ok(Value::Function(dispose)) => {
+                if let Err(error) = release_disposer(self.lua(), dispose).await {
+                    self.notify_error(plugin, "registration release", &error.to_string());
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.notify_error(plugin, "registration release", &error.to_string()),
         }
     }
 
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
     /// calls every disposer it still holds when that ctx is disposed (connection close). If the
     /// caller already disappeared before insertion, the disposer is released immediately.
-    async fn hold_registration(&self, caller: u64, value: Value) -> Result<Json, ServiceCallError> {
+    async fn hold_registration(&self, caller: u64, plugin: &str, value: Value) -> Result<Json, ServiceCallError> {
         let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
@@ -619,18 +625,22 @@ impl Kernel {
         match self.insert_registration(caller, dispose.clone()) {
             Ok(id) => Ok(json!({ "registration_id": id })),
             Err(err) => {
-                let _ = release_disposer(self.lua(), dispose).await;
+                if let Err(release_err) = release_disposer(self.lua(), dispose).await {
+                    self.notify_error(plugin, "registration release", &release_err.to_string());
+                }
                 Err(err)
             }
         }
     }
 
     fn insert_registration(&self, caller: u64, dispose: Function) -> Result<String, ServiceCallError> {
-        let (owner, _) = self.service_caller(caller)?;
         let mut state = self.st();
+        if !state.ctxs.get(&caller).is_some_and(|context| !context.disposed) {
+            return Err(ServiceCallError::CallerDisposed);
+        }
         let id = format!("registration-{}", state.next_id);
         state.next_id += 1;
-        let context = state.ctxs.get_mut(&owner).ok_or(ServiceCallError::CallerDisposed)?;
+        let context = state.ctxs.get_mut(&caller).expect("checked non-disposed caller above");
         context.registrations.insert(id.clone(), std::rc::Rc::new(tokio::sync::Mutex::new(Some(dispose))));
         Ok(id)
     }
@@ -711,4 +721,114 @@ fn forward_callable(lua: &Lua) -> mlua::Result<Function> {
         .eval()?;
     lua.set_named_registry_value(KEY, &f)?;
     Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hold_registration_releases_callable_table_and_reports_failing_disposer_for_disposed_owner() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let owner = k.open_owner("gone-caller", "user").unwrap();
+                k.dispose_ctx(owner).await;
+
+                // Missing/disposed owner runs the callable-table disposer immediately instead of keeping it.
+                let disposer: Value = k
+                    .lua()
+                    .load("RELEASED = 0; return setmetatable({}, { __call = function() RELEASED = RELEASED + 1 end })")
+                    .eval()
+                    .unwrap();
+                let err = k.hold_registration(owner, "svc", disposer).await.unwrap_err();
+                assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
+                assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 1);
+
+                // Disposer failure on undelivered cleanup is reported via notify_error, not swallowed.
+                let failing: Value = k.lua().load("return function() error('UNDELIVERED-BOOM') end").eval().unwrap();
+                let err = k.hold_registration(owner, "svc", failing).await.unwrap_err();
+                assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
+                let problems = k.problems().join("\n");
+                assert!(problems.contains("UNDELIVERED-BOOM"), "{problems}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn caller_and_provider_cancel_during_registration_export_release_disposer() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let caller = k.open_owner("caller", "user").unwrap();
+                let caller_cancel = k.st().ctxs.get(&caller).unwrap().cancel.clone();
+                let provider = k.open_owner("provider", "user").unwrap();
+                let cancel_fn = k
+                    .lua()
+                    .create_function(move |_, ()| {
+                        caller_cancel.cancel();
+                        Ok(())
+                    })
+                    .unwrap();
+                k.lua().globals().set("CANCEL_CALLER", cancel_fn).unwrap();
+                let k_prov = k.clone();
+                let cancel_provider_fn = k
+                    .lua()
+                    .create_function(move |_, ()| {
+                        k_prov.st().services.get("cancel-svc").unwrap().lifetime.cancel();
+                        Ok(())
+                    })
+                    .unwrap();
+                k.lua().globals().set("CANCEL_PROVIDER", cancel_provider_fn).unwrap();
+                let value: Table = k
+                    .lua()
+                    .load(
+                        r#"RELEASED = 0
+                           local d = setmetatable({}, { __call = function() RELEASED = RELEASED + 1 end })
+                           return {
+                               reg_caller = function() CANCEL_CALLER(); return d end,
+                               reg_provider = function() CANCEL_PROVIDER(); return d end,
+                           }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let options: Table = k
+                    .lua()
+                    .load(
+                        "{ contract = { methods = { reg_caller = { doc = 'r', expose = 'both', registration = true }, \
+                         reg_provider = { doc = 'p', expose = 'both', registration = true } } } }",
+                    )
+                    .eval()
+                    .unwrap();
+                let admitted = k
+                    .admit_service(provider, "cancel-svc", &Value::Table(value.clone()), Some(options), false)
+                    .unwrap();
+                let _seq = k.register_admitted(provider, "cancel-svc", Value::Table(value), admitted).unwrap();
+
+                let err = k
+                    .call_service_export(caller, None, "cancel-svc", "reg_caller", json!({}), CancellationToken::new())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
+                assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 1);
+
+                let caller2 = k.open_owner("caller2", "user").unwrap();
+                let err = k
+                    .call_service_export(
+                        caller2,
+                        None,
+                        "cancel-svc",
+                        "reg_provider",
+                        json!({}),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, ServiceCallError::Unavailable), "{err}");
+                assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 2);
+            })
+            .await;
+    }
 }

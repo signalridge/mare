@@ -267,5 +267,13 @@ mod tests {
         unknown.set("message", "boom").unwrap();
         let clamped = settle_error(&lua, "reg", "add", &declared, Value::Table(unknown));
         assert_eq!(clamped.code(), "internal");
+
+        // Non-CordisError tables carrying INACTIVE_EFFECT must still clamp to internal.
+        let non_cordis = lua.create_table().unwrap();
+        non_cordis.set("name", "OtherError").unwrap();
+        non_cordis.set("code", "INACTIVE_EFFECT").unwrap();
+        non_cordis.set("message", "not cordis").unwrap();
+        let clamped_non_cordis = settle_error(&lua, "reg", "add", &declared, Value::Table(non_cordis));
+        assert_eq!(clamped_non_cordis.code(), "internal");
     }
 }
