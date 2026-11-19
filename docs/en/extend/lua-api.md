@@ -171,6 +171,14 @@ Defined in `types/mare/services/fs.gen.lua`.
 | `ctx.fs:stat(path)` | Inspect file metadata within the active sandbox read policy. |
 | `ctx.fs:write(path, data_base64, opts)` | Write base64 bytes to a file within writable sandbox roots and protected-path exclusions. |
 
+## ctx.hooks
+
+Defined in `types/mare/services/hooks.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.hooks:subscribe(event, opts)` | Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. |
+
 ## ctx.images
 
 Defined in `types/mare/services/extras.lua`.

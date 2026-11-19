@@ -152,7 +152,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### フック
 
-`hooks.subscribe {hooks: [{event, mode, prepend?}]}` の購読には常に `capabilities.hooks: true` が必要です。`prepend` は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。`emit` は一方向の `hook.notify`、他のモードは `hook.call` を使います。cordis ツリーでは `priority` は順序を変えません。
+`hooks.subscribe {event, priority?, prepend?, timeout_ms?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true`（または `priority > 0`）は先に登録されたリスナーより前に置きます。`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`、`tool/result`、`tool/rewrite` は `waterfall` です。`request/ready`、`tool/before`、`tool/approval`、`net/approval` などの判断点は `policy` です。すべてのモードが `callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送されます。
 
 ## mare からのコールバック
 
@@ -162,7 +162,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` は文字列、または `{type:"text", text}` と `{type:"image", data, mime}` のブロックのリストです。`content` がない、または不正な場合は、空の成功ではなくツールエラーになります。ツールバッチのすべての結果が `terminate: true` を設定した場合、モデルに再度問い合わせずに実行を停止します（`agent/turn-stopping` が最終決定します）。 |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `hook.call` | `{event, mode, args, hook?, nextId?}` | `{"next":true}` / `{"value":...}` |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` | 宣言された戻り値（`null`、`{"next":true}`、`{"value":...}`） |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -186,11 +186,11 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 ### フックの応答
 
-`waterfall` では、続行に `{"next":true}`、短絡に `{"value":...}` を返します。`{}` は `invalid_result` です。`tool/rewrite` の `value` は `arguments` を含む呼び出しオブジェクトです。例: `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。非同期ステップは `hooks.next {nextId}` を一度呼び、その `value` を返せますが、`tool/rewrite` では使えません。`policy` 判断は `{"value":{"decision":"allow"}}` のように返します（`ask`、`deny` や任意の投票フィールドも可）。`value` がない場合は棄権、未知の判断やフィールド、不正な応答、タイムアウト、切断、`capabilities.hooks` の撤回は deny です。最初の deny でディスパッチが停止します。
+`waterfall` では、続行に `{"next":true}`、値を書き換えて次のリスナーに渡す場合は `{"next":true,"value":...}`、短絡に `{"value":...}` を返します。`{}` は `invalid_result` です。`tool/rewrite` の `value` は `arguments` を含む呼び出しオブジェクトです。例: `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 判断は `{"value":{"decision":"allow"}}` のように返します（`ask`、`deny` や任意の投票フィールドも可）。`value` がない場合は棄権、未知の判断やフィールド、不正な応答、タイムアウト、切断、`capabilities.callbacks` の撤回は deny です。最初の deny でディスパッチが停止します。
 
 ### 取り消しとタイムアウト
 
-コールバックがもうアクティブでなくなると、mare は `$/cancelRequest {id}` を送ります。その UI を閉じ、以降の応答は無視してください。通常のコールバックは `callbackTimeoutMs` 後にタイムアウトします。タイムアウトまたは切断時の結果は次のとおりです。
+mare はコールバックがもうアクティブでなくなると、 `$/cancelRequest {id}` を送ります。その UI を閉じ、以降の応答は無視してください。通常のコールバックは `callbackTimeoutMs` 後にタイムアウトします。タイムアウトまたは切断時の結果は次のとおりです。
 
 | コールバックの種類 | 結果 |
 |---|---|
@@ -205,7 +205,6 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 |---|---|---|
 | `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` は `prompt` の結果と一致します。`seq` は接続ごとに厳密に増加し、リプレイ用のカーソルではありません。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらず、すべての接続に送られます。最後に見たものより小さい `seq` は無視してください。 |
-| `hook.notify` | `{event, mode, args, hook}` | 一方向の `emit` フック。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
 | `$/cancelRequest` | `{id}` | コールバックが取り消されました。 |

@@ -22,18 +22,13 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    rpc.call(
-        "hooks.subscribe",
-        json!({"hooks":[
-            {"event":"request/ready","mode":"policy"},{"event":"session/commit-ready","mode":"policy"}
-        ]}),
-        |_| json!(null),
-    );
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call_holding("prompt", json!({"text":"hold before model","wait":false}));
     let held = loop {
         let frame = rpc.read();
-        if frame["method"] == "hook.call" {
+        if frame["method"] == "callback.call" {
             break frame;
         }
     };
@@ -48,9 +43,10 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":allow(&held)}));
     let boundary = loop {
         let frame = rpc.read();
-        if frame["method"] == "hook.call" {
-            if frame["params"]["event"] == "session/commit-ready"
-                && frame["params"]["args"][0]["messages"].as_array().is_some_and(|messages| !messages.is_empty())
+        if frame["method"] == "callback.call" {
+            let args = &frame["params"]["arguments"];
+            if args["event"] == "session/commit-ready"
+                && args["args"][0]["messages"].as_array().is_some_and(|messages| !messages.is_empty())
             {
                 break frame;
             }
@@ -58,7 +54,7 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         }
     };
     assert_eq!(
-        boundary["params"]["args"][0]["messages"][0]["content"][1]["data"], "AQIDBA==",
+        boundary["params"]["arguments"]["args"][0]["messages"][0]["content"][1]["data"], "AQIDBA==",
         "actual consumption must own the complete image"
     );
     child.kill().unwrap(); // Unix SIGKILL at the actual production consume/commit boundary
@@ -132,8 +128,8 @@ fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
         if frame["id"] == req {
             assert!(frame["error"].is_null(), "{frame}");
             prompt_done = true;
-        } else if frame["method"] == "hook.call" {
-            if frame["params"]["event"] == "request/ready" && held.is_none() {
+        } else if frame["method"] == "callback.call" {
+            if frame["params"]["arguments"]["event"] == "request/ready" && held.is_none() {
                 held = Some(frame);
             } else {
                 rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
@@ -191,16 +187,12 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub = rpc.call(
-        "hooks.subscribe",
-        json!({"hooks":[
-            {"event":"request/ready","mode":"policy"},
-            {"event":"session/commit-ready","mode":"policy"}
-        ]}),
-        |_| json!(null),
-    );
-    assert!(sub["error"].is_null(), "{sub}");
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub1 = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    assert!(sub1["error"].is_null(), "{sub1}");
+    let sub2 =
+        rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
+    assert!(sub2["error"].is_null(), "{sub2}");
     let _held = hold_turn_at_request_ready(&mut rpc, "hold before model", allow);
     let accepted = rpc.call(
         "prompt",
@@ -216,12 +208,13 @@ return {{
     loop {
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned unexpectedly early: {frame}");
-        if frame["method"] == "hook.call" {
+        if frame["method"] == "callback.call" {
             let empty_table =
                 |v: &Value| v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty());
-            let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
-                && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
-                && empty_table(&frame["params"]["args"][0]["messages"]);
+            let args = &frame["params"]["arguments"];
+            let is_abort_commit = args["event"] == "session/commit-ready"
+                && empty_table(&args["args"][0]["inbox"]["follow"])
+                && empty_table(&args["args"][0]["messages"]);
             rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
             if is_abort_commit {
                 break;
@@ -239,8 +232,8 @@ return {{
 
     let mut child = spawn(Some(&path));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     let held_new = hold_turn_at_request_ready(&mut rpc, "newer turn", allow);
     let newer = rpc.call("prompt", json!({"text":"newer queued item"}), allow);
     assert_eq!(newer["result"]["queued"], true, "{newer}");
@@ -309,7 +302,7 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");
     let sessions = rpc.call("session.list", json!({}), allow);
@@ -389,9 +382,8 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub =
-        rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");
@@ -474,16 +466,12 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub = rpc.call(
-        "hooks.subscribe",
-        json!({"hooks":[
-            {"event":"request/ready","mode":"policy"},
-            {"event":"session/commit-ready","mode":"policy"}
-        ]}),
-        |_| json!(null),
-    );
-    assert!(sub["error"].is_null(), "{sub}");
+    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub1 = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    assert!(sub1["error"].is_null(), "{sub1}");
+    let sub2 =
+        rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
+    assert!(sub2["error"].is_null(), "{sub2}");
     let _held = hold_turn_at_request_ready(&mut rpc, "hold before abort", allow);
     let accepted = rpc.call(
         "prompt",
@@ -500,10 +488,11 @@ return {{
     loop {
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned before rollback SIGKILL latch: {frame}");
-        if frame["method"] == "hook.call" {
-            let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
-                && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
-                && empty_table(&frame["params"]["args"][0]["messages"]);
+        if frame["method"] == "callback.call" {
+            let args = &frame["params"]["arguments"];
+            let is_abort_commit = args["event"] == "session/commit-ready"
+                && empty_table(&args["args"][0]["inbox"]["follow"])
+                && empty_table(&args["args"][0]["messages"]);
             if is_abort_commit {
                 // the injected rollback runs into the plugin's latch (release_operation)
                 rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],

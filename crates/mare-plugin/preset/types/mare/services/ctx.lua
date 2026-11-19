@@ -15,6 +15,7 @@
 ---@field llm mare.LlmService
 ---@field tools mare.ToolsService
 ---@field agent mare.AgentService
+---@field hooks mare.HooksService
 ---@field message mare.MessageService
 ---@field session mare.SessionService
 ---@field jobs mare.JobsService
@@ -66,6 +67,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "context"): mare.ContextService|nil
 ---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
 ---@overload fun(self: mare.Ctx, name: "fs"): mare.FsService|nil
+---@overload fun(self: mare.Ctx, name: "hooks"): mare.HooksService|nil
 ---@overload fun(self: mare.Ctx, name: "images"): ImagesService|nil
 ---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
 ---@overload fun(self: mare.Ctx, name: "kernel"): mare.host.KernelService|nil

@@ -183,6 +183,8 @@ return function(prims)
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
 	-- mare-api (CK-E): security decision points as a registration service (batch-10 §2.4.3)
 	booted.policyFiber = root:use(require("mare_kernel.plugins.policy")(prims, booted.Service, booted.bus))
+	-- mare-api (API6 B16): unified hooks.subscribe service over bus events and policy points
+	booted.hooksFiber = root:use(require("mare_kernel.plugins.hooks")(prims, booted.Service))
 	-- every definition is a native cordis component (CK-3 step 7: the transition layer is gone)
 	local components_of = require("mare_kernel.component")(prims)
 	-- the last apply error per plugin (the failure report, plugins/rows.rs)

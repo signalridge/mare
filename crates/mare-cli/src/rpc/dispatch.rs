@@ -5,7 +5,7 @@ use super::access::ALL_METHODS;
 use super::custom_messages::{register_entry_renderer, register_markdown_transform};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
-use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_tools, unsubscribe_hooks};
+use super::host_tools::{register_tools_batch, unregister_tools};
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::*;
@@ -570,7 +570,6 @@ async fn handle(
             let withdraw_services = conn.caps.borrow().services && !caps.services;
             let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
             let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
-            let withdraw_hooks = conn.caps.borrow().hooks && !caps.hooks;
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
                 conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
@@ -1315,20 +1314,6 @@ async fn handle(
             let up: proto::ToolsUnregisterParams = params_req(p).map_err(invalid)?;
             let removed = unregister_tools(conn, up.ids).await.map_err(|(code, msg)| rpc_err(code, msg))?;
             Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
-        }
-        methods::HOOKS_SUBSCRIBE => {
-            let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
-            let ids = subscribe_hooks_batch(conn, hp.hooks).await?;
-            Ok(serde_json::to_value(proto::HooksSubscribeResult { ok: true, ids }).unwrap_or_else(|_| ok()))
-        }
-        methods::HOOKS_NEXT => {
-            let np: proto::HooksNextParams = params_req(p).map_err(invalid)?;
-            super::tree_hooks::next(conn, np).await
-        }
-        methods::HOOKS_UNSUBSCRIBE => {
-            let up: proto::HooksUnsubscribeParams = params_req(p).map_err(invalid)?;
-            let removed = unsubscribe_hooks(conn, up.ids).await;
-            Ok(serde_json::to_value(proto::HooksUnsubscribeResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_CLIENT_LIST
         | methods::PEER_CLIENT_CONNECT

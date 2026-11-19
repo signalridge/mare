@@ -275,7 +275,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init =
-        rpc.call("initialize", json!({"capabilities": {"tools": true, "approvals": true, "hooks": true}}), |_| {
+        rpc.call("initialize", json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}), |_| {
             panic!("unexpected callback")
         });
     assert!(init.get("error").is_none(), "{init}");
@@ -285,7 +285,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         |_| panic!("unexpected callback"),
     );
     assert!(reg.get("error").is_none(), "{reg}");
-    let sub = rpc.call("hooks.subscribe", json!({"hooks": [{"event": "tool/before", "mode": "policy"}]}), |_| {
+    let sub = rpc.call("hooks.subscribe", json!({"event": "tool/before", "callbacks": ["handle"]}), |_| {
         panic!("unexpected callback")
     });
     assert!(sub.get("error").is_none(), "{sub}");
@@ -310,7 +310,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                 continue;
             };
             let result = match method {
-                "hook.call" => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                "callback.call" => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
                 "approval.request" => {
                     approval_call_id = m["params"]["callId"].as_str().map(str::to_string);
                     json!({"decision": "allow"})

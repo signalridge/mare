@@ -343,35 +343,21 @@ Result: `object`
 
 ### hooks
 
-#### `hooks.next`
-
-`hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
-once and return its value; the host then answers its `hook.call` with `{ value }`. Not for a
-rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `nextId` | `string` | yes |  |
-
-Result: `HooksNextResult`
-
 #### `hooks.subscribe`
 
-Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `event` | `string` | yes |  |
+| `prepend` | `boolean` |  |  |
+| `priority` | `integer` |  |  |
+| `timeout_ms` | `integer` |  |  |
+| `callbacks` | `"handle"[]` | yes |  |
+
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `hooks` | `HookSpec[]` | yes |  |
-
-Result: `HooksSubscribeResult`
-
-#### `hooks.unsubscribe`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `ids` | `string[]` | yes |  |
-
-Result: `HooksUnsubscribeResult`
+| `registration_id` | `string` | yes |  |
 
 ### `initialize`
 
@@ -1905,18 +1891,6 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `changedPaths` | `string[]` | yes |  |
 | `truncated` | `boolean` |  |  |
 
-### `hook.notify`
-
-`hook.call` (mare → host)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `event` | `string` | yes |  |
-| `mode` | `HookMode` | yes |  |
-| `args` | `any[]` | yes | the event arguments (for waterfall: the current value first) |
-| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
-
 ### `lagged`
 
 Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.
@@ -2132,20 +2106,6 @@ Result: `any`
 | `expanded` | `boolean` | yes |  |
 
 Result: `RenderCallbackResult`
-
-### `hook.call`
-
-`hook.call` (mare → host)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `event` | `string` | yes |  |
-| `mode` | `HookMode` | yes |  |
-| `args` | `any[]` | yes | the event arguments (for waterfall: the current value first) |
-| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
-
-Result: `HookCallResult`
 
 ### `markdown.transform_call`
 

@@ -30,7 +30,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-                    "params":{"capabilities":{"hooks":true},"callbackTimeoutMs":25}}),
+                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":25}}),
             )
             .await;
             loop {
@@ -39,15 +39,10 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 }
             }
 
-            // 1. `policy` mode on an event that is not a decision point (request/prepare,
-            // tool/rewrite) is refused at subscription (A3): it can never be a deny table that
-            // emit_checked ignores or tool/rewrite takes for arguments.
+            // 1. Unknown/unlisted event is refused at subscription (`invalid_arguments`).
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[
-                    {"event":"request/prepare","mode":"policy"},
-                    {"event":"tool/rewrite","mode":"policy"}
-                ]}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":"custom/unlisted","callbacks":["handle"]}}),
             )
             .await;
             loop {
@@ -67,14 +62,18 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             lua.load(
                 r#"np_id, np_saved_ctx = next(np_rpc.contexts)
                    assert(np_id ~= nil)
-                   np_rpc.contexts[np_id] = { get = function() return nil end }"#,
+                   np_orig_get = np_saved_ctx.get
+                   np_saved_ctx.get = function(self, n)
+                       if n == "policy" then return nil end
+                       return np_orig_get(self, n)
+                   end"#,
             )
             .exec()
             .unwrap();
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":3,"method":"hooks.subscribe",
-                "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}}),
+                "params":{"event":"tool/before","callbacks":["handle"]}}),
             )
             .await;
             let unavailable = loop {
@@ -83,7 +82,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                     break msg;
                 }
             };
-            lua.load("np_rpc.contexts[np_id] = np_saved_ctx").exec().unwrap();
+            lua.load("np_saved_ctx.get = np_orig_get").exec().unwrap();
             // The protocol currently lists no parallel event; advertise a test-only one to
             // exercise the same remote hook path without changing the public event list.
             let mut remote_hooks = proto::headless::REMOTE_HOOKS.to_vec();
@@ -93,20 +92,19 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
             // a timeout, an RPC error, a malformed reply and a disconnect to emit_checked and
             // tool/rewrite.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[
-                    {"event":"request/prepare","mode":"serial"},
-                    {"event":"audit/parallel","mode":"parallel"},
-                    {"event":"tool/rewrite","mode":"waterfall"}
-                ]}}),
-            )
-            .await;
-            loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 4 {
-                    assert!(msg.get("error").is_none(), "{msg}");
-                    break;
+            for (idx, event) in ["request/prepare", "audit/parallel", "tool/rewrite"].iter().enumerate() {
+                let id = 4 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"hooks.subscribe","params":{"event":event,"callbacks":["handle"]}}),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
                 }
             }
 
@@ -121,8 +119,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "request/prepare");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "request/prepare");
                     break;
                 }
             }
@@ -141,8 +139,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "tool/rewrite");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "tool/rewrite");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":"boom"}}))
                         .await;
                     break;
@@ -150,7 +148,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             }
             let (rw_v, rw_e) = rw_rpc_err_fut.await.unwrap();
             assert!(matches!(rw_v, mlua::Value::Nil));
-            assert!(rw_e.as_deref().is_some_and(|e| e.contains("hook.call failed: boom")), "{rw_e:?}");
+            assert!(rw_e.as_deref().is_some_and(|e| e.contains("boom")), "{rw_e:?}");
 
             // 2c. Malformed reply on `request/prepare`
             let prep_malformed_fut = tokio::task::spawn_local({
@@ -163,8 +161,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "request/prepare");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "request/prepare");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":"malformed"})).await;
                     break;
                 }
@@ -185,8 +183,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 });
                 loop {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["method"] == "hook.call" {
-                        assert_eq!(msg["params"]["event"], event);
+                    if msg["method"] == "callback.call" {
+                        assert_eq!(msg["params"]["arguments"]["event"], event);
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":[]})).await;
                         break;
                     }
@@ -199,7 +197,7 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 "subscribe error: {unavailable}; array replies: {array_errors:?}"
             );
 
-            // 2e. Disconnect while `hook.call` is in flight propagates error to `emit_checked` and `tool/rewrite`.
+            // 2e. Disconnect while `callback.call` is in flight propagates error to `emit_checked` and `tool/rewrite`.
             let prep_disc_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
@@ -210,8 +208,8 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "request/prepare");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "request/prepare");
                     break;
                 }
             }
@@ -256,42 +254,41 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
 
-            rpc_send(
-                &mut cw,
-                json!({
-                    "jsonrpc":"2.0",
-                    "id":2,
-                    "method":"hooks.subscribe",
-                    "params":{"hooks":[
-                        {"event":"request/prepare","mode":"serial","priority":10000},
-                        {"event":"tool/rewrite","mode":"waterfall","priority":10000},
-                        {"event":"tool/before","mode":"policy","priority":10000}
-                    ]}
-                }),
-            )
-            .await;
-            loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 2 {
-                    assert!(msg.get("error").is_none(), "{msg}");
-                    break;
+            for (idx, event) in ["request/prepare", "tool/rewrite", "tool/before"].iter().enumerate() {
+                let id = 2 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0",
+                        "id":id,
+                        "method":"hooks.subscribe",
+                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
                 }
             }
 
-            // Re-initialize with capabilities.hooks = false.
+            // Re-initialize with capabilities.callbacks = false.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":false}}}),
+                json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"callbacks":false}}}),
             )
             .await;
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 3 {
+                if msg["id"] == 5 {
                     assert!(msg.get("error").is_none(), "re-init error: {msg}");
                     break;
                 }
@@ -307,7 +304,7 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                 .exec_async()
                 .await
                 .unwrap_err();
-            assert!(prep_err.to_string().contains("capabilities.hooks"), "{prep_err}");
+            assert!(prep_err.to_string().contains("callback.call"), "{prep_err}");
 
             // 2. Rewrite dispatch (`tool/rewrite`) must fail closed rather than keeping original args.
             let (rw_val, rw_err): (Value, Option<String>) = lua
@@ -317,8 +314,8 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                 .unwrap();
             assert!(matches!(rw_val, Value::Nil), "{rw_val:?}");
             assert!(
-                rw_err.as_deref().is_some_and(|e| e.contains("capabilities.hooks")),
-                "expected capabilities.hooks error in rewrite: {rw_err:?}"
+                rw_err.as_deref().is_some_and(|e| e.contains("callback.call")),
+                "expected callback.call error in rewrite: {rw_err:?}"
             );
 
             // 3. Policy dispatch (`tool/before`) must deny.
@@ -328,25 +325,25 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
                 .await
                 .unwrap();
             assert_eq!(vote.get::<String>("decision").unwrap(), "deny");
-            assert!(vote.get::<String>("reason").unwrap().contains("capabilities.hooks"));
+            assert!(vote.get::<String>("reason").unwrap().contains("callback.call"));
 
-            // 4. New non-policy subscriptions are also rejected while capabilities.hooks is false (LZ261).
+            // 4. New non-policy subscriptions are also rejected while capabilities.callbacks is false (LZ261).
             rpc_send(
                 &mut cw,
                 json!({
                     "jsonrpc":"2.0",
-                    "id":4,
+                    "id":6,
                     "method":"hooks.subscribe",
-                    "params":{"hooks":[{"event":"request/prepare","mode":"serial"}]}
+                    "params":{"event":"request/prepare","callbacks":["handle"]}
                 }),
             )
             .await;
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 4 {
+                if msg["id"] == 6 {
                     assert!(
-                        msg["error"]["message"].as_str().is_some_and(|m| m.contains("capabilities.hooks")),
-                        "expected capabilities.hooks error on non-policy subscribe: {msg}"
+                        msg["error"]["message"].as_str().is_some_and(|m| m.contains("callback.call")),
+                        "expected callback.call error on non-policy subscribe: {msg}"
                     );
                     break;
                 }
@@ -387,7 +384,7 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -398,16 +395,16 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"hooks":[{"event":"tool/result","mode":"waterfall","priority":10000}]}
+                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
                 }),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 2 {}
 
-            // Revoke hooks capability via re-initialize.
+            // Revoke callbacks capability via re-initialize.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":false}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"callbacks":false}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 3 {}
@@ -483,7 +480,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -494,7 +491,7 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                     "jsonrpc":"2.0",
                     "id":2,
                     "method":"hooks.subscribe",
-                    "params":{"hooks":[{"event":"request/build","mode":"waterfall","priority":10000}]}
+                    "params":{"event":"request/build","priority":10000,"callbacks":["handle"]}
                 }),
             )
             .await;
@@ -537,8 +534,8 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                 let mut seen_providers = Vec::new();
                 while seen_providers.len() < 2 {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["method"] == "hook.call" && msg["params"]["event"] == "request/build" {
-                        let mut req = msg["params"]["args"][0].clone();
+                    if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "request/build" {
+                        let mut req = msg["params"]["arguments"]["args"][0].clone();
                         assert!(req.get("cancel").is_none(), "cancel token must be projected out: {req}");
                         assert!(
                             req.get("_rebuild_tool_declarations").is_none(),
@@ -580,6 +577,201 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                 "unexpected kernel problems: {:?}",
                 host.kernel.problems()
             );
+
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Regression equivalent of `HOOKS-SUBSCRIBE-WINDOW` (`fix/hooks-subscribe-window@fd4d57d4`):
+/// under the unified `hooks` contract + D11 `callback.call`, `service_rpc` binds `registration_id`,
+/// `token`, and `handle` before invoking `hooks.subscribe`, and `ConnCallbacks` checks only live
+/// connection/capability/token state rather than a post-subscribe `conn.tree_hooks` map. Even if a
+/// hook fires after attaching on `policy` while `hooks:subscribe` has not yet returned its RPC reply,
+/// the `callback.call` is accepted without an unsubscribed window; after `registrations.release` and
+/// any rejected subscribe, no dangling listener remains.
+#[tokio::test]
+async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_error() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            let lua = host.lua();
+            let ctx = host.kernel.host_ctx().unwrap();
+            let policy_tbl = host.service_table("policy").unwrap();
+            lua.globals().set("win_ctx", ctx).unwrap();
+            lua.globals().set("win_policy", policy_tbl).unwrap();
+            let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let release_rx = std::rc::Rc::new(tokio::sync::Mutex::new(release_rx));
+            lua.globals()
+                .set("notify_win_sub_entered", lua.create_function(move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap())
+                .unwrap();
+            lua.globals()
+                .set(
+                    "wait_win_sub_release",
+                    lua.create_async_function(move |_, ()| {
+                        let rx = release_rx.clone();
+                        async move {
+                            let _ = rx.lock().await.recv().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.load(
+                r#"
+                WAIT_NEXT_REWRITER = true
+                local orig_rewriter = win_policy.rewriter
+                win_policy.rewriter = function(self, ...)
+                    local dispose = orig_rewriter(self, ...)
+                    if WAIT_NEXT_REWRITER then
+                        WAIT_NEXT_REWRITER = false
+                        notify_win_sub_entered()
+                        wait_win_sub_release()
+                    end
+                    return dispose
+                end
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            // `tool/rewrite` rewriter attaches inside `hooks:subscribe`, then yields before
+            // `hooks:subscribe` returns its disposer or the RPC reply reaches the client.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"event":"tool/rewrite","priority":10000,"callbacks":["handle"]}
+                }),
+            )
+            .await;
+
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx.recv())
+                .await
+                .expect("timed out waiting for rewriter attachment")
+                .expect("channel closed");
+
+            let exec_lua = lua.clone();
+            let rw_fut = tokio::task::spawn_local(async move {
+                exec_lua
+                    .load(
+                        r#"
+                        local r = win_ctx:get("policy"):rewrite("tool/rewrite", { name = "win-probe", arguments = { step = "initial" } })
+                        return r.arguments and r.arguments.step, r.reason
+                        "#,
+                    )
+                    .eval_async::<(Option<String>, Option<String>)>()
+                    .await
+            });
+            tokio::pin!(rw_fut);
+
+            let hook_call = loop {
+                tokio::select! {
+                    msg = rpc_read(&mut cr) => {
+                        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/rewrite" {
+                            break msg;
+                        }
+                    }
+                    res = &mut rw_fut => {
+                        panic!("rw_fut finished before tool/rewrite callback.call: {res:?}");
+                    }
+                }
+            };
+            let mut out = hook_call["params"]["arguments"]["args"][0].clone();
+            out["arguments"]["step"] = json!("from-in-window-hook");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":hook_call["id"],"result":{"value":out}})).await;
+
+            let (step, reason) = tokio::time::timeout(std::time::Duration::from_secs(5), rw_fut)
+                .await
+                .expect("timed out waiting for rw_fut")
+                .unwrap()
+                .unwrap();
+            assert!(
+                step.as_deref() == Some("from-in-window-hook") && reason.is_none(),
+                "hook failed while subscribe was still in flight: step={step:?}, reason={reason:?}"
+            );
+
+            let _ = release_tx.send(());
+            let sub_reply = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    break msg;
+                }
+            };
+            assert!(sub_reply["error"].is_null(), "{sub_reply}");
+            let reg_id = sub_reply["result"]["registration_id"].clone();
+            assert!(reg_id.is_string(), "{sub_reply}");
+
+            // Release the registration, then verify an invalid subscribe leaves no active listener.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"registrations.release","params":{"registration_id":reg_id}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 3 {}
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":4,
+                    "method":"hooks.subscribe",
+                    "params":{"event":"not/a/policy/point","callbacks":["handle"]}
+                }),
+            )
+            .await;
+            let fail_reply = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 4 {
+                    break msg;
+                }
+            };
+            assert!(!fail_reply["error"].is_null(), "expected subscribe failure: {fail_reply}");
+
+            let (after_step, after_reason): (Option<String>, Option<String>) = lua
+                .load(
+                    r#"
+                    local r = win_ctx:get("policy"):rewrite("tool/rewrite", { name = "win-probe", arguments = { step = "after-rb" } })
+                    return r.arguments and r.arguments.step, r.reason
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(after_step.as_deref(), Some("after-rb"));
+            assert_eq!(after_reason, None);
 
             server_task.abort();
             let _ = server_task.await;

@@ -1,46 +1,47 @@
-//! `prims.rpc` (CK-E, SPEC 5.8.3 parts four and seven; review/ck/cke-rust-plan.md): what the `rpc`
-//! host plugin needs from Rust. The kernel does not know the transport: a frontend sets, per
-//! connection, the channel its reverse requests go through, and the table of events a remote
-//! participant may attach to (mare-protocol `REMOTE_HOOKS`, one source for both faces).
+//! `prims.rpc` (CK-E / API6 B16, SPEC 5.8.3 parts four and seven): what the `rpc` and `hooks`
+//! host plugins need from Rust. The kernel does not know the transport: a frontend sets, per
+//! connection, its grant/capability probe channel, and the table of events a remote participant may
+//! attach to (mare-protocol `REMOTE_HOOKS`, one source for both faces).
 //!
 //!   prims.rpc.remote_mode(event) -> mode | nil
-//!   prims.rpc.call_hook(conn, params, ...) -> reply          `hook.call` with the event's arguments
-//!                                                           projected as for every remote hook
-//!                                                           (runtime-only fields out, SPEC 5.8.1);
-//!                                                           a waterfall answer's `value` restored
-//!                                                           onto the original (functions kept)
-//!   prims.rpc.notify_hook(conn, params, ...)                `hook.notify`, the arguments projected
-//!   prims.rpc.revoked(conn, event) -> reason | nil          the grant this delivery needs is gone
+//!   prims.rpc.revoked(conn, event) -> reason | nil
+//!   prims.rpc.callbacks_active(conn) -> boolean
+//!   prims.rpc.may_subscribe(conn, event) -> reason | nil
+//!   prims.rpc.as_host(fn) -> ...
+//!   prims.rpc.project(event, ...) -> projected_args, token
+//!   prims.rpc.restore(token, value) -> restored_value
+//!   prims.rpc.with_timeout(ms, fn, ...) -> ...
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::pin::Pin;
-use std::rc::Rc;
 
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, MultiValue, UserData, Value};
 use serde_json::Value as Json;
 
 use crate::{Kernel, KernelInner, ServiceCallError};
 
-/// One connection's reverse direction, set by its frontend.
+/// One connection's reverse authorization/capability state, set by its frontend.
 pub trait RemoteChannel {
-    fn request(
-        &self,
-        method: &str,
-        params: Json,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>>;
-    fn notify(&self, method: &str, params: Json);
     /// Why the connection's hooks on `event` are no longer delivered to (what the session granted
     /// is checked again on every delivery: a peer's grant or the event's publicity withdrawn), or
     /// None.
     fn revoked(&self, _event: &str) -> Option<String> {
         None
     }
+    /// Whether the connection currently answers `callback.call` (`capabilities.callbacks`).
+    fn callbacks_active(&self) -> bool {
+        true
+    }
+    /// Why `hooks.subscribe` must refuse `event` for this connection (e.g. a peer requesting a
+    /// non-public event), or None if allowed.
+    fn subscribe_refused(&self, _event: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Default)]
 struct Remote {
-    channels: HashMap<u64, Rc<dyn RemoteChannel>>,
+    channels: HashMap<u64, std::rc::Rc<dyn RemoteChannel>>,
     hooks: Vec<(String, String)>,
 }
 
@@ -53,10 +54,14 @@ fn key(kernel: &std::sync::Weak<KernelInner>) -> usize {
     kernel.as_ptr() as usize
 }
 
+struct ProjectedToken(crate::dispatch::runtime_fields::ProjectedEventArgs);
+
+impl UserData for ProjectedToken {}
+
 impl Kernel {
-    /// Set (or clear) the channel connection `conn` answers reverse requests on. Clearing the
-    /// last one drops the kernel's entry (a frontend sets the hook table again on its next connect).
-    pub fn set_remote_channel(&self, conn: u64, channel: Option<Rc<dyn RemoteChannel>>) {
+    /// Set (or clear) connection `conn`'s remote hook authorization probe. Clearing the last one
+    /// drops the kernel's entry (a frontend sets the hook table again on its next connect).
+    pub fn set_remote_channel(&self, conn: u64, channel: Option<std::rc::Rc<dyn RemoteChannel>>) {
         let k = key(&self.weak());
         REMOTE.with(|remote| {
             let mut remote = remote.borrow_mut();
@@ -94,31 +99,13 @@ impl Kernel {
     }
 }
 
-fn channel(kernel: &std::sync::Weak<KernelInner>, conn: u64) -> Option<Rc<dyn RemoteChannel>> {
+fn channel(kernel: &std::sync::Weak<KernelInner>, conn: u64) -> Option<std::rc::Rc<dyn RemoteChannel>> {
     REMOTE.with(|remote| remote.borrow().get(&key(kernel)).and_then(|r| r.channels.get(&conn).cloned()))
 }
 
-fn params_json(lua: &Lua, params: Value) -> mlua::Result<Json> {
-    // strict: a value that cannot be encoded fails the dispatch (SPEC 5.8.1 "转换严格")
-    mare_shared::lua::strict_lua_to_json(lua, params)
-}
-
-/// `params` (hook, event, mode, nextId) with `args` = the projected event arguments.
-fn hook_params(
-    lua: &Lua,
-    params: Table,
-    args: MultiValue,
-) -> mlua::Result<(Json, crate::dispatch::runtime_fields::ProjectedEventArgs)> {
-    let event: String = params.get("event")?;
-    let projected = crate::project_event_args(lua, &event, args)
-        .map_err(|e| mlua::Error::runtime(format!("`{event}` remote hook: argument conversion failed: {e}")))?;
-    let mut json = params_json(lua, Value::Table(params))?;
-    json["args"] = Json::Array(projected.json_args.clone());
-    Ok((json, projected))
-}
-
-pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
+pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<mlua::Table> {
     let t = lua.create_table()?;
+    t.set("null", Value::NULL)?;
     let k = kernel.clone();
     t.set(
         "revoked",
@@ -128,46 +115,54 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     )?;
     let k = kernel.clone();
     t.set(
-        "notify_hook",
-        lua.create_function(move |lua, (conn, params, args): (u64, Table, MultiValue)| {
-            let (json, _) = hook_params(lua, params, args)?;
-            if let Some(channel) = channel(&k, conn) {
-                channel.notify("hook.notify", json);
-            }
-            Ok(())
-        })?,
+        "callbacks_active",
+        lua.create_function(move |_, conn: u64| Ok(channel(&k, conn).is_some_and(|c| c.callbacks_active())))?,
     )?;
     let k = kernel.clone();
     t.set(
-        "call_hook",
-        lua.create_async_function(move |lua, (conn, params, args): (u64, Table, MultiValue)| {
-            let k = k.clone();
-            async move {
-                let waterfall = params.get::<Option<String>>("mode")?.as_deref() == Some("waterfall");
-                let (json, projected) = hook_params(&lua, params, args)?;
-                let channel =
-                    channel(&k, conn).ok_or_else(|| mlua::Error::external(ServiceCallError::CallbackDisconnected))?;
-                let reply = channel.request("hook.call", json).await.map_err(mlua::Error::external)?;
-                // Arrays and objects both become Lua tables. Reject non-object envelopes before
-                // conversion so the existing Lua malformed-reply handling sees them as invalid.
-                if !reply.is_object() {
-                    return Ok(Value::Nil);
-                }
-                let out = mare_shared::lua::json_to_lua_lossless(&lua, &reply)?;
-                if let (Value::Table(t), Some(value)) = (&out, reply.get("value")) {
-                    if value.is_null() {
-                        // a null answer is no answer (no objection, keep the value), never the
-                        // JSON-null sentinel
-                        t.raw_set("value", Value::Nil)?;
-                    } else if waterfall {
-                        t.set("value", crate::restore_event_result(&lua, &projected, value)?)?;
-                    }
-                }
-                Ok(out)
-            }
+        "may_subscribe",
+        lua.create_function(move |_, (conn, event): (u64, String)| {
+            Ok(channel(&k, conn).and_then(|c| c.subscribe_refused(&event)))
         })?,
     )?;
-    let k = kernel.clone();
+    t.set(
+        "as_host",
+        lua.create_function(|_, f: mlua::Function| {
+            mare_shared::authority::act_for_sync(None, || f.call::<MultiValue>(()))
+        })?,
+    )?;
+    t.set(
+        "project",
+        lua.create_function(|lua, (event, args): (String, MultiValue)| {
+            let projected = crate::project_event_args(lua, &event, args)
+                .map_err(|e| mlua::Error::runtime(format!("`{event}` remote hook: argument conversion failed: {e}")))?;
+            let lua_args = mare_shared::lua::json_to_lua_lossless(lua, &Json::Array(projected.json_args.clone()))?;
+            let token = lua.create_userdata(ProjectedToken(projected))?;
+            Ok((lua_args, token))
+        })?,
+    )?;
+    t.set(
+        "restore",
+        lua.create_function(|lua, (token, value): (mlua::AnyUserData, Value)| {
+            let token = token.borrow::<ProjectedToken>()?;
+            let json = mare_shared::lua::strict_lua_to_json(lua, value)?;
+            crate::restore_event_result(lua, &token.0, &json)
+        })?,
+    )?;
+    t.set(
+        "with_timeout",
+        lua.create_async_function(|_, (ms, f, args): (f64, mlua::Function, MultiValue)| async move {
+            if ms <= 0.0 || !ms.is_finite() {
+                return f.call_async::<MultiValue>(args).await;
+            }
+            tokio::time::timeout(std::time::Duration::from_millis(ms as u64), f.call_async::<MultiValue>(args))
+                .await
+                .map_err(|_| {
+                    mlua::Error::external(ServiceCallError::coded("timeout", format!("hook timed out after {ms}ms")))
+                })?
+        })?,
+    )?;
+    let k = kernel;
     t.set(
         "remote_mode",
         lua.create_function(move |_, event: String| {
@@ -187,16 +182,7 @@ mod tests {
     use super::*;
 
     struct Null;
-    impl RemoteChannel for Null {
-        fn request(
-            &self,
-            _: &str,
-            _: Json,
-        ) -> Pin<Box<dyn std::future::Future<Output = Result<Json, ServiceCallError>>>> {
-            Box::pin(async { Ok(Json::Null) })
-        }
-        fn notify(&self, _: &str, _: Json) {}
-    }
+    impl RemoteChannel for Null {}
 
     fn entry(k: &Kernel) -> bool {
         REMOTE.with(|remote| remote.borrow().contains_key(&key(&k.weak())))
@@ -208,14 +194,14 @@ mod tests {
     async fn a_kernels_remote_entry_goes_with_its_last_connection_and_its_shutdown() {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         k.set_remote_hooks(&[("agent/queue", "emit")]);
-        k.set_remote_channel(1, Some(Rc::new(Null)));
-        k.set_remote_channel(2, Some(Rc::new(Null)));
+        k.set_remote_channel(1, Some(std::rc::Rc::new(Null)));
+        k.set_remote_channel(2, Some(std::rc::Rc::new(Null)));
         k.set_remote_channel(1, None);
         assert!(entry(&k), "a connection is still open");
         k.set_remote_channel(2, None);
         assert!(!entry(&k), "the last connection was revoked");
         k.set_remote_hooks(&[("agent/queue", "emit")]);
-        k.set_remote_channel(3, Some(Rc::new(Null)));
+        k.set_remote_channel(3, Some(std::rc::Rc::new(Null)));
         k.shutdown().await;
         assert!(!entry(&k), "the kernel shut down");
     }

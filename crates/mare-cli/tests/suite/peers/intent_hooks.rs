@@ -1,9 +1,10 @@
 //! fs/write-intent and fs/edit-intent reach a remote voter end to end: the primary's
-//! `mode = "policy"` hook is called on a real write/edit and its deny refuses the tool; a peer
-//! may not vote (the points are not public); a withdrawn `capabilities.hooks` stops the calls.
+//! `hooks.subscribe` voter is called on a real write/edit via `callback.call` and its deny refuses
+//! the tool; a peer may not vote (the points are not public); a withdrawn `capabilities.callbacks`
+//! stops the calls.
 use super::*;
 
-/// One prompt: answers each `hook.call` with a deny (recording its params) and collects the
+/// One prompt: answers each `callback.call` with a deny (recording its arguments) and collects the
 /// `agent/tool-result` events until the prompt's reply.
 fn turn_denied(s: &mut Session) -> (Vec<Value>, Vec<Value>) {
     let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
@@ -11,8 +12,8 @@ fn turn_denied(s: &mut Session) -> (Vec<Value>, Vec<Value>) {
     loop {
         let m = s.primary.read();
         assert_ne!(m["method"], "stream.failed", "{m}");
-        if m["method"] == "hook.call" {
-            calls.push(m["params"].clone());
+        if m["method"] == "callback.call" {
+            calls.push(m["params"]["arguments"].clone());
             let deny = json!({ "value": { "decision": "deny", "reason": "rpc voter says no" } });
             s.primary.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": deny }));
         } else if m["method"] == "event" && m["params"]["type"] == "agent/tool-result" {
@@ -40,9 +41,9 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
     let _wd = watchdog(s.child.id(), 90);
     let work = s._home.path().join("work");
     std::fs::write(work.join("e.txt"), "a\n").unwrap();
-    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let mut peer = s.peer_with(json!({ "callbacks": true }));
     for point in ["fs/write-intent", "fs/edit-intent"] {
-        let hooks = json!({ "hooks": [{ "event": point, "mode": "policy" }] });
+        let hooks = json!({ "event": point, "callbacks": ["handle"] });
         let refused = peer.call("hooks.subscribe", hooks.clone(), |_| json!(null));
         assert_eq!(err_code(&refused), -32602, "a peer voting on {point}: {refused}");
         let sub = s.primary.call("hooks.subscribe", hooks, |_| json!(null));
@@ -61,13 +62,13 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
         assert_eq!(std::fs::read_to_string(work.join(file)).ok().as_deref(), before, "{point}: the file is unchanged");
     }
 
-    let r = s.primary.call("initialize", json!({ "capabilities": { "hooks": false } }), |_| json!(null));
+    let r = s.primary.call("initialize", json!({ "capabilities": { "callbacks": false } }), |_| json!(null));
     assert!(r["error"].is_null(), "{r}");
     let (calls, results) = turn_denied(&mut s);
     assert!(calls.is_empty(), "a revoked voter is still called: {calls:?}");
     eprintln!("after revocation: {results:?}");
     // after revocation the remote voter fails closed: the write is refused
-    assert!(results.last().is_some_and(|r| r.to_string().contains("capabilities.hooks")), "{results:?}");
+    assert!(results.last().is_some_and(|r| r.to_string().contains("callback.call")), "{results:?}");
     assert!(!work.join("new.txt").exists(), "a write went through after revocation");
     drop(peer);
     s.shutdown();

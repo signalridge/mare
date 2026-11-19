@@ -152,7 +152,7 @@ proc.wait()
 
 ### 钩子
 
-`hooks.subscribe {hooks: [{event, mode, prepend?}]}` 的所有订阅都需要 `capabilities.hooks: true`。`prepend` 让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。`emit` 发送单向 `hook.notify`，其他模式使用 `hook.call`。在 cordis 树中，`priority` 不决定监听器顺序。
+`hooks.subscribe {event, priority?, prepend?, timeout_ms?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true`（或 `priority > 0`）让监听器排在先前注册的监听器之前。`agent/queue` 和 `status/changed` 使用 `emit`；`request/prepare` 使用 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 使用 `waterfall`。`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点使用 `policy`。所有模式均通过 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）投递。
 
 ## 来自 mare 的回调
 
@@ -162,7 +162,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` 是字符串，或 `{type:"text", text}` 与 `{type:"image", data, mime}` 块的列表。缺失或无效的 `content` 会变成工具错误，绝不会变成空的成功。当工具批次的每个结果都设置 `terminate: true` 时，运行会停止而不再询问模型（仍由 `agent/turn-stopping` 决定）。 |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
-| `hook.call` | `{event, mode, args, hook?, nextId?}` | `{"next":true}` / `{"value":...}` |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, call_id?, arguments}` | 声明的回调返回值（`null`、`{"next":true}`、`{"value":...}`） |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}`（`null` = 已取消） |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
@@ -186,7 +186,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ### 钩子的回答
 
-`waterfall` 用 `{"next":true}` 继续，用 `{"value":...}` 短路；`{}` 会产生 `invalid_result`。`tool/rewrite` 的 `value` 是包含 `arguments` 的调用对象，例如 `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。异步步骤可以调用一次 `hooks.next {nextId}`，再返回其 `value`；`tool/rewrite` 不支持 `hooks.next`。`policy` 决策放在 `value` 中，例如 `{"value":{"decision":"allow"}}`（也可以是 `ask`、`deny`，并附带可选投票字段）。缺少 `value` 表示弃权；未知决定或字段、其他无效回答、超时、断开或撤回 `capabilities.hooks` 都会拒绝，第一个 deny 会停止分发。
+`waterfall` 用 `{"next":true}` 原样继续，用 `{"next":true,"value":...}` 改写后传给下一个监听器，或用 `{"value":...}` 短路；`{}` 会产生 `invalid_result`。`tool/rewrite` 的 `value` 是包含 `arguments` 的调用对象，例如 `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 决策放在 `value` 中，例如 `{"value":{"decision":"allow"}}`（也可以是 `ask`、`deny`，并附带可选投票字段）。缺少 `value` 表示弃权；未知决定或字段、其他无效回答、超时、断开或撤回 `capabilities.callbacks` 都会拒绝，第一个 deny 会停止分发。
 
 ### 取消与超时
 
@@ -205,7 +205,6 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 |---|---|---|
 | `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` 与 `prompt` 的结果匹配。`seq` 在每个连接内严格递增，不是重放游标。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何，都会发送给每个连接。忽略比你见过的最后一个更小的 `seq`。 |
-| `hook.notify` | `{event, mode, args, hook}` | 单向 `emit` 钩子。 |
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
 | `$/cancelRequest` | `{id}` | 回调被取消。 |

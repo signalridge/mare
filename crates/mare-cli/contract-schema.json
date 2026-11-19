@@ -746,6 +746,52 @@
       "type": "object"
     }
   },
+  "hooks.subscribe": {
+    "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "prepend": {
+          "type": "boolean"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "handle"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "event",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "jobs.background": {
     "description": "Mark a job as backgrounded so completion emits a notification.",
     "params": {

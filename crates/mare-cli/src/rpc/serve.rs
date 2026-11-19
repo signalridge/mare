@@ -799,7 +799,7 @@ pub(super) mod tests {
             let mut cr = BufReader::new(cr);
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":false},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 1 { break; } }
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"policy"}]}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":"net/approval","callbacks":["handle"]}})).await;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 2 { assert!(msg.get("error").is_some(), "{msg}"); break; }
@@ -808,10 +808,10 @@ pub(super) mod tests {
             assert_eq!(host.kernel.listener_count("net/approval"), 0);
             assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000, approver.as_ref()).await.is_err());
             // A client may reinitialize capabilities; a remote participant in the decision is a voter
-            // (A3: `mode = "policy"` on the decision point).
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}})).await;
+            // (`mode = "policy"` on the decision point).
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 3 { break; } }
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"policy"}]}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"event":"net/approval","callbacks":["handle"]}})).await;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 4 { assert!(msg.get("error").is_none(), "{msg}"); break; }
@@ -838,9 +838,9 @@ pub(super) mod tests {
                 for _ in 0..calls {
                     loop {
                         let msg = rpc_read(&mut cr).await;
-                        if msg["method"] == "hook.call" {
-                            assert_eq!(msg["params"]["mode"], "policy");
-                            assert_eq!(msg["params"]["args"][0], json!({"host":"8.8.8.8","port":port}));
+                        if msg["method"] == "callback.call" {
+                            assert_eq!(msg["params"]["arguments"]["mode"], "policy");
+                            assert_eq!(msg["params"]["arguments"]["args"][0], json!({"host":"8.8.8.8","port":port}));
                             if let Some(reply) = reply.clone() {
                                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
                             }
@@ -850,7 +850,7 @@ pub(super) mod tests {
                 }
                 assert_eq!(vote.await.unwrap().is_ok(), expected == "allow", "case {case}: {expected}");
             }
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"hooks":false}}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"callbacks":false}}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 5 { break; } }
             assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4200, approver.as_ref()).await.is_err(),
                 "an existing policy listener must fail closed after capability withdrawal");
@@ -862,7 +862,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn rpc_policy_hooks_require_the_hooks_capability_and_fail_closed_if_withdrawn() {
+    async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_withdrawn() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let _host_guard = HOST_LOCK.lock().await;
@@ -889,7 +889,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":1,"method":"initialize",
-                        "params":{"capabilities":{"hooks":false}}
+                        "params":{"capabilities":{"callbacks":false}}
                     }),
                 )
                 .await;
@@ -905,7 +905,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":2,"method":"hooks.subscribe",
-                        "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}
+                        "params":{"event":"tool/before","callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -918,13 +918,13 @@ pub(super) mod tests {
                 }
                 assert_eq!(host.kernel.listener_count("tool/before"), tool_before_listeners);
 
-                // Non-policy subscriptions also fail registration without capabilities.hooks (LZ261).
+                // Non-policy subscriptions also fail registration without capabilities.callbacks (LZ261).
                 let status_listeners = host.kernel.listener_count("status/changed");
                 rpc_send(
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":3,"method":"hooks.subscribe",
-                        "params":{"hooks":[{"event":"status/changed","mode":"emit"}]}
+                        "params":{"event":"status/changed","callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -941,7 +941,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":4,"method":"initialize",
-                        "params":{"capabilities":{"hooks":true}}
+                        "params":{"capabilities":{"callbacks":true}}
                     }),
                 )
                 .await;
@@ -954,7 +954,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":5,"method":"hooks.subscribe",
-                        "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}
+                        "params":{"event":"tool/before","callbacks":["handle"]}
                     }),
                 )
                 .await;
@@ -972,7 +972,7 @@ pub(super) mod tests {
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":6,"method":"initialize",
-                        "params":{"capabilities":{"hooks":false}}
+                        "params":{"capabilities":{"callbacks":false}}
                     }),
                 )
                 .await;
@@ -992,7 +992,7 @@ pub(super) mod tests {
                 let vote =
                     host.kernel.policy("tool/before", MultiValue::from_vec(vec![call, info, verdict])).await.unwrap();
                 assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{vote:?}");
-                assert!(vote.get::<String>("reason").unwrap().contains("capabilities.hooks"), "{vote:?}");
+                assert!(vote.get::<String>("reason").unwrap().contains("callback.call"), "{vote:?}");
 
                 drop(cw);
                 server_task.abort();
@@ -1107,7 +1107,7 @@ pub(super) mod tests {
                     ("options.get", json!({})),
                     ("options.set", json!({"values":{"effort":"low"}})),
                     ("tools.register", json!({"tools":[]})),
-                    ("hooks.subscribe", json!({"hooks":[]})),
+                    ("hooks.subscribe", json!({"event":"status/changed","callbacks":["handle"]})),
                     ("models.list", json!({})),
                     ("command.run", json!({"text":"/help"})),
                     ("state.get", json!({})),

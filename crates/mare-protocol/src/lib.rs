@@ -12,7 +12,7 @@
 //! * host → mare notifications: `tool.update` ([`ToolUpdateParams`])
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
-//! * mare → host requests (callbacks): `tool.call`, `hook.call`, `approval.request`,
+//! * mare → host requests (callbacks): `callback.call`, `tool.call`, `approval.request`,
 //!   `ui.select`, `ui.input`, `ui.confirm` — only sent when the host declared the capability in
 //!   `initialize`.
 
@@ -396,12 +396,6 @@ pub mod methods {
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
     pub const TOOLS_UNREGISTER: &str = "tools.unregister";
-    pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";
-    pub const HOOKS_UNSUBSCRIBE: &str = "hooks.unsubscribe";
-    /// host → mare (the cordis tree): the inner value of a remote waterfall step
-    pub const HOOKS_NEXT: &str = "hooks.next";
-    /// mare → host notification (the cordis tree): an `emit` event a remote hook listens to
-    pub const HOOK_NOTIFY: &str = "hook.notify";
     /// read the conversation of the current session (pi `get_messages`)
     pub const SESSION_MESSAGES: &str = "session.messages";
     /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
@@ -473,7 +467,6 @@ pub mod methods {
 
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";
-    pub const HOOK_CALL: &str = "hook.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
     /// MCP server elicitation request (primary connection only)
@@ -540,9 +533,6 @@ pub struct ClientCapabilities {
     /// host answers `tool.call` for tools it registers
     #[serde(default)]
     pub tools: bool,
-    /// host answers `hook.call` for hooks it subscribes
-    #[serde(default)]
-    pub hooks: bool,
     /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
     #[serde(default)]
     pub ui: bool,
@@ -954,114 +944,18 @@ pub enum WebKind {
     Fetch,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum HookMode {
-    /// notification: the result is ignored
-    Emit,
-    /// first non-null result wins (e.g. `tool/before` → `{"block": "reason"}`)
-    #[default]
-    Bail,
-    /// the result replaces the value (e.g. `request/build`, `context/transform`)
-    Waterfall,
-    /// security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{"decision":
-    /// "allow"|"ask"|"deny", "reason": …}` (or `{"block": reason}`). A host that times out,
-    /// disconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.
-    Policy,
-    /// the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is
-    /// this listener's result
-    Parallel,
-    /// the cordis tree: listeners in turn, the first non-empty answer ends the dispatch
-    Serial,
-}
-
-/// Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HooksSubscribeParams {
-    pub hooks: Vec<HookSpec>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HooksSubscribeResult {
-    pub ok: bool,
-    pub ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HooksUnsubscribeParams {
-    pub ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HooksUnsubscribeResult {
-    pub ok: bool,
-    pub removed: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HookSpec {
-    /// kernel event or decision point, e.g. `tool/before`, `request/build`, `status/changed`
-    pub event: String,
-    // HookMode also describes callbacks; synchronous bail is not remotely subscribable.
-    #[schemars(with = "String", extend("enum" = ["emit", "parallel", "serial", "waterfall", "policy"]))]
-    pub mode: HookMode,
-    /// listeners with higher priority run first (the Rust engine; the cordis tree has none)
-    #[serde(default)]
-    pub priority: i64,
-    /// the cordis tree (SPEC 5.8.3): run before the listeners registered earlier
-    #[serde(default)]
-    pub prepend: bool,
-}
-
-/// `hook.call` (mare → host)
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HookCallParams {
-    pub event: String,
-    pub mode: HookMode,
-    /// the event arguments (for waterfall: the current value first)
-    pub args: Vec<Value>,
-    /// the cordis tree: the hook's id (from `hooks.subscribe`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook: Option<String>,
-    /// the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point,
-    /// `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_id: Option<String>,
-}
-
-/// `hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
-/// once and return its value; the host then answers its `hook.call` with `{ value }`. Not for a
-/// rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HooksNextParams {
-    pub next_id: String,
+pub struct WebProvidersParams {
+    pub kind: WebKind,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HooksNextResult {
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WebProviderInfo {
+    pub id: String,
+    pub available: bool,
     #[serde(default)]
-    pub value: Option<Value>,
-}
-
-/// `hook.call` result: a waterfall uses `{"next":true}` to continue or `{"value":...}` to
-/// short-circuit. An empty result is invalid. For `tool/rewrite`, the value is the call object
-/// containing `arguments`. For policy, an absent value is an abstention.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HookCallResult {
-    #[serde(default)]
-    pub value: Option<Value>,
-    /// the cordis tree, an asynchronous waterfall: pass on (or, after `hooks.next`, keep its value)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<bool>,
+    pub unconfined: bool,
 }
 
 // ---------------------------------------------------------------------------

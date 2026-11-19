@@ -165,14 +165,17 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
     let held_hook: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
     let held_slot = Rc::clone(&held_hook);
     rpc.on_method = Some(Box::new(move |_c, msg| {
-        if msg["method"] == "hook.call" && msg["params"]["event"] == "request/ready" && held_slot.borrow().is_none() {
+        if msg["method"] == "callback.call"
+            && msg["params"]["arguments"]["event"] == "request/ready"
+            && held_slot.borrow().is_none()
+        {
             *held_slot.borrow_mut() = Some(msg["id"].clone());
             return true;
         }
         false
     }));
-    rpc.call("initialize", json!({ "capabilities": { "hooks": true } }));
-    rpc.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/ready", "mode": "policy" }] }));
+    rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     assert_eq!(rpc.call("prompt", json!({ "text": "hold abort", "wait": false }))["started"], true);
     while held_hook.borrow().is_none() {
         let msg = rpc.read();

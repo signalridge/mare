@@ -128,10 +128,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "follow_up",
     "fs.unwatch",
     "fs.watch",
-    "hooks.subscribe",
-    // the inner value of a remote waterfall step (a continuation of a reverse request, CK-E)
-    "hooks.next",
-    "hooks.unsubscribe",
     "markdown.register_transform",
     "models.list",
     "peer.client_close",

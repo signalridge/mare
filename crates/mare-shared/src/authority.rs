@@ -28,6 +28,12 @@ pub async fn act_for<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     GRANT.scope(grant, f).await
 }
 
+/// Synchronous counterpart to [`act_for`] for calling synchronous Lua services (such as
+/// `policy:voter`) after an already-authorized boundary check.
+pub fn act_for_sync<R>(grant: Option<Grant>, f: impl FnOnce() -> R) -> R {
+    GRANT.sync_scope(grant, f)
+}
+
 /// The grant of the current scope, to carry into work spawned from it.
 pub fn current() -> Option<Grant> {
     GRANT.try_with(|g| g.clone()).ok().flatten()

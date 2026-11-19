@@ -289,11 +289,12 @@ impl RpcClient {
                     self.send(json!({ "id": msg["id"], "result": result }));
                 }
             }
-            "hook.call" => {
-                self.hook_calls.push(params.clone());
-                let call = &params["args"][0];
+            "callback.call" => {
+                let arguments = params["arguments"].clone();
+                self.hook_calls.push(arguments.clone());
+                let call = &arguments["args"][0];
                 let value = if let Some(cb) = self.on_hook.as_mut() {
-                    cb(&params)
+                    cb(&arguments)
                 } else if call.get("name").and_then(Value::as_str) == Some("bash") {
                     json!({ "decision": "deny", "reason": "denied by host" })
                 } else {

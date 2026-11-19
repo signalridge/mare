@@ -789,36 +789,31 @@ end}
         &env,
         root.path(),
     );
-    let initialized = client.call("initialize", json!({ "capabilities": { "services": true, "hooks": true } }));
-    let hook = json!({ "hooks": [{ "event": "status/changed", "mode": "emit" }] });
+    let initialized = client.call("initialize", json!({ "capabilities": { "services": true, "callbacks": true } }));
+    let hook = json!({ "event": "status/changed", "callbacks": ["handle"] });
     let primary_hook = client.call("hooks.subscribe", hook.clone());
+    assert!(primary_hook["registration_id"].is_string(), "{primary_hook}");
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     let peer_init = peer.call(
         "initialize",
         json!({ "protocolVersion": initialized["protocolVersion"],
-        "capabilities": { "services": true, "hooks": true } }),
+        "capabilities": { "services": true, "callbacks": true } }),
     );
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_hook = peer.call("hooks.subscribe", hook);
     assert!(peer_hook["error"].is_null(), "{peer_hook}");
-    // Hook registration IDs encode the owning connection's ctx_id independently of services.call.
-    let caller_for = |id: &Value| {
-        let id = id.as_str().unwrap();
-        let (ctx, _) = id.strip_prefix("hook-").unwrap().split_once('-').unwrap();
-        ctx.parse::<u64>().unwrap();
-        format!("rpc:{ctx}")
-    };
-    let primary_caller = caller_for(&primary_hook["ids"][0]);
-    let peer_caller = caller_for(&peer_hook["result"]["ids"][0]);
-    assert_ne!(primary_caller, peer_caller);
+    assert!(peer_hook["result"]["registration_id"].is_string(), "{peer_hook}");
     let args = json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } });
     let value = client.call("services.call", args.clone());
     assert_eq!(value["text"], json!("hi"), "{value}");
-    assert_eq!(value["caller"], primary_caller, "primary connection: {value}");
+    let primary_caller = value["caller"].as_str().unwrap().to_string();
+    assert!(primary_caller.starts_with("rpc:"), "primary connection: {value}");
     let value = peer.call("services.call", args);
     assert!(value["error"].is_null(), "{value}");
     assert_eq!(value["result"]["text"], json!("hi"), "{value}");
-    assert_eq!(value["result"]["caller"], peer_caller, "peer connection: {value}");
+    let peer_caller = value["result"]["caller"].as_str().unwrap().to_string();
+    assert!(peer_caller.starts_with("rpc:"), "peer connection: {value}");
+    assert_ne!(primary_caller, peer_caller);
     // a declared code raised inside the method keeps its code through the service's guard
     let err = client.call_err(
         "services.call",
@@ -2032,4 +2027,152 @@ async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query(
         h.shutdown().await;
     })
     .await;
+}
+
+/// B16 (`fable-content.md:387`, `api6-plan.md`): `hooks.subscribe {event, priority?, timeout_ms?}`
+/// replaces the legacy batch `hooks.subscribe`, `hooks.unsubscribe`, `hooks.next`, `hook.call`, and
+/// `hook.notify`: single registration via `hooks` contract, reverse calls via D11 `callback.call`,
+/// disposal via `registrations.release`, and immediate unblock on peer disconnect without hanging.
+#[test]
+fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        "mare.setup { peer = { allow = { 'hooks.subscribe', 'prompt' } }, public_events = { 'tool/before' } }",
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        r#"[
+            {"tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
+            {"text":"done"},
+            {"text":"after-release"},
+            {"tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
+            {"text":"after-disconnect"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(root.path().join("a.txt"), "hello\n").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--peer", "--model", "faux/echo"], &env, root.path());
+
+    let init0 = client.call("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let caps_methods = init0["capabilities"]["methods"].as_array().unwrap();
+    assert!(caps_methods.iter().any(|m| m == "hooks.subscribe"), "{caps_methods:?}");
+    assert!(!caps_methods.iter().any(|m| m == "hooks.unsubscribe" || m == "hooks.next"), "{caps_methods:?}");
+    assert!(init0["capabilities"]["callbacks"].get("hooks").is_none(), "{init0}");
+
+    // Without capabilities.callbacks, hooks.subscribe fails with unsupported.
+    let no_cb = client.call_err("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }));
+    assert_eq!(no_cb["data"]["code"], json!("unsupported"), "{no_cb}");
+
+    // Re-initialize with capabilities.callbacks = true.
+    let init1 = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+
+    // Old mode/batch methods and hook.call reverse method are gone from schema.
+    let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    assert!(schema_out.status.success());
+    let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    for removed in ["hooks.unsubscribe", "hooks.next"] {
+        assert!(schema["methods"].get(removed).is_none(), "{removed} should be removed from schema");
+    }
+    for removed_rev in ["hook.call", "hook.notify"] {
+        assert!(schema["callbacks"].get(removed_rev).is_none(), "{removed_rev} should be removed");
+        assert!(schema["notifications"].get(removed_rev).is_none(), "{removed_rev} should be removed");
+    }
+
+    // Subscribe to emit (`status/changed`) and waterfall (`request/build`), check callback.call delivery.
+    let status_reg = client.call(
+        "hooks.subscribe",
+        json!({ "event": "status/changed", "priority": 10, "callbacks": ["handle"] }),
+    )["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let build_reg =
+        client
+            .call("hooks.subscribe", json!({ "event": "request/build", "timeout_ms": 5000, "callbacks": ["handle"] }))
+            ["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    let seen_status = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_build = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let s_status = seen_status.clone();
+    let s_build = seen_build.clone();
+    let s_reg = status_reg.clone();
+    let b_reg = build_reg.clone();
+    client.on_method = Some(Box::new(move |c, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            assert_eq!(msg["params"]["callback"], json!("handle"), "{msg}");
+            let reg = msg["params"]["registration_id"].as_str().unwrap();
+            let args = &msg["params"]["arguments"];
+            if reg == s_reg {
+                s_status.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(args["event"], json!("status/changed"), "{msg}");
+                assert_eq!(args["mode"], json!("emit"), "{msg}");
+                assert!(args["args"].is_array(), "{msg}");
+                c.send(json!({ "id": msg["id"], "result": null }));
+            } else if reg == b_reg {
+                s_build.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(args["event"], json!("request/build"), "{msg}");
+                assert_eq!(args["mode"], json!("waterfall"), "{msg}");
+                assert!(args["args"].is_array(), "{msg}");
+                c.send(json!({ "id": msg["id"], "result": { "next": true } }));
+            } else {
+                panic!("unexpected callback.call reg: {msg}");
+            }
+            return true;
+        }
+        false
+    }));
+    let _ = client.call("prompt", json!({ "text": "step 1", "wait": true }));
+    assert!(seen_status.load(std::sync::atomic::Ordering::SeqCst) >= 1, "emit hook did not receive callback.call");
+    assert!(seen_build.load(std::sync::atomic::Ordering::SeqCst) >= 1, "waterfall hook did not receive callback.call");
+
+    // Release both via registrations.release; subsequent prompt delivers zero callback.call frames.
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": status_reg }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": build_reg }))["removed"], json!(true));
+    let before_rel =
+        (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst));
+    let _ = client.call("prompt", json!({ "text": "step 2", "wait": true }));
+    assert_eq!(
+        (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst),),
+        before_rel,
+        "released hooks must not receive callback.call"
+    );
+
+    // Disconnecting a peer holding an in-flight `callback.call` on `tool/before` fails closed immediately (no hang).
+    let peer_prompt_req;
+    {
+        let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+        let p_init = peer.call(
+            "initialize",
+            json!({ "protocolVersion": init1["protocolVersion"], "capabilities": { "callbacks": true } }),
+        );
+        assert!(p_init["error"].is_null(), "{p_init}");
+        let p_sub = peer.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
+        assert!(p_sub["result"]["registration_id"].is_string(), "{p_sub}");
+        peer_prompt_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
+        loop {
+            let msg = peer.read();
+            if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+                assert_eq!(msg["params"]["arguments"]["event"], json!("tool/before"), "{msg}");
+                assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
+                break;
+            }
+        }
+        // Drop `peer` without replying to `callback.call`.
+    }
+    let res = client.wait(peer_prompt_req).expect("disconnecting voter should fail closed cleanly, not hang");
+    assert!(res.is_object(), "{res}");
+    client.shutdown_and_wait();
 }

@@ -15,12 +15,11 @@ use serde_json::Value;
 /// Kernel events forwarded to the headless stream (everything else stays internal).
 pub use crate::event_registry::PUBLIC_EVENTS;
 
-/// Events a remote participant may attach to, each with the dispatch mode its emitter uses (SPEC
-/// 5.8.3 parts four and seven; fidelity A3: remote participants attach to asynchronous dispatch
-/// only). `emit` here is a one-way notification (`hook.notify`, nothing awaited); `parallel` and
-/// `serial` a request (`hook.call`); `waterfall` an asynchronous waterfall the emitter awaits
-/// (`hook.call` with a `next_id`, `hooks.next`). Security decisions are not events: they are the
-/// `policy` service's voters. One source for the RPC and Lua faces.
+/// Events a remote participant may attach to via `hooks.subscribe`, each with the dispatch mode its
+/// emitter uses (SPEC 5.8.3 parts four and seven; fidelity A3: remote participants attach to
+/// asynchronous dispatch only). `emit` / `parallel` / `serial` / `waterfall` / `policy` all dispatch
+/// through the `hooks` contract's `handle` callback (`callback.call`). Security decisions are not
+/// events: they are the `policy` service's voters. One source for the RPC and Lua faces.
 pub const REMOTE_HOOKS: &[(&str, &str)] = &[
     ("agent/queue", "emit"),
     ("status/changed", "emit"),

@@ -697,7 +697,6 @@
               "callbacks": false,
               "providers": false,
               "tools": false,
-              "hooks": false,
               "ui": false,
               "approvals": false,
               "elicitation": false,
@@ -770,11 +769,6 @@
               },
               "tools": {
                 "description": "host answers `tool.call` for tools it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "hooks": {
-                "description": "host answers `hook.call` for hooks it subscribes",
                 "type": "boolean",
                 "default": false
               },
@@ -895,11 +889,6 @@
               },
               "tools": {
                 "description": "host answers `tool.call` for tools it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "hooks": {
-                "description": "host answers `hook.call` for hooks it subscribes",
                 "type": "boolean",
                 "default": false
               },
@@ -4528,146 +4517,6 @@
           "ok",
           "removed"
         ]
-      }
-    },
-    "hooks.subscribe": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksSubscribeParams",
-        "description": "Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.",
-        "type": "object",
-        "properties": {
-          "hooks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/hooks.subscribe/params/$defs/HookSpec"
-            }
-          }
-        },
-        "required": [
-          "hooks"
-        ],
-        "$defs": {
-          "HookSpec": {
-            "type": "object",
-            "properties": {
-              "event": {
-                "description": "kernel event or decision point, e.g. `tool/before`, `request/build`, `status/changed`",
-                "type": "string"
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "emit",
-                  "parallel",
-                  "serial",
-                  "waterfall",
-                  "policy"
-                ]
-              },
-              "priority": {
-                "description": "listeners with higher priority run first (the Rust engine; the cordis tree has none)",
-                "type": "integer",
-                "format": "int64",
-                "default": 0
-              },
-              "prepend": {
-                "description": "the cordis tree (SPEC 5.8.3): run before the listeners registered earlier",
-                "type": "boolean",
-                "default": false
-              }
-            },
-            "required": [
-              "event",
-              "mode"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksSubscribeResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ok",
-          "ids"
-        ]
-      }
-    },
-    "hooks.unsubscribe": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksUnsubscribeParams",
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ids"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksUnsubscribeResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "removed": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "ok",
-          "removed"
-        ]
-      }
-    },
-    "hooks.next": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksNextParams",
-        "description": "`hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step\nonce and return its value; the host then answers its `hook.call` with `{ value }`. Not for a\nrewrite point (`tool/rewrite`): it has no inner value, and the call is refused.",
-        "type": "object",
-        "properties": {
-          "nextId": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "nextId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HooksNextResult",
-        "type": "object",
-        "properties": {
-          "value": {
-            "default": null
-          }
-        }
       }
     },
     "session.messages": {
@@ -9449,100 +9298,6 @@
                   "mime"
                 ]
               }
-            ]
-          }
-        }
-      }
-    },
-    "hook.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HookCallParams",
-        "description": "`hook.call` (mare → host)",
-        "type": "object",
-        "properties": {
-          "event": {
-            "type": "string"
-          },
-          "mode": {
-            "$ref": "#/callbacks/hook.call/params/$defs/HookMode"
-          },
-          "args": {
-            "description": "the event arguments (for waterfall: the current value first)",
-            "type": "array",
-            "items": true
-          },
-          "hook": {
-            "description": "the cordis tree: the hook's id (from `hooks.subscribe`)",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "nextId": {
-            "description": "the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point,\n`tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`)",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "event",
-          "mode",
-          "args"
-        ],
-        "$defs": {
-          "HookMode": {
-            "oneOf": [
-              {
-                "description": "notification: the result is ignored",
-                "type": "string",
-                "const": "emit"
-              },
-              {
-                "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
-                "type": "string",
-                "const": "bail"
-              },
-              {
-                "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
-                "type": "string",
-                "const": "waterfall"
-              },
-              {
-                "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
-                "type": "string",
-                "const": "policy"
-              },
-              {
-                "description": "the cordis tree (SPEC 5.8.3): every listener runs, the dispatch waits for all; the answer is\nthis listener's result",
-                "type": "string",
-                "const": "parallel"
-              },
-              {
-                "description": "the cordis tree: listeners in turn, the first non-empty answer ends the dispatch",
-                "type": "string",
-                "const": "serial"
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HookCallResult",
-        "description": "`hook.call` result: a waterfall uses `{\"next\":true}` to continue or `{\"value\":...}` to\nshort-circuit. An empty result is invalid. For `tool/rewrite`, the value is the call object\ncontaining `arguments`. For policy, an absent value is an abstention.",
-        "type": "object",
-        "properties": {
-          "value": {
-            "default": null
-          },
-          "next": {
-            "description": "the cordis tree, an asynchronous waterfall: pass on (or, after `hooks.next`, keep its value)",
-            "type": [
-              "boolean",
-              "null"
             ]
           }
         }

@@ -1,26 +1,6 @@
 use super::*;
 
 #[test]
-fn hooks_subscribe_requires_an_explicit_mode() {
-    let missing = serde_json::from_value::<HookSpec>(serde_json::json!({"event": "status/changed"}));
-    assert!(missing.is_err(), "a missing mode must not default to bail");
-    let schema = schema::s::<HookSpec>();
-    assert!(schema["required"].as_array().unwrap().contains(&serde_json::json!("mode")), "{schema}");
-    let modes = schema["properties"]["mode"]["enum"].as_array().unwrap();
-    assert!(!modes.contains(&serde_json::json!("bail")), "{schema}");
-    assert!(modes.contains(&serde_json::json!("emit")), "{schema}");
-}
-
-#[test]
-fn waterfall_reply_schema_documents_explicit_continuation() {
-    let schema = schema::s::<HookCallResult>();
-    let description = schema["description"].as_str().unwrap();
-    assert!(description.contains("{\"next\":true}"), "{description}");
-    assert!(description.contains("{\"value\":...}"), "{description}");
-    assert!(description.contains("arguments"), "{description}");
-}
-
-#[test]
 fn explicit_null_callback_result_is_present() {
     let result: Message =
         serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":"call","result":null})).unwrap();

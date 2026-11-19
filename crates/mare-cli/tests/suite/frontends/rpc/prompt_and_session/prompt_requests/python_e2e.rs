@@ -52,7 +52,7 @@ fn rpc_python_client_end_to_end() {
         ("options.get", json!({})),
         ("options.set", json!({ "values": { "effort": "low" } })),
         ("tools.register", json!({ "tools": [] })),
-        ("hooks.subscribe", json!({ "hooks": [] })),
+        ("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] })),
         ("models.list", json!({})),
         ("command.run", json!({ "text": "/help" })),
         ("state.get", json!({})),
@@ -76,7 +76,7 @@ fn rpc_python_client_end_to_end() {
         json!({
             "protocolVersion": "2.0",
             "client": { "name": "rpc_client.rs" },
-            "capabilities": { "tools": true, "hooks": true, "ui": true },
+            "capabilities": { "tools": true, "callbacks": true, "ui": true },
             "callbackTimeoutMs": 10000,
         }),
     );
@@ -118,8 +118,8 @@ fn rpc_python_client_end_to_end() {
     }
 
     for event in ["provider/request", "provider/transport", "provider/event"] {
-        let err = c.call_err("hooks.subscribe", json!({ "hooks": [{ "event": event, "mode": "bail" }] }));
-        assert!(err.to_string().to_lowercase().contains("private"), "{event}: {err}");
+        let err = c.call_err("hooks.subscribe", json!({ "event": event, "callbacks": ["handle"] }));
+        assert!(err["code"] == -32602, "{event}: {err}");
     }
 
     for bad in [
@@ -162,8 +162,8 @@ fn rpc_python_client_end_to_end() {
             ]
         }),
     );
-    // tool/before is a decision point: a remote participant is a voter of it (A3: no remote bail)
-    c.call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "policy" }] }));
+    // tool/before is a decision point: a remote participant is a voter of it
+    c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
 
     // 1. prompt: valid host tool, malformed host responses, hook-blocked bash, final answer.
     let mut malformed_iter = malformed_results().into_iter();
@@ -286,13 +286,13 @@ fn rpc_python_client_end_to_end() {
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     c.call(
         "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "hooks": true }, "callbackTimeoutMs": 60000 }),
+        json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 60000 }),
     );
-    c.call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "policy" }] }));
+    c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
     c.request("prompt", json!({ "text": "go" }));
     loop {
         let m = c.read();
-        if m.get("method").and_then(Value::as_str) == Some("hook.call") {
+        if m.get("method").and_then(Value::as_str) == Some("callback.call") {
             break;
         }
     }
@@ -313,10 +313,12 @@ fn rpc_python_client_end_to_end() {
     ];
     std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
-    let init =
-        c.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "hooks": true, "approvals": true } }));
+    let init = c.call(
+        "initialize",
+        json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true, "approvals": true } }),
+    );
     assert_eq!(init["capabilities"]["callbacks"]["approvals"], true, "{init}");
-    c.call("hooks.subscribe", json!({ "hooks": [{ "event": "tool/before", "mode": "policy" }] }));
+    c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
     c.on_hook = Some(Box::new(|params| {
         if params["args"][0]["arguments"]["command"].as_str().unwrap().starts_with("cd ") {
             Value::Null

@@ -1,8 +1,7 @@
-//! Remote hooks on the cordis tree (CK-E; SPEC 5.8.3 parts four and seven; fidelity A3): a remote
-//! participant attaches to asynchronous dispatch only, on events the protocol lists for it
-//! (mare-protocol REMOTE_HOOKS); a synchronous mode or an unlisted event is `invalid_arguments`.
-//! Dispatch reaches these hooks once the plugins' listeners move to the tree (the legacy flip);
-//! the dispatch itself is covered by the rpc host plugin's spec (cordis_host/rpc_spec.lua).
+//! Remote hooks on the cordis tree (CK-E / API6 B16; SPEC 5.8.3, fable-content.md §7.4):
+//! a remote participant attaches via `hooks.subscribe` with D11 `callback.call` (`handle`) on
+//! events the protocol lists for it (mare-protocol `REMOTE_HOOKS`) or policy decision/rewrite
+//! points; an unlisted event is `invalid_arguments`, and release goes via `registrations.release`.
 
 use crate::common::*;
 use serde_json::json;
@@ -22,33 +21,24 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "capabilities": { "hooks": true } }), |_| json!(null));
+    let init = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
-    let subscribe = |rpc: &mut LineRpc<_, _>, event: &str, mode: &str| {
-        rpc.call("hooks.subscribe", json!({ "hooks": [{ "event": event, "mode": mode }] }), |_| json!(null))
+    let subscribe = |rpc: &mut LineRpc<_, _>, event: &str| {
+        rpc.call("hooks.subscribe", json!({ "event": event, "callbacks": ["handle"] }), |_| json!(null))
     };
-    let missing = rpc.call("hooks.subscribe", json!({ "hooks": [{ "event": "status/changed" }] }), |_| json!(null));
+    let missing = rpc.call("hooks.subscribe", json!({ "event": "status/changed" }), |_| json!(null));
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
-    assert!(missing.to_string().contains("mode"), "{missing}");
-    let status = subscribe(&mut rpc, "status/changed", "emit");
-    assert!(status["result"]["ids"][0].is_string(), "{status}");
-    // synchronous dispatch never reaches a remote participant
-    let sync = subscribe(&mut rpc, "tool/rewrite", "bail");
-    assert_eq!(sync["error"]["code"], -32602, "{sync}");
+    assert!(missing.to_string().contains("callback"), "{missing}");
+    let status = subscribe(&mut rpc, "status/changed");
+    assert!(status["result"]["registration_id"].is_string(), "{status}");
     // an event the protocol does not list for remote participants
-    let unlisted = subscribe(&mut rpc, "custom/anything", "emit");
+    let unlisted = subscribe(&mut rpc, "custom/anything");
     assert_eq!(unlisted["error"]["code"], -32602, "{unlisted}");
-    // the wrong mode for a listed event
-    let wrong = subscribe(&mut rpc, "request/build", "emit");
-    assert_eq!(wrong["error"]["code"], -32602, "{wrong}");
-    // a listed event in its mode: a listener on this connection's fiber
-    let ok = subscribe(&mut rpc, "agent/queue", "emit");
-    let id = ok["result"]["ids"][0].as_str().unwrap_or_else(|| panic!("{ok}")).to_owned();
-    let gone = rpc.call("hooks.unsubscribe", json!({ "ids": [id] }), |_| json!(null));
-    assert_eq!(gone["result"]["removed"].as_array().map(Vec::len), Some(1), "{gone}");
-    // a next_id this connection was never given
-    let next = rpc.call("hooks.next", json!({ "nextId": "nope" }), |_| json!(null));
-    assert_eq!(next["error"]["code"], -32602, "{next}");
+    // a listed event in its mode: a registration on this connection's fiber, released via registrations.release
+    let ok = subscribe(&mut rpc, "agent/queue");
+    let id = ok["result"]["registration_id"].as_str().unwrap_or_else(|| panic!("{ok}")).to_owned();
+    let gone = rpc.call("registrations.release", json!({ "registration_id": id }), |_| json!(null));
+    assert_eq!(gone["result"]["removed"], json!(true), "{gone}");
     rpc.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
@@ -68,15 +58,15 @@ fn request_build_requires_an_explicit_waterfall_reply() {
             .spawn()
             .unwrap();
         let mut rpc = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call("initialize", json!({"capabilities":{"hooks":true}}), |_| json!(null));
+        let init = rpc.call("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
-        let sub = rpc
-            .call("hooks.subscribe", json!({"hooks":[{"event":"request/build","mode":"waterfall"}]}), |_| json!(null));
+        let sub = rpc.call("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
         assert!(sub["error"].is_null(), "{sub}");
         let mut called = false;
         let prompt = rpc.call("prompt", json!({"text":"hello", "wait":true}), |call| {
-            assert_eq!(call["method"], "hook.call", "{call}");
-            assert_eq!(call["params"]["event"], "request/build", "{call}");
+            assert_eq!(call["method"], "callback.call", "{call}");
+            assert_eq!(call["params"]["callback"], "handle", "{call}");
+            assert_eq!(call["params"]["arguments"]["event"], "request/build", "{call}");
             called = true;
             answer.clone()
         });

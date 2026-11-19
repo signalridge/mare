@@ -30,15 +30,14 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-                    "params":{"capabilities":{"hooks":true},"callbackTimeoutMs":5000}}),
+                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":5000}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[
-                    {"event":"tool/rewrite","mode":"waterfall"}
-                ]}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":
+                    {"event":"tool/rewrite","callbacks":["handle"]}}),
             )
             .await;
             loop {
@@ -81,8 +80,8 @@ async fn rpc_hook_return_numbers_are_exact_or_refused() {
                 });
                 loop {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["method"] == "hook.call" {
-                        assert_eq!(msg["params"]["event"], "tool/rewrite");
+                    if msg["method"] == "callback.call" {
+                        assert_eq!(msg["params"]["arguments"]["event"], "tool/rewrite");
                         let n: J = serde_json::from_str(raw).unwrap();
                         assert_eq!(n.to_string(), raw, "the client must send the exact number text");
                         rpc_send(

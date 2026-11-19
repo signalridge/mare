@@ -1,10 +1,7 @@
-//! Remote hooks on the cordis tree (CK-E, SPEC 5.8.3 parts four and seven; fidelity A3). Every
-//! connection is a fiber of the `rpc` host plugin (mare_kernel/plugins/rpc.lua); a hook is an
-//! ordinary listener on it whose body is one reverse request through this connection's
-//! [`mare_kernel::RemoteChannel`]. Remote participants attach to asynchronous dispatch only: an
-//! event the protocol does not list for remote participants (mare-protocol `REMOTE_HOOKS`), or a
-//! synchronous mode, is refused with `invalid_arguments`. A policy-mode hook is a voter of the
-//! `policy` service.
+//! Connection fiber & remote-hook authorization probe on the cordis tree (CK-E / API6 B16, SPEC 5.8.3).
+//! Every connection is a fiber of the `rpc` host plugin (`mare_kernel/plugins/rpc.lua`), and
+//! services/hooks invoked through [`connection_ctx`] or `service_rpc` belong to that connection's
+//! lifetime.
 
 use super::*;
 
@@ -35,56 +32,12 @@ return r"#,
 struct ConnRemote(std::rc::Weak<Conn>);
 
 impl mare_kernel::RemoteChannel for ConnRemote {
-    fn request(
-        &self,
-        method: &str,
-        params: J,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<J, mare_kernel::ServiceCallError>>>> {
-        let (conn, method) = (self.0.clone(), method.to_owned());
-        Box::pin(async move {
-            let Some(conn) = conn.upgrade() else { return Err(mare_kernel::ServiceCallError::CallbackDisconnected) };
-            // a hook registered while the client had capabilities.hooks is not asked once it
-            // withdrew them: a voter's call fails (a deny), a waterfall step fails closed
-            if method.starts_with("hook.") && !conn.caps.borrow().hooks {
-                return Err(mare_kernel::ServiceCallError::coded(
-                    "denied",
-                    "the client withdrew capabilities.hooks: its hooks are not asked",
-                ));
-            }
-            let hook = if method == "hook.call" {
-                let field = |name| {
-                    params.get(name).and_then(J::as_str).map(str::to_owned).ok_or_else(|| {
-                        mare_kernel::ServiceCallError::coded("denied", "remote hook has no registration or event")
-                    })
-                };
-                Some((field("hook")?, field("event")?))
-            } else {
-                None
-            };
-            let reply = conn.call_result(&method, params, Some(conn.timeout.get())).await?;
-            if let Some((hook, event)) = hook {
-                if !conn.tree_hooks.borrow().contains_key(&hook) {
-                    return Err(mare_kernel::ServiceCallError::coded("denied", "the hook was unsubscribed"));
-                }
-                if !conn.caps.borrow().hooks {
-                    return Err(mare_kernel::ServiceCallError::coded(
-                        "denied",
-                        "the client withdrew capabilities.hooks",
-                    ));
-                }
-                if let Some(reason) = Self(Rc::downgrade(&conn)).revoked(&event) {
-                    return Err(mare_kernel::ServiceCallError::coded("denied", reason));
-                }
-            }
-            Ok(reply)
-        })
-    }
     fn revoked(&self, event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
         if conn.is_owner() {
             return None;
         }
-        if !conn.allowed(methods::HOOKS_SUBSCRIBE) {
+        if !conn.allowed("hooks.subscribe") {
             return Some("hooks.subscribe is no longer granted to this peer".into());
         }
         if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
@@ -92,16 +45,21 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         }
         None
     }
-    fn notify(&self, method: &str, params: J) {
-        if let Some(conn) = self.0.upgrade()
-            && (!method.starts_with("hook.") || conn.caps.borrow().hooks)
-        {
-            conn.notify(method, params);
+
+    fn callbacks_active(&self) -> bool {
+        self.0.upgrade().is_some_and(|conn| conn.caps.borrow().callbacks)
+    }
+
+    fn subscribe_refused(&self, event: &str) -> Option<String> {
+        let conn = self.0.upgrade()?;
+        if !conn.primary && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+            return Some(format!("not a public event for a peer hook: {event}"));
         }
+        None
     }
 }
 
-/// On the tree: the connection's fiber and its reverse channel. No-op on the Rust engine.
+/// On the tree: the connection's fiber and its remote-hook probe. No-op on the Rust engine.
 pub(super) async fn connect(conn: &Rc<Conn>) {
     let kernel = &conn.host.kernel;
     kernel.set_remote_hooks(proto::headless::REMOTE_HOOKS);
@@ -121,7 +79,7 @@ pub(super) async fn connect(conn: &Rc<Conn>) {
     }
 }
 
-/// The connection is gone: its fiber (and every hook on it) and its channel.
+/// The connection is gone: its fiber (and every hook on it) and its probe.
 pub(super) async fn disconnect(conn: &Rc<Conn>) {
     if let Some(rpc) = rpc_service(conn)
         && let Ok(invoke) = invoker(conn)
@@ -130,17 +88,6 @@ pub(super) async fn disconnect(conn: &Rc<Conn>) {
         tracing::warn!("rpc connection fiber dispose: {error}");
     }
     conn.host.kernel.set_remote_channel(conn.ctx_id, None);
-}
-
-fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
-    match mode {
-        proto::HookMode::Emit => Some("emit"),
-        proto::HookMode::Parallel => Some("parallel"),
-        proto::HookMode::Serial => Some("serial"),
-        proto::HookMode::Waterfall => Some("waterfall"),
-        // synchronous on the tree (fidelity A3): never remote
-        proto::HookMode::Bail | proto::HookMode::Policy => None,
-    }
 }
 
 /// The connection fiber's cordis ctx on the tree (`rpc:context(id)`), or None (the Rust engine,
@@ -184,7 +131,6 @@ pub(super) async fn connection_call<R: mlua::FromLuaMulti>(
 ) -> mlua::Result<R> {
     let unavailable = || mlua::Error::runtime(format!("service `{name}` is not available"));
     let ctx = connection_ctx(conn).ok_or_else(unavailable)?;
-    // compiled once per VM; a traced method is a callable table, so the call is made in Lua
     const KEY: &str = "mare.rpc_connection_call";
     let lua = conn.host.lua();
     let call: Function = match lua.named_registry_value::<Function>(KEY) {
@@ -225,121 +171,6 @@ pub(super) async fn provide(
         (rpc, "provide", conn.ctx_id, name.to_string(), implementation, options),
     )
     .await
-}
-
-/// The connection withdrew capabilities.hooks: every continuation it holds (`hooks.next`) is
-/// invalidated at once, as for any other revocation (`rpc:invalidate`).
-pub(super) async fn withdraw_continuations(conn: &Conn) {
-    if let Some(rpc) = rpc_service(conn)
-        && let Ok(invoke) = invoker(conn)
-        && let Err(error) = invoke
-            .call_async::<mlua::Value>((
-                rpc,
-                "invalidate",
-                conn.ctx_id,
-                mlua::Value::Nil,
-                "the client withdrew capabilities.hooks",
-            ))
-            .await
-    {
-        tracing::warn!("rpc continuation invalidate: {error}");
-    }
-}
-
-/// Withdraw a hook (cordis's effect disposer), its cleanup done before this returns.
-pub(super) async fn dispose(conn: &Conn, disposer: mlua::Value) {
-    if let Err(error) = mare_kernel::release_disposer(conn.host.lua(), disposer).await {
-        tracing::warn!("rpc hook dispose: {error}");
-    }
-}
-
-/// One remote hook on the tree, returning its dispose: `rpc:voter` for a policy-mode hook (a voter
-/// of the policy service), else `rpc:hook` (a listener on the connection's fiber, or a rewriter on
-/// a rewrite point).
-///
-/// The protocol layer has authorized it (capabilities.hooks; for a peer, its `hooks.subscribe`
-/// grant and the event's publicity), so it is registered under the rpc layer's own identity, not
-/// the restricted grant a peer's request runs under: the policy contract refuses a voter or a
-/// rewriter from any restricted work (contracts::admits), as it must for a tool's sandboxed code.
-/// What it registers is still the connection's: an effect of its fiber under its owner id,
-/// withdrawn with the connection or by `hooks.unsubscribe`, and every delivery checks the grant
-/// again ([`ConnRemote::revoked`]).
-pub(super) async fn subscribe(
-    conn: &Rc<Conn>,
-    id: &str,
-    hook: &proto::HookSpec,
-) -> Result<mlua::Value, proto::RpcError> {
-    use mlua::IntoLuaMulti;
-    let internal = |error: mlua::Error| proto::RpcError::coded("internal", error.to_string());
-    let lua = conn.host.lua();
-    let rpc =
-        rpc_service(conn).ok_or_else(|| proto::RpcError::coded("internal", "the rpc host plugin is not running"))?;
-    let call = invoker(conn).map_err(internal)?;
-    let event = hook.event.as_str();
-    let (method, args) = if hook.mode == proto::HookMode::Policy {
-        ("voter", (call, rpc, "voter", conn.ctx_id, id, event, hook.prepend).into_lua_multi(lua))
-    } else {
-        let mode = mode_name(hook.mode).ok_or_else(|| {
-            proto::RpcError::coded(
-                "invalid_arguments",
-                format!(
-                    "`{event}`: a remote hook attaches to asynchronous dispatch only (emit, parallel, serial, waterfall)"
-                ),
-            )
-        })?;
-        ("hook", (call, rpc, "hook", conn.ctx_id, id, event, mode, hook.prepend).into_lua_multi(lua))
-    };
-    // the plugin raises coded values ({code, message}): read the code off the value, never the text
-    let pcall: Function = lua.globals().get("pcall").map_err(internal)?;
-    let (ok, value): (bool, mlua::Value) =
-        mare_shared::authority::act_for(None, pcall.call_async(args.map_err(internal)?)).await.map_err(internal)?;
-    match (ok, value) {
-        (true, disposer @ (mlua::Value::Function(_) | mlua::Value::Table(_))) => Ok(disposer),
-        (false, mlua::Value::Table(error)) => {
-            let code: String = error.get("code").unwrap_or_default();
-            let message: String = error.get("message").unwrap_or_default();
-            Err(proto::RpcError::coded(&code, message))
-        }
-        (false, error) => Err(proto::RpcError::coded("internal", error.to_string().unwrap_or_default())),
-        (true, other) => {
-            Err(proto::RpcError::coded("internal", format!("rpc:{method} returned {}", other.type_name())))
-        }
-    }
-}
-
-/// `hooks.next { nextId }`: the inner value of this connection's remote waterfall step, projected
-/// for the wire as the step's own arguments were (runtime-only fields such as a request's `cancel`
-/// stay in the process; the answer's `value` is restored onto the original by `hook.call`).
-pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, proto::RpcError> {
-    let internal = |message: String| services::error(mare_kernel::internal_error("hooks.next", &message));
-    let lua = conn.host.lua();
-    let rpc = rpc_service(conn).ok_or_else(|| internal("the rpc host plugin is not running".into()))?;
-    let invoke = invoker(conn).map_err(|e| internal(e.to_string()))?;
-    // Catch coded Lua errors before crossing into Rust, where their tables become strings.
-    let pcall: Function = lua.globals().get("pcall").map_err(|e| internal(e.to_string()))?;
-    let (ok, value, event) = pcall
-        .call_async::<(bool, mlua::Value, Option<String>)>((invoke, rpc, "next", conn.ctx_id, params.next_id))
-        .await
-        .map_err(|error| services::error(error.into()))?;
-    if !ok {
-        if let mlua::Value::Table(error) = &value
-            && let (Ok(code), Ok(message)) = (error.get::<String>("code"), error.get::<String>("message"))
-        {
-            return Err(proto::RpcError::coded(&code, message));
-        }
-        return Err(match value {
-            mlua::Value::Error(error) => services::error((*error).into()),
-            other => internal(other.to_string().unwrap_or_default()),
-        });
-    }
-    let projected = mare_kernel::project_event_args(
-        conn.host.lua(),
-        event.as_deref().unwrap_or_default(),
-        mlua::MultiValue::from_vec(vec![value]),
-    )
-    .map_err(|error| internal(error.to_string()))?;
-    let value = projected.json_args.into_iter().next().unwrap_or(J::Null);
-    Ok(serde_json::to_value(proto::HooksNextResult { value: Some(value) }).unwrap_or(J::Null))
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-            "params":{"capabilities":{"hooks":false},"callbackTimeoutMs":25}}),
+            "params":{"capabilities":{"callbacks":false},"callbackTimeoutMs":25}}),
             )
             .await;
             loop {
@@ -40,38 +40,43 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                     break;
                 }
             }
-            // No capability: even non-policy hook subscriptions are rejected (LZ261).
-            let hooks: Vec<_> = events.iter().map(|event| json!({"event":event,"mode":"policy"})).collect();
+            // No capability: hook subscription is rejected with `unsupported`.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":hooks.clone()}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":events[0],"callbacks":["handle"]}}),
             )
             .await;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 2 {
                     assert!(
-                        msg["error"]["message"].as_str().is_some_and(|m| m.contains("capabilities.hooks")),
-                        "expected capabilities.hooks error: {msg}"
+                        msg["error"]["message"].as_str().is_some_and(|m| m.contains("callback.call")),
+                        "expected callback.call unsupported error: {msg}"
                     );
                     break;
                 }
             }
-            // Enable capabilities.hooks to subscribe, then test toggling enabled = [false, true, false].
+            // Enable capabilities.callbacks to subscribe, then test toggling enabled = [false, true, false].
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":20,"method":"initialize",
-                    "params":{"capabilities":{"hooks":true},"callbackTimeoutMs":25}}),
+                    "params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":25}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 20 {}
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":21,"method":"hooks.subscribe","params":{"hooks":hooks}}))
+            for (idx, event) in events.iter().enumerate() {
+                let id = 21 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":id,"method":"hooks.subscribe","params":{"event":event,"callbacks":["handle"]}}),
+                )
                 .await;
-            loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 21 {
-                    assert!(msg.get("error").is_none(), "{msg}");
-                    break;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
                 }
             }
             let lua = host.lua();
@@ -94,7 +99,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 rpc_send(
                     &mut cw,
                     json!({"jsonrpc":"2.0","id":3,"method":"initialize",
-                "params":{"capabilities":{"hooks":enabled},"callbackTimeoutMs":25}}),
+                "params":{"capabilities":{"callbacks":enabled},"callbackTimeoutMs":25}}),
                 )
                 .await;
                 loop {
@@ -107,7 +112,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                         let vote = run.call_async::<Table>(event).await.unwrap();
                         assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{event}");
                         assert!(
-                            vote.get::<String>("reason").unwrap().contains("capabilities.hooks"),
+                            vote.get::<String>("reason").unwrap().contains("callback.call"),
                             "{event}: {vote:?}"
                         );
                     } else {
@@ -127,9 +132,9 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                                 tokio::task::spawn_local(async move { f.call_async::<Table>(event).await.unwrap() });
                             loop {
                                 let msg = rpc_read(&mut cr).await;
-                                if msg["method"] == "hook.call" {
-                                    assert_eq!(msg["params"]["event"], event);
-                                    assert_eq!(msg["params"]["mode"], "policy");
+                                if msg["method"] == "callback.call" {
+                                    assert_eq!(msg["params"]["arguments"]["event"], event);
+                                    assert_eq!(msg["params"]["arguments"]["mode"], "policy");
                                     if let Some(reply) = reply {
                                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
                                     }
@@ -153,7 +158,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":4,"method":"initialize",
-            "params":{"capabilities":{"hooks":true}}}),
+            "params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             loop {
@@ -171,7 +176,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 let vote = tokio::task::spawn_local(async move { f.call_async::<Table>(()).await.unwrap() });
                 loop {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["method"] == "hook.call" {
+                    if msg["method"] == "callback.call" {
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
                         break;
                     }
@@ -183,7 +188,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
                 tokio::task::spawn_local(async move { f.call_async::<Table>("request/ready").await.unwrap() });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
+                if msg["method"] == "callback.call" {
                     rpc_send(
                         &mut cw,
                         json!({"jsonrpc":"2.0","id":msg["id"],
@@ -198,7 +203,7 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":5,"method":"initialize",
-            "params":{"capabilities":{"hooks":false}}}),
+            "params":{"capabilities":{"callbacks":false}}}),
             )
             .await;
             loop {
@@ -209,14 +214,14 @@ async fn rpc_dispatch_category_enforces_all_policy_events() {
             // a point the policy service does not list has no remote voters (A3)
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":6,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+                json!({"jsonrpc":"2.0","id":6,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 6 {}
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":7,"method":"hooks.subscribe",
-                    "params":{"hooks":[{"event":"third-party/new-policy","mode":"policy"}]}}),
+                    "params":{"event":"third-party/new-policy","callbacks":["handle"]}}),
             )
             .await;
             loop {
@@ -260,7 +265,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"tools":true,"hooks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"tools":true,"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -336,8 +341,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert!(!has_tool("rev_t1"), "rev_t1 must be removed");
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
 
-            // Atomic hooks.subscribe: the second hook is refused (A3: no remote bail) -> the first
-            // must not be registered either.
+            // Process-only events cannot be subscribed remotely.
             let before_count = host.kernel.listener_count("agent/queue");
             rpc_send(
                 &mut cw,
@@ -345,12 +349,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     "jsonrpc": "2.0",
                     "id": 5,
                     "method": "hooks.subscribe",
-                    "params": {
-                        "hooks": [
-                            {"event": "agent/queue", "mode": "emit"},
-                            {"event": "provider/request", "mode": "bail"}
-                        ]
-                    }
+                    "params": {"event": "provider/request", "callbacks": ["handle"]}
                 }),
             )
             .await;
@@ -363,45 +362,44 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert_eq!(h_err["error"]["code"], codes::INVALID_PARAMS, "{h_err}");
             assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
 
-            // Valid hooks.subscribe returns revocable IDs, and hooks.unsubscribe removes them.
-            rpc_send(
-                &mut cw,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "hooks.subscribe",
-                    "params": {
-                        "hooks": [
-                            {"event": "agent/queue", "mode": "emit"},
-                            {"event": "status/changed", "mode": "emit"}
-                        ]
+            // Valid hooks.subscribe returns registration_id, and registrations.release removes it.
+            let mut hook_ids = Vec::new();
+            for (idx, event) in ["agent/queue", "status/changed"].iter().enumerate() {
+                let id = 6 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "hooks.subscribe",
+                        "params": {"event": event, "callbacks": ["handle"]}
+                    }),
+                )
+                .await;
+                let h_sub = loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["id"] == id {
+                        break m;
                     }
-                }),
-            )
-            .await;
-            let h_sub = loop {
-                let m = rpc_read(&mut cr).await;
-                if m["id"] == 6 {
-                    break m;
-                }
-            };
-            let hook_ids = h_sub["result"]["ids"].as_array().unwrap().clone();
-            assert_eq!(hook_ids.len(), 2, "{h_sub}");
+                };
+                assert!(h_sub.get("error").is_none(), "{h_sub}");
+                hook_ids.push(h_sub["result"]["registration_id"].as_str().unwrap().to_string());
+            }
             let status_before = host.kernel.listener_count("status/changed") - 1;
             assert_eq!(host.kernel.listener_count("agent/queue"), before_count + 1);
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc": "2.0", "id": 7, "method": "hooks.unsubscribe", "params": {"ids": [hook_ids[0].clone(), "missing"]}}),
+                json!({"jsonrpc": "2.0", "id": 8, "method": "registrations.release", "params": {"registration_id": hook_ids[0].clone()}}),
             )
             .await;
             let h_unsub = loop {
                 let m = rpc_read(&mut cr).await;
-                if m["id"] == 7 {
+                if m["id"] == 8 {
                     break m;
                 }
             };
-            assert_eq!(h_unsub["result"]["removed"], json!([hook_ids[0]]), "{h_unsub}");
+            assert_eq!(h_unsub["result"]["removed"], json!(true), "{h_unsub}");
             assert_eq!(host.kernel.listener_count("agent/queue"), before_count);
             assert_eq!(host.kernel.listener_count("status/changed"), status_before + 1);
 
@@ -439,7 +437,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}}),
             )
             .await;
             loop {
@@ -447,24 +445,24 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                     break;
                 }
             }
-            rpc_send(
-                &mut cw,
-                json!({
-                    "jsonrpc":"2.0",
-                    "id":2,
-                    "method":"hooks.subscribe",
-                    "params":{"hooks":[
-                        {"event":"tool/before","mode":"policy","priority":10000},
-                        {"event":"tool/approval","mode":"policy","priority":10000}
-                    ]}
-                }),
-            )
-            .await;
-            loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 2 {
-                    assert!(msg.get("error").is_none(), "{msg}");
-                    break;
+            for (idx, event) in ["tool/before", "tool/approval"].iter().enumerate() {
+                let id = 2 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0",
+                        "id":id,
+                        "method":"hooks.subscribe",
+                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
                 }
             }
 
@@ -512,9 +510,9 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "tool/approval");
-                    assert_eq!(msg["params"]["args"].as_array().unwrap().len(), 3, "{msg}");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "tool/approval");
+                    assert_eq!(msg["params"]["arguments"]["args"].as_array().unwrap().len(), 3, "{msg}");
                     rpc_send(
                         &mut cw,
                         json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":{"decision":"allow"}}}),
@@ -541,15 +539,15 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 &mut cw,
                 json!({
                     "jsonrpc":"2.0",
-                    "id":3,
+                    "id":4,
                     "method":"hooks.subscribe",
-                    "params":{"hooks":[{"event":"net/approval","mode":"policy","priority":10000}]}
+                    "params":{"event":"net/approval","priority":10000,"callbacks":["handle"]}
                 }),
             )
             .await;
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 3 {
+                if msg["id"] == 4 {
                     assert!(msg.get("error").is_none(), "{msg}");
                     break;
                 }
@@ -565,8 +563,8 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "net/approval");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "net/approval");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
                     break;
                 }
@@ -590,8 +588,8 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "net/approval");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "net/approval");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
                     break;
                 }
@@ -632,31 +630,29 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true},"callbackTimeoutMs":100}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
 
-            rpc_send(
-                &mut cw,
-                json!({
-                    "jsonrpc":"2.0",
-                    "id":2,
-                    "method":"hooks.subscribe",
-                    "params":{"hooks":[
-                        {"event":"tool/before","mode":"policy","priority":10000},
-                        {"event":"tool/approval","mode":"policy","priority":10000},
-                        {"event":"tool/rewrite","mode":"waterfall","priority":10000},
-                        {"event":"request/prepare","mode":"serial","priority":10000}
-                    ]}
-                }),
-            )
-            .await;
-            loop {
-                let msg = rpc_read(&mut cr).await;
-                if msg["id"] == 2 {
-                    assert!(msg.get("error").is_none(), "{msg}");
-                    break;
+            for (idx, event) in ["tool/before", "tool/approval", "tool/rewrite", "request/prepare"].iter().enumerate() {
+                let id = 2 + idx as i64;
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0",
+                        "id":id,
+                        "method":"hooks.subscribe",
+                        "params":{"event":event,"priority":10000,"callbacks":["handle"]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == id {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
                 }
             }
 
@@ -710,9 +706,9 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "request/prepare");
-                    assert_eq!(msg["params"]["args"], json!([[]]), "{msg}");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "request/prepare");
+                    assert_eq!(msg["params"]["arguments"]["args"], json!([[]]), "{msg}");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
                     break;
                 }
@@ -740,9 +736,9 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "request/prepare");
-                    assert_eq!(msg["params"]["args"], json!([{"model": "x"}]), "{msg}");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "request/prepare");
+                    assert_eq!(msg["params"]["arguments"]["args"], json!([{"model": "x"}]), "{msg}");
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
                     break;
                 }
@@ -761,8 +757,8 @@ async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request
             });
             loop {
                 let msg = rpc_read(&mut cr).await;
-                if msg["method"] == "hook.call" {
-                    assert_eq!(msg["params"]["event"], "tool/before");
+                if msg["method"] == "callback.call" {
+                    assert_eq!(msg["params"]["arguments"]["event"], "tool/before");
                     rpc_send(
                         &mut cw,
                         json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":{"decision":"allow","arguments":null}}}),

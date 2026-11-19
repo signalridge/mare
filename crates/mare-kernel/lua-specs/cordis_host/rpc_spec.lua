@@ -1,19 +1,31 @@
--- Host plugin `rpc` (crates/mare-kernel/lua/mare_kernel/plugins/rpc.lua; SPEC 5.8.3 parts four and
--- seven, fidelity A3): a remote hook is a listener on the connection's fiber, attaches only to the
--- events and modes the protocol allows remotely, and goes with the connection. Reference: dsh gateway
--- remote waterfall (pass on / give a result / reject), plus mare's `hooks.next` rewrite.
+-- Host plugins `rpc` and `hooks` (crates/mare-kernel/lua/mare_kernel/plugins/{rpc,hooks}.lua;
+-- API6 B16): connection lifecycle lives on `rpc`, and remote hooks subscribe through `hooks`
+-- using `callback.call` semantics (emit / parallel / serial / waterfall).
 local describe = mare.test.describe
 local it = mare.test.it
 local expect = mare.test.expect
 
 local booted = require("mare_kernel.test").boot()
 local cordis, host = booted.cordis, booted.host
+local makeBus = require("mare_kernel.bus")
 local Rpc = require("mare_kernel.plugins.rpc")
+local Hooks = require("mare_kernel.plugins.hooks")
 
--- stub prims.rpc: the remote table, and a scripted remote whose answers the test sets per call
 local function stub(answer)
 	local sent = {}
-	local prims = { rpc = {} }
+	local prims = {
+		rpc = {},
+		policy = { points = {}, rewrite_points = {} },
+		owner = {
+			open = function()
+				return 1
+			end,
+			close = function() end,
+			enter = function(_, fn, ...)
+				return fn(...)
+			end,
+		},
+	}
 	local modes = {
 		["agent/queue"] = "emit",
 		["request/prepare"] = "serial",
@@ -23,117 +35,125 @@ local function stub(answer)
 	function prims.rpc.remote_mode(event)
 		return modes[event]
 	end
-	-- the hook prims carry the event's arguments as `args` (projected by Rust; as they are here)
-	local function with_args(params, ...)
-		params.args = table.pack(...)
-		params.args.n = nil
-		return params
-	end
 	function prims.rpc.revoked()
 		return nil
 	end
-	function prims.rpc.notify_hook(id, params, ...)
-		sent[#sent + 1] = { id = id, method = "hook.notify", params = with_args(params, ...) }
+	function prims.rpc.callbacks_active()
+		return true
 	end
-	function prims.rpc.call_hook(id, params, ...)
-		sent[#sent + 1] = { id = id, method = "hook.call", params = with_args(params, ...) }
-		return answer(params)
+	function prims.rpc.may_subscribe()
+		return nil
 	end
-	return prims, sent
+	function prims.rpc.project(_, ...)
+		local args = table.pack(...)
+		args.n = nil
+		return args, args[1]
+	end
+	function prims.rpc.restore(_, v)
+		return v
+	end
+	local function make_handle()
+		return function(event, mode, args)
+			local params = { event = event, mode = mode, args = args }
+			sent[#sent + 1] = { method = "callback.call", params = params }
+			return answer(params)
+		end
+	end
+	return prims, sent, make_handle
 end
 
 local function setup(answer)
-	local prims, sent = stub(answer)
+	local prims, sent, make_handle = stub(answer)
 	local root = cordis.Context.new({ host = host })
 	cordis.await(root:use(Rpc, { prims = prims }))
+	cordis.await(root:use(Hooks(prims, cordis.Service)))
 	local rpc = root:get("rpc")
 	cordis.await(rpc:connect(1))
-	return root, rpc, sent
+	local conn_ctx = rpc:context(1)
+	local hooks = conn_ctx:get("hooks")
+	return root, rpc, hooks, sent, make_handle
 end
 
-describe("rpc host plugin", function()
-	it("refuses events and modes the protocol does not allow remotely", function()
-		local _, rpc = setup(function() end)
-		local ok, err = pcall(rpc.hook, rpc, 1, "h1", "tool/before", "policy")
-		expect.eq(ok, false)
-		expect.eq(err.code, "invalid_arguments")
-		-- a synchronous-only event, or the wrong mode for an allowed one
-		ok, err = pcall(rpc.hook, rpc, 1, "h2", "request/build", "emit")
+describe("rpc and hooks host plugins", function()
+	it("refuses events the protocol does not allow remotely", function()
+		local _, _, hooks, _, make_handle = setup(function() end)
+		local ok, err = pcall(hooks.subscribe, hooks, "tool/before", { handle = make_handle() })
 		expect.eq(ok, false)
 		expect.eq(err.code, "invalid_arguments")
 	end)
 
-	it("notifies on emit, asks on serial and parallel, and the answer is the listener's result", function()
-		local root, rpc, sent = setup(function(params)
+	it("delivers emit, serial, and parallel through callback.call handle", function()
+		local root, _, hooks, sent, make_handle = setup(function(params)
+			if params.mode == "emit" then
+				return nil
+			end
 			return { value = "from-remote:" .. params.event }
 		end)
-		rpc:hook(1, "n", "agent/queue", "emit")
-		rpc:hook(1, "s", "request/prepare", "serial")
-		rpc:hook(1, "p", "probe/collect", "parallel")
+		hooks:subscribe("agent/queue", { handle = make_handle() })
+		hooks:subscribe("request/prepare", { handle = make_handle() })
+		hooks:subscribe("probe/collect", { handle = make_handle() })
 		root:emit("agent/queue", { size = 2 })
-		expect.eq(sent[1].method, "hook.notify")
+		expect.eq(sent[1].method, "callback.call")
 		expect.eq(sent[1].params.mode, "emit")
 		expect.eq(sent[1].params.args[1].size, 2)
 		local first = cordis.await(root:serial("request/prepare", "x"))
 		expect.eq(first, "from-remote:request/prepare")
 		cordis.await(root:parallel("probe/collect"))
-		expect.eq(sent[#sent].method, "hook.call")
+		expect.eq(sent[#sent].method, "callback.call")
 		expect.eq(sent[#sent].params.mode, "parallel")
 	end)
 
-	it("lets a remote waterfall step pass on, short-circuit, or rewrite the inner value", function()
-		local mode
-		local rpc_ref
-		local root, rpc = setup(function(params)
-			if mode == "pass" then
+	it("lets a remote waterfall step pass on, short-circuit, or rewrite the value", function()
+		local action
+		local root, _, hooks, _, make_handle = setup(function(params)
+			if action == "pass" then
 				return { next = true }
-			elseif mode == "short" then
+			elseif action == "short" then
 				return { value = "short" }
 			end
-			-- rewrite: ask for the inner value first (hooks.next), then answer with a changed one
-			local inner = rpc_ref:next(1, params.nextId)
-			return { value = inner .. "+remote" }
+			return { next = true, value = tostring(params.args[1]) .. "+remote" }
 		end)
-		rpc_ref = rpc
-		rpc:hook(1, "w", "request/build", "waterfall")
+		local bus = makeBus(root, {
+			events = {
+				tapped = function()
+					return false
+				end,
+			},
+		})
+		hooks:subscribe("request/build", { handle = make_handle() })
+		root:on("request/build", function(v, next)
+			return next(tostring(v) .. "+inner")
+		end)
 		local function run()
-			return cordis.await(root:waterfall("request/build", function()
-				return "base"
-			end))
+			return bus.waterfall("request/build", "base")
 		end
-		mode = "pass"
-		expect.eq(run(), "base")
-		mode = "short"
+		action = "pass"
+		expect.eq(run(), "base+inner")
+		action = "short"
 		expect.eq(run(), "short")
-		mode = "rewrite"
-		expect.eq(run(), "base+remote")
-		-- a nextId is good for one step only
-		local ok, err = pcall(rpc.next, rpc, 1, "w:1")
-		expect.eq(ok, false)
-		expect.eq(err.code, "invalid_arguments")
+		action = "rewrite"
+		expect.eq(run(), "base+remote+inner")
 	end)
 
 	it("drops the connection's hooks when it closes", function()
-		local root, rpc, sent = setup(function()
-			return { value = "late" }
+		local root, rpc, hooks, sent, make_handle = setup(function()
+			return nil
 		end)
-		rpc:hook(1, "n", "agent/queue", "emit")
+		hooks:subscribe("agent/queue", { handle = make_handle() })
 		cordis.await(rpc:disconnect(1))
 		root:emit("agent/queue", {})
 		expect.eq(#sent, 0)
-		local ok, err = pcall(rpc.hook, rpc, 1, "n2", "agent/queue", "emit")
+		local ok, err = pcall(rpc.provide, rpc, 1, "x", {})
 		expect.eq(ok, false)
 		expect.eq(err.code, "inactive_ctx")
 	end)
 
 	it("forgets a connection that closes before its fiber applied", function()
 		local _, rpc = setup(function() end)
-		-- not awaited: the fiber's apply is a later job, and the connection closes first
 		rpc:connect(2)
 		expect.eq(rpc:context(2) ~= nil, true)
 		cordis.await(rpc:disconnect(2))
 		cordis.tick(host)
 		expect.eq(rpc:context(2), nil)
-		expect.eq(rpc.nexts[2], nil)
 	end)
 end)

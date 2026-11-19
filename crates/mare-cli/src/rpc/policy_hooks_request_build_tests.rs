@@ -55,14 +55,8 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
             }
         }
     };
-    call(1, "initialize", json!({"capabilities":{"hooks":true}}), &mut cr).await;
-    call(
-        2,
-        "hooks.subscribe",
-        json!({"hooks":[{"event":"request/build","mode":"waterfall","priority":10000}]}),
-        &mut cr,
-    )
-    .await;
+    call(1, "initialize", json!({"capabilities":{"callbacks":true}}), &mut cr).await;
+    call(2, "hooks.subscribe", json!({"event":"request/build","priority":10000,"callbacks":["handle"]}), &mut cr).await;
     if let Some(filter) = events {
         call(3, "events.subscribe", filter, &mut cr).await;
     }
@@ -177,8 +171,8 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
                 while hooks.len() < 2 || events.iter().filter(|e: &&String| e.starts_with("request/build")).count() < 2 {
                     let msg = read_until_eof(&mut cr).await.expect("EOF while the request runs");
                     assert_ne!(msg["method"], methods::STREAM_FAILED, "{msg}");
-                    if msg["method"] == methods::HOOK_CALL && msg["params"]["event"] == "request/build" {
-                        let mut req = msg["params"]["args"][0].clone();
+                    if msg["method"] == methods::CALLBACK_CALL && msg["params"]["arguments"]["event"] == "request/build" {
+                        let mut req = msg["params"]["arguments"]["args"][0].clone();
                         let provider = req["model"]["provider"].as_str().unwrap().to_string();
                         // what a JavaScript client sends back for an untouched 1.0 / 2.0
                         let cost = req["model"]["cost"]["input"].as_f64().unwrap();
@@ -264,8 +258,8 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                 // answers every hook call unchanged; a call never sent never gets answered
                 let client = tokio::task::spawn_local(async move {
                     while let Some(msg) = read_until_eof(&mut cr).await {
-                        if msg["method"] == methods::HOOK_CALL {
-                            let value = msg["params"]["args"][0].clone();
+                        if msg["method"] == methods::CALLBACK_CALL {
+                            let value = msg["params"]["arguments"]["args"][0].clone();
                             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
                         }
                     }
@@ -320,9 +314,9 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             let calls = hook_calls.clone();
             let primary = tokio::task::spawn_local(async move {
                 while let Some(msg) = read_until_eof(&mut cr).await {
-                    if msg["method"] == methods::HOOK_CALL {
+                    if msg["method"] == methods::CALLBACK_CALL {
                         calls.set(calls.get() + 1);
-                        let value = msg["params"]["args"][0].clone();
+                        let value = msg["params"]["arguments"]["args"][0].clone();
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
                     }
                 }
@@ -381,50 +375,27 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
 }
 
 /// rev-base p2 must-fix 1: a checked waterfall over a model table (function-valued parameter
-/// rules) through an RPC hook (request/build, the protocol's remote waterfall). Returned as is, the next listener and the caller get the
-/// original table, functions included; changed, the waterfall fails instead of passing on a model
-/// that silently lost its functions. The client follows the CK-3 remote waterfall protocol
-/// (mare_kernel/plugins/rpc.lua:13): a rewrite asks `hooks.next` for the inner value first.
+/// rules) through an RPC hook (request/build, the protocol's remote waterfall). Returned as is
+/// (`{ next = true, value = M }`), the next listener and the caller get the original table,
+/// functions included; changed, the waterfall fails instead of passing on a model that silently
+/// lost its functions.
 #[tokio::test]
 async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
             let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
-            // the rig's remote request/build waterfall (A3: the protocol's remote waterfall). A
-            // remote rewrite first asks for the inner value with `hooks.next { nextId }` (the later
-            // listeners run then), and answers `{ value }`; a bare `{ value }` would short-circuit
-            // (mare_kernel/plugins/rpc.lua:13). The answer is the inner value after a JSON round
-            // trip, renamed when `change` is set.
             let change = std::rc::Rc::new(std::cell::Cell::new(false));
             let rename = change.clone();
             let client = tokio::task::spawn_local(async move {
-                let mut asked = 0u64;
                 while let Some(msg) = read_until_eof(&mut cr).await {
-                    if msg["method"] == methods::HOOK_CALL {
-                        let next_id = msg["params"]["nextId"]
-                            .as_str()
-                            .unwrap_or_else(|| panic!("a waterfall step has a nextId: {msg}"))
-                            .to_owned();
-                        asked += 1;
-                        let ask = format!("next-{asked}");
-                        rpc_send(
-                            &mut cw,
-                            json!({"jsonrpc":"2.0","id":ask,"method":methods::HOOKS_NEXT,"params":{"nextId":next_id}}),
-                        )
-                        .await;
-                        let mut inner = None;
-                        while let Some(reply) = read_until_eof(&mut cr).await {
-                            if reply["id"] == json!(ask) {
-                                inner = Some(reply["result"]["value"].clone());
-                                break;
-                            }
-                        }
-                        let mut value = inner.expect("hooks.next answered");
+                    if msg["method"] == methods::CALLBACK_CALL {
+                        let mut value = msg["params"]["arguments"]["args"][0].clone();
                         if rename.get() {
                             value["name"] = json!("renamed");
                         }
-                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"next":true,"value":value}}))
+                            .await;
                     }
                 }
             });
@@ -472,7 +443,7 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
-                       "params":{"hooks":[{"event":"request/ready","mode":"policy"}]}}),
+                       "params":{"event":"request/ready","callbacks":["handle"]}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 9 {}
@@ -497,13 +468,13 @@ async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
             let counted = votes.clone();
             let client = tokio::task::spawn_local(async move {
                 while let Some(msg) = read_until_eof(&mut cr).await {
-                    if msg["method"] == methods::HOOK_CALL {
-                        // the rig's request/build waterfall gets its argument back unchanged
-                        let answer = if msg["params"]["event"] == "request/ready" {
+                    if msg["method"] == methods::CALLBACK_CALL {
+                        let args = &msg["params"]["arguments"];
+                        let answer = if args["event"] == "request/ready" {
                             counted.set(counted.get() + 1);
                             json!({"decision":"allow"})
                         } else {
-                            msg["params"]["args"][0].clone()
+                            args["args"][0].clone()
                         };
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
                     }
@@ -531,7 +502,7 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
-                       "params":{"hooks":[{"event":"request/ready","mode":"policy"}]}}),
+                       "params":{"event":"request/ready","callbacks":["handle"]}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 9 {}
@@ -566,13 +537,14 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
             let counted = votes.clone();
             let client = tokio::task::spawn_local(async move {
                 while let Some(msg) = read_until_eof(&mut cr).await {
-                    if msg["method"] == methods::HOOK_CALL {
-                        let answer = if msg["params"]["event"] == "request/ready" {
-                            assert_eq!(msg["params"]["mode"], "policy", "{msg}");
+                    if msg["method"] == methods::CALLBACK_CALL {
+                        let args = &msg["params"]["arguments"];
+                        let answer = if args["event"] == "request/ready" {
+                            assert_eq!(args["mode"], "policy", "{msg}");
                             counted.set(counted.get() + 1);
                             json!({"decision":"deny","reason":"remote says no"})
                         } else {
-                            msg["params"]["args"][0].clone()
+                            args["args"][0].clone()
                         };
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
                     }
@@ -599,7 +571,7 @@ async fn rpc_policy_subscription_to_an_unknown_point_is_invalid_params() {
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
-                       "params":{"hooks":[{"event":"custom/not-a-point","mode":"policy"}]}}),
+                       "params":{"event":"custom/not-a-point","callbacks":["handle"]}}),
             )
             .await;
             let reply = loop {
@@ -610,7 +582,7 @@ async fn rpc_policy_subscription_to_an_unknown_point_is_invalid_params() {
             };
             assert_eq!(reply["error"]["code"], json!(codes::INVALID_PARAMS), "{reply}");
             let message = reply["error"]["message"].as_str().unwrap_or_default();
-            assert!(message.contains("not a policy decision point") && message.contains("request/ready"), "{reply}");
+            assert!(message.contains("does not allow remote participants"), "{reply}");
             finish(host, server).await;
         })
         .await;

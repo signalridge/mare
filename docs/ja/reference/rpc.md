@@ -343,35 +343,21 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 
 ### hooks
 
-#### `hooks.next`
-
-`hooks.next` (host → mare, the cordis tree): run the inner part of a remote waterfall step
-once and return its value; the host then answers its `hook.call` with `{ value }`. Not for a
-rewrite point (`tool/rewrite`): it has no inner value, and the call is refused.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `nextId` | `string` | はい |  |
-
-結果: `HooksNextResult`
-
 #### `hooks.subscribe`
 
-Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; cleaned up on disconnect). On the cordis tree `priority` does not order listeners; use `prepend` to run before earlier listeners.
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `event` | `string` | はい |  |
+| `prepend` | `boolean` |  |  |
+| `priority` | `integer` |  |  |
+| `timeout_ms` | `integer` |  |  |
+| `callbacks` | `"handle"[]` | はい |  |
+
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `hooks` | `HookSpec[]` | はい |  |
-
-結果: `HooksSubscribeResult`
-
-#### `hooks.unsubscribe`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `ids` | `string[]` | はい |  |
-
-結果: `HooksUnsubscribeResult`
+| `registration_id` | `string` | はい |  |
 
 ### `initialize`
 
@@ -1905,18 +1891,6 @@ Envelope of an `event` notification (`SPEC §5.8.3`): unified across RPC and hea
 | `changedPaths` | `string[]` | はい |  |
 | `truncated` | `boolean` |  |  |
 
-### `hook.notify`
-
-`hook.call` (mare → host)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `event` | `string` | はい |  |
-| `mode` | `HookMode` | はい |  |
-| `args` | `any[]` | はい | the event arguments (for waterfall: the current value first) |
-| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
-
 ### `lagged`
 
 Sequence range omitted when an ordinary consumer cursor fell behind the bounded event log.
@@ -2132,20 +2106,6 @@ checked against its result schema.
 | `expanded` | `boolean` | はい |  |
 
 結果: `RenderCallbackResult`
-
-### `hook.call`
-
-`hook.call` (mare → host)
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `event` | `string` | はい |  |
-| `mode` | `HookMode` | はい |  |
-| `args` | `any[]` | はい | the event arguments (for waterfall: the current value first) |
-| `hook` | `string \| null` |  | the cordis tree: the hook's id (from `hooks.subscribe`) |
-| `nextId` | `string \| null` |  | the cordis tree, an asynchronous waterfall: a one-time id for `hooks.next` (a rewrite point, `tool/rewrite`, refuses `hooks.next`: answer `{ next: true }` or `{ value: call }`) |
-
-結果: `HookCallResult`
 
 ### `markdown.transform_call`
 
