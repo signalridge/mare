@@ -188,6 +188,7 @@ struct App {
     working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
     confirm_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
+    confirm_has_anim: std::cell::Cell<bool>,
     /// components that already emitted a failure notice (notify once per component failure)
     failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
     component_notices: std::cell::RefCell<Vec<String>>,

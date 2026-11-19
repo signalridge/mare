@@ -278,25 +278,13 @@ impl App {
                         );
                         boxed = mare_tui::fallback::render(&fb, pop_w, theme);
                     } else {
-                        let btn = |label: &str, on: bool| {
-                            let prefix = if on {
-                                mare_tui::fallback::Fallback::CHOICE_MARKER
-                            } else {
-                                mare_tui::fallback::Fallback::CHOICE_PAD
-                            };
-                            let st = if on {
-                                theme.style("MareSelection").bold().reverse()
-                            } else {
-                                theme.style("MareMuted")
-                            };
-                            Span::styled(format!("{prefix}{label} "), st)
-                        };
-                        let buttons = Line::new(vec![
-                            btn(&fmt(yes), *selected == 0),
-                            Span::raw(" ".repeat(mare_tui::fallback::Fallback::DEFAULT_GAP)),
-                            btn(&fmt(no), *selected == 1),
-                        ]);
-                        let pad = inner.saturating_sub(buttons.width()) / 2;
+                        let buttons = mare_tui::fallback::choice_line(
+                            &[fmt(yes), fmt(no)],
+                            *selected,
+                            mare_tui::fallback::Fallback::DEFAULT_GAP,
+                            inner,
+                            theme,
+                        );
                         body_scroll_max = total_wrapped.saturating_sub(title_budget);
                         let sc = (*body_scroll).min(body_scroll_max);
                         let shown: Vec<Line> = wrapped.into_iter().skip(sc).take(title_budget).collect();
@@ -308,7 +296,7 @@ impl App {
                         if inner_max >= 4 {
                             content.push(Line::empty());
                         }
-                        content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
+                        content.push(buttons);
                         let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
                         o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
                         if total_wrapped > title_budget {

@@ -10,6 +10,7 @@ pub struct Vt {
     startup: Option<tokio::task::JoinHandle<()>>,
     taps: mare_kernel::EventCursor,
     turns_ended: usize,
+    loop_state: Option<Box<super::event_loop::LoopState>>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -39,7 +40,19 @@ impl Vt {
         // read every typed line + Enter as a pasted newline. Its timing has its own tests
         // (`mare_tui::paste`)
         app.burst_enabled = false;
-        Ok(Self { app, ui, ui_rx, app_rx, host, started: false, startup: None, taps, turns_ended: 0, _lock: lock })
+        Ok(Self {
+            app,
+            ui,
+            ui_rx,
+            app_rx,
+            host,
+            started: false,
+            startup: None,
+            taps,
+            turns_ended: 0,
+            loop_state: None,
+            _lock: lock,
+        })
     }
 
     /// Run queued UI commands and app messages, let Lua tasks progress, and draw one frame.
@@ -180,24 +193,39 @@ impl Vt {
         self.app.frame
     }
 
-    /// Drive one iteration of the production animation timer (`sleep_until(anim_at)` gated by
-    /// `app.animating()`). Returns `true` if a timer tick fired (meaning `app` redrew).
-    /// Intended for `tokio::time::pause()` + `tokio::time::advance(...)` tests.
-    pub async fn wait_animation_tick(&mut self, anim_at: &mut Instant, sched: &mare_tui::schedule::Schedule) -> bool {
-        let animating = self.app.animating();
-        if !animating {
-            return false;
+    /// Initialize (or reset) the production `LoopState` bound to the current tokio clock.
+    pub fn reset_loop_state(&mut self) {
+        self.loop_state = Some(Box::new(super::event_loop::LoopState::for_test()));
+    }
+
+    /// Run the production `event_loop::step_loop` against the virtual app until `for_duration` elapses
+    /// or the loop exits (intended for `tokio::time::pause()` deterministic timer tests).
+    pub async fn run_production_loop_for(&mut self, for_duration: Duration) {
+        let state = self.loop_state.get_or_insert_with(|| Box::new(super::event_loop::LoopState::for_test()));
+        let deadline = tokio::time::Instant::now() + for_duration;
+        let terminate = std::future::pending::<()>();
+        let interrupt = std::future::pending::<()>();
+        tokio::pin!(terminate);
+        tokio::pin!(interrupt);
+        loop {
+            let mut timeout = std::pin::pin!(tokio::time::sleep_until(deadline));
+            let stopped = tokio::select! {
+                biased;
+                done = super::event_loop::step_loop(
+                    &mut self.app,
+                    None,
+                    &mut self.ui_rx,
+                    &mut self.app_rx,
+                    terminate.as_mut(),
+                    interrupt.as_mut(),
+                    state,
+                ) => done,
+                _ = &mut timeout => true,
+            };
+            if stopped {
+                break;
+            }
         }
-        tokio::time::sleep_until((*anim_at).into()).await;
-        self.app.frame = self.app.frame.wrapping_add(1);
-        self.app.render();
-        let now = Instant::now();
-        *anim_at = if self.app.reduce_motion {
-            now + Duration::from_secs(1)
-        } else {
-            now + sched.animation_interval(now, self.app.working.is_some())
-        };
-        true
     }
 
     /// Transcript blocks still in the live area (not yet committed to the scrollback).
@@ -226,6 +254,17 @@ impl Vt {
     /// on how long a frame took).
     pub fn dismiss_notices(&mut self) {
         self.app.notices.clear();
+    }
+
+    /// Push a notice pre-aged by `age` (for deterministic expiry/deferral tests without sleeps).
+    pub fn push_aged_notice(&mut self, msg: &str, age: Duration) {
+        let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+        self.app.notices.push((msg.into(), "info".into(), at));
+    }
+
+    /// Elapsed age of the oldest active notice card, if any.
+    pub fn oldest_notice_age(&self) -> Option<Duration> {
+        self.app.notices.iter().map(|(_, _, at)| at.elapsed()).max()
     }
 }
 

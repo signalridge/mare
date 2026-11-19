@@ -154,8 +154,8 @@ impl Block {
         }
         self.render(width, theme, frame, false).into_iter().skip(skip).collect()
     }
-    pub(super) fn has_animation(&self) -> bool {
-        self.has_anim || self.expanded_has_anim
+    pub(super) fn has_animation(&self, expanded: bool) -> bool {
+        if expanded && self.expanded.is_some() { self.expanded_has_anim } else { self.has_anim }
     }
 }
 

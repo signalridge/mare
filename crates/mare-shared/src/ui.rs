@@ -177,6 +177,8 @@ impl Node {
             Self::Frames { frames, still, .. } => {
                 if frames.is_empty() {
                     still.has_animation()
+                } else if frames.len() == 1 {
+                    frames[0].has_animation()
                 } else {
                     true
                 }

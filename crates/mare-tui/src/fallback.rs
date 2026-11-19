@@ -37,6 +37,27 @@ impl Fallback {
     }
 }
 
+/// Build one horizontally centered line of selectable choice options using `MareSelection` + `MareMuted`.
+pub fn choice_line(options: &[String], selected: usize, gap: usize, width: usize, theme: &Theme) -> Line {
+    if options.is_empty() {
+        return Line::empty();
+    }
+    let mut spans = Vec::new();
+    let sep = " ".repeat(gap);
+    for (i, label) in options.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(sep.clone()));
+        }
+        let on = i == selected;
+        let prefix = if on { Fallback::CHOICE_MARKER } else { Fallback::CHOICE_PAD };
+        let style = if on { theme.style("MareSelection").bold().reverse() } else { theme.style("MareMuted") };
+        spans.push(Span::styled(format!("{prefix}{label} "), style));
+    }
+    let line = Line::new(spans);
+    let pad = width.saturating_sub(line.width()) / 2;
+    if pad > 0 { line.prefixed(vec![Span::raw(" ".repeat(pad))]) } else { line }
+}
+
 /// Render a generic fallback structure into lines at `width` columns.
 pub fn render(fb: &Fallback, width: usize, theme: &Theme) -> Vec<Line> {
     let w = width.max(1);
@@ -56,20 +77,7 @@ pub fn render(fb: &Fallback, width: usize, theme: &Theme) -> Vec<Line> {
             if options.is_empty() {
                 return vec![];
             }
-            let mut spans = Vec::new();
-            let sep = " ".repeat(*gap);
-            for (i, label) in options.iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::raw(sep.clone()));
-                }
-                let on = i == *selected;
-                let prefix = if on { Fallback::CHOICE_MARKER } else { Fallback::CHOICE_PAD };
-                let style = if on { theme.style("MareSelection").bold().reverse() } else { theme.style("MareMuted") };
-                spans.push(Span::styled(format!("{prefix}{label} "), style));
-            }
-            let line = Line::new(spans);
-            let pad = w.saturating_sub(line.width()) / 2;
-            let centered = if pad > 0 { line.prefixed(vec![Span::raw(" ".repeat(pad))]) } else { line };
+            let centered = choice_line(options, *selected, *gap, w, theme);
             wrap_line(&centered, w)
         }
         Fallback::Lines(lines) => {

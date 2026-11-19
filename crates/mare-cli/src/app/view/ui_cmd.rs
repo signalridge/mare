@@ -161,6 +161,7 @@ impl App {
             }
             _ => unreachable!("non-block UiCmd routed to handle_block_cmd"),
         }
+        self.transcript.invalidate_anim();
     }
 
     fn handle_modal_cmd(&mut self, cmd: UiCmd) {

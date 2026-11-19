@@ -133,6 +133,10 @@ pub(super) fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
     }
 }
 
+fn loop_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
 fn render_frame(
     app: &mut App,
     frame_log: &mut Option<std::fs::File>,
@@ -140,9 +144,9 @@ fn render_frame(
     dirty: &mut bool,
     urgent: &mut bool,
 ) {
-    let t0 = Instant::now();
+    let t0 = loop_now();
     app.render();
-    let took = t0.elapsed();
+    let took = loop_now().saturating_duration_since(t0);
     if let Some(f) = frame_log.as_mut() {
         let _ = writeln!(f, "{}", took.as_micros());
     }
@@ -150,7 +154,7 @@ fn render_frame(
         // slow-frame ring for /profile (jcode TUI_SLOW_FRAME)
         mare_shared::profile::slow_frame(took, app.frame_summary());
     }
-    sched.drawn(Instant::now());
+    sched.drawn(loop_now());
     // captured output beyond this frame's 8 lines goes out in the next frames
     *dirty = mare_tui::capture::pending() > 0;
     *urgent = false;
@@ -210,7 +214,7 @@ fn on_first_frame(
     (askpass, bg_query)
 }
 
-struct LoopState {
+pub(crate) struct LoopState {
     events: Option<tty::Events>,
     esc_join: mare_tui::term_input::EscJoin,
     bg_query: Option<tokio::task::JoinHandle<ProbeReply>>,
@@ -227,6 +231,29 @@ struct LoopState {
     shutdown_code: Option<i32>,
 }
 
+impl LoopState {
+    #[cfg(feature = "faux")]
+    pub(crate) fn for_test() -> Self {
+        let now = loop_now();
+        Self {
+            events: None,
+            esc_join: mare_tui::term_input::EscJoin::default(),
+            bg_query: None,
+            sched: mare_tui::schedule::Schedule::new(now),
+            anim_at: now + mare_tui::schedule::IDLE,
+            urgent: false,
+            dirty: false,
+            ready_sent: true,
+            gc_done: false,
+            frame_log: None,
+            askpass: Default::default(),
+            had_boot_frame: false,
+            startuptime: None,
+            shutdown_code: None,
+        }
+    }
+}
+
 fn drain_tty_events(app: &mut App, state: &mut LoopState, first_ev: Option<std::io::Result<Event>>) -> bool {
     let mut ev = first_ev;
     // handle every input event that is already available before the next frame,
@@ -234,7 +261,7 @@ fn drain_tty_events(app: &mut App, state: &mut LoopState, first_ev: Option<std::
     loop {
         match ev {
             Some(Ok(Event::Key(k))) => {
-                let now = Instant::now();
+                let now = loop_now();
                 state.sched.activity(now);
                 state.anim_at = state.anim_at.min(now + mare_tui::schedule::ANIMATE);
                 state.urgent = true;
@@ -318,6 +345,153 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
     }
 }
 
+/// Single step of the production event loop: renders a pending frame when the schedule allows,
+/// then awaits the next terminal/command/animation event. Returns `true` when the loop should exit.
+pub(crate) async fn step_loop(
+    app: &mut App,
+    guard: Option<&TermGuard>,
+    ui_rx: &mut mpsc::UnboundedReceiver<UiCmd>,
+    app_rx: &mut mpsc::UnboundedReceiver<AppMsg>,
+    mut terminate: Pin<&mut impl Future<Output = ()>>,
+    mut interrupt: Pin<&mut impl Future<Output = ()>>,
+    state: &mut LoopState,
+) -> bool {
+    let host = app.host.clone();
+    let ui = app.ui.clone();
+    // frames wait while the startup probe is in flight: its cursor-position reply must match
+    // the live-area row the cursor was on when the query was queued
+    if state.dirty && state.bg_query.is_none() && state.sched.can_draw(loop_now(), state.urgent, mare_tui::out::busy())
+    {
+        render_frame(app, &mut state.frame_log, &mut state.sched, &mut state.dirty, &mut state.urgent);
+        if !state.ready_sent {
+            // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
+            state.ready_sent = true;
+            let (askpass, query) =
+                on_first_frame(app, &host, &ui, state.had_boot_frame, &mut state.events, &state.startuptime);
+            state.askpass = askpass;
+            state.bg_query = query;
+        }
+    }
+    if app.quit {
+        crate::signals::begin_forceable_shutdown(state.shutdown_code.unwrap_or(0));
+        return true;
+    }
+    if app.suspend_requested {
+        app.suspend_requested = false;
+        if let Some(guard) = guard {
+            suspend(app, guard);
+        }
+        state.dirty = true;
+        return false;
+    }
+    // idle housekeeping: one full Lua GC shortly after activity stops (SPEC §6.7; caches are
+    // bounded, so there is no hibernation — SPEC lists it as not adopted)
+    let now = loop_now();
+    state.sched.set_focused(ui.focused.load(std::sync::atomic::Ordering::Relaxed));
+    if !state.gc_done && app.working.is_none() && state.sched.idle_for(now) > Duration::from_secs(3) {
+        state.gc_done = true;
+        let _ = host.lua().gc_collect();
+    }
+    let animating = app.animating() || !app.notices.is_empty();
+    let writer_busy = mare_tui::out::busy();
+    let redraw_in = state.sched.frame_delay(now);
+    let reflow_next = if !app.transcript.is_open() { app.reflow.next() } else { None };
+    let reflow_pending = reflow_next.is_some();
+    let reflow_at = reflow_next.unwrap_or(now);
+    let esc_at = state.esc_join.deadline();
+    tokio::select! {
+        // input first: typing must never wait behind streaming output (SPEC §6.8)
+        biased;
+        ev = async {
+            match state.events.as_mut() {
+                Some(e) => e.next().await,
+                None => std::future::pending().await,
+            }
+        } => {
+            if drain_tty_events(app, state, ev) {
+                return true;
+            }
+            state.dirty = true;
+        }
+        _ = &mut terminate => {
+            state.shutdown_code = Some(0);
+            app.quit = true;
+        }
+        _ = &mut interrupt => {
+            state.shutdown_code = Some(130);
+            app.quit = true;
+        }
+        res = async {
+            match state.bg_query.as_mut() {
+                Some(j) => j.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            state.bg_query = None;
+            state.events = apply_probe_reply(app, &host, guard.expect("probe only runs with TermGuard"), res.unwrap_or_default());
+            state.dirty = true;
+        }
+        Some(cmd) = ui_rx.recv() => {
+            let now = loop_now();
+            state.sched.activity(now);
+            state.anim_at = state.anim_at.min(now + mare_tui::schedule::ANIMATE);
+            state.gc_done = false;
+            app.handle_cmd(cmd);
+            while let Ok(c) = ui_rx.try_recv() {
+                app.handle_cmd(c);
+            }
+            state.dirty = true;
+        }
+        Some(msg) = app_rx.recv() => {
+            handle_app_msg(app, msg);
+            state.dirty = true;
+        }
+        // resize reflow: rebuild committed history at the settled width, then repaint once
+        // more (deferred while the Ctrl+T transcript owns the alternate screen)
+        _ = tokio::time::sleep_until(reflow_at.into()), if reflow_pending => {
+            let now = loop_now();
+            match app.reflow.take_due(now, app.width) {
+                Some(mare_tui::reflow::Due::Rebuild) => app.rebuild_history(),
+                Some(mare_tui::reflow::Due::Repaint) => app.renderer.erase(),
+                None => {}
+            }
+            state.dirty = true;
+        }
+        // a lone ESC that no sequence followed: now it's the Esc key
+        _ = tokio::time::sleep_until(esc_at.unwrap_or(now).into()), if esc_at.is_some() => {
+            for k in state.esc_join.flush() {
+                app.handle_key(k);
+            }
+            state.urgent = true;
+            state.dirty = true;
+        }
+        _ = tokio::time::sleep_until(state.anim_at.into()), if animating => {
+            app.frame = app.frame.wrapping_add(1);
+            state.dirty = true;
+            let now = loop_now();
+            // reduce_motion: nothing animates; the working line's elapsed seconds still tick
+            state.anim_at = if app.reduce_motion {
+                now + Duration::from_secs(1)
+            } else {
+                now + state.sched.animation_interval(now, app.working.is_some())
+            };
+        }
+        _ = mare_tui::capture::arrived() => {
+            state.dirty = true;
+        }
+        // a picture finished preprocessing: the next frame draws it in its reserved rows
+        _ = mare_tui::image::ready() => {
+            app.transcript.invalidate_cache();
+            if mare_tui::image::take_replay_pending() {app.reflow.invalidated(loop_now());}
+            state.dirty = true;
+        }
+        // backpressure: the previous frame is still being written — wait for the writer
+        _ = mare_tui::out::drained(), if state.dirty && writer_busy => {}
+        _ = tokio::time::sleep(redraw_in), if state.dirty && !writer_busy && state.bg_query.is_none() => {}
+    }
+    false
+}
+
 async fn run_loop(
     app: &mut App,
     guard: &TermGuard,
@@ -327,140 +501,7 @@ async fn run_loop(
     mut interrupt: Pin<&mut impl Future<Output = ()>>,
     state: &mut LoopState,
 ) {
-    let host = app.host.clone();
-    let ui = app.ui.clone();
-    loop {
-        // frames wait while the startup probe is in flight: its cursor-position reply must match
-        // the live-area row the cursor was on when the query was queued
-        if state.dirty
-            && state.bg_query.is_none()
-            && state.sched.can_draw(Instant::now(), state.urgent, mare_tui::out::busy())
-        {
-            render_frame(app, &mut state.frame_log, &mut state.sched, &mut state.dirty, &mut state.urgent);
-            if !state.ready_sent {
-                // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
-                state.ready_sent = true;
-                let (askpass, query) =
-                    on_first_frame(app, &host, &ui, state.had_boot_frame, &mut state.events, &state.startuptime);
-                state.askpass = askpass;
-                state.bg_query = query;
-            }
-        }
-        if app.quit {
-            crate::signals::begin_forceable_shutdown(state.shutdown_code.unwrap_or(0));
-            break;
-        }
-        if app.suspend_requested {
-            app.suspend_requested = false;
-            suspend(app, guard);
-            state.dirty = true;
-            continue;
-        }
-        // idle housekeeping: one full Lua GC shortly after activity stops (SPEC §6.7; caches are
-        // bounded, so there is no hibernation — SPEC lists it as not adopted)
-        state.sched.set_focused(ui.focused.load(std::sync::atomic::Ordering::Relaxed));
-        if !state.gc_done && app.working.is_none() && state.sched.idle_for(Instant::now()) > Duration::from_secs(3) {
-            state.gc_done = true;
-            let _ = host.lua().gc_collect();
-        }
-        let animating = app.animating() || !app.notices.is_empty();
-        let writer_busy = mare_tui::out::busy();
-        let redraw_in = state.sched.frame_delay(Instant::now());
-        let reflow_next = if !app.transcript.is_open() { app.reflow.next() } else { None };
-        let reflow_pending = reflow_next.is_some();
-        let reflow_at = reflow_next.unwrap_or_else(Instant::now);
-        let esc_at = state.esc_join.deadline();
-        tokio::select! {
-            // input first: typing must never wait behind streaming output (SPEC §6.8)
-            biased;
-            ev = async {
-                match state.events.as_mut() {
-                    Some(e) => e.next().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if drain_tty_events(app, state, ev) {
-                    break;
-                }
-                state.dirty = true;
-            }
-            _ = &mut terminate => {
-                state.shutdown_code = Some(0);
-                app.quit = true;
-            }
-            _ = &mut interrupt => {
-                state.shutdown_code = Some(130);
-                app.quit = true;
-            }
-            res = async {
-                match state.bg_query.as_mut() {
-                    Some(j) => j.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                state.bg_query = None;
-                state.events = apply_probe_reply(app, &host, guard, res.unwrap_or_default());
-                state.dirty = true;
-            }
-            Some(cmd) = ui_rx.recv() => {
-                let now = Instant::now();
-                state.sched.activity(now);
-                state.anim_at = state.anim_at.min(now + mare_tui::schedule::ANIMATE);
-                state.gc_done = false;
-                app.handle_cmd(cmd);
-                while let Ok(c) = ui_rx.try_recv() {
-                    app.handle_cmd(c);
-                }
-                state.dirty = true;
-            }
-            Some(msg) = app_rx.recv() => {
-                handle_app_msg(app, msg);
-                state.dirty = true;
-            }
-            // resize reflow: rebuild committed history at the settled width, then repaint once
-            // more (deferred while the Ctrl+T transcript owns the alternate screen)
-            _ = tokio::time::sleep_until(reflow_at.into()), if reflow_pending => {
-                let now = Instant::now();
-                match app.reflow.take_due(now, app.width) {
-                    Some(mare_tui::reflow::Due::Rebuild) => app.rebuild_history(),
-                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.erase(),
-                    None => {}
-                }
-                state.dirty = true;
-            }
-            // a lone ESC that no sequence followed: now it's the Esc key
-            _ = tokio::time::sleep_until(esc_at.unwrap_or_else(Instant::now).into()), if esc_at.is_some() => {
-                for k in state.esc_join.flush() {
-                    app.handle_key(k);
-                }
-                state.urgent = true;
-                state.dirty = true;
-            }
-            _ = tokio::time::sleep_until(state.anim_at.into()), if animating => {
-                app.frame = app.frame.wrapping_add(1);
-                state.dirty = true;
-                let now = Instant::now();
-                // reduce_motion: nothing animates; the working line's elapsed seconds still tick
-                state.anim_at = if app.reduce_motion {
-                    now + Duration::from_secs(1)
-                } else {
-                    now + state.sched.animation_interval(now, app.working.is_some())
-                };
-            }
-            _ = mare_tui::capture::arrived() => {
-                state.dirty = true;
-            }
-            // a picture finished preprocessing: the next frame draws it in its reserved rows
-            _ = mare_tui::image::ready() => {
-                app.transcript.invalidate_cache();
-                if mare_tui::image::take_replay_pending() {app.reflow.invalidated(Instant::now());}
-                state.dirty = true;
-            }
-            // backpressure: the previous frame is still being written — wait for the writer
-            _ = mare_tui::out::drained(), if state.dirty && writer_busy => {}
-            _ = tokio::time::sleep(redraw_in), if state.dirty && !writer_busy && state.bg_query.is_none() => {}
-        }
-    }
+    while !step_loop(app, Some(guard), ui_rx, app_rx, terminate.as_mut(), interrupt.as_mut(), state).await {}
 }
 
 pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime: Option<PathBuf>) -> Result<i32> {
@@ -509,8 +550,8 @@ pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime:
         events: boot_events,
         esc_join: mare_tui::term_input::EscJoin::default(),
         bg_query: None,
-        sched: mare_tui::schedule::Schedule::new(Instant::now()),
-        anim_at: Instant::now(),
+        sched: mare_tui::schedule::Schedule::new(loop_now()),
+        anim_at: loop_now(),
         urgent: false,
         dirty: true,
         ready_sent: false,

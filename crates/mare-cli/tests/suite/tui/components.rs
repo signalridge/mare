@@ -422,15 +422,16 @@ async fn modal_info_and_confirm_node_animate_and_empty_confirm_falls_back() {
         assert!(ans.await.unwrap());
         t.until("empty confirm failure notice", |s| s.contains("mare.ui.Confirm:render")).await;
 
-        // 3. Confirm:render returning Frames animates when reduce_motion=false
+        // 3. Confirm:render returning 2-frame Frames (with empty still!) animates when reduce_motion=false
         exec(
             &t.vt.host,
             r#"
             function mare.ui.Confirm:render(c)
                 return mare.ui.Block(
                     mare.ui.Frames({
-                        mare.ui.Line({ mare.ui.Span("C-ANIM: " .. c.prompt) }),
-                    }, 80, mare.ui.Line({ mare.ui.Span("C-STILL: " .. c.prompt) })),
+                        mare.ui.Line({ mare.ui.Span("C-ANIM-1: " .. c.prompt) }),
+                        mare.ui.Line({ mare.ui.Span("C-ANIM-2: " .. c.prompt) }),
+                    }, 80, mare.ui.Line({})),
                     { title = "Confirm" }
                 )
             end
@@ -440,10 +441,11 @@ async fn modal_info_and_confirm_node_animate_and_empty_confirm_falls_back() {
         let h3 = t.vt.host.clone();
         let ans2 =
             tokio::task::spawn_local(async move { eval::<bool>(&h3, "return mare.ui.confirm('Animated?')").await });
-        t.until("animated confirm", |s| s.contains("C-ANIM: Animated?")).await;
+        t.until("animated confirm", |s| s.contains("C-ANIM-1: Animated?") || s.contains("C-ANIM-2: Animated?")).await;
+        assert!(t.vt.animating(), "2-frame animated Confirm must drive animation ticks when idle");
         assert!(
-            !t.screen().contains("C-STILL:"),
-            "Confirm node must not force STATIC_FRAME when reduce_motion is false"
+            t.screen().contains("C-ANIM-"),
+            "Confirm with empty still must not falsely fall back when reduce_motion is false"
         );
         t.key(KeyCode::Char('n'), Modifiers::NONE);
         t.step().await;
@@ -480,7 +482,6 @@ async fn select_fallback_snapshot_and_selected_style() {
         for row in 0..24 {
             let line = screen_obj.contents_between(row, 0, row, 69);
             if line.contains("alpha") {
-                // Find the column of 'a' in 'alpha' and check it has a non-default bg or bold
                 if let Some(col) = line.find("alpha")
                     && let Some(cell) = screen_obj.cell(row, col as u16)
                 {
@@ -495,6 +496,35 @@ async fn select_fallback_snapshot_and_selected_style() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.step().await;
         let _ = picked.await;
+
+        // Multi-line Select item: every line of the selected item must keep highlight styling in fallback.
+        t.resize(40, 24).await;
+        let h2 = t.vt.host.clone();
+        let picked2 = tokio::task::spawn_local(async move {
+            eval::<Option<i64>>(
+                &h2,
+                "return mare.ui.select({ title = 'Wrap Select', items = { { label = 'alpha', lines = { 'wrapped row one', 'wrapped row two' } }, 'beta' } })",
+            )
+            .await
+        });
+        t.until("wrapped select fallback", |s| s.contains("wrapped row one") && s.contains("wrapped row two")).await;
+        let screen_obj = t.parser.screen();
+        let mut styled_rows = 0usize;
+        for row in 0..24 {
+            let line = screen_obj.contents_between(row, 0, row, 39);
+            for needle in ["wrapped row one", "wrapped row two"] {
+                if let Some(col) = line.find(needle)
+                    && let Some(cell) = screen_obj.cell(row, col as u16)
+                    && (cell.bgcolor() != vt100::Color::Default || cell.bold() || cell.inverse())
+                {
+                    styled_rows += 1;
+                }
+            }
+        }
+        assert_eq!(styled_rows, 2, "every row of a multi-line selected item must stay highlighted:\n{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        let _ = picked2.await;
     })
     .await;
 }
@@ -505,16 +535,31 @@ async fn component_failure_recovery_and_refailure_notifies_again() {
         let mut t = Term::new(json!([]), 70, 24).await;
         t.vt.dismiss_notices();
 
-        // 1. Fail -> notifies once
-        exec(&t.vt.host, "function mare.ui.Confirm:render() error('fail 1') end").await;
+        // 1. Fail -> notifies once, and repeated toggle / reopen while still returning {} does not re-notify.
+        exec(&t.vt.host, "function mare.ui.Confirm:render() return {} end").await;
         let h = t.vt.host.clone();
         let a1 = tokio::task::spawn_local(async move { eval::<bool>(&h, "return mare.ui.confirm('Step 1')").await });
         t.until("step 1", |s| s.contains("Step 1")).await;
+        t.key(KeyCode::Right, Modifiers::NONE);
+        t.step().await;
         t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.step().await;
         assert!(a1.await.unwrap());
-        t.until("first failure notice", |s| s.contains("fail 1")).await;
+        t.until("first empty failure notice", |s| s.contains("returned empty node")).await;
         t.vt.dismiss_notices();
+
+        let h1b = t.vt.host.clone();
+        let a1b =
+            tokio::task::spawn_local(async move { eval::<bool>(&h1b, "return mare.ui.confirm('Step 1b')").await });
+        t.until("step 1b", |s| s.contains("Step 1b")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.step().await;
+        assert!(a1b.await.unwrap());
+        assert!(
+            !t.screen().contains("returned empty node"),
+            "still-broken Confirm must not re-emit failure notice on subsequent render:\n{}",
+            t.screen()
+        );
 
         // 2. Recover -> succeeds (clears failed state)
         exec(
@@ -546,40 +591,142 @@ async fn component_failure_recovery_and_refailure_notifies_again() {
     .await;
 }
 
+/// Ref: Kimi `packages/pi-tui/test/tui-render.test.ts:178-235` & Codex `screen_reader_tests.rs:130-150`:
+/// drives the REAL production `event_loop::step_loop` under `tokio::time::pause()`. Removing the
+/// `if animating` gate in `event_loop.rs` must fail the idle zero-redraw assertion.
 #[tokio::test]
 async fn production_animation_timer_advances_frames_and_stops_when_removed() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.dismiss_notices();
 
-        // Install an animated Spinner widget.
-        exec(&t.vt.host, r#"mare.ui.set_widget("timer_w", "above-editor", mare.ui.Spinner("ticking"))"#).await;
-        t.step().await;
+        tokio::time::pause();
+        t.vt.reset_loop_state();
+
+        // Install an animated Spinner widget via Lua -> delivered through production `step_loop`'s `ui_rx`.
+        // Note: `Spinner` keys off `app.frame` (advanced by `step_loop`'s `anim_at` timer), so it responds
+        // deterministically under `tokio::time::pause()` without depending on wall-clock `Instant::now()`.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_widget("timer_w", "above-editor", mare.ui.Spinner("TICK-SPIN"))
+            "#,
+        )
+        .await;
+        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        let out = t.vt.output();
+        t.parser.process(&out);
         assert!(t.vt.animating());
+        let first_line = t
+            .screen()
+            .lines()
+            .find(|l| l.contains("TICK-SPIN"))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("initial animated widget should appear:\n{}", t.screen()));
+
+        let f0 = t.vt.anim_frame_count();
+        t.vt.run_production_loop_for(mare_tui::schedule::IDLE + Duration::from_millis(50)).await;
+        let bytes = t.vt.output();
+        t.parser.process(&bytes);
+        assert!(!bytes.is_empty(), "production animation tick must redraw terminal output");
+        assert!(t.vt.anim_frame_count() > f0, "production animation timer must advance frame counter");
+        let second_line = t
+            .screen()
+            .lines()
+            .find(|l| l.contains("TICK-SPIN"))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("animated widget missing after tick:\n{}", t.screen()));
+        assert_ne!(second_line, first_line, "production timer tick must advance spinner frame:\n{}", t.screen());
+
+        // Remove widget -> settle removal frame, drain bytes, then advance 5s in production loop: zero frames & zero bytes.
+        exec(&t.vt.host, r#"mare.ui.set_widget("timer_w", "above-editor", nil)"#).await;
+        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        let out = t.vt.output();
+        t.parser.process(&out);
+        assert!(!t.vt.animating(), "removing widget must stop animation");
+        let _ = t.vt.output();
+        let f1 = t.vt.anim_frame_count();
+        t.vt.run_production_loop_for(Duration::from_secs(5)).await;
+        let idle_bytes = t.vt.output();
+        assert_eq!(t.vt.anim_frame_count(), f1, "idle production loop must not advance frame counter");
+        assert!(idle_bytes.is_empty(), "idle production loop must emit zero redraw bytes, got {}", idle_bytes.len());
+    })
+    .await;
+}
+
+/// Regression for b31-1730 #1: opening regular Ctrl+T transcript must keep visible active blocks animating.
+#[tokio::test]
+async fn regular_transcript_keeps_visible_live_block_animating() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.dismiss_notices();
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.push("tool", {
+                node = mare.ui.Spinner("BLK-SPIN")
+            })
+            "#,
+        )
+        .await;
+        t.step().await;
+
+        // Open regular transcript (`Ctrl+T`).
+        t.ctrl('t');
+        t.until("regular transcript shows live animated block", |s| s.contains("Transcript") && s.contains("BLK-SPIN"))
+            .await;
+        assert!(t.vt.animating(), "visible animated block inside regular transcript must keep animating()");
+        let first_line = t.screen().lines().find(|l| l.contains("BLK-SPIN")).map(str::to_string).unwrap();
 
         tokio::time::pause();
-        let now = tokio::time::Instant::now().into_std();
-        let sched = mare_tui::schedule::Schedule::new(now);
-        let mut anim_at = now + mare_tui::schedule::IDLE;
-        let f0 = t.vt.anim_frame_count();
+        t.vt.reset_loop_state();
+        t.vt.run_production_loop_for(mare_tui::schedule::IDLE + Duration::from_millis(50)).await;
+        let out = t.vt.output();
+        t.parser.process(&out);
+        let second_line = t.screen().lines().find(|l| l.contains("BLK-SPIN")).map(str::to_string).unwrap();
+        assert_ne!(
+            second_line,
+            first_line,
+            "regular transcript visible live block must advance frames:\n{}",
+            t.screen()
+        );
+    })
+    .await;
+}
 
-        // Drive timer via virtual clock advance (no wall-clock sleep).
-        let (tick_res, _) = tokio::join!(t.vt.wait_animation_tick(&mut anim_at, &sched), async {
-            tokio::task::yield_now().await;
-            tokio::time::advance(mare_tui::schedule::IDLE).await;
-        });
-        assert!(tick_res, "animation timer must fire while widget animates");
-        assert_eq!(t.vt.anim_frame_count(), f0.wrapping_add(1), "frame counter must advance on timer tick");
-
-        // Remove widget -> timer must NOT fire.
-        tokio::time::resume();
-        exec(&t.vt.host, r#"mare.ui.set_widget("timer_w", "above-editor", nil)"#).await;
+/// Regression for b31-1730 #5: narrow (width = 2) transcript with notice must not underflow `cw - 4` or panic.
+#[tokio::test]
+async fn narrow_transcript_notice_renders_without_panic_snapshot() {
+    local(async {
+        let mut t = Term::new(json!([]), 2, 14).await;
+        t.ctrl('t');
         t.step().await;
-        assert!(!t.vt.animating());
-        let f1 = t.vt.anim_frame_count();
-        let fired = t.vt.wait_animation_tick(&mut anim_at, &sched).await;
-        assert!(!fired, "animation timer must stop when animated widget is removed");
-        assert_eq!(t.vt.anim_frame_count(), f1);
+        exec(&t.vt.host, r#"mare.ui.notify("hi", "warn")"#).await;
+        t.step().await;
+        let screen = t.screen();
+        let trimmed_lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+        let end = trimmed_lines.iter().rposition(|l| !l.is_empty()).map(|i| i + 1).unwrap_or(0);
+        insta::assert_snapshot!("narrow_transcript_notice", trimmed_lines[..end].join("\n"));
+    })
+    .await;
+}
+
+/// Regression for b31-1730 #4: short transcript that cannot fit a notice defers its expiry until space returns.
+#[tokio::test]
+async fn short_transcript_defers_overflowing_notice_until_height_restored() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 4).await;
+        t.vt.dismiss_notices();
+        t.ctrl('t');
+        t.step().await;
+        t.vt.push_aged_notice("deferred-short-notice", Duration::from_secs(5));
+        t.step().await;
+        // Budget in height=4 transcript is 2 rows (< 3-row boxed card), so card was deferred and refreshed.
+        let age = t.vt.oldest_notice_age().expect("notice must stay deferred rather than dropped");
+        assert!(age < Duration::from_secs(2), "deferred notice age should reset, got {age:?}");
+        t.resize(80, 24).await;
+        assert!(t.screen().contains("deferred-short-notice"), "notice must appear once height allows:\n{}", t.screen());
     })
     .await;
 }

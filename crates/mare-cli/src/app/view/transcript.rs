@@ -77,11 +77,18 @@ pub(in crate::app) struct TranscriptView {
     cache: Option<TranscriptCache>,
     /// search: query, whether it's being typed, matching line indexes
     search: Option<TranscriptSearch>,
+    /// whether the visible block viewport in regular transcript currently intersects an animated block
+    visible_anim: Option<(bool, usize, usize)>,
 }
 
 impl TranscriptView {
     pub(in crate::app) fn invalidate_cache(&mut self) {
         self.cache = None;
+        self.visible_anim = None;
+    }
+
+    pub(in crate::app) fn invalidate_anim(&mut self) {
+        self.visible_anim = None;
     }
     pub(in crate::app) fn is_open(&self) -> bool {
         self.top.is_some()
@@ -106,6 +113,7 @@ impl TranscriptView {
         self.cache = None;
         self.search = None;
         self.src = None;
+        self.visible_anim = None;
         std::mem::take(&mut self.cursor)
     }
 
@@ -115,6 +123,21 @@ impl TranscriptView {
 }
 
 impl App {
+    pub(super) fn transcript_has_visible_animation(&self) -> bool {
+        if self.transcript.src.is_some() {
+            return self.transcript.src_has_animation();
+        }
+        let page = self.height.saturating_sub(1).max(1);
+        let top = self.transcript.top.unwrap_or(0);
+        let rows = if self.transcript.search.is_some() { page.saturating_sub(1).max(1) } else { page };
+        if let Some((anim, cached_top, cached_rows)) = self.transcript.visible_anim
+            && cached_top == top
+            && cached_rows == rows
+        {
+            return anim;
+        }
+        self.blocks.iter().any(|b| b.has_animation(true))
+    }
     // --------------------------------------------------------------
     // Ctrl+T transcript (alternate screen, expanded content)
     // --------------------------------------------------------------
@@ -513,8 +536,10 @@ impl App {
                 }
             }
         } else {
+            let mut visible_anim = false;
             for (block, start, count) in &lines.ranges {
                 if *start < top + rows && start + count > top {
+                    visible_anim |= self.blocks[*block].has_animation(true);
                     let _window =
                         mare_tui::image::window(top.saturating_sub(*start), (top + rows).saturating_sub(*start));
                     let actual = self.blocks[*block].render(width, &theme, frame, true);
@@ -526,6 +551,7 @@ impl App {
                     }
                 }
             }
+            self.transcript.visible_anim = Some((visible_anim, top, rows));
         }
         if let Some(st) = status {
             screen[page] = st;
@@ -549,27 +575,10 @@ impl App {
         };
         self.flush_component_notices();
         self.notices.expire();
-        if !self.notices.is_empty() && screen.len() > 1 {
-            if self.modal.is_some() {
-                self.notices.defer(Instant::now());
-            } else {
-                let cw = (self.width / 2).clamp(24, 44).min(self.width);
-                let set = frame::BorderSet::named(&theme.border);
-                let budget = screen.len() - 1;
-                let mut row = 1;
-                for (text, level, _) in self.notices.iter().rev() {
-                    let is_first = self.notices.is_first_card(text);
-                    let (x, card) =
-                        super::render::build_notice_card(text, level, is_first, self.width, cw, &theme, set);
-                    if row + card.len() > budget {
-                        break;
-                    }
-                    for line in card {
-                        screen[row] = overlay_line(&screen[row], x, &line);
-                        row += 1;
-                    }
-                }
-            }
+        if !self.notices.is_empty() {
+            let set = frame::BorderSet::named(&theme.border);
+            let mut no_cursor = None;
+            self.overlay_notices(&mut screen, None, self.width, &theme, set, &mut no_cursor);
         }
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;

@@ -6,18 +6,32 @@ use crate::app::*;
 use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
 
 impl App {
+    pub(super) fn modal_has_animation(&self) -> bool {
+        match self.modal.as_ref() {
+            Some(Modal::Select { kind, .. }) if kind == "confirm" => self.confirm_has_anim.get(),
+            Some(m) => m.has_animation(),
+            None => false,
+        }
+    }
+
     pub(in crate::app) fn animating(&self) -> bool {
         if self.transcript.is_open() {
-            return !self.reduce_motion
-                && (self.transcript.src_has_animation() || self.modal.as_ref().is_some_and(Modal::has_animation));
+            return !self.reduce_motion && (self.transcript_has_visible_animation() || self.modal_has_animation());
         }
         self.working.is_some()
             || self.stopping()
             || (!self.reduce_motion
-                && (self.blocks[self.committed..].iter().any(|b| b.has_animation())
-                    || self.widgets.values().any(|w| w.has_anim)
+                && (self.blocks[self.committed..].iter().any(|b| b.has_animation(self.expand_all))
+                    || self.widgets.iter().any(|((slot, _, _), w)| {
+                        w.has_anim
+                            && match slot.as_str() {
+                                "above-editor" => !self.layout.is_hidden(StackRegion::AboveEditor),
+                                "below-editor" => !self.layout.is_hidden(StackRegion::BelowEditor),
+                                _ => true,
+                            }
+                    })
                     || self.status.values().any(|s| s.has_anim)
-                    || self.modal.as_ref().is_some_and(Modal::has_animation)))
+                    || self.modal_has_animation()))
     }
 
     /// SPEC §6.8.1 row 4b (Kimi `shell-run.ts` "ctrl+b to run in background"): under a running
@@ -190,7 +204,7 @@ impl App {
 
         let layout = NoticeLayout { stream_end, pop_top, working_row, editor_top, max_h };
         self.flush_component_notices();
-        let notice_pad = self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
+        let notice_pad = self.overlay_notices(&mut live, Some(layout), w, &theme, set, &mut cursor);
         editor_top += notice_pad;
 
         if !boxed.is_empty() {
@@ -505,10 +519,12 @@ impl App {
     /// Notification cards at the right of the live area, newest at the top (Yazi notify). With
     /// a popup open a card never covers it and never grows the live area; deferred cards wait
     /// without expiring until the popup closes.
-    fn overlay_notices(
+    /// Notification cards at the right of the live area (or transcript when `layout` is `None`),
+    /// newest at the top (Yazi notify). Deferred cards wait without expiring until room returns.
+    pub(super) fn overlay_notices(
         &mut self,
         live: &mut Vec<Line>,
-        layout: NoticeLayout,
+        layout: Option<NoticeLayout>,
         w: usize,
         theme: &Theme,
         set: frame::BorderSet,
@@ -517,14 +533,19 @@ impl App {
         if self.notices.is_empty() {
             return 0;
         }
-        // the rows above the popup that stay on screen
-        let budget = layout.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(layout.max_h)));
-        // a card that covers more than half a row would hide the live stream: such cards sit in
-        // rows added above it, only while the live area still fits on screen, and otherwise wait
-        let covering_budget = (layout.stream_end > 0).then(|| layout.max_h.saturating_sub(live.len()));
+        if layout.is_none() && (self.modal.is_some() || live.len() <= 2) {
+            self.notices.defer(Instant::now());
+            return 0;
+        }
+        let budget = match &layout {
+            Some(l) => l.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(l.max_h))),
+            None => Some(live.len() - 2),
+        };
+        let covering_budget =
+            layout.as_ref().and_then(|l| (l.stream_end > 0).then(|| l.max_h.saturating_sub(live.len())));
         let mut covering = false;
         let mut deferred = false;
-        let cw = (w / 2).clamp(24, 44).min(w);
+        let cw = (w / 2).clamp(24, 44).min(w).max(6);
         let mut cards: Vec<(usize, Line)> = vec![];
         for (text, level, _) in self.notices.iter().rev() {
             let is_first = self.notices.is_first_card(text);
@@ -539,21 +560,27 @@ impl App {
             covering |= covers;
             cards.extend(card.into_iter().map(|l| (x, l)));
         }
-        let room = if covering && layout.stream_end > 0 {
-            0
-        } else {
-            layout.pop_top.unwrap_or(layout.editor_top).min(layout.working_row.unwrap_or(usize::MAX))
-        };
         let mut extra = 0;
-        if room < cards.len() {
-            extra = (cards.len() - room).min(layout.max_h.saturating_sub(live.len()));
-            for _ in 0..extra {
-                live.insert(0, Line::empty());
+        let start_row = match layout {
+            Some(layout) => {
+                let room = if covering && layout.stream_end > 0 {
+                    0
+                } else {
+                    layout.pop_top.unwrap_or(layout.editor_top).min(layout.working_row.unwrap_or(usize::MAX))
+                };
+                if room < cards.len() {
+                    extra = (cards.len() - room).min(layout.max_h.saturating_sub(live.len()));
+                    for _ in 0..extra {
+                        live.insert(0, Line::empty());
+                    }
+                    *cursor = cursor.map(|(r, c)| (r + extra, c));
+                }
+                0
             }
-            *cursor = cursor.map(|(r, c)| (r + extra, c));
-        }
-        for (i, (x, c)) in cards.iter().take(live.len()).enumerate() {
-            live[i] = overlay_line(&live[i], *x, c);
+            None => 1,
+        };
+        for (i, (x, c)) in cards.iter().take(live.len().saturating_sub(start_row)).enumerate() {
+            live[start_row + i] = overlay_line(&live[start_row + i], *x, c);
         }
         if deferred {
             let now = Instant::now();
@@ -586,12 +613,7 @@ impl App {
                 l.push(Span::styled(k.clone(), theme.style("MareKeyHint")));
                 l.push(Span::styled(format!(" {d}"), theme.fg("MareDim")));
             }
-            let fb = mare_tui::fallback::Fallback::lines(vec![l.clone()]);
-            let rendered = mare_tui::fallback::render(&fb, w, theme);
-            if rendered.len() > 1 {
-                return truncate_line(&l, w);
-            }
-            return truncate_line(&rendered.into_iter().next().unwrap_or_else(Line::empty), w);
+            return truncate_line(&l, w);
         }
         let sep = Span::styled(" · ", theme.fg("subtle"));
         let mut left: Vec<Span> = vec![Span::raw("  ")];
@@ -664,7 +686,7 @@ fn key_name(c: char) -> String {
     }
 }
 
-struct NoticeLayout {
+pub(super) struct NoticeLayout {
     stream_end: usize,
     pop_top: Option<usize>,
     working_row: Option<usize>,
@@ -721,10 +743,12 @@ pub(super) fn build_notice_card(
         "warning" | "warn" => ("MareNotifyWarn", "Warning", icon_for(theme, "warn")),
         _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, icon_for(theme, "info")),
     };
+    let cw = cw.max(6);
     let body_at = |cw: usize| {
+        let inner = cw.saturating_sub(4).max(1);
         let mut body = vec![];
         for part in text.lines().take(4) {
-            body.extend(wrap_line(&Line::raw(expand_tabs(part)), cw - 4));
+            body.extend(wrap_line(&Line::raw(expand_tabs(part)), inner));
         }
         body
     };
@@ -736,7 +760,7 @@ pub(super) fn build_notice_card(
         // never taller than its first line alone: it widens instead, so a first launch doesn't
         // push the conversation into the scrollback
         let first = text.lines().next().unwrap_or_default();
-        max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw - 4).len().clamp(1, 5);
+        max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().clamp(1, 5);
         while body.len() > max_rows && card_w < w {
             card_w = (card_w + 4).min(w);
             body = body_at(card_w);
