@@ -186,11 +186,7 @@ const AWAITING_CONTRACT: &[&str] = &[
     "tools.register",
     "tools.unregister",
     "ui.select.highlight",
-    "web.fetch",
-    "web.providers",
     "web.register",
-    "web.search",
-    "web.selection",
     "web.unregister",
 ];
 
@@ -218,10 +214,22 @@ fn rpc_has_no_domain_methods_outside_contracts() {
             "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
         );
     }
+    // `web.{register,unregister}` stay hand-written until API6 B13b / M7-1.
+    const PENDING_WEB_REGISTRATION_METHODS: &[&str] = &["web.register", "web.unregister"];
+    for method in PENDING_WEB_REGISTRATION_METHODS {
+        assert!(
+            AWAITING_CONTRACT.contains(method),
+            "web exemption `{method}` left AWAITING_CONTRACT: drop it here too"
+        );
+    }
     for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
         for method in &protocol {
-            // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases.
-            if *method == "ui.select.highlight" || B8B_FS_WATCH_METHODS.contains(method) {
+            // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases;
+            // web.{register,unregister} wait for API6 B13b / M7-1.
+            if *method == "ui.select.highlight"
+                || B8B_FS_WATCH_METHODS.contains(method)
+                || PENDING_WEB_REGISTRATION_METHODS.contains(method)
+            {
                 continue;
             }
             assert!(
@@ -1411,4 +1419,46 @@ fn spill_contract_is_full_and_derived() {
     let proto_schema = mare_protocol::schema();
     let proto_methods = proto_schema["methods"].as_object().unwrap();
     assert!(!proto_methods.keys().any(|k| k.starts_with("output.")), "output.* must leave mare-protocol schema");
+}
+
+/// B13a (`web` non-callback methods): `web` has a full contract in `contracts/web.lua` with
+/// `web.{list_providers,search,fetch}` derived from it, `web.{providers,selection}` removed from
+/// both contracts and `mare-protocol`, and `register_{search,fetch}` kept Lua-only until B13b.
+#[test]
+fn web_contract_is_full_and_derived() {
+    let all = contracts();
+    let web = all.get("web").expect("web missing from service contracts");
+    assert!(!web.methods.is_empty(), "web must have a full contract, not name-only");
+
+    let list_providers = web.methods.get("list_providers").expect("web.list_providers missing from contract");
+    assert_eq!(list_providers.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(list_providers.access, mare_kernel::contracts::Access::Peer);
+
+    for call_method in ["search", "fetch"] {
+        let spec = web.methods.get(call_method).unwrap_or_else(|| panic!("web.{call_method} missing from contract"));
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Both);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Peer);
+        assert!(spec.confined, "web.{call_method} must run confined");
+    }
+
+    for reg_method in ["register_search", "register_fetch"] {
+        let spec = web.methods.get(reg_method).unwrap_or_else(|| panic!("web.{reg_method} missing from contract"));
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Lua);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Primary);
+        assert!(spec.registration);
+    }
+
+    let derived_methods = derived();
+    for m in ["web.list_providers", "web.search", "web.fetch"] {
+        assert!(derived_methods.contains_key(m), "{m} must be derived from contracts");
+    }
+    for old in ["web.providers", "web.selection"] {
+        assert!(!derived_methods.contains_key(old), "{old} must not exist in derived contracts");
+    }
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    for removed in ["web.providers", "web.selection", "web.search", "web.fetch"] {
+        assert!(!proto_methods.contains_key(removed), "{removed} must leave mare-protocol schema");
+    }
 }

@@ -1811,18 +1811,18 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `timeout_ms` | `integer` |  |  |
 | `url` | `string` | 是 |  |
-| `timeoutMs` | `integer \| null` |  |  |
 
-结果: `WebFetchResult`
+结果: `object`
 
-#### `web.providers`
+#### `web.list_providers`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `kind` | `WebKind` | 是 |  |
+| `kind` | `"search" \| "fetch"` | 是 |  |
 
-结果: `Array_of_WebProviderInfo`
+结果: `object`
 
 #### `web.register`
 
@@ -1838,17 +1838,9 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `queries` | `string[]` | 是 |  |
-| `timeoutMs` | `integer \| null` |  |  |
+| `timeout_ms` | `integer` |  |  |
 
-结果: `WebSearchResult`
-
-#### `web.selection`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `kind` | `WebKind` | 是 |  |
-
-结果: `WebSelectionResult`
+结果: `object`
 
 #### `web.unregister`
 

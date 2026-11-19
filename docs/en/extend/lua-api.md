@@ -598,16 +598,15 @@ Defined in `types/mare/services/usage.gen.lua`.
 
 ## ctx.web
 
-Defined in `types/mare/services/web.lua`.
+Defined in `types/mare/services/web.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.web:register_search(backend)` | Returns idempotent disposer; also revoked with the registering plugin. Emits web/providers-changed {kind,id,action="added"\|"removed"}. Inflight calls retain their selected backend snapshot; removal fails with WEB_PROVIDER_REMOVED, never fallback. |
-| `ctx.web:register_fetch(backend)` |  |
-| `ctx.web:providers(kind, model)` |  |
-| `ctx.web:selection(kind, model)` | Selection happens again at execution: configured_missing/configured_unavailable, ambiguous, unavailable, disabled; never a registration-order preference. |
-| `ctx.web:search(request, ctx)` |  |
-| `ctx.web:fetch(request, ctx)` |  |
+| `ctx.web:fetch(url, opts)` | Fetch a URL using the currently selected fetch backend under active sandbox limits. |
+| `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by id, each marked `selected` when active. |
+| `ctx.web:register_fetch(backend)` | Register a fetch backend owned by the caller; removed automatically on disposal. |
+| `ctx.web:register_search(backend)` | Register a search backend owned by the caller; removed automatically on disposal. |
+| `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
 
 ## mare
 

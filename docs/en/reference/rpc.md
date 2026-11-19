@@ -1811,18 +1811,18 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `timeout_ms` | `integer` |  |  |
 | `url` | `string` | yes |  |
-| `timeoutMs` | `integer \| null` |  |  |
 
-Result: `WebFetchResult`
+Result: `object`
 
-#### `web.providers`
+#### `web.list_providers`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `kind` | `WebKind` | yes |  |
+| `kind` | `"search" \| "fetch"` | yes |  |
 
-Result: `Array_of_WebProviderInfo`
+Result: `object`
 
 #### `web.register`
 
@@ -1838,17 +1838,9 @@ Result: `OkResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `queries` | `string[]` | yes |  |
-| `timeoutMs` | `integer \| null` |  |  |
+| `timeout_ms` | `integer` |  |  |
 
-Result: `WebSearchResult`
-
-#### `web.selection`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `WebKind` | yes |  |
-
-Result: `WebSelectionResult`
+Result: `object`
 
 #### `web.unregister`
 

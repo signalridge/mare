@@ -1,5 +1,5 @@
 -- `web`: the plugin's own service (a native ctx reads only what it injects)
-return function(ctx, cfg, svc, web)
+return function(ctx, cfg, svc, web, has_selected)
 	local function model()
 		return svc.llm and svc.llm:current()
 	end
@@ -22,8 +22,8 @@ return function(ctx, cfg, svc, web)
 		order = 110,
 		interpolate = false,
 		text = function(m)
-			local has_search = web:selection("search", m).id ~= nil
-			local has_fetch = web:selection("fetch", m).id ~= nil
+			local has_search = has_selected("search", m)
+			local has_fetch = has_selected("fetch", m)
 			local parts = {}
 			if has_search then
 				parts[#parts + 1] = has_fetch
@@ -76,7 +76,7 @@ return function(ctx, cfg, svc, web)
 				return ui.Lines({ ui.Line(spans), expanded and ui.Markdown(result_text(result)) or nil })
 			end,
 			enabled = function(m)
-				return web:selection(kind, m).id ~= nil
+				return has_selected(kind, m)
 			end,
 			parameters = {
 				type = "object",
@@ -106,7 +106,11 @@ return function(ctx, cfg, svc, web)
 					else
 						assert(args.url:match("%S"), "url must not be blank")
 					end
-					local value = web[kind](web, args, tctx)
+					local cancel_fn = tctx.cancel and function()
+						return tctx.cancel
+					end or nil
+					local value = kind == "search" and web:search(args.queries, { cancel = cancel_fn })
+						or web:fetch(args.url, { cancel = cancel_fn })
 					local lines = { notice }
 					if kind == "fetch" then
 						assert(type(value.content) == "string", "WEB_INVALID_RESULT: content must be string")

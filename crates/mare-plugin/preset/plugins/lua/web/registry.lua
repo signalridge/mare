@@ -5,6 +5,42 @@ return function(ctx, cfg, svc)
 	local function registry(kind)
 		return assert(registries[kind], "web kind must be search or fetch")
 	end
+	local function fail_web_error(err)
+		if type(err) == "table" and type(err.code) == "string" then
+			error(err, 0)
+		end
+		local msg = tostring(err)
+		local first = msg:match("^([^\r\n]+)") or msg
+		local stripped = first:match("(WEB_[%u_]+.*)$") or first:match("^.-:%d+: (.*)$") or first
+		local code
+		if stripped:match("^WEB_BLOCKED_URL") or stripped:match("^WEB_DENIED") then
+			code = "denied"
+		elseif stripped:match("^WEB_CANCELLED") or stripped:match("^WEB_ABORTED") then
+			code = "cancelled"
+		elseif
+			stripped:match("^WEB_TIMEOUT")
+			or stripped:match("^WEB_CALLBACK_TIMEOUT")
+			or stripped:match("^WEB_FETCH_TIMEOUT")
+		then
+			code = "timed_out"
+		elseif stripped:match("^WEB_INVALID_") or stripped:match("^WEB_DUPLICATE_PROVIDER") then
+			code = "invalid_arguments"
+		elseif stripped:match("^WEB_UNSUPPORTED_") then
+			code = "unsupported"
+		elseif
+			stripped:match("^WEB_DECODE_ERROR")
+			or stripped:match("^WEB_HTML_ERROR")
+			or stripped:match("^WEB_RESPONSE_TOO_LARGE")
+			or stripped:match("^WEB_RESULT_TOO_LARGE")
+		then
+			code = "invalid_result"
+		elseif stripped:match("^WEB_") then
+			code = "unavailable"
+		else
+			error(err, 0)
+		end
+		require("mare_lib").fail(code, stripped)
+	end
 	local function available(entry, model)
 		if not entry.active then
 			return false
@@ -82,61 +118,86 @@ return function(ctx, cfg, svc)
 	function service.register_fetch(_, caller, backend)
 		return register("fetch", caller, backend)
 	end
-	function service.providers(_, _, kind, model)
-		local out = mare.json.array({})
+	function service.list_providers(_, _, kind)
+		local model = svc.llm and svc.llm:current()
+		local chosen, reason = selection(kind, model)
+		local data = mare.json.array({})
 		for _, e in pairs(registry(kind)) do
-			out[#out + 1] = { id = e.id, available = available(e, model), unconfined = e.unconfined }
+			data[#data + 1] = {
+				id = e.id,
+				available = available(e, model),
+				unconfined = e.unconfined,
+				selected = chosen ~= nil and chosen.id == e.id,
+			}
 		end
-		table.sort(out, function(a, b)
+		table.sort(data, function(a, b)
 			return a.id < b.id
 		end)
-		return out
+		if chosen then
+			return { data = data }
+		end
+		return { data = data, reason = reason }
 	end
-	function service.selection(_, _, kind, model)
-		local e, reason = selection(kind, model)
-		return e and { id = e.id } or { reason = reason }
-	end
-	local function run(kind, request, tctx)
-		assert(
-			type(request) == "table" and type(tctx) == "table" and tctx.cancel,
-			"web call requires request and tool context"
-		)
+	local function run(kind, request, opts)
+		local lib = require("mare_lib")
+		opts = opts or {}
+		local timeout_ms = opts.timeout_ms == nil and 30000 or opts.timeout_ms
+		if type(timeout_ms) ~= "number" or timeout_ms % 1 ~= 0 or timeout_ms < 1 or timeout_ms > 300000 then
+			lib.fail("invalid_arguments", "timeout_ms must be in 1..=300000")
+		end
 		if kind == "fetch" then
-			assert(type(request.url) == "string" and request.url:match("%S"), "web fetch requires a nonblank url")
+			if type(request.url) ~= "string" or not request.url:match("%S") then
+				lib.fail("invalid_arguments", "WEB_INVALID_URL: web fetch requires a nonblank url")
+			end
 		else
-			assert(
-				type(request.queries) == "table" and #request.queries > 0 and #request.queries <= cfg.search_max_queries,
-				"web search exceeds configured query limit"
-			)
+			if
+				type(request.queries) ~= "table"
+				or #request.queries == 0
+				or #request.queries > cfg.search_max_queries
+			then
+				lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: web search exceeds configured query limit")
+			end
 			local count = 0
 			for key, query in pairs(request.queries) do
-				assert(
-					type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #request.queries,
-					"queries must be an array"
-				)
-				assert(type(query) == "string" and query:match("%S"), "queries must be nonblank strings")
+				if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #request.queries then
+					lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: queries must be an array")
+				end
+				if type(query) ~= "string" or not query:match("%S") then
+					lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: queries must be nonblank strings")
+				end
 				count = count + 1
 			end
-			assert(count == #request.queries, "queries must be a dense array")
+			if count ~= #request.queries then
+				lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: queries must be a dense array")
+			end
 		end
-		local current_model = tctx.model or (svc.llm and svc.llm:current())
+		local caller_cancel = type(opts.cancel) == "function" and opts.cancel() or opts.cancel
+		if caller_cancel and caller_cancel:is_cancelled() then
+			lib.fail("cancelled", "WEB_CANCELLED")
+		end
+		local current_model = svc.llm and svc.llm:current()
 		local e, reason = selection(kind, current_model)
-		assert(e, "WEB_PROVIDER_" .. tostring(reason):upper())
-		assert(e.active, "WEB_PROVIDER_REMOVED: " .. e.id)
+		if not e then
+			lib.fail("unavailable", "WEB_PROVIDER_" .. tostring(reason):upper())
+		end
+		if not e.active then
+			lib.fail("unavailable", "WEB_PROVIDER_REMOVED: " .. e.id)
+		end
 		if e.unconfined then
 			-- an unconfined backend (e.g. an RPC callback) escapes the active sandbox: refuse it there
-			local ok, err = pcall(mare.exec.refuse_unconfinable, "web provider " .. e.id)
-			assert(ok, "WEB_UNCONFINED_DENIED: " .. tostring(err))
+			local ok_conf, err_conf = pcall(mare.exec.refuse_unconfinable, "web provider " .. e.id)
+			if not ok_conf then
+				fail_web_error("WEB_UNCONFINED_DENIED: " .. tostring(err_conf))
+			end
 		end
-		local token = tctx.cancel:child()
-		assert(not token:is_cancelled(), "WEB_ABORTED")
+		local token = caller_cancel and caller_cancel:child() or mare.task.token()
 		local call = {}
-		for key, value in pairs(tctx) do
-			call[key] = value
-		end
+		local current = mare.exec.current()
+		call.cwd = (current and current.cwd) or mare.cwd
+		call.call_id = current and current.call_id
 		call.cancel = token
 		call.model = current_model
-		local input = require("mare_lib").copy_deep(request)
+		local input = lib.copy_deep(request)
 		if kind == "search" then
 			input.mode = cfg.web_search
 			input.options = {
@@ -149,6 +210,14 @@ return function(ctx, cfg, svc)
 			}
 		end
 		e.calls[token] = true
+		-- Closing the scope (including RPC $/cancelRequest dropping the coroutine) cancels `token`
+		-- so any active reverse `web.call` cancels immediately alongside the service call.
+		local _lease <close> = setmetatable({}, {
+			__close = function()
+				e.calls[token] = nil
+				token:cancel()
+			end,
+		})
 		local ok, result = pcall(function()
 			local winner, value = mare.task.select(function()
 				assert(e.active, "WEB_PROVIDER_REMOVED: " .. e.id)
@@ -159,30 +228,39 @@ return function(ctx, cfg, svc)
 				return e.run(input, call)
 			end, function()
 				token:wait()
+			end, function()
+				mare.task.sleep(timeout_ms)
 			end)
+			if winner == 3 then
+				token:cancel()
+				error("WEB_TIMEOUT", 0)
+			end
 			if not e.active then
-				error("WEB_PROVIDER_REMOVED: " .. e.id)
+				error("WEB_PROVIDER_REMOVED: " .. e.id, 0)
 			end
 			if winner ~= 1 or token:is_cancelled() then
-				error("WEB_ABORTED")
+				error("WEB_ABORTED", 0)
 			end
 			assert(type(value) == "table", "WEB_INVALID_RESULT: expected table")
+			if kind == "fetch" and value.requested_url == nil then
+				value.requested_url = request.url
+			end
+			assert(#mare.json.encode(value) <= 2000000, "WEB_RESULT_TOO_LARGE")
 			return value
 		end)
-		e.calls[token] = nil
 		if not e.active then
-			error("WEB_PROVIDER_REMOVED: " .. e.id)
+			fail_web_error("WEB_PROVIDER_REMOVED: " .. e.id)
 		end
 		if not ok then
-			error(result, 0)
+			fail_web_error(result)
 		end
 		return result
 	end
-	function service.search(_, _, request, tctx)
-		return run("search", request, tctx)
+	function service.search(_, _, queries, opts)
+		return run("search", { queries = queries }, opts)
 	end
-	function service.fetch(_, _, request, tctx)
-		return run("fetch", request, tctx)
+	function service.fetch(_, _, url, opts)
+		return run("fetch", { url = url }, opts)
 	end
 	ctx:effect(function()
 		return function()
@@ -197,5 +275,7 @@ return function(ctx, cfg, svc)
 			end
 		end
 	end, "cleanup")
-	return service
+	return service, function(kind, model)
+		return selection(kind, model) ~= nil
+	end
 end

@@ -5,18 +5,6 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WebFetchParams {
-    pub url: String,
-    pub timeout_ms: Option<u64>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WebSearchParams {
-    pub queries: Vec<String>,
-    pub timeout_ms: Option<u64>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebBackendParams {
     pub kind: super::WebKind,
     pub id: String,
@@ -52,12 +40,6 @@ pub struct WebFetchResult {
     pub truncated: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct WebSelectionResult {
-    pub id: Option<String>,
-    pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WebCallbackResult {
     Search(WebSearchResult),
@@ -65,13 +47,9 @@ pub enum WebCallbackResult {
 }
 
 pub(super) fn extend_schema(schema: &mut Value) {
-    use super::{OkResult, WebProviderInfo, WebProvidersParams, methods::*, schema::s};
+    use super::{OkResult, methods::*, schema::s};
     let method = |params, result| serde_json::json!({"params":params, "result":result});
     let methods = serde_json::json!({
-        WEB_PROVIDERS: method(s::<WebProvidersParams>(), s::<Vec<WebProviderInfo>>()),
-        WEB_SEARCH: method(s::<WebSearchParams>(), s::<WebSearchResult>()),
-        WEB_FETCH: method(s::<WebFetchParams>(), s::<WebFetchResult>()),
-        WEB_SELECTION: method(s::<WebProvidersParams>(), s::<WebSelectionResult>()),
         WEB_REGISTER: method(s::<WebBackendParams>(), s::<OkResult>()),
         WEB_UNREGISTER: method(s::<WebBackendParams>(), s::<OkResult>()),
     });

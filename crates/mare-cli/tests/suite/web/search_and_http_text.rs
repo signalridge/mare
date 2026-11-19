@@ -20,9 +20,10 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
                         return { requested_url = request.url, content = mare.mode }
                     end,
                 })
-                local result = C.cordis:get('web'):fetch({ url = "https://example.test" }, { cancel = mare.task.token() })
+                local tok = mare.task.token()
+                local result = C.cordis:get('web'):fetch("https://example.test", { cancel = function() return tok end })
                 dispose(); dispose()
-                return result.content, C.cordis:get('web'):selection("fetch").reason == "unavailable"
+                return result.content, C.cordis:get('web'):list_providers("fetch").reason == "unavailable"
             "#,
             )
             .await;
@@ -66,10 +67,12 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
                     return { content = q, sources = {{ url = q .. "1" }, { url = "shared" }, { url = q .. "3" }} }
                 end,
             })
-            local r = C.cordis:get('web'):search({ queries = { "a", "b", "a" } }, { cancel = mare.task.token() })
+            local tok = mare.task.token()
+            local opts = { cancel = function() return tok end }
+            local r = C.cordis:get('web'):search({ "a", "b", "a" }, opts)
             assert(#queries == 2 and #r.sources == 3 and r.truncated)
             assert(r.sources[1].url == "a1" and r.sources[2].url == "b1" and r.sources[3].url == "shared")
-            local ok, err = pcall(function() C.cordis:get('web'):search({ queries = { "slow", "fail" } }, { cancel = mare.task.token() }) end)
+            local ok, err = pcall(function() C.cordis:get('web'):search({ "slow", "fail" }, opts) end)
             assert(not ok and tostring(err):find("query failed", 1, true), tostring(err))
             dispose()
             return true
@@ -94,18 +97,22 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
  name="web-probe",inject={"web","tools"}, apply=function(ctx)
   ctx:on("doctor",function(checks)
    local function check()
-    assert(ctx.web:selection("fetch").reason=="unavailable")
+    assert(ctx.web:list_providers("fetch").reason=="unavailable")
     local events=0
     ctx:on("web/providers-changed",function() events=events+1 end)
     local dispose=ctx.web:register_fetch({id="one",fetch=function(req) return {requested_url=req.url,content="one"} end})
     assert(not pcall(function() ctx.web:register_fetch({id="one",fetch=function() end}) end))
-    local t={cancel=mare.task.token()}
-    assert(ctx.web:fetch({url="test"},t).content=="one")
+    local tok=mare.task.token()
+    local opts={cancel=function() return tok end}
+    assert(ctx.web:fetch("test",opts).content=="one")
     local second=ctx.web:register_fetch({id="two",fetch=function() return {} end})
-    assert(ctx.web:selection("fetch").reason=="ambiguous")
-    assert(not pcall(function() ctx.web:fetch({url="test"},t) end))
+    local amb=ctx.web:list_providers("fetch")
+    assert(amb.reason=="ambiguous")
+    assert(not amb.data[1].selected and not amb.data[2].selected)
+    assert(not pcall(function() ctx.web:fetch("test",opts) end))
     second();second()
-    assert(ctx.web:selection("fetch").id=="one")
+    local list1=ctx.web:list_providers("fetch").data
+    assert(#list1==1 and list1[1].id=="one" and list1[1].selected)
     dispose()
     local ready_tx,ready_rx=mare.task.channel()
     local slow_dispose=ctx.web:register_fetch({id="slow",fetch=function(_,call)
@@ -113,7 +120,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
     end})
     local hold_tx, hold_rx = mare.task.channel()
     local winner, message=mare.task.select(function()
-     local ok,err=pcall(function() ctx.web:fetch({url="test"},t) end)
+     local ok,err=pcall(function() ctx.web:fetch("test",opts) end)
      assert(not ok and tostring(err):find("WEB_PROVIDER_REMOVED",1,true),tostring(err))
      return "removed"
     end,function() ready_rx:recv();slow_dispose();hold_rx:recv() end)
@@ -161,13 +168,16 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
             dir.join("init.lua"),
             r#"return {
  name="web-choice",inject={"web"},apply=function(ctx)
-  assert(ctx.web:selection("fetch").reason=="configured_missing")
+  local function selected_id(res)
+   for _,p in ipairs(res.data) do if p.selected then return p.id end end
+  end
+  assert(ctx.web:list_providers("fetch").reason=="configured_missing")
   local ready=false
   ctx.web:register_fetch({id="chosen",available=function() return ready end,fetch=function() return {content="chosen"} end})
   ctx.web:register_fetch({id="other",fetch=function() return {content="wrong"} end})
-  assert(ctx.web:selection("fetch").reason=="configured_unavailable")
+  assert(ctx.web:list_providers("fetch").reason=="configured_unavailable")
   ready=true
-  assert(ctx.web:selection("fetch").id=="chosen")
+  assert(selected_id(ctx.web:list_providers("fetch"))=="chosen")
  end}"#,
         )
         .unwrap();
@@ -179,11 +189,11 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
             .build()
             .await;
         global(&h, "W", h.service_table("web").unwrap());
-        let id: String = eval(&h, "return assert(W:selection('fetch').id)").await;
+        let id: String = eval(&h, "for _,p in ipairs(W:list_providers('fetch').data) do if p.selected then return p.id end end error('none selected')").await;
         assert_eq!(id, "chosen");
         h.kernel.reload(Some("web-choice")).await.unwrap();
         let (count, search): (usize, String) =
-            eval(&h, "return #W:providers('fetch'), W:selection('search').reason").await;
+            eval(&h, "return #W:list_providers('fetch').data, W:list_providers('search').reason").await;
         assert_eq!(count, 3);
         assert_eq!(search, "disabled");
         h.shutdown().await;
@@ -211,7 +221,8 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
                 fetch = function() error("must not run inside sandbox") end,
             })
             return mare.exec.run({ sandbox = { level = "workspace-write", network = false } }, function()
-                local ok, err = pcall(function() return C.cordis:get('web'):fetch({ url = "https://example.test" }, { cancel = mare.task.token() }) end)
+                local tok = mare.task.token()
+                local ok, err = pcall(function() return C.cordis:get('web'):fetch("https://example.test", { cancel = function() return tok end }) end)
                 return ok, tostring(err)
             end)
         "#,
@@ -241,15 +252,14 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
 
     let init = rpc.call("initialize", json!({ "capabilities": { "web": true } }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
-    for m in ["web.providers", "web.search", "web.fetch", "web.selection", "web.register", "web.unregister"] {
+    for m in ["web.list_providers", "web.search", "web.fetch", "web.register", "web.unregister"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
     }
     assert_eq!(init["result"]["capabilities"]["callbacks"]["web"], true);
 
-    assert_eq!(rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"], json!([]));
     assert_eq!(
-        rpc.call("web.selection", json!({ "kind": "fetch" }), |_| json!(null))["result"]["reason"],
-        "unavailable"
+        rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"],
+        json!({ "data": [], "reason": "unavailable" })
     );
 
     assert_eq!(
@@ -261,9 +271,11 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         true
     );
 
-    let providers = rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
-    assert_eq!(providers, json!([{ "id": "rpc-fetch", "available": true, "unconfined": true }]));
-    assert_eq!(rpc.call("web.selection", json!({ "kind": "fetch" }), |_| json!(null))["result"]["id"], "rpc-fetch");
+    let providers = rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+    assert_eq!(
+        providers,
+        json!({ "data": [{ "id": "rpc-fetch", "available": true, "unconfined": true, "selected": true }] })
+    );
 
     let fetched = rpc.call("web.fetch", json!({ "url": "https://example.test/page" }), |req| {
         assert_eq!(req["method"], "web.call");
@@ -305,13 +317,16 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         }
     };
     assert!(saw_cancel_cb, "expected $/cancelRequest for callback {cb_id}");
-    assert!(cancel_reply["error"]["message"].as_str().is_some_and(|m| m.contains("WEB_CANCELLED")), "{cancel_reply}");
+    assert_eq!(cancel_reply["error"]["data"]["code"], json!("cancelled"), "{cancel_reply}");
 
     assert_eq!(
         rpc.call("web.unregister", json!({ "kind": "fetch", "id": "rpc-fetch" }), |_| json!(null))["result"]["ok"],
         true
     );
-    assert_eq!(rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"], json!([]));
+    assert_eq!(
+        rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"]["data"],
+        json!([])
+    );
 
     assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
     drop(rpc);
@@ -355,16 +370,19 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
         ) = eval(
             &h,
             r#"
-            local sel = C.cordis:get('web'):selection("fetch")
-            local tok = { cancel = mare.task.token() }
-            local plain = C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
-            local html = C.cordis:get('web'):fetch({ url = BASE .. "/html" }, tok)
-            local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch({ url = BASE .. "/binary" }, tok) end)
+            local listed = C.cordis:get('web'):list_providers("fetch")
+            local sel_id = listed.reason
+            for _, p in ipairs(listed.data) do if p.selected then sel_id = p.id end end
+            local tok = mare.task.token()
+            local opts = { cancel = function() return tok end }
+            local plain = C.cordis:get('web'):fetch(BASE .. "/plain", opts)
+            local html = C.cordis:get('web'):fetch(BASE .. "/html", opts)
+            local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/binary", opts) end)
             assert(not ok_bin)
-            local ok_nf, err_nf = pcall(function() return C.cordis:get('web'):fetch({ url = BASE .. "/not-found" }, tok) end)
+            local ok_nf, err_nf = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/not-found", opts) end)
             assert(not ok_nf)
-            local long = C.cordis:get('web'):fetch({ url = BASE .. "/long" }, tok)
-            return sel.id or tostring(sel.reason), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
+            local long = C.cordis:get('web'):fetch(BASE .. "/long", opts)
+            return tostring(sel_id), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
         "#,
         )
         .await;
@@ -402,12 +420,13 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
         ) = eval(
             &h,
             r#"
-                local tok = { cancel = mare.task.token() }
+                local tok = mare.task.token()
+                local opts = { cancel = function() return tok end }
                 local ok1, err1 = mare.exec.run(
                     { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" } } } },
                     function()
                         return pcall(function()
-                            return C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
+                            return C.cordis:get('web'):fetch(BASE .. "/plain", opts)
                         end)
                     end
                 )
@@ -415,7 +434,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
                     { sandbox = { level = "workspace-write", network = { allow = { "198.18.0.5" } } } },
                     function()
                         return pcall(function()
-                            return C.cordis:get('web'):fetch({ url = "http://198.18.0.5/plain" }, tok)
+                            return C.cordis:get('web'):fetch("http://198.18.0.5/plain", opts)
                         end)
                     end
                 )
@@ -423,7 +442,7 @@ async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
                     { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" }, allow_local = true } } },
                     function()
                         return pcall(function()
-                            return C.cordis:get('web'):fetch({ url = BASE .. "/plain" }, tok)
+                            return C.cordis:get('web'):fetch(BASE .. "/plain", opts)
                         end)
                     end
                 )
@@ -456,9 +475,11 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
     let _init = rpc.call("initialize", json!({}), |_| json!(null));
-    let providers = rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
-    assert_eq!(providers, json!([{ "id": "http-text", "available": true, "unconfined": false }]));
-    assert_eq!(rpc.call("web.selection", json!({ "kind": "fetch" }), |_| json!(null))["result"]["id"], "http-text");
+    let providers = rpc.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+    assert_eq!(
+        providers,
+        json!({ "data": [{ "id": "http-text", "available": true, "unconfined": false, "selected": true }] })
+    );
 
     let ok_fetch = rpc.call("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
     let content = ok_fetch["result"]["content"].as_str().unwrap_or("");
@@ -471,4 +492,80 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
     drop(rpc);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--yolo", "--no-session", "--rpc"])
+        .env("MARE_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for m in ["web.list_providers", "web.search", "web.fetch"] {
+        assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
+    }
+    for old in ["web.providers", "web.selection"] {
+        assert!(!methods.iter().any(|v| v == old), "removed {old} must not be advertised: {methods:?}");
+        let err = c.call(old, json!({ "kind": "fetch" }), |_| json!(null));
+        assert_eq!(err["error"]["code"], json!(-32601), "{old} must return method_not_found: {err}");
+    }
+
+    let providers = c.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
+    let data = providers["result"]["data"].as_array().unwrap();
+    assert_eq!(data.len(), 1, "{providers}");
+    assert_eq!(data[0]["id"], json!("http-text"));
+    assert_eq!(data[0]["selected"], json!(true));
+    assert_eq!(data[0]["available"], json!(true));
+
+    let bad_fetch = c.call("web.fetch", json!({ "url": "https://example.test", "extra": 1 }), |_| json!(null));
+    assert_eq!(bad_fetch["error"]["data"]["code"], json!("invalid_arguments"), "{bad_fetch}");
+
+    let bad_timeout = c.call("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
+    assert_eq!(bad_timeout["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout}");
+
+    let empty_queries = c.call("web.search", json!({ "queries": [] }), |_| json!(null));
+    assert_eq!(empty_queries["error"]["data"]["code"], json!("invalid_arguments"), "{empty_queries}");
+
+    let missing_search = c.call("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
+    assert_eq!(missing_search["error"]["data"]["code"], json!("unavailable"), "{missing_search}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+
+    std::fs::write(
+        home.join("config/init.lua"),
+        "mare.setup { model = \"faux/echo\", peer = { allow = { \"web.*\" } } }\n",
+    )
+    .unwrap();
+    let mut peer_child = mare_cmd()
+        .args(["--peer", "--yolo", "--no-session", "--rpc"])
+        .env("MARE_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut peer = LineRpc::new(BufReader::new(peer_child.stdout.take().unwrap()), peer_child.stdin.take().unwrap());
+    peer.call("initialize", json!({ "capabilities": { "web": true } }), |_| json!(null));
+    let reg = peer.call("web.register", json!({ "kind": "fetch", "id": "peer-owned" }), |_| json!(null));
+    assert!(reg["error"].is_null(), "permitted peer must be allowed to web.register: {reg}");
+    let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
+    assert!(
+        listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["id"] == "peer-owned")),
+        "peer registration missing from web.list_providers: {listed}"
+    );
+    peer.call("web.unregister", json!({ "kind": "fetch", "id": "peer-owned" }), |_| json!(null));
+    peer.call("shutdown", json!({}), |_| json!(null));
+    let _ = peer_child.wait();
 }

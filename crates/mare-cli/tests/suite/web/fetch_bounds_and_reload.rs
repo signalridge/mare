@@ -159,11 +159,12 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         ) = eval(
             &h,
             r#"
-            local tok = { cancel = mare.task.token() }
-            local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch({ url = U_CL }, tok) end)
-            local ch = C.cordis:get('web'):fetch({ url = U_CHUNK }, tok)
-            local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch({ url = U_HDR }, tok) end)
-            local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch({ url = U_BODY }, tok) end)
+            local tok = mare.task.token()
+            local opts = { cancel = function() return tok end }
+            local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch(U_CL, opts) end)
+            local ch = C.cordis:get('web'):fetch(U_CHUNK, opts)
+            local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch(U_HDR, opts) end)
+            local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch(U_BODY, opts) end)
             return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
             "#,
         )
@@ -184,12 +185,12 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         mare_binding::netauth::set_resolver_delay(Some(std::time::Duration::from_secs(5)));
         let start = std::time::Instant::now();
         let lua = h.lua();
-        let ctx = lua.create_table().unwrap();
-        let tok = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
-        ctx.set("cancel", lua.create_userdata(tok).unwrap()).unwrap();
-        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": "http://slow-dns.test/" })).unwrap();
+        let tok = std::rc::Rc::new(lua.create_userdata(mare_binding::task::Token(tokio_util::sync::CancellationToken::new())).unwrap());
+        let opts = lua.create_table().unwrap();
+        opts.set("cancel", lua.create_function(move |_, ()| Ok(tok.as_ref().clone())).unwrap()).unwrap();
+        let req = lua.create_string("http://slow-dns.test/").unwrap();
         let err_dns = h
-            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]))
+            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![mlua::Value::String(req), mlua::Value::Table(opts)]))
             .await
             .unwrap_err()
             .to_string();
@@ -307,13 +308,16 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         .exec()
         .unwrap();
 
-        let ctx = lua.create_table().unwrap();
+        let opts = lua.create_table().unwrap();
         let cancel_tok = tokio_util::sync::CancellationToken::new();
-        ctx.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap()).unwrap();
-        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://127.0.0.1:{port_cancel}/") }))
-            .unwrap();
-        let call =
-            h_cancel.call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]));
+        let cancel_ud = lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap();
+        opts.set("cancel", lua.create_function(move |_, ()| Ok(cancel_ud.clone())).unwrap()).unwrap();
+        let req = lua.create_string(format!("http://127.0.0.1:{port_cancel}/")).unwrap();
+        let call = h_cancel.call_service_confined(
+            "web",
+            "fetch",
+            mlua::MultiValue::from_vec(vec![mlua::Value::String(req), mlua::Value::Table(opts)]),
+        );
         tokio::pin!(call);
         let (cancel_res, cancel_started) = tokio::select! {
             r = &mut call => panic!("cancelled fetch finished before mid-body read barrier: {r:?}"),

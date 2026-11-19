@@ -402,10 +402,6 @@ pub mod methods {
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
-    pub const WEB_PROVIDERS: &str = "web.providers";
-    pub const WEB_SEARCH: &str = "web.search";
-    pub const WEB_FETCH: &str = "web.fetch";
-    pub const WEB_SELECTION: &str = "web.selection";
     pub const WEB_REGISTER: &str = "web.register";
     pub const WEB_UNREGISTER: &str = "web.unregister";
     pub const WEB_CALL: &str = "web.call";
@@ -1038,20 +1034,6 @@ pub struct EventParams {
 pub enum WebKind {
     Search,
     Fetch,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WebProvidersParams {
-    pub kind: WebKind,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct WebProviderInfo {
-    pub id: String,
-    pub available: bool,
-    #[serde(default)]
-    pub unconfined: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -77,18 +77,9 @@ pub struct MethodSpec {
     /// Whether this method is allowed when the session barrier is poisoned (`Some(true)` = `"allow"`,
     /// `Some(false)` = `"deny"`, `None` = unspecified).
     pub poisoned: Option<bool>,
-}
-
-/// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
-/// from the provider's positional arguments via `order`), result schema, and optionality.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallbackSpec {
-    pub luals: String,
-    pub params: Json,
-    pub order: Vec<String>,
-    pub result: Json,
-    /// a JSON caller may leave it out (the provider then sees nil)
-    pub optional: bool,
+    /// Host-query sandbox confinement: when `true`, direct RPC calls enter the host's active
+    /// sandbox policy (`run_host_query`) without bypassing netauth/approvals.
+    pub confined: bool,
 }
 
 /// One of a service's own errors (`errors = { name = { doc, data? } }`).
@@ -371,6 +362,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "lua"
                 | "errors"
                 | "poisoned"
+                | "confined"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -417,6 +409,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     )?;
     let registration = table.get::<Option<bool>>("registration")?.unwrap_or(false);
     let optional = table.get::<Option<bool>>("optional")?.unwrap_or(false);
+    let confined = table.get::<Option<bool>>("confined")?.unwrap_or(false);
     let params = match table.get::<Value>("params")? {
         Value::Nil => json!({"type":"object","additionalProperties":false}),
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
@@ -563,6 +556,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         remote_callbacks,
         errors,
         poisoned,
+        confined,
     })
 }
 

@@ -44,10 +44,6 @@ return {
 	},
 	["copy"] = { required = { "last", "text", "write", "response", "blocks", "align_tables" }, optional = {} },
 	["images"] = { required = { "show" }, optional = {} },
-	["web"] = {
-		required = { "register_search", "register_fetch", "providers", "selection", "search", "fetch" },
-		optional = {},
-	},
 	["message"] = {
 		required = { "register_type", "unregister_type", "append", "get_type", "types" },
 		optional = {},

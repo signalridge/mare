@@ -1,0 +1,93 @@
+---@meta _
+-- The `web` service contract. Part of the built-in contracts (see contracts/schema.lua).
+local S = ...
+local object, integer, string, boolean = S.object, S.integer, S.string, S.boolean
+local web_kind = { type = "string", enum = { "search", "fetch" } }
+local web_provider = object({
+	id = string,
+	available = boolean,
+	unconfined = boolean,
+	selected = boolean,
+}, { "id", "available", "unconfined", "selected" })
+local web_source = object({
+	url = string,
+	title = string,
+	summary = string,
+	snippet = string,
+	published_at = string,
+}, { "url" })
+local web_search_result = object({
+	sources = { type = "array", items = web_source },
+	content = string,
+	truncated = boolean,
+}, { "sources" })
+local web_fetch_result = object({
+	requested_url = string,
+	url = string,
+	status = integer,
+	content_type = string,
+	content = string,
+	truncated = boolean,
+}, { "requested_url", "content" })
+return {
+	["web"] = {
+		doc = "Web search and URL retrieval service backed by registered providers.",
+		errors = {},
+		methods = {
+			register_search = {
+				doc = "Register a search backend owned by the caller; removed automatically on disposal.",
+				expose = "lua",
+				access = "primary",
+				registration = true,
+				lua = { backend = "mare.WebSearchBackend" },
+				order = { "backend" },
+			},
+			register_fetch = {
+				doc = "Register a fetch backend owned by the caller; removed automatically on disposal.",
+				expose = "lua",
+				access = "primary",
+				registration = true,
+				lua = { backend = "mare.WebFetchBackend" },
+				order = { "backend" },
+			},
+			list_providers = {
+				doc = "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+				expose = "both",
+				access = "peer",
+				params = object({ kind = web_kind }, { "kind" }),
+				order = { "kind" },
+				result = object({
+					data = { type = "array", items = web_provider },
+					next_cursor = string,
+					reason = string,
+				}, { "data" }),
+			},
+			search = {
+				doc = "Search the web using the currently selected search backend under active sandbox limits.",
+				expose = "both",
+				access = "peer",
+				confined = true,
+				params = object({
+					queries = { type = "array", items = string },
+					timeout_ms = integer,
+				}, { "queries" }),
+				order = { "queries", "..." },
+				callbacks = { cancel = "fun(): mare.Token|nil" },
+				result = web_search_result,
+			},
+			fetch = {
+				doc = "Fetch a URL using the currently selected fetch backend under active sandbox limits.",
+				expose = "both",
+				access = "peer",
+				confined = true,
+				params = object({
+					url = string,
+					timeout_ms = integer,
+				}, { "url" }),
+				order = { "url", "..." },
+				callbacks = { cancel = "fun(): mare.Token|nil" },
+				result = web_fetch_result,
+			},
+		},
+	},
+}

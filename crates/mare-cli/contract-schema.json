@@ -4384,5 +4384,175 @@
       ],
       "type": "object"
     }
+  },
+  "web.fetch": {
+    "description": "Fetch a URL using the currently selected fetch backend under active sandbox limits.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "content_type": {
+          "type": "string"
+        },
+        "requested_url": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested_url",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  "web.list_providers": {
+    "description": "Registered web backends of `kind` sorted by id, each marked `selected` when active.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "search",
+            "fetch"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "selected": {
+                "type": "boolean"
+              },
+              "unconfined": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "available",
+              "unconfined",
+              "selected"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "web.search": {
+    "description": "Search the web using the currently selected search backend under active sandbox limits.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "queries": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queries"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "published_at": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "type": "object"
+    }
   }
 }

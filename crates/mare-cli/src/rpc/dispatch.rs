@@ -1501,20 +1501,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
         }
-        methods::WEB_SEARCH => {
-            let p: proto::WebSearchParams = params_req(p).map_err(invalid)?;
-            super::web::invoke(conn, proto::WebKind::Search, json!({"queries": p.queries}), p.timeout_ms)
-                .await
-                .map_err(internal)
-        }
-        methods::WEB_FETCH => {
-            let p: proto::WebFetchParams = params_req(p).map_err(invalid)?;
-            super::web::invoke(conn, proto::WebKind::Fetch, json!({"url": p.url}), p.timeout_ms).await.map_err(internal)
-        }
-        methods::WEB_SELECTION => {
-            let p: proto::WebProvidersParams = params_req(p).map_err(invalid)?;
-            super::web::inspect(conn, "selection", p.kind).await.map_err(internal)
-        }
         methods::WEB_REGISTER => {
             let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
             super::web::register(conn, p).await.map_err(internal)?;
@@ -1524,10 +1510,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
             super::web::unregister(conn, p).await.map_err(internal)?;
             Ok(ok())
-        }
-        methods::WEB_PROVIDERS => {
-            let p: proto::WebProvidersParams = params_req(p).map_err(invalid)?;
-            super::web::inspect(conn, "providers", p.kind).await.map_err(internal)
         }
         methods::MESSAGE_REGISTER_TYPE => {
             let rp: proto::MessageRegisterTypeParams = params_req(p).map_err(invalid)?;

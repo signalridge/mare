@@ -83,12 +83,20 @@ return {
 		end
 		-- the optional llm service, read on each call (ck2-interface §14.4)
 		local svc = require("mare_lib").followers(ctx, { "llm" })
-		local service = require("web.registry")(ctx, cfg, svc)
+		local service, has_selected = require("web.registry")(ctx, cfg, svc)
 		local web = require("mare_lib").service(ctx, "web", service)
-		require("web.tools")(ctx, cfg, svc, web)
+		require("web.tools")(ctx, cfg, svc, web, has_selected)
+		local function selected_id(res)
+			for _, p in ipairs(res.data) do
+				if p.selected then
+					return p.id
+				end
+			end
+			return nil
+		end
 		ctx:on("doctor", function(checks)
 			for _, kind in ipairs({ "search", "fetch" }) do
-				local rows = web:providers(kind)
+				local rows = web:list_providers(kind).data
 				checks[#checks + 1] =
 					{ name = "web " .. kind .. " backends", ok = true, detail = mare.json.encode(rows) }
 			end
@@ -130,16 +138,18 @@ return {
 					elseif sub == "search" or sub == "fetch" then
 						assert(val ~= "", "usage: /web " .. sub .. " <id|auto>")
 						cfg[sub .. "_provider"] = val ~= "auto" and val or nil
-						local sel = web:selection(sub)
-						return sub .. " selection: " .. (sel.id or ("unavailable (" .. tostring(sel.reason) .. ")"))
+						local res = web:list_providers(sub)
+						local id = selected_id(res)
+						return sub .. " selection: " .. (id or ("unavailable (" .. tostring(res.reason) .. ")"))
 					elseif sub and sub ~= "" then
 						error("usage: /web [mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]")
 					end
 					local lines = { "mode: " .. cfg.web_search }
 					for _, kind in ipairs({ "search", "fetch" }) do
-						local sel = web:selection(kind)
-						lines[#lines + 1] = kind .. " active: " .. (sel.id or tostring(sel.reason or "unavailable"))
-						for _, p in ipairs(web:providers(kind)) do
+						local res = web:list_providers(kind)
+						local id = selected_id(res)
+						lines[#lines + 1] = kind .. " active: " .. (id or tostring(res.reason or "unavailable"))
+						for _, p in ipairs(res.data) do
 							lines[#lines + 1] = kind
 								.. ": "
 								.. p.id

@@ -82,6 +82,48 @@ pub(super) fn operations(conn: &Conn) -> Vec<String> {
     names
 }
 
+async fn invoke_export(
+    conn: &Rc<Conn>,
+    service: &str,
+    method: &str,
+    arguments: J,
+    confined: bool,
+) -> Result<J, mare_kernel::ServiceCallError> {
+    let cancel = request_cancel();
+    let reader = super::tree_hooks::connection_ctx(conn);
+    if !confined {
+        return conn.host.kernel.call_service_export(conn.ctx_id, reader, service, method, arguments, cancel).await;
+    }
+    let lua = conn.host.lua();
+    let host = conn.host.clone();
+    let ctx_id = conn.ctx_id;
+    let service = service.to_owned();
+    let method = method.to_owned();
+    let slot: Rc<std::cell::RefCell<Option<Result<J, mare_kernel::ServiceCallError>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let slot_write = slot.clone();
+    let call_fn = lua
+        .create_async_function(move |_, ()| {
+            let host = host.clone();
+            let reader = reader.clone();
+            let service = service.clone();
+            let method = method.clone();
+            let arguments = arguments.clone();
+            let cancel = cancel.clone();
+            let slot_write = slot_write.clone();
+            async move {
+                let res = host.kernel.call_service_export(ctx_id, reader, &service, &method, arguments, cancel).await;
+                *slot_write.borrow_mut() = Some(res);
+                Ok(())
+            }
+        })
+        .map_err(mare_kernel::ServiceCallError::from)?;
+    mare_binding::exec_ctx::run_host_query(lua, &conn.host.cwd, call_fn, mlua::MultiValue::new())
+        .await
+        .map_err(mare_kernel::ServiceCallError::from)?;
+    slot.borrow_mut().take().unwrap_or_else(|| Err(mare_kernel::ServiceCallError::Cancelled))
+}
+
 /// Call one contract method for a JSON caller. Both `service.method` and `services.call`
 /// arrive here, so they share access, addressing, validation and errors.
 pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut arguments: J) -> Result<J, proto::RpcError> {
@@ -96,19 +138,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     if spec.scope != mare_kernel::contracts::Scope::Session {
-        let value = conn
-            .host
-            .kernel
-            .call_service_export(
-                conn.ctx_id,
-                super::tree_hooks::connection_ctx(conn),
-                service,
-                method,
-                arguments,
-                request_cancel(),
-            )
-            .await
-            .map_err(error)?;
+        let value = invoke_export(conn, service, method, arguments, spec.confined).await.map_err(error)?;
         if service == "fs" && method == "write" {
             conn.watch_wake.notify_waiters();
         }
@@ -127,14 +157,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Err(unknown());
     }
     let session_cancel = conn.host.session_cancel_token();
-    let call = conn.host.kernel.call_service_export(
-        conn.ctx_id,
-        super::tree_hooks::connection_ctx(conn),
-        service,
-        method,
-        arguments,
-        request_cancel(),
-    );
+    let call = invoke_export(conn, service, method, arguments, spec.confined);
     let value =
         match mare_shared::cancel::OrCancelExt::or_cancel(CALL_SESSION.scope(named.clone(), call), &session_cancel)
             .await

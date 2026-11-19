@@ -1811,18 +1811,18 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `timeout_ms` | `integer` |  |  |
 | `url` | `string` | はい |  |
-| `timeoutMs` | `integer \| null` |  |  |
 
-結果: `WebFetchResult`
+結果: `object`
 
-#### `web.providers`
+#### `web.list_providers`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `kind` | `WebKind` | はい |  |
+| `kind` | `"search" \| "fetch"` | はい |  |
 
-結果: `Array_of_WebProviderInfo`
+結果: `object`
 
 #### `web.register`
 
@@ -1838,17 +1838,9 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `queries` | `string[]` | はい |  |
-| `timeoutMs` | `integer \| null` |  |  |
+| `timeout_ms` | `integer` |  |  |
 
-結果: `WebSearchResult`
-
-#### `web.selection`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `WebKind` | はい |  |
-
-結果: `WebSelectionResult`
+結果: `object`
 
 #### `web.unregister`
 
