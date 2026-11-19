@@ -148,31 +148,30 @@ impl MethodSpec {
     /// The arguments as an RPC caller sends them: a session method also names its session, and a
     /// method with remote callbacks adds `callbacks: [...]`.
     pub fn wire_params(&self) -> Json {
-        let mut params = self.params.clone();
-        if !self.remote_callbacks.is_empty()
-            && let Some(object) = params.as_object_mut()
-        {
-            let names: Vec<&String> = self.remote_callbacks.keys().collect();
+        fn add_field(params: &mut Json, key: &str, schema: Json, mark_required: bool) {
+            let Some(object) = params.as_object_mut() else { return };
             if let Some(properties) = object.entry("properties").or_insert_with(|| json!({})).as_object_mut() {
-                properties
-                    .insert("callbacks".into(), json!({"type":"array","items":{"enum":names},"uniqueItems":true}));
+                properties.insert(key.into(), schema);
             }
-            if self.remote_callbacks.values().any(|cb| !cb.optional)
+            if mark_required
                 && let Some(required) = object.entry("required").or_insert_with(|| json!([])).as_array_mut()
-                && !required.iter().any(|v| v.as_str() == Some("callbacks"))
+                && !required.iter().any(|v| v.as_str() == Some(key))
             {
-                required.push(json!("callbacks"));
+                required.push(json!(key));
             }
         }
-        if self.scope == Scope::Session
-            && let Some(object) = params.as_object_mut()
-        {
-            if let Some(properties) = object.entry("properties").or_insert_with(|| json!({})).as_object_mut() {
-                properties.insert("session_id".into(), json!({"type":"string"}));
-            }
-            if let Some(required) = object.entry("required").or_insert_with(|| json!([])).as_array_mut() {
-                required.push(json!("session_id"));
-            }
+        let mut params = self.params.clone();
+        if !self.remote_callbacks.is_empty() {
+            let names: Vec<&String> = self.remote_callbacks.keys().collect();
+            add_field(
+                &mut params,
+                "callbacks",
+                json!({"type":"array","items":{"enum":names},"uniqueItems":true}),
+                self.remote_callbacks.values().any(|cb| !cb.optional),
+            );
+        }
+        if self.scope == Scope::Session {
+            add_field(&mut params, "session_id", json!({"type":"string"}), true);
         }
         params
     }
@@ -307,6 +306,53 @@ pub fn registration_schema() -> Json {
         "required":["registration_id"],"additionalProperties":false})
 }
 
+fn parse_order_list(service: &str, what: &str, value: Value) -> mlua::Result<Vec<String>> {
+    match value {
+        Value::Nil => Ok(vec![]),
+        Value::Table(list) => {
+            let count = list.clone().pairs::<Value, Value>().count();
+            let names = list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+            if count != names.len() {
+                return Err(error(service, format!("{what} order must be a dense list")));
+            }
+            Ok(names)
+        }
+        _ => Err(error(service, format!("{what} order must be a list"))),
+    }
+}
+
+fn validate_order_schema(
+    service: &str,
+    what: &str,
+    params: &Json,
+    order: &[String],
+    rest: bool,
+    extra: &BTreeSet<String>,
+    require_closed: bool,
+) -> mlua::Result<BTreeSet<String>> {
+    let object = params.as_object().filter(|o| o.get("type") == Some(&json!("object")));
+    let Some(object) = object else {
+        return Err(error(service, format!("{what} params must be an object schema")));
+    };
+    let properties: BTreeSet<String> =
+        object.get("properties").and_then(Json::as_object).map(|p| p.keys().cloned().collect()).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    for name in order {
+        if name == REST || !(properties.contains(name) || extra.contains(name)) || !seen.insert(name) {
+            return Err(error(service, format!("{what} order must name unique declared parameters, `...` last")));
+        }
+    }
+    if !rest {
+        if properties.iter().any(|name| !seen.contains(name)) {
+            return Err(error(service, format!("{what} order leaves parameters unmapped; add `...`")));
+        }
+        if require_closed && object.get("additionalProperties") != Some(&json!(false)) {
+            return Err(error(service, format!("{what} params must set additionalProperties = false without `...`")));
+        }
+    }
+    Ok(properties)
+}
+
 fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::Result<MethodSpec> {
     for key in table.clone().pairs::<String, Value>() {
         let key = key?.0;
@@ -381,18 +427,8 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         Value::Nil => None,
         value => Some(mare_shared::lua::strict_lua_to_json(lua, value)?),
     };
-    let mut order = match table.get::<Value>("order")? {
-        Value::Nil => vec![],
-        Value::Table(list) => {
-            let count = list.clone().pairs::<Value, Value>().count();
-            let names = list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
-            if count != names.len() {
-                return Err(error(service, format!("`{method}` order must be a dense list")));
-            }
-            names
-        }
-        _ => return Err(error(service, format!("`{method}` order must be a list"))),
-    };
+    let what = format!("`{method}`");
+    let mut order = parse_order_list(service, &what, table.get::<Value>("order")?)?;
     let rest = order.last().is_some_and(|last| last == REST);
     if rest {
         order.pop();
@@ -408,36 +444,13 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         return Err(error(service, format!("remote method `{method}` needs a result schema")));
     }
     let result = if registration { registration_schema() } else { declared_result.unwrap_or_else(|| json!({})) };
-    // The adapter maps every parameter to exactly one Lua argument; nothing is dropped.
-    let object = params.as_object().filter(|o| o.get("type") == Some(&json!("object")));
-    let Some(object) = object else {
-        return Err(error(service, format!("`{method}` params must be an object schema")));
-    };
-    let properties: BTreeSet<&String> =
-        object.get("properties").and_then(Json::as_object).map(|p| p.keys().collect()).unwrap_or_default();
     // Lua-only parameters (`lua`) are named in order but have no schema in params
     let lua_names: BTreeSet<String> = match table.get::<Value>("lua")? {
         Value::Table(map) => map.pairs::<String, Value>().filter_map(|pair| pair.ok().map(|(name, _)| name)).collect(),
         _ => BTreeSet::new(),
     };
-    let mut seen = BTreeSet::new();
-    for name in &order {
-        if name == REST || !(properties.contains(name) || lua_names.contains(name)) || !seen.insert(name) {
-            return Err(error(service, format!("`{method}` order must name unique declared parameters, `...` last")));
-        }
-    }
-    if !rest {
-        if properties.iter().any(|name| !seen.contains(name)) {
-            return Err(error(service, format!("`{method}` order leaves parameters unmapped; add `...`")));
-        }
-        if object.get("additionalProperties") != Some(&json!(false)) {
-            return Err(error(
-                service,
-                format!("`{method}` params must set additionalProperties = false without `...`"),
-            ));
-        }
-    }
-    if scope == Scope::Session && properties.iter().any(|name| *name == "session_id") {
+    let properties = validate_order_schema(service, &what, &params, &order, rest, &lua_names, true)?;
+    if scope == Scope::Session && properties.contains("session_id") {
         return Err(error(service, format!("`{method}`: session_id is added by the RPC adapter")));
     }
     compile(service, &format!("`{method}` params"), &params)?;
@@ -476,6 +489,9 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     }
     if !remote_callbacks.is_empty() && !registration {
         return Err(error(service, format!("`{method}` has callbacks for JSON callers, so it must be a registration")));
+    }
+    if !remote_callbacks.is_empty() && properties.contains("callbacks") {
+        return Err(error(service, format!("`{method}`: callbacks is reserved by the RPC adapter")));
     }
     if let Some((name, _)) = callbacks.iter().find(|(_, t)| !t.starts_with("fun(")) {
         return Err(error(service, format!("`{method}` callback `{name}` needs a LuaLS function type (`fun(...)`)")));
@@ -559,32 +575,19 @@ fn parse_callback(lua: &Lua, service: &str, method: &str, name: &str, entry: Tab
         }
     }
     let luals: String = entry.get::<Option<String>>("type")?.unwrap_or_default();
-    if !luals.starts_with("fun(") {
-        return Err(error(service, format!("`{method}` callback `{name}` needs a LuaLS function type (`fun(...)`)")));
-    }
     let params = match entry.get::<Value>("params")? {
         Value::Nil => json!({"type":"object","additionalProperties":false}),
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
     };
-    let order: Vec<String> = match entry.get::<Value>("order")? {
-        Value::Nil => vec![],
-        Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<_>>()?,
-        _ => return Err(error(service, format!("`{method}` callback `{name}` order must be a list"))),
-    };
-    let properties: BTreeSet<&String> =
-        params.get("properties").and_then(Json::as_object).map(|p| p.keys().collect()).unwrap_or_default();
-    if params.get("type") != Some(&json!("object")) || order.iter().any(|key| !properties.contains(key)) {
-        return Err(error(
-            service,
-            format!("`{method}` callback `{name}` params must be an object schema naming its order"),
-        ));
-    }
-    compile(service, &format!("`{method}` callback `{name}` params"), &params)?;
+    let what = format!("`{method}` callback `{name}`");
+    let order = parse_order_list(service, &what, entry.get::<Value>("order")?)?;
+    validate_order_schema(service, &what, &params, &order, false, &BTreeSet::new(), false)?;
+    compile(service, &format!("{what} params"), &params)?;
     let result = match entry.get::<Value>("result")? {
         Value::Nil => json!({}),
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
     };
-    compile(service, &format!("`{method}` callback `{name}` result"), &result_wrapper(&result))?;
+    compile(service, &format!("{what} result"), &result_wrapper(&result))?;
     Ok(CallbackSpec { luals, params, order, result, optional: entry.get::<Option<bool>>("optional")?.unwrap_or(false) })
 }
 
@@ -863,7 +866,17 @@ fn mark_arguments_with(
 }
 
 pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -> mlua::Result<Json> {
-    let limit = spec.order.len() + usize::from(spec.rest);
+    positional_fields(lua, &spec.order, spec.rest, &spec.callbacks, args)
+}
+
+pub(crate) fn positional_fields(
+    lua: &Lua,
+    order: &[String],
+    rest: bool,
+    callbacks: &BTreeMap<String, String>,
+    args: mlua::MultiValue,
+) -> mlua::Result<Json> {
+    let limit = order.len() + usize::from(rest);
     if args.len() > limit {
         return Err(mlua::Error::runtime(format!("too many arguments (at most {limit})")));
     }
@@ -873,17 +886,17 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
             continue;
         }
         // a Lua-only positional parameter has no wire form: not encoded, not checked
-        if spec.order.get(index).is_some_and(|key| spec.callbacks.contains_key(key)) {
+        if order.get(index).is_some_and(|key| callbacks.contains_key(key)) {
             continue;
         }
         // Lua-only callback fields of the opts table stay out of the encoded arguments
-        let value = match (&value, spec.order.get(index)) {
-            (Value::Table(options), None) if !spec.callbacks.is_empty() => {
+        let value = match (&value, order.get(index)) {
+            (Value::Table(options), None) if !callbacks.is_empty() => {
                 let copy = lua.create_table()?;
                 for pair in options.pairs::<Value, Value>() {
                     let (key, field) = pair?;
                     // a callback field when it is a function; a Lua-only field (non-`fun` type) always
-                    let callback = matches!(&key, Value::String(k) if spec.callbacks.iter().any(|(c, kind)| k.as_bytes().as_ref() == c.as_bytes()
+                    let callback = matches!(&key, Value::String(k) if callbacks.iter().any(|(c, kind)| k.as_bytes().as_ref() == c.as_bytes()
                         && (!kind.starts_with("fun(") || matches!(field, Value::Function(_)))));
                     if !callback {
                         copy.raw_set(key, field)?;
@@ -894,7 +907,7 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
             _ => value,
         };
         let value = mare_shared::lua::strict_lua_to_json(lua, value)?;
-        match spec.order.get(index) {
+        match order.get(index) {
             Some(key) => {
                 object.insert(key.clone(), value);
             }
@@ -903,7 +916,7 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
                     return Err(mlua::Error::runtime("options must be a table"));
                 };
                 for (key, value) in options {
-                    if object.contains_key(&key) || spec.order.contains(&key) {
+                    if object.contains_key(&key) || order.iter().any(|name| name == &key) {
                         return Err(mlua::Error::runtime(format!("option `{key}` is also a positional parameter")));
                     }
                     object.insert(key, value);
@@ -1036,5 +1049,61 @@ mod tests {
             .unwrap();
         let err = parse_contracts(&lua, non_reg).unwrap_err().to_string();
         assert!(err.contains("registration"), "{err}");
+    }
+
+    #[test]
+    fn remote_callbacks_reject_property_conflicts_and_invalid_callback_order() {
+        let lua = Lua::new();
+        for (label, snippet) in [
+            (
+                "callbacks property conflict",
+                r#"return { svc = { methods = { watch = {
+                    doc = "conflict", expose = "both", registration = true,
+                    params = { type = "object", properties = { callbacks = { type = "array" } }, additionalProperties = false },
+                    order = { "callbacks", "..." },
+                    callbacks = { cb = { type = "fun()" } },
+                } } } }"#,
+            ),
+            (
+                "duplicate callback order",
+                r#"return { svc = { methods = { watch = {
+                    doc = "dup", expose = "both", registration = true,
+                    order = { "..." },
+                    callbacks = { cb = {
+                        type = "fun(a: string)",
+                        params = { type = "object", properties = { a = { type = "string" } }, additionalProperties = false },
+                        order = { "a", "a" },
+                    } },
+                } } } }"#,
+            ),
+            (
+                "sparse callback order",
+                r#"return { svc = { methods = { watch = {
+                    doc = "sparse", expose = "both", registration = true,
+                    order = { "..." },
+                    callbacks = { cb = {
+                        type = "fun(a: string)",
+                        params = { type = "object", properties = { a = { type = "string" } }, additionalProperties = false },
+                        order = { [1] = "a", [3] = "a" },
+                    } },
+                } } } }"#,
+            ),
+            (
+                "uncovered callback property",
+                r#"return { svc = { methods = { watch = {
+                    doc = "uncovered", expose = "both", registration = true,
+                    order = { "..." },
+                    callbacks = { cb = {
+                        type = "fun(a: string)",
+                        params = { type = "object", properties = { a = { type = "string" }, b = { type = "string" } }, required = { "b" }, additionalProperties = false },
+                        order = { "a" },
+                    } },
+                } } } }"#,
+            ),
+        ] {
+            let value: Value = lua.load(snippet).eval().unwrap();
+            let err = parse_contracts(&lua, value).expect_err(label).to_string();
+            assert!(!err.is_empty(), "{label}");
+        }
     }
 }

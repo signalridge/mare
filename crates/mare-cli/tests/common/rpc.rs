@@ -65,19 +65,25 @@ impl PeerClient {
         self.read_frame("message")
     }
 
+    /// Send a JSON-RPC frame (adding `"jsonrpc": "2.0"` if absent) over this peer socket.
+    pub fn send(&mut self, mut msg: Value) {
+        if let Some(obj) = msg.as_object_mut() {
+            obj.entry("jsonrpc").or_insert_with(|| json!("2.0"));
+        }
+        let line = serde_json::to_string(&msg).expect("serialize peer frame");
+        writeln!(self.writer, "{line}").expect("write peer frame");
+        self.writer.flush().expect("flush peer frame");
+    }
+
     /// Send a JSON-RPC request and read until its matching response (ignoring notifications).
     pub fn call(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
-        let msg = json!({
-            "jsonrpc": "2.0",
+        self.send(json!({
             "id": id,
             "method": method,
             "params": params,
-        });
-        let line = serde_json::to_string(&msg).expect("serialize peer request");
-        writeln!(self.writer, "{line}").expect("write peer request");
-        self.writer.flush().expect("flush peer request");
+        }));
         loop {
             let reply = self.read_frame(method);
             if reply.get("id").and_then(Value::as_u64) == Some(id) {

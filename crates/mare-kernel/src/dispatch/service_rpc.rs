@@ -885,25 +885,16 @@ impl Kernel {
                             format!("{label} ended with its registration"),
                         ));
                     }
-                    if args.len() > spec.order.len() {
-                        return raise(ServiceCallError::Arguments(format!(
-                            "{label}: too many arguments (at most {})",
-                            spec.order.len()
-                        )));
-                    }
-                    let mut object = serde_json::Map::new();
-                    for (key, value) in spec.order.iter().zip(args) {
-                        if value.is_nil() {
-                            continue;
-                        }
-                        match mare_shared::lua::strict_lua_to_json(&lua, value) {
-                            Ok(json) => {
-                                object.insert(key.clone(), json);
-                            }
-                            Err(error) => return raise(ServiceCallError::Arguments(format!("{label}: {error}"))),
-                        }
-                    }
-                    let mut params = Json::Object(object);
+                    let mut params = match super::contracts::positional_fields(
+                        &lua,
+                        &spec.order,
+                        false,
+                        &std::collections::BTreeMap::new(),
+                        args,
+                    ) {
+                        Ok(params) => params,
+                        Err(err) => return raise(ServiceCallError::Arguments(format!("{label}: {err}"))),
+                    };
                     mare_shared::schema::shape_empty(&mut params, &spec.params);
                     if let Err(error) = arguments.validate(&params) {
                         return raise(ServiceCallError::Arguments(format!("{label}: {error}")));
@@ -915,7 +906,7 @@ impl Kernel {
                         }
                         reply = channel.call(id, name, call_id, params) => reply,
                     };
-                    let mut value = match reply {
+                    let value = match reply {
                         Ok(value) => value,
                         Err(ServiceCallError::Coded(ev)) if !mare_shared::errors::is_core(&ev.code) => {
                             return raise(super::service_error::internal(
@@ -925,11 +916,13 @@ impl Kernel {
                         }
                         Err(error) => return raise(error),
                     };
-                    mare_shared::schema::shape_empty(&mut value, &spec.result);
                     if let Err(error) = response.validate(&json!({"value": value})) {
                         return raise(ServiceCallError::Result(format!("{label}: {error}")));
                     }
-                    Ok((true, mare_shared::lua::json_to_lua_lossless(&lua, &value)?))
+                    match mare_shared::lua::json_to_lua_lossless(&lua, &value) {
+                        Ok(val) => Ok((true, val)),
+                        Err(error) => raise(ServiceCallError::Result(format!("{label}: {error}"))),
+                    }
                 }
             })
             .and_then(|call| {

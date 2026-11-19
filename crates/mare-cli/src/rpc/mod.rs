@@ -352,6 +352,13 @@ impl Conn {
 
     /// Cancel pending callbacks matching a method, refusing their results and notifying the host.
     fn cancel_pending(&self, method: Option<&str>, reason: &str) {
+        self.cancel_pending_with(
+            method,
+            proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None },
+        );
+    }
+
+    fn cancel_pending_with(&self, method: Option<&str>, error: proto::RpcError) {
         if method.is_none() {
             for token in self.sandbox_runs.borrow().values() {
                 token.0.cancel();
@@ -370,8 +377,7 @@ impl Conn {
             if !self.closed.get() {
                 self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
             }
-            let _ =
-                p.reply.send(Err(proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None }));
+            let _ = p.reply.send(Err(error.clone()));
         }
     }
 

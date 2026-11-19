@@ -784,7 +784,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             }
             if withdraw_callbacks {
-                conn.cancel_pending(Some(methods::CALLBACK_CALL), "callbacks capability withdrawn");
+                conn.cancel_pending_with(
+                    Some(methods::CALLBACK_CALL),
+                    proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
+                );
             }
             if withdraw_hooks {
                 super::tree_hooks::withdraw_continuations(conn).await;

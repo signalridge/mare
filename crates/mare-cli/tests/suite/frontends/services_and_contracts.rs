@@ -1400,22 +1400,26 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--peer", "--model", "faux/echo"], &env, root.path());
-    let call_raw = |c: &mut crate::common::rpc::RpcClient, method: &str, params: Value| -> Value {
-        let req = c.request(method, params);
+    let wait_until = |c: &mut crate::common::rpc::RpcClient,
+                      req_id: u64,
+                      on_msg: &mut dyn FnMut(&mut crate::common::rpc::RpcClient, &Value) -> bool|
+     -> Value {
         loop {
             let msg = c.read();
-            if msg.get("id").and_then(Value::as_u64) == Some(req) {
+            if msg.get("id").and_then(Value::as_u64) == Some(req_id) {
                 return msg;
             }
-            c.dispatch(msg);
+            if !on_msg(c, &msg) {
+                c.dispatch(msg);
+            }
         }
     };
     let init0 = client.call("initialize", json!({}));
     assert_eq!(init0["capabilities"]["callbacks"]["callbacks"], json!(false), "{init0}");
 
     // Without capabilities.callbacks, registering a callback is refused with `unsupported`.
-    let no_cap = call_raw(&mut client, "cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
-    assert_eq!(no_cap["error"]["data"]["code"], json!("unsupported"), "{no_cap}");
+    let no_cap = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
+    assert_eq!(no_cap["data"]["code"], json!("unsupported"), "{no_cap}");
 
     let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     assert_eq!(init["capabilities"]["callbacks"]["callbacks"], json!(true), "{init}");
@@ -1428,8 +1432,8 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     assert_eq!(watch_spec["callbacks"]["greet"]["order"], json!(["name"]), "{watch_spec}");
 
     // Missing required callback is rejected with `invalid_arguments`.
-    let missing_cb = call_raw(&mut client, "cb-demo.watch", json!({ "prefix": "hi" }));
-    assert_eq!(missing_cb["error"]["data"]["code"], json!("invalid_arguments"), "{missing_cb}");
+    let missing_cb = client.call_err("cb-demo.watch", json!({ "prefix": "hi" }));
+    assert_eq!(missing_cb["data"]["code"], json!("invalid_arguments"), "{missing_cb}");
 
     // Valid registration returns registration_id; reverse calls send `callback.call`.
     let reg_id = client.call("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }))["registration_id"]
@@ -1439,27 +1443,15 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
 
     let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
     let seen_c = seen.clone();
-    let mode: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("ok"));
-    let mode_c = mode.clone();
     let fire_req = client.request("cb-demo.fire", json!({ "name": "world", "call_id": "call-cb-1" }));
-    let mut cb_result = None;
-    while cb_result.is_none() {
-        let msg = client.read();
+    let cb_result = wait_until(&mut client, fire_req, &mut |c, msg| {
         if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             seen_c.lock().unwrap().push(msg.clone());
-            let reply = match *mode_c.lock().unwrap() {
-                "ok" => json!({ "id": msg["id"], "result": "world!" }),
-                "bad" => json!({ "id": msg["id"], "result": 123 }),
-                _ => json!({ "id": msg["id"], "result": "unused" }),
-            };
-            client.send(reply);
-        } else if msg.get("id").and_then(Value::as_u64) == Some(fire_req) {
-            cb_result = Some(msg);
-        } else {
-            client.dispatch(msg);
+            c.send(json!({ "id": msg["id"], "result": "world!" }));
+            return true;
         }
-    }
-    let cb_result = cb_result.unwrap();
+        false
+    });
     assert_eq!(cb_result["result"], json!({ "ok": true, "out": "hi:world!", "has_done": false }), "{cb_result}");
     {
         let recorded = seen.lock().unwrap();
@@ -1472,30 +1464,28 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     }
 
     // Wrong callback result type surfaces `invalid_result` to the provider.
-    *mode.lock().unwrap() = "bad";
     let bad_req = client.request("cb-demo.fire", json!({ "name": "world" }));
-    let mut bad_res = None;
-    while bad_res.is_none() {
+    let bad_res = wait_until(&mut client, bad_req, &mut |c, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            c.send(json!({ "id": msg["id"], "result": 123 }));
+            return true;
+        }
+        false
+    });
+    assert_eq!(bad_res["result"], json!({ "ok": false, "code": "invalid_result" }));
+
+    // Releasing an active registration cancels an in-flight `callback.call` (`$/cancelRequest`).
+    let slow_req = client.request("cb-demo.fire", json!({ "name": "pending" }));
+    let mut pending_cb = None;
+    while pending_cb.is_none() {
         let msg = client.read();
         if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
-            client.send(json!({ "id": msg["id"], "result": 123 }));
-        } else if msg.get("id").and_then(Value::as_u64) == Some(bad_req) {
-            bad_res = Some(msg);
+            pending_cb = Some(msg);
         } else {
             client.dispatch(msg);
         }
     }
-    assert_eq!(bad_res.unwrap()["result"], json!({ "ok": false, "code": "invalid_result" }));
-
-    // Releasing an active registration cancels an in-flight `callback.call` (`$/cancelRequest`).
-    let slow_req = client.request("cb-demo.fire", json!({ "name": "pending" }));
-    let pending_cb = loop {
-        let msg = client.read();
-        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
-            break msg;
-        }
-        client.dispatch(msg);
-    };
+    let pending_cb = pending_cb.unwrap();
     let rel_req = client.request("registrations.release", json!({ "registration_id": reg_id }));
     let mut cancelled_cb = false;
     let mut rel_res = None;
@@ -1538,13 +1528,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
             }
         }
     }
-    let disconnect_res = loop {
-        let msg = client.read();
-        if msg.get("id").and_then(Value::as_u64) == Some(peer_fire_req) {
-            break msg;
-        }
-        client.dispatch(msg);
-    };
+    let disconnect_res = wait_until(&mut client, peer_fire_req, &mut |_, _| false);
     assert!(
         matches!(disconnect_res["result"]["code"].as_str(), Some("disconnected" | "cancelled")),
         "disconnecting client must unblock pending callback.call: {disconnect_res}"
@@ -1566,21 +1550,351 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     };
     let withdraw_init = client.request("initialize", json!({ "capabilities": { "callbacks": false } }));
     let mut withdraw_res = None;
-    let mut w2_res = None;
-    while withdraw_res.is_none() || w2_res.is_none() {
-        let msg = client.read();
+    let w2_res = wait_until(&mut client, w2_req, &mut |_, msg| {
         if msg.get("id").and_then(Value::as_u64) == Some(withdraw_init) {
-            withdraw_res = Some(msg);
-        } else if msg.get("id").and_then(Value::as_u64) == Some(w2_req) {
-            w2_res = Some(msg);
-        } else {
-            client.dispatch(msg);
+            withdraw_res = Some(msg.clone());
+            return true;
         }
-    }
-    assert_eq!(withdraw_res.unwrap()["result"]["capabilities"]["callbacks"]["callbacks"], json!(false));
-    assert_eq!(w2_res.unwrap()["result"]["ok"], json!(false));
+        false
+    });
+    let withdraw_res = withdraw_res.unwrap_or_else(|| wait_until(&mut client, withdraw_init, &mut |_, _| false));
+    assert_eq!(withdraw_res["result"]["capabilities"]["callbacks"]["callbacks"], json!(false));
+    assert_eq!(w2_res["result"], json!({ "ok": false, "code": "unsupported" }));
     assert_eq!(client.call("registrations.release", json!({ "registration_id": reg2 }))["removed"], json!(true));
-    let refused_after = call_raw(&mut client, "cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
-    assert_eq!(refused_after["error"]["data"]["code"], json!("unsupported"), "{refused_after}");
+    let refused_after = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
+    assert_eq!(refused_after["data"]["code"], json!("unsupported"), "{refused_after}");
+    client.shutdown_and_wait();
+}
+
+/// D11 A-review verification: `callback.call` projects registered secrets (and fails closed on
+/// sensitive keys), validates callback results strictly without `shape_empty` (rejecting `{}` for
+/// array and `[]` for object, plus >10k-node payloads), normalizes non-core errors to `internal`
+/// while preserving core codes, handles timeouts (`$/cancelRequest`), propagates `turn_id`, invokes
+/// optional callbacks, rejects undeclared callback names, and isolates peers against hijacking.
+#[test]
+fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers() {
+    use std::sync::{Arc, Mutex};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { 'cb-sec.watch', 'cb-sec.fire' } } }")
+        .unwrap();
+    std::fs::write(
+        home.join("config/plugins/cb_sec.lua"),
+        r#"return {
+    name = "cb-sec-plugin",
+    inject = { "tools" },
+    provide = { "cb-sec" },
+    contracts = {
+        ["cb-sec"] = {
+            methods = {
+                watch = {
+                    doc = "register callbacks",
+                    expose = "both",
+                    access = "peer",
+                    registration = true,
+                    order = { "..." },
+                    callbacks = {
+                        greet = {
+                            type = "fun(name: string): string",
+                            params = {
+                                type = "object",
+                                properties = { name = { type = "string" } },
+                                required = { "name" },
+                                additionalProperties = false,
+                            },
+                            order = { "name" },
+                            result = { type = "string" },
+                        },
+                        done = {
+                            type = "fun(note: string)",
+                            params = {
+                                type = "object",
+                                properties = { note = { type = "string" } },
+                                required = { "note" },
+                                additionalProperties = false,
+                            },
+                            order = { "note" },
+                            optional = true,
+                        },
+                        list_cb = {
+                            type = "fun(): any[]",
+                            result = { type = "array" },
+                            optional = true,
+                        },
+                        obj_cb = {
+                            type = "fun(): table",
+                            result = { type = "object" },
+                            optional = true,
+                        },
+                        open_cb = {
+                            type = "fun(payload: any): any",
+                            params = {
+                                type = "object",
+                                properties = { payload = {} },
+                                required = { "payload" },
+                                additionalProperties = false,
+                            },
+                            order = { "payload" },
+                            result = {},
+                            optional = true,
+                        },
+                    },
+                },
+                fire = {
+                    doc = "invoke active callback",
+                    expose = "both",
+                    access = "peer",
+                    params = {
+                        type = "object",
+                        properties = {
+                            which = { type = "string" },
+                            arg = {},
+                        },
+                        required = { "which" },
+                        additionalProperties = false,
+                    },
+                    order = { "which", "arg" },
+                    result = { type = "object" },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        local active = nil
+        local lease = nil
+        local S = require("cordis").class("CbSec", mare.Service)
+        function S:constructor(c)
+            S.super.constructor(self, c, "cb-sec")
+        end
+        function S:watch(opts)
+            active = {
+                greet = opts.greet,
+                done = opts.done,
+                list_cb = opts.list_cb,
+                obj_cb = opts.obj_cb,
+                open_cb = opts.open_cb,
+            }
+            return function()
+                active = nil
+            end
+        end
+        function S:fire(which, arg)
+            if which == "reg_secret" then
+                if lease then lease:close() end
+                lease = mare.projection.register(tostring(arg or "top-secret-value-123"))
+                return { ok = true }
+            end
+            if not active then
+                return { ok = false, code = "none" }
+            end
+            local fn = active[which]
+            if not fn then
+                return { ok = false, code = "absent" }
+            end
+            local ok, value
+            if arg == nil then
+                ok, value = pcall(fn)
+            else
+                ok, value = pcall(fn, arg)
+            end
+            if ok then
+                return { ok = true, value = value }
+            end
+            return {
+                ok = false,
+                code = type(value) == "table" and value.code or "unstructured",
+                message = type(value) == "table" and value.message or tostring(value),
+            }
+        end
+        ctx:effect(function()
+            return function()
+                if lease then lease:close() end
+            end
+        end)
+        ctx:inject({ "tools" }, function(c)
+            c.tools:register("cb_turn_probe", {
+                description = "invoke greet callback inside turn",
+                side_effect = "read",
+                parameters = { type = "object", properties = {}, additionalProperties = false },
+                execute = function()
+                    if active and active.greet then
+                        local v = active.greet("from-turn")
+                        return { content = tostring(v) }
+                    end
+                    return { content = "no-cb" }
+                end,
+            })
+        end)
+        ctx:plugin(S)
+    end,
+}"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        r#"[
+            {"tool_calls":[{"name":"cb_turn_probe","arguments":{}}]},
+            {"text":"turn-complete"}
+        ]"#,
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--peer", "--model", "faux/echo"], &env, root.path());
+    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 5000 }));
+
+    // Undeclared callback name is rejected with invalid_arguments.
+    let bad_sub = client.call_err("cb-sec.watch", json!({ "callbacks": ["greet", "no_such_cb"] }));
+    assert_eq!(bad_sub["data"]["code"], json!("invalid_arguments"), "{bad_sub}");
+
+    let reg_id = client.call("cb-sec.watch", json!({ "callbacks": ["greet", "done", "list_cb", "obj_cb", "open_cb"] }))
+        ["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Register a secret via mare.projection.register; callback.call must project it in arguments.
+    let secret = "sk-live-super-secret-value-987654";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "reg_secret", "arg": secret }))["ok"], json!(true));
+
+    let seen_calls: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+    let mode: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("ok"));
+    let cancelled_ids: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+    let seen_c = seen_calls.clone();
+    let mode_c = mode.clone();
+    let canc_c = cancelled_ids.clone();
+    client.on_method = Some(Box::new(move |c, msg| {
+        let m = msg.get("method").and_then(Value::as_str);
+        if m == Some("callback.call") {
+            seen_c.lock().unwrap().push(msg.clone());
+            let current = *mode_c.lock().unwrap();
+            match current {
+                "ok" => c.send(json!({ "id": msg["id"], "result": "ok" })),
+                "empty_obj" => c.send(json!({ "id": msg["id"], "result": {} })),
+                "empty_arr" => c.send(json!({ "id": msg["id"], "result": [] })),
+                "custom_err" => c.send(json!({
+                    "id": msg["id"],
+                    "error": { "code": -32000, "message": "boom", "data": { "code": "custom.boom" } }
+                })),
+                "core_err" => c.send(json!({
+                    "id": msg["id"],
+                    "error": { "code": -32000, "message": "nope", "data": { "code": "denied" } }
+                })),
+                "malformed" => {
+                    c.send(json!({ "id": msg["id"], "result": "x", "error": { "code": -32000, "message": "bad" } }))
+                }
+                "huge" => {
+                    let big: Vec<i64> = (0..10_500).collect();
+                    c.send(json!({ "id": msg["id"], "result": big }));
+                }
+                "hang" => {}
+                _ => c.send(json!({ "id": msg["id"], "result": null })),
+            }
+            return true;
+        }
+        if m == Some("$/cancelRequest") {
+            canc_c.lock().unwrap().push(msg["params"]["id"].clone());
+            return true;
+        }
+        false
+    }));
+
+    // 1. Secret projection: plaintext secret never appears in callback.call arguments; sensitive key fails closed.
+    let proj_res = client.call("cb-sec.fire", json!({ "which": "greet", "arg": format!("token={secret}") }));
+    assert_eq!(proj_res["ok"], json!(true), "{proj_res}");
+    {
+        let calls = seen_calls.lock().unwrap();
+        let wire = calls.last().unwrap().to_string();
+        assert!(!wire.contains(secret), "secret leaked in callback.call: {wire}");
+    }
+    let key_leak_res =
+        client.call("cb-sec.fire", json!({ "which": "open_cb", "arg": { format!("key-{secret}"): "v" } }));
+    assert_eq!(key_leak_res["ok"], json!(false), "sensitive object key must fail closed: {key_leak_res}");
+
+    // 2. Strict empty-container validation (no shape_empty on external JSON reply).
+    *mode.lock().unwrap() = "empty_obj";
+    let list_bad = client.call("cb-sec.fire", json!({ "which": "list_cb" }));
+    assert_eq!(list_bad["code"], json!("invalid_result"), "empty {{}} for array must fail: {list_bad}");
+    *mode.lock().unwrap() = "empty_arr";
+    let obj_bad = client.call("cb-sec.fire", json!({ "which": "obj_cb" }));
+    assert_eq!(obj_bad["code"], json!("invalid_result"), "empty [] for object must fail: {obj_bad}");
+
+    // 3. Non-core error normalization, core error passthrough, malformed envelope, oversized result, optional cb.
+    *mode.lock().unwrap() = "custom_err";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "greet", "arg": "x" }))["code"], json!("internal"));
+    *mode.lock().unwrap() = "core_err";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "greet", "arg": "x" }))["code"], json!("denied"));
+    *mode.lock().unwrap() = "malformed";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "greet", "arg": "x" }))["code"], json!("internal"));
+    *mode.lock().unwrap() = "huge";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "open_cb", "arg": 1 }))["code"], json!("invalid_result"));
+    *mode.lock().unwrap() = "null";
+    assert_eq!(client.call("cb-sec.fire", json!({ "which": "done", "arg": "opt" }))["ok"], json!(true));
+
+    // 4. `turn_id` propagation during an active turn.
+    *mode.lock().unwrap() = "ok";
+    seen_calls.lock().unwrap().clear();
+    let prompt_res = client.call("prompt", json!({ "text": "go", "wait": true }));
+    let turn_id = prompt_res["turnId"].clone();
+    assert!(turn_id.is_string(), "{prompt_res}");
+    {
+        let calls = seen_calls.lock().unwrap();
+        let turn_cb = calls.iter().find(|c| c["params"]["arguments"]["name"] == "from-turn").unwrap();
+        assert_eq!(turn_cb["params"]["turn_id"], turn_id, "{turn_cb}");
+        assert!(turn_cb["params"]["call_id"].is_string(), "{turn_cb}");
+    }
+
+    // 5. Timeout (`timed_out`) + `$/cancelRequest` when client stays silent.
+    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 50 }));
+    *mode.lock().unwrap() = "hang";
+    seen_calls.lock().unwrap().clear();
+    cancelled_ids.lock().unwrap().clear();
+    let to_res = client.call("cb-sec.fire", json!({ "which": "greet", "arg": "silent" }));
+    assert_eq!(to_res["code"], json!("timed_out"), "{to_res}");
+    let timed_id = seen_calls.lock().unwrap().last().unwrap()["id"].clone();
+    assert!(cancelled_ids.lock().unwrap().contains(&timed_id), "timeout must send $/cancelRequest");
+    client.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 5000 }));
+
+    // 6. Cross-connection isolation: primary cannot see, spoof-reply, or release peer's registration.
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    let peer_init = peer.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true } }));
+    assert!(peer_init["error"].is_null(), "{peer_init}");
+    let peer_reg = peer.call("cb-sec.watch", json!({ "callbacks": ["greet"] }))["result"]["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": peer_reg }))["removed"], json!(false));
+
+    *mode.lock().unwrap() = "ok";
+    seen_calls.lock().unwrap().clear();
+    let fire_req = client.request("cb-sec.fire", json!({ "which": "greet", "arg": "isolated" }));
+    let peer_cb = loop {
+        let msg = peer.read();
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            break msg;
+        }
+    };
+    assert!(
+        seen_calls.lock().unwrap().is_empty(),
+        "primary must not receive peer callback.call: {:?}",
+        seen_calls.lock().unwrap()
+    );
+    // Spoofed reply from primary with the exact same callback id must not resolve peer's call.
+    client.send(json!({ "id": peer_cb["id"], "result": "spoofed" }));
+    peer.send(json!({ "id": peer_cb["id"], "result": "from-peer" }));
+    let fire_res = client.wait(fire_req).unwrap();
+    assert_eq!(fire_res, json!({ "ok": true, "value": "from-peer" }));
+
+    assert_eq!(
+        client.call("registrations.release", json!({ "registration_id": reg_id }))["removed"],
+        json!(true),
+        "client owns reg_id until released"
+    );
+    drop(peer);
     client.shutdown_and_wait();
 }
