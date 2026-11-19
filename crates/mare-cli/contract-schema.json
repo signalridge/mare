@@ -1168,6 +1168,405 @@
       "type": "object"
     }
   },
+  "mcp.connect": {
+    "description": "Connect one configured MCP server and return its status.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "integer"
+        },
+        "transport": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "tools"
+      ],
+      "title": "mare.McpServerStatus",
+      "type": "object"
+    }
+  },
+  "mcp.get_prompt": {
+    "description": "Expand a prompt on a configured MCP server.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "name"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "messages"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.list_prompts": {
+    "description": "Prompts exposed by connected MCP servers (or one named server).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "connect": {
+          "type": "boolean"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.list_resources": {
+    "description": "Resources and resource templates exposed by connected MCP servers (or one named server).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "connect": {
+          "type": "boolean"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        },
+        "resource_templates": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "resource_templates"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.list_servers": {
+    "description": "Configured MCP servers and their current connection status (never connects).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "missing": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "tier": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "integer"
+              },
+              "transport": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "state",
+              "tools"
+            ],
+            "title": "mare.McpServerStatus",
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "errors"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.list_tools": {
+    "description": "Tools discovered from configured MCP servers (or one named server).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "connect": {
+          "type": "boolean"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "input_schema": {},
+              "name": {
+                "type": "string"
+              },
+              "registered_name": {
+                "type": "string"
+              },
+              "schema_error": {
+                "type": "string"
+              },
+              "server": {
+                "type": "string"
+              },
+              "tier": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "server"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.read_resource": {
+    "description": "Read one MCP resource URI from a server.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "uri"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "contents": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contents"
+      ],
+      "type": "object"
+    }
+  },
+  "mcp.reconnect": {
+    "description": "Reconnect one configured MCP server and return its status.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "integer"
+        },
+        "transport": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "tools"
+      ],
+      "title": "mare.McpServerStatus",
+      "type": "object"
+    }
+  },
   "query.call": {
     "description": "Run an in-process query operation inside an ephemeral-read-only sandbox (no active outer execution context is required; an active one preserves its cwd). Lua callers may pass `cancel`, a function returning their cancel token.",
     "params": {
