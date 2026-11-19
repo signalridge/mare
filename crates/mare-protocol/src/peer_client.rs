@@ -81,19 +81,19 @@ pub enum PeerClientOutcome {
 }
 
 pub(super) fn schema_methods() -> serde_json::Map<String, Value> {
-    use super::{methods::*, schema::s};
-    let m = |params: Value, result: Value| serde_json::json!({"params":params,"result":result});
+    use super::{MethodAccess, methods::*, schema::s};
+    let m = |params: Value, result: Value, access: MethodAccess| serde_json::json!({"params":params,"result":result,"access":access.as_str()});
     serde_json::json!({
-        PEER_IDLE_SUBSCRIBE: m(s::<PeerIdleSubscribeParams>(),s::<PeerIdleSubscribeResult>()),
-        PEER_IDLE_UNSUBSCRIBE: m(s::<PeerIdleUnsubscribeParams>(),s::<PeerIdleUnsubscribeResult>()),
-        PEER_CLIENT_LIST: m(s::<super::EmptyParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_CONNECT: m(s::<PeerConnectParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_INFO: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_STATUS: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_SEND: m(s::<PeerSendParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_WAIT_MESSAGE: m(s::<PeerWaitMessageParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_WAIT_IDLE: m(s::<PeerWaitIdleParams>(), s::<PeerClientOutcome>()),
-            PEER_CLIENT_CLOSE: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>()),
+        PEER_IDLE_SUBSCRIBE: m(s::<PeerIdleSubscribeParams>(), s::<PeerIdleSubscribeResult>(), MethodAccess::PeerDefault),
+        PEER_IDLE_UNSUBSCRIBE: m(s::<PeerIdleUnsubscribeParams>(), s::<PeerIdleUnsubscribeResult>(), MethodAccess::PeerDefault),
+        PEER_CLIENT_LIST: m(s::<super::EmptyParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_CONNECT: m(s::<PeerConnectParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_INFO: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_STATUS: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_SEND: m(s::<PeerSendParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_WAIT_MESSAGE: m(s::<PeerWaitMessageParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_WAIT_IDLE: m(s::<PeerWaitIdleParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
+        PEER_CLIENT_CLOSE: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>(), MethodAccess::Peer),
     })
     .as_object()
     .unwrap()

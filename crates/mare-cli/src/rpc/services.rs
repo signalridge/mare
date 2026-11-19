@@ -503,7 +503,7 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     {
         return Err(invalid("invalid service name or method count"));
     }
-    if !conn.allowed(&format!("service-register:{}", definition.name)) {
+    if !conn.granted(&format!("service-register:{}", definition.name)) {
         return Err(invalid("service registration is not allowed on this connection"));
     }
     if conn.service_registrations.borrow().len() >= 64 {

@@ -1,7 +1,7 @@
 //! Host → mare requests: one `handle` match over every method (with attachments, prompt
 //! dedup and session lookup).
 
-use super::access::ALL_METHODS;
+use super::access::{has_method, protocol_methods};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, unregister_tools};
@@ -500,7 +500,7 @@ async fn handle(
     let internal = super::failure;
     let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     // Domain operations are derived from service contracts; the protocol layer knows no names.
-    if !ALL_METHODS.contains(&method)
+    if !has_method(method)
         && let Some((service, operation)) = method.split_once('.')
         && conn.host.kernel.service_method(service, operation).is_some()
     {
@@ -522,7 +522,7 @@ async fn handle(
             ),
         ));
     }
-    if !ALL_METHODS.contains(&method) {
+    if !has_method(method) {
         return Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{method}`")));
     }
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
@@ -626,7 +626,7 @@ async fn handle(
                 super::providers::withdraw_all(conn).await;
             }
             let mut methods: Vec<String> =
-                ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
+                protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
@@ -1105,8 +1105,7 @@ async fn handle(
                 pid: std::process::id(),
                 cwd: host.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                allowed: ALL_METHODS
-                    .iter()
+                allowed: protocol_methods()
                     .filter(|m| conn.allowed(m))
                     .map(|s| s.to_string())
                     .chain(super::services::operations(conn))

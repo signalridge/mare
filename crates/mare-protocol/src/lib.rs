@@ -49,7 +49,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-pub use schema::{schema, schema_text, validate_schema_at};
+pub use schema::{MethodAccess, method_access, protocol_methods, schema, schema_text, validate_schema_at};
 mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
