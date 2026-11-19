@@ -3,11 +3,21 @@
 use super::*;
 
 impl Editor {
-    pub(super) fn snapshot(&mut self) {
-        self.undo.push((self.lines.clone(), self.row, self.col, self.shell, self.elements.clone()));
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
+    fn current_snapshot(&self) -> UndoSnapshot {
+        (self.lines.clone(), self.row, self.col, self.shell, self.elements.clone())
+    }
+
+    fn push_capped(stack: &mut Vec<UndoSnapshot>, snap: UndoSnapshot) {
+        stack.push(snap);
+        if stack.len() > 200 {
+            stack.remove(0);
         }
+    }
+
+    pub(super) fn snapshot(&mut self) {
+        let snap = self.current_snapshot();
+        Self::push_capped(&mut self.undo, snap);
+        self.redo.clear();
     }
 
     pub(super) fn begin(&mut self, op: LastOp) {
@@ -15,6 +25,82 @@ impl Editor {
             self.snapshot();
         }
         self.last_op = op;
+    }
+
+    fn restore_snapshot(&mut self, snap: UndoSnapshot, to_redo: bool) {
+        let prev = self.current_snapshot();
+        if to_redo {
+            Self::push_capped(&mut self.redo, prev);
+        } else {
+            Self::push_capped(&mut self.undo, prev);
+        }
+        let (lines, row, col, shell, elements) = snap;
+        self.lines = lines;
+        self.shell = shell;
+        self.elements = elements;
+        self.row = row.min(self.lines.len() - 1);
+        self.col = col.min(self.lines[self.row].len());
+        self.selection_anchor = None;
+        self.last_op = LastOp::Other;
+    }
+
+    /// Delete the active selection atomically (expanding endpoints across atomic elements).
+    pub(super) fn delete_selection_internal(&mut self) -> bool {
+        let Some(((sr, mut sc), (er, mut ec))) = self.selection() else {
+            self.selection_anchor = None;
+            return false;
+        };
+        for e in &self.elements {
+            if e.row == sr && e.range.start < sc && sc < e.range.end {
+                sc = sc.min(e.range.start);
+            }
+            if e.row == er && e.range.start < ec && ec < e.range.end {
+                ec = ec.max(e.range.end);
+            }
+        }
+        if sr == er {
+            self.delete_range(sr, sc..ec);
+        } else {
+            let tail = self.lines[er][ec..].to_string();
+            self.elements.retain_mut(|e| {
+                if e.row < sr {
+                    true
+                } else if e.row == sr {
+                    e.range.end <= sc
+                } else if e.row < er {
+                    false
+                } else if e.row == er {
+                    if e.range.start < ec {
+                        false
+                    } else {
+                        e.row = sr;
+                        e.range.start = e.range.start - ec + sc;
+                        e.range.end = e.range.end - ec + sc;
+                        true
+                    }
+                } else {
+                    e.row -= er - sr;
+                    true
+                }
+            });
+            self.lines.drain(sr + 1..=er);
+            self.lines[sr].truncate(sc);
+            self.lines[sr].push_str(&tail);
+        }
+        self.row = sr;
+        self.col = sc;
+        self.selection_anchor = None;
+        self.preferred_x = None;
+        true
+    }
+
+    pub(super) fn delete_active_selection(&mut self) -> bool {
+        if self.selection().is_none() {
+            self.selection_anchor = None;
+            return false;
+        }
+        self.begin(LastOp::Other);
+        self.delete_selection_internal()
     }
 
     pub(super) fn delete_range(&mut self, row: usize, range: Range<usize>) -> String {
@@ -93,21 +179,24 @@ impl Editor {
 
     pub(super) fn insert_newline(&mut self) {
         self.begin(LastOp::Other);
+        self.delete_selection_internal();
         self.insert_str("\n");
     }
 
     pub(super) fn undo(&mut self) -> bool {
-        if let Some((lines, row, col, shell, elements)) = self.undo.pop() {
-            self.lines = lines;
-            self.shell = shell;
-            self.elements = elements;
-            self.row = row.min(self.lines.len() - 1);
-            self.col = col.min(self.lines[self.row].len());
-            self.last_op = LastOp::Other;
-            true
-        } else {
-            false
-        }
+        let Some(snap) = self.undo.pop() else {
+            return false;
+        };
+        self.restore_snapshot(snap, true);
+        true
+    }
+
+    pub(super) fn redo(&mut self) -> bool {
+        let Some(snap) = self.redo.pop() else {
+            return false;
+        };
+        self.restore_snapshot(snap, false);
+        true
     }
 
     /// Delete `range` of the current row into the kill ring. Consecutive kills accumulate
@@ -115,6 +204,7 @@ impl Editor {
     pub(super) fn kill_range(&mut self, range: Range<usize>, backward: bool) {
         let accumulate = self.last_op == LastOp::Kill;
         self.begin(LastOp::Other);
+        self.selection_anchor = None;
         let killed_elements: Vec<_> = self
             .elements
             .iter()
@@ -187,6 +277,7 @@ impl Editor {
     pub(super) fn yank(&mut self) -> EditorAction {
         let Some(entry) = self.kill_ring.last().cloned() else { return EditorAction::None };
         self.begin(LastOp::Other);
+        self.delete_selection_internal();
         self.yank_base = Some((self.lines.clone(), self.row, self.col, self.elements.clone()));
         self.insert_kill_entry(&entry);
         self.last_op = LastOp::Yank;
@@ -205,6 +296,8 @@ impl Editor {
         self.row = row;
         self.col = col;
         self.elements = elements;
+        self.selection_anchor = None;
+        self.redo.clear();
         let entry = self.kill_ring.last().cloned();
         if let Some(entry) = entry {
             self.insert_kill_entry(&entry);
@@ -214,6 +307,9 @@ impl Editor {
     }
 
     pub(super) fn delete_word_back(&mut self) -> EditorAction {
+        if self.delete_active_selection() {
+            return EditorAction::Changed;
+        }
         if self.col == 0 {
             self.begin(LastOp::Delete);
             return if self.backspace() { EditorAction::Changed } else { EditorAction::None };
@@ -227,6 +323,9 @@ impl Editor {
     }
 
     pub(super) fn delete_word_forward(&mut self) -> EditorAction {
+        if self.delete_active_selection() {
+            return EditorAction::Changed;
+        }
         let end = self.word_right(self.row, self.col);
         if end > self.col {
             self.kill_range(self.col..end, false);
@@ -259,6 +358,7 @@ impl Editor {
     pub fn replace_current_token(&mut self, s: &str) {
         let start = self.current_token().map(|(st, _)| st).unwrap_or(self.col);
         self.begin(LastOp::Other);
+        self.selection_anchor = None;
         self.delete_range(self.row, start..self.col);
         self.insert_str(s);
     }

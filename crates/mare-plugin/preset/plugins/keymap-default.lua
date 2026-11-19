@@ -52,14 +52,22 @@ return {
 
 		local text_defaults = {
 			{ { "<S-CR>", "<M-CR>", "<M-S-CR>", "<C-j>" }, "text.newline" },
-			{ { "<Left>", "<S-Left>", "<C-b>" }, "text.left" },
-			{ { "<Right>", "<S-Right>", "<C-f>" }, "text.right" },
+			{ { "<Left>", "<C-b>" }, "text.left" },
+			{ { "<S-Left>" }, "text.select_left" },
+			{ { "<Right>", "<C-f>" }, "text.right" },
+			{ { "<S-Right>" }, "text.select_right" },
 			{ { "<C-Left>", "<M-Left>", "<M-b>" }, "text.word_left" },
+			{ { "<C-S-Left>", "<M-S-Left>" }, "text.select_word_left" },
 			{ { "<C-Right>", "<M-Right>", "<M-f>" }, "text.word_right" },
-			{ { "<Home>", "<S-Home>", "<C-Home>", "<C-a>" }, "text.line_start" },
-			{ { "<End>", "<S-End>", "<C-End>", "<C-e>" }, "text.line_end" },
-			{ { "<Up>", "<S-Up>", "<C-p>" }, "text.up" },
-			{ { "<Down>", "<S-Down>", "<C-n>" }, "text.down" },
+			{ { "<C-S-Right>", "<M-S-Right>" }, "text.select_word_right" },
+			{ { "<Home>", "<C-Home>", "<C-a>" }, "text.line_start" },
+			{ { "<S-Home>" }, "text.select_line_start" },
+			{ { "<End>", "<C-End>", "<C-e>" }, "text.line_end" },
+			{ { "<S-End>" }, "text.select_line_end" },
+			{ { "<Up>", "<C-p>" }, "text.up" },
+			{ { "<S-Up>" }, "text.select_up" },
+			{ { "<Down>", "<C-n>" }, "text.down" },
+			{ { "<S-Down>" }, "text.select_down" },
 			{ { "<BS>", "<S-BS>", "<C-h>" }, "text.delete_back" },
 			{ { "<C-BS>", "<M-BS>", "<C-w>" }, "text.delete_word_back" },
 			{ { "<Del>", "<S-Del>", "<C-d>" }, "text.delete_forward" },
@@ -69,6 +77,7 @@ return {
 			{ { "<C-y>" }, "text.yank" },
 			{ { "<M-y>" }, "text.yank_pop" },
 			{ { "<C-z>", "<C-_>" }, "text.undo" },
+			{ { "<C-S-z>", "<M-S-z>" }, "text.redo" },
 		}
 		for _, d in ipairs(text_defaults) do
 			for _, key in ipairs(d[1]) do

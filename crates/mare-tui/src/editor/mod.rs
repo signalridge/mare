@@ -138,6 +138,8 @@ pub struct Editor {
     /// Buffer state before the last yank, so Alt+Y can replace the yanked text.
     yank_base: Option<(Vec<TextLine>, usize, usize, Vec<Element>)>,
     undo: Vec<UndoSnapshot>,
+    redo: Vec<UndoSnapshot>,
+    selection_anchor: Option<(usize, usize)>,
     last_op: LastOp,
     /// `!` shell mode (SPEC §6.8): a `!` typed on an empty input enters it (a second one makes
     /// it `!!`, output kept out of the context); the marks are not in the buffer, the prompt
@@ -173,6 +175,8 @@ impl Editor {
             kill_ring: Vec::new(),
             yank_base: None,
             undo: Vec::new(),
+            redo: Vec::new(),
+            selection_anchor: None,
             last_op: LastOp::Other,
             shell: 0,
             shell_enabled: false,
@@ -255,10 +259,11 @@ impl Editor {
         self.last_submitted_elements = elements;
     }
 
-    /// Element IDs still reachable in the current buffer, undo history, kill ring, or last submit.
+    /// Element IDs still reachable in the current buffer, undo/redo history, kill ring, or last submit.
     pub fn referenced_element_ids(&self) -> std::collections::HashSet<u64> {
         let mut ids: std::collections::HashSet<u64> = self.elements.iter().map(|e| e.id).collect();
         ids.extend(self.undo.iter().flat_map(|(_, _, _, _, elems)| elems.iter().map(|e| e.id)));
+        ids.extend(self.redo.iter().flat_map(|(_, _, _, _, elems)| elems.iter().map(|e| e.id)));
         ids.extend(self.kill_ring.iter().flat_map(|entry| entry.elements.iter().map(|e| e.id)));
         ids.extend(self.yank_base.iter().flat_map(|(_, _, _, elems)| elems.iter().map(|e| e.id)));
         ids.extend(self.last_submitted_elements.iter().map(|e| e.id));
@@ -278,6 +283,7 @@ impl Editor {
         self.elements.clear();
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
+        self.selection_anchor = None;
         self.preferred_x = None;
         self.last_op = LastOp::Other;
         self.recalled = None;
@@ -300,6 +306,7 @@ impl Editor {
         }
         self.row = 0;
         self.col = 0;
+        self.selection_anchor = None;
         self.insert_str(&format!("{prefix}\n\n"));
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
@@ -338,11 +345,48 @@ impl Editor {
         self.row = 0;
         self.col = 0;
         self.elements.clear();
+        self.selection_anchor = None;
         self.preferred_x = None;
         self.last_op = LastOp::Other;
         self.recalled = None;
         self.yank_base = None;
         self.scroll.set(0);
+    }
+
+    /// Ordered `(start, end)` selection range in `(row, byte_col)` when non-empty.
+    pub fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let head = (self.row, self.col);
+        if anchor == head {
+            return None;
+        }
+        if anchor <= head { Some((anchor, head)) } else { Some((head, anchor)) }
+    }
+
+    /// Raw buffer text currently selected, joining lines with `\n`.
+    pub fn selected_text(&self) -> Option<String> {
+        let ((sr, sc), (er, ec)) = self.selection()?;
+        if sr == er {
+            return Some(self.lines[sr][sc..ec].to_string());
+        }
+        let mut out = String::from(&self.lines[sr][sc..]);
+        for line in &self.lines[sr + 1..er] {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out.push('\n');
+        out.push_str(&self.lines[er][..ec]);
+        Some(out)
+    }
+
+    pub(super) fn begin_selection(&mut self) {
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some((self.row, self.col));
+        }
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selection_anchor = None;
     }
 
     /// Clear, but as one undoable edit: undo brings the text back (Ctrl+C on a draft, SPEC

@@ -96,7 +96,10 @@ impl App {
                     self.request_completion(true);
                 }
             }
-            "newline" => self.editor.insert_str("\n"),
+            "newline" => {
+                let act = self.editor.apply(mare_tui::editor::TextOp::Newline);
+                return self.apply_editor_action(act);
+            }
             "external-editor" => self.external_editor(),
             "paste-image" => match mare_binding::image::from_clipboard(2000) {
                 Ok(Some(img)) => self.attach(img),
@@ -233,7 +236,7 @@ impl App {
             }
         }
         let ks = key_to_string(&key);
-        let chain = self.editor_chain(select_active);
+        let chain = self.editor_chain(select_active || self.editor.selection().is_some());
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
         if self.complete_prefix(KeyFocus::Editor, &key, &ks, &chain) {

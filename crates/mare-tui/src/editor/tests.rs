@@ -513,14 +513,24 @@ fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
         assert_eq!(e.handle_key(alt(KeyCode::Char('f'))), EditorAction::None);
         assert_eq!(e.cursor().1, "one two three".len());
 
-        // Plain, Shift, and Ctrl+B/F char movement
+        // Plain, Ctrl+B/F, and Shift char movement / selection collapse
         assert_eq!(e.handle_key(key(KeyCode::Left)), EditorAction::None);
-        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)), EditorAction::None);
         assert_eq!(e.handle_key(ctrl('b')), EditorAction::None);
-        assert_eq!(e.cursor().1, "one two th".len());
+        assert_eq!(e.cursor().1, "one two thr".len());
         assert_eq!(e.handle_key(key(KeyCode::Right)), EditorAction::None);
-        assert_eq!(e.handle_key(ev(KeyCode::Right, Modifiers::SHIFT)), EditorAction::None);
         assert_eq!(e.handle_key(ctrl('f')), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two three".len());
+        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.selected_text().as_deref(), Some("ee"));
+        assert_eq!(e.handle_key(key(KeyCode::Left)), EditorAction::None);
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor().1, "one two thr".len());
+        assert_eq!(e.handle_key(ev(KeyCode::Right, Modifiers::SHIFT)), EditorAction::None);
+        assert_eq!(e.selected_text().as_deref(), Some("e"));
+        assert_eq!(e.handle_key(key(KeyCode::Right)), EditorAction::None);
+        assert_eq!(e.cursor().1, "one two thre".len());
+        assert_eq!(e.handle_key(key(KeyCode::Right)), EditorAction::None);
         assert_eq!(e.cursor().1, "one two three".len());
 
         // Home / End (plain, Shift, Ctrl) & Ctrl+A / Ctrl+E
@@ -540,20 +550,23 @@ fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
         }
     }
 
-    // 4. Vertical Up/Down (plain, Shift, Ctrl+P/N)
+    // 4. Vertical Up/Down (plain & Ctrl+P/N enter history on empty/edges; Shift+Up/Down stay in selection)
     {
         let mut e = Editor::new();
-        for k in [key(KeyCode::Up), ev(KeyCode::Up, Modifiers::SHIFT), ctrl('p')] {
+        for k in [key(KeyCode::Up), ctrl('p')] {
             assert_eq!(e.handle_key(k), EditorAction::HistoryPrev);
         }
-        for k in [key(KeyCode::Down), ev(KeyCode::Down, Modifiers::SHIFT), ctrl('n')] {
+        assert_eq!(e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT)), EditorAction::None);
+        for k in [key(KeyCode::Down), ctrl('n')] {
             assert_eq!(e.handle_key(k), EditorAction::HistoryNext);
         }
+        assert_eq!(e.handle_key(ev(KeyCode::Down, Modifiers::SHIFT)), EditorAction::None);
         typ(&mut e, "top\nbot");
         assert_eq!(e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT)), EditorAction::None);
         assert_eq!(e.cursor().0, 0);
         assert_eq!(e.handle_key(ev(KeyCode::Down, Modifiers::SHIFT)), EditorAction::None);
         assert_eq!(e.cursor().0, 1);
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
         assert_eq!(e.handle_key(ctrl('p')), EditorAction::None);
         assert_eq!(e.cursor().0, 0);
         assert_eq!(e.handle_key(ctrl('n')), EditorAction::None);
@@ -624,4 +637,142 @@ fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
         assert_eq!(e.handle_key(ev(KeyCode::Char('İ'), Modifiers::NONE)), EditorAction::Changed);
         assert_eq!(e.raw_text(), "İ");
     }
+}
+
+/// Ref: Codex `codex-rs/tui/src/bottom_pane/textarea/editing.rs:25-62` & `textarea.rs:19-34,150,2327-2358`
+/// (`EditTarget`, grapheme/cross-line selection replacement, unshifted clear, and `MareSelection` render).
+#[test]
+fn selection_ops_grapheme_cross_line_highlight_and_replace() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    assert!(TextOp::parse("text.select_left").is_some(), "text.select_left op must exist");
+    assert!(TextOp::parse("text.select_right").is_some(), "text.select_right op must exist");
+    assert!(TextOp::parse("text.select_word_left").is_some(), "text.select_word_left op must exist");
+    assert!(TextOp::parse("text.select_word_right").is_some(), "text.select_word_right op must exist");
+    assert!(TextOp::parse("text.select_line_start").is_some(), "text.select_line_start op must exist");
+    assert!(TextOp::parse("text.select_line_end").is_some(), "text.select_line_end op must exist");
+    assert!(TextOp::parse("text.select_up").is_some(), "text.select_up op must exist");
+    assert!(TextOp::parse("text.select_down").is_some(), "text.select_down op must exist");
+    assert!(TextOp::parse("text.select_all").is_some(), "text.select_all op must exist");
+    assert!(TextOp::parse("text.redo").is_some(), "text.redo op must exist");
+
+    // 1. Grapheme atomicity + selection highlight + replacement by typing & one-step undo/redo.
+    let mut e = Editor::new();
+    typ(&mut e, "中文👍🏽x");
+    e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)); // select 'x'
+    e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT)); // extend across 👍🏽 as one grapheme
+    let th = Theme::default();
+    let sel_bg = th.style("MareSelection").bg;
+    assert!(sel_bg.is_some());
+    let rendered = e.render(24, &th, &EditorRenderOpts::default());
+    let highlighted: String =
+        rendered.lines[1].spans.iter().filter(|s| s.style.bg == sel_bg).map(|s| s.text.as_str()).collect();
+    assert_eq!(highlighted, "👍🏽x", "rendered selection must highlight the grapheme-atomic span");
+
+    // Typing replaces the whole selection as one undo unit.
+    assert_eq!(e.handle_key(key(KeyCode::Char('Y'))), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "中文Y");
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "中文👍🏽x");
+    assert_eq!(e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "中文Y");
+
+    // 2. Unshifted movement clears selection without deleting text when typing afterwards.
+    let mut e = Editor::new();
+    typ(&mut e, "hello world");
+    e.handle_key(ev(KeyCode::Left, Modifiers::CONTROL | Modifiers::SHIFT)); // select "world"
+    e.handle_key(key(KeyCode::Right)); // unshifted move clears selection
+    typ(&mut e, "!");
+    assert_eq!(e.raw_text(), "hello world!");
+
+    // Cross-line selection + Backspace/paste replacement + undo/redo + SelectAll.
+    let mut e = Editor::new();
+    typ(&mut e, "alpha\nbeta\ngamma");
+    e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT));
+    e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT));
+    assert_eq!(e.selected_text().as_deref(), Some("\nbeta\ngamma"));
+    assert_eq!(e.handle_key(key(KeyCode::Backspace)), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "alpha");
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "alpha\nbeta\ngamma");
+    assert_eq!(e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "alpha");
+
+    assert_eq!(e.apply(TextOp::SelectAll), EditorAction::None);
+    assert_eq!(e.selected_text().as_deref(), Some("alpha"));
+    assert_eq!(e.apply(TextOp::DeleteForward), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "");
+}
+
+/// Ref: Codex `codex-rs/tui/src/bottom_pane/textarea.rs:1923-1938` (`expand_range_to_element_boundaries`)
+/// & `m9-plan.md:125`: atomic paste/image tokens under selection, deletion, undo, and redo.
+#[test]
+fn selection_and_redo_keep_paste_and_image_tokens_atomic() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    let big: String = (0..12).map(|i| format!("row {i}\n")).collect();
+    let mut e = Editor::new();
+    let img_id = e.insert_token("[Image #1]", "[Image #1]");
+    typ(&mut e, " mid\nnext ");
+    e.handle_paste(&big);
+    let paste_id = e.text_with_elements().1[1].id;
+
+    // One Shift+Left selects the entire [Pasted text #1] token atomically; Left collapses before it.
+    e.handle_key(ev(KeyCode::Left, Modifiers::SHIFT));
+    assert!(e.selected_text().as_deref().is_some_and(|s| s.starts_with("[Pasted text #1")));
+    e.handle_key(key(KeyCode::Left));
+
+    // Cross-line selection from before [Pasted text #1] up to start (covering [Image #1]) -> Shift+Home/Shift+Up/Shift+Home.
+    e.handle_key(ev(KeyCode::Home, Modifiers::SHIFT));
+    e.handle_key(ev(KeyCode::Up, Modifiers::SHIFT));
+    e.handle_key(ev(KeyCode::Home, Modifiers::SHIFT));
+    assert_eq!(e.handle_key(key(KeyCode::Delete)), EditorAction::Changed);
+    assert!(e.raw_text().starts_with("[Pasted text #1"));
+    assert_eq!(e.text_with_elements().1.len(), 1, "[Image #1] deleted atomically");
+    assert!(e.referenced_element_ids().contains(&img_id), "undo must retain deleted image id");
+
+    // Undo restores [Image #1]; Redo re-deletes it while redo stack retains paste_id/img_id cleanly.
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.text_with_elements().1.len(), 2);
+    assert!(e.referenced_element_ids().contains(&img_id));
+    assert!(e.referenced_element_ids().contains(&paste_id));
+
+    assert_eq!(e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e.text_with_elements().1.len(), 1);
+    assert!(e.referenced_element_ids().contains(&img_id));
+
+    // Undo right after insert_token puts [Image #1] ONLY on redo stack: referenced_element_ids must keep it!
+    let mut e2 = Editor::new();
+    let solo_id = e2.insert_token("[Image #1]", "[Image #1]");
+    assert_eq!(e2.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e2.raw_text(), "");
+    assert!(e2.referenced_element_ids().contains(&solo_id), "redo stack must keep undone attachment ids reachable");
+    assert_eq!(e2.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e2.raw_text(), "[Image #1]");
+}
+
+/// Ref: `m9-plan.md:124` (symmetric redo stack, preserved across navigation, cleared by new edit).
+#[test]
+fn redo_preserves_across_navigation_and_clears_on_new_edit() {
+    let ev = |code: KeyCode, m: Modifiers| KeyEvent::new(code, m);
+    let mut e = Editor::new();
+    typ(&mut e, "one");
+    e.handle_key(key(KeyCode::Char(' ')));
+    typ(&mut e, "two");
+    // Space starts a new undo unit so first Ctrl+Z reverts `" two"` back to `"one"`.
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "one");
+    // Pure navigation does not wipe redo.
+    e.handle_key(key(KeyCode::Left));
+    e.handle_key(ev(KeyCode::Right, Modifiers::SHIFT));
+    assert_eq!(e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "one two");
+
+    // Undo then new edit clears redo.
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    typ(&mut e, "three");
+    assert_eq!(
+        e.handle_key(ev(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT)),
+        EditorAction::None,
+        "new edit after undo must clear redo stack"
+    );
+    assert_eq!(e.raw_text(), "onethree");
 }

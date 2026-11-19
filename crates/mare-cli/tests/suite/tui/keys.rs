@@ -1261,3 +1261,37 @@ async fn shift_backspace_and_shift_delete_edit_in_main_input() {
     })
     .await
 }
+
+/// Ref: Kimi `packages/pi-tui/src/keybindings.ts:7-90`, Codex `textarea/editing.rs:25-62`,
+/// & `m9-plan.md:121-126` (`text.select_*`, `text.redo`, and selection replacement in TUI).
+#[tokio::test]
+async fn text_selection_and_redo_work_end_to_end_in_main_input() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("hello brave world");
+        t.step().await;
+        // Select "world" via Ctrl+Shift+Left (`text.select_word_left`) and replace by typing "mare".
+        t.key(KeyCode::Left, Modifiers::CONTROL | Modifiers::SHIFT);
+        t.vt.type_str("mare");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello brave mare");
+        // Undo (`Ctrl+_` -> `text.undo`) restores "hello brave world".
+        t.ctrl('_');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello brave world");
+        // Redo (`Ctrl+Shift+Z` -> `text.redo`) restores "hello brave mare".
+        t.key(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello brave mare");
+        // Cross-line selection via Shift+Enter + Shift+Up + Shift+End, then Backspace deletes "\nline2".
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line2");
+        t.key(KeyCode::Up, Modifiers::SHIFT);
+        t.key(KeyCode::End, Modifiers::SHIFT);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello brave mare");
+    })
+    .await
+}

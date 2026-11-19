@@ -37,6 +37,8 @@ impl Editor {
 
         let placeholder_style = theme.fg("dim");
         let token_style = theme.fg("muted");
+        let sel_style = theme.style("MareSelection");
+        let selection = self.selection();
         let indent = " ".repeat(prompt_w);
         for (vi, (r, seg)) in rows.iter().enumerate().skip(scroll).take(max) {
             let mut l = Line::default();
@@ -49,7 +51,7 @@ impl Editor {
             let content: Line = if self.buffer_empty() {
                 Line::styled(truncate_str(&opts.placeholder, cw, "…"), placeholder_style)
             } else {
-                self.styled_segment(*r, seg.clone(), token_style)
+                self.styled_segment(*r, seg.clone(), token_style, sel_style, selection)
             };
             let used = content.width();
             l.spans.extend(content.spans);
@@ -71,24 +73,55 @@ impl Editor {
         EditorRender { lines, cursor: (crow as u16, ccol as u16) }
     }
 
-    fn styled_segment(&self, row: usize, seg: Range<usize>, token_style: Style) -> Line {
+    fn styled_segment(
+        &self,
+        row: usize,
+        seg: Range<usize>,
+        token_style: Style,
+        sel_style: Style,
+        selection: Option<((usize, usize), (usize, usize))>,
+    ) -> Line {
         let line = &self.lines[row];
-        let mut out = Line::default();
-        let mut pos = seg.start;
-        for t in self.token_ranges(row) {
-            if t.end <= seg.start || t.start >= seg.end {
-                continue;
+        let sel_range = selection.and_then(|((sr, sc), (er, ec))| {
+            if row < sr || row > er {
+                return None;
             }
-            let ts = t.start.max(seg.start);
-            let te = t.end.min(seg.end);
-            if ts > pos {
-                out.push_str(&line[pos..ts], Style::default());
-            }
-            out.push_str(&line[ts..te], token_style);
-            pos = te;
+            let start = if row == sr { sc } else { 0 };
+            let end = if row == er { ec } else { line.len() };
+            let s = start.max(seg.start);
+            let e = end.min(seg.end);
+            (s < e).then_some(s..e)
+        });
+        let tokens: Vec<Range<usize>> = self
+            .token_ranges(row)
+            .into_iter()
+            .filter(|t| t.end > seg.start && t.start < seg.end)
+            .map(|t| t.start.max(seg.start)..t.end.min(seg.end))
+            .collect();
+        let mut points = Vec::with_capacity(2 + tokens.len() * 2 + 2);
+        points.push(seg.start);
+        points.push(seg.end);
+        for t in &tokens {
+            points.push(t.start);
+            points.push(t.end);
         }
-        if pos < seg.end {
-            out.push_str(&line[pos..seg.end], Style::default());
+        if let Some(s) = &sel_range {
+            points.push(s.start);
+            points.push(s.end);
+        }
+        points.sort_unstable();
+        points.dedup();
+        let mut out = Line::default();
+        for w in points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let mut st = Style::default();
+            if tokens.iter().any(|t| t.start <= a && b <= t.end) {
+                st = st.patch(token_style);
+            }
+            if sel_range.as_ref().is_some_and(|s| s.start <= a && b <= s.end) {
+                st = st.patch(sel_style);
+            }
+            out.push_str(&line[a..b], st);
         }
         out
     }

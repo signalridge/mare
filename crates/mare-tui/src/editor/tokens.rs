@@ -60,6 +60,7 @@ impl Editor {
         let norm = normalize_newlines(text).replace('\t', "  ");
         let nlines = norm.split('\n').count();
         self.begin(LastOp::Other);
+        self.delete_selection_internal();
         if nlines > 10 || norm.chars().count() > 800 {
             self.paste_counter += 1;
             let token = format!("[Pasted text #{} +{} lines]", self.paste_counter, nlines);
@@ -94,6 +95,7 @@ impl Editor {
     /// Used for `[Image #N]` attachment markers.
     pub fn insert_token(&mut self, token: &str, content: &str) -> u64 {
         self.begin(LastOp::Other);
+        self.delete_selection_internal();
         let id = self.push_element(token, content);
         self.last_op = LastOp::Other;
         id
