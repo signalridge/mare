@@ -2,12 +2,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 
 use crate::Host;
+
+type SiblingTrustSync = Rc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<()>>>>>;
 
 /// Canonical workspace identity (SPEC §5.13.1, `batch-2/fable-v2.md:514`).
 /// `env_id` is always `"local"` in single-machine deployments.
@@ -20,10 +25,10 @@ pub struct WorkspaceId {
 impl WorkspaceId {
     pub const LOCAL_ENV_ID: &'static str = "local";
 
-    /// Build a canonical local [`WorkspaceId`] by resolving symlinks when possible.
+    /// Build a canonical local [`WorkspaceId`] by resolving symlinks, lexical `.` / `..`,
+    /// and platform case-folding (Windows & Linux WSL `/mnt/<drive>`).
     pub fn local(cwd: impl AsRef<Path>) -> Self {
-        let cwd = cwd.as_ref();
-        let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| dunce::simplified(cwd).to_path_buf());
+        let canonical = mare_shared::paths::normalize_workspace_path(cwd.as_ref());
         Self { env_id: Self::LOCAL_ENV_ID, cwd: canonical }
     }
 }
@@ -35,12 +40,32 @@ pub struct WorkspaceState {
     pub root: PathBuf,
     pub trusted: Cell<bool>,
     pub config_snapshot: RefCell<serde_json::Value>,
+    sibling_sync: RefCell<Option<SiblingTrustSync>>,
 }
 
 impl WorkspaceState {
     pub fn new(cwd: PathBuf, trusted: bool, config_snapshot: serde_json::Value) -> Self {
         let id = WorkspaceId::local(&cwd);
-        Self { id, root: cwd, trusted: Cell::new(trusted), config_snapshot: RefCell::new(config_snapshot) }
+        let root = id.cwd.clone();
+        Self {
+            id,
+            root,
+            trusted: Cell::new(trusted),
+            config_snapshot: RefCell::new(config_snapshot),
+            sibling_sync: RefCell::new(None),
+        }
+    }
+
+    pub(crate) fn set_sibling_sync(&self, sync: SiblingTrustSync) {
+        *self.sibling_sync.borrow_mut() = Some(sync);
+    }
+
+    pub(crate) async fn sync_siblings(&self, trusted: bool) -> Result<()> {
+        let sync = self.sibling_sync.borrow().clone();
+        if let Some(sync) = sync {
+            sync(trusted).await?;
+        }
+        Ok(())
     }
 
     pub fn id(&self) -> &WorkspaceId {
@@ -60,15 +85,15 @@ impl WorkspaceState {
     }
 
     pub fn trust_decision(&self) -> Option<bool> {
-        mare_config::trust::decision(&self.root)
+        mare_config::trust::decision(&self.id.cwd)
     }
 
     pub fn save_trust(&self, trusted: bool) -> Result<()> {
-        mare_config::trust::set(&self.root, trusted)
+        mare_config::trust::set(&self.id.cwd, trusted)
     }
 
     pub fn summarize_resources(&self) -> Vec<(&'static str, usize)> {
-        mare_config::trust::summarize(&self.root)
+        mare_config::trust::summarize(&self.id.cwd)
     }
 }
 
@@ -115,7 +140,7 @@ impl WorkspaceEntry {
 /// without affecting sessions in other workspaces.
 #[derive(Default)]
 pub struct WorkspaceRegistry {
-    entries: RefCell<HashMap<WorkspaceId, WorkspaceEntry>>,
+    entries: Rc<RefCell<HashMap<WorkspaceId, WorkspaceEntry>>>,
 }
 
 impl WorkspaceRegistry {
@@ -123,21 +148,72 @@ impl WorkspaceRegistry {
         Self::default()
     }
 
-    /// Attach a loaded session `Host` to its canonical workspace entry, propagating any active
-    /// trust override set on that workspace.
-    pub fn attach(&self, session_id: &str, host: &Arc<Host>) {
-        let ws_id = host.workspace.id().clone();
-        let mut entries = self.entries.borrow_mut();
-        let entry = entries.entry(ws_id).or_insert_with(|| WorkspaceEntry {
-            root: host.workspace.root.clone(),
-            trusted_override: None,
-            sessions: BTreeMap::new(),
+    fn prune_empty(entries: &mut HashMap<WorkspaceId, WorkspaceEntry>) {
+        entries.retain(|_, entry| {
+            entry.prune();
+            !entry.sessions.is_empty()
         });
-        entry.prune();
-        if let Some(trusted) = entry.trusted_override {
-            host.workspace.set_trusted(trusted);
-        }
-        entry.sessions.insert(session_id.to_string(), Arc::downgrade(host));
+    }
+
+    /// Active workspace-level trust override, if any live session is attached to `workspace_id`.
+    pub fn trusted_override(&self, workspace_id: &WorkspaceId) -> Option<bool> {
+        let mut entries = self.entries.borrow_mut();
+        Self::prune_empty(&mut entries);
+        entries.get(workspace_id).and_then(|e| e.trusted_override)
+    }
+
+    /// Whether `session_id` is currently attached to canonical `workspace_id`.
+    pub fn contains_session(&self, workspace_id: &WorkspaceId, session_id: &str) -> bool {
+        let mut entries = self.entries.borrow_mut();
+        Self::prune_empty(&mut entries);
+        entries
+            .get(workspace_id)
+            .and_then(|entry| entry.sessions.get(session_id))
+            .is_some_and(|weak| weak.strong_count() > 0)
+    }
+
+    /// Attach a loaded session `Host` to its canonical workspace entry, returning any active
+    /// trust override set on that workspace so the caller can synchronize runtime policy.
+    pub fn attach(&self, session_id: &str, host: &Arc<Host>) -> Option<bool> {
+        let ws_id = host.workspace.id().clone();
+        let override_trust = {
+            let mut entries = self.entries.borrow_mut();
+            let entry = entries.entry(ws_id.clone()).or_insert_with(|| WorkspaceEntry {
+                root: ws_id.cwd.clone(),
+                trusted_override: None,
+                sessions: BTreeMap::new(),
+            });
+            entry.prune();
+            entry.sessions.insert(session_id.to_string(), Arc::downgrade(host));
+            entry.trusted_override
+        };
+        let entries_weak = Rc::downgrade(&self.entries);
+        let self_weak = Arc::downgrade(host);
+        host.workspace.set_sibling_sync(Rc::new(move |trusted| {
+            let entries_weak = entries_weak.clone();
+            let ws_key = ws_id.clone();
+            let self_weak = self_weak.clone();
+            Box::pin(async move {
+                let Some(entries_rc) = entries_weak.upgrade() else { return Ok(()) };
+                let siblings: Vec<Arc<Host>> = {
+                    let mut entries = entries_rc.borrow_mut();
+                    Self::prune_empty(&mut entries);
+                    let Some(entry) = entries.get_mut(&ws_key) else { return Ok(()) };
+                    entry.trusted_override = Some(trusted);
+                    entry
+                        .sessions
+                        .values()
+                        .filter_map(Weak::upgrade)
+                        .filter(|h| !std::ptr::eq(Arc::as_ptr(h), self_weak.as_ptr()))
+                        .collect()
+                };
+                for sibling in siblings {
+                    sibling.apply_trust(trusted, "workspace").await?;
+                }
+                Ok(())
+            })
+        }));
+        override_trust
     }
 
     /// Detach `session_id` from `workspace_id`, removing the entry once no live sessions remain.
@@ -165,10 +241,7 @@ impl WorkspaceRegistry {
     /// Snapshot all currently loaded workspaces sorted by canonical `cwd`.
     pub fn list(&self) -> Vec<WorkspaceSnapshot> {
         let mut entries = self.entries.borrow_mut();
-        entries.retain(|_, entry| {
-            entry.prune();
-            !entry.sessions.is_empty()
-        });
+        Self::prune_empty(&mut entries);
         let mut out: Vec<WorkspaceSnapshot> = entries.iter_mut().filter_map(|(id, e)| e.snapshot(id)).collect();
         out.sort_by(|a, b| a.id.cwd.cmp(&b.id.cwd));
         out
@@ -176,38 +249,43 @@ impl WorkspaceRegistry {
 
     /// Number of workspaces with at least one active session.
     pub fn len(&self) -> usize {
-        self.list().len()
+        let mut entries = self.entries.borrow_mut();
+        Self::prune_empty(&mut entries);
+        entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Update trust for every active session in `workspace_id` (optionally persisting via
-    /// [`WorkspaceState::save_trust`]). Returns `Ok(true)` if the workspace is loaded, `Ok(false)`
-    /// otherwise.
-    pub fn set_trust(&self, workspace_id: &WorkspaceId, trusted: bool, persist: bool) -> Result<bool> {
+    /// Update trust for every active session in `workspace_id`, propagating to Lua runtime
+    /// (`mare.trusted`, project plugins/config, and `permissions` sandbox) and optionally
+    /// persisting via `mare_config::trust::set`. Persistence runs before mutating in-memory
+    /// overrides so write failures leave state consistent. Returns `Ok(true)` if the workspace is
+    /// loaded, `Ok(false)` otherwise.
+    pub async fn set_trust(&self, workspace_id: &WorkspaceId, trusted: bool, persist: bool) -> Result<bool> {
         let hosts: Vec<Arc<Host>> = {
             let mut entries = self.entries.borrow_mut();
-            let Some(entry) = entries.get_mut(workspace_id) else {
+            Self::prune_empty(&mut entries);
+            let Some(entry) = entries.get(workspace_id) else {
                 return Ok(false);
             };
-            entry.prune();
-            if entry.sessions.is_empty() {
-                entries.remove(workspace_id);
-                return Ok(false);
-            }
-            entry.trusted_override = Some(trusted);
             entry.sessions.values().filter_map(Weak::upgrade).collect()
         };
-        let Some(first) = hosts.first() else {
+        if hosts.is_empty() {
             return Ok(false);
-        };
+        }
         if persist {
-            first.workspace.save_trust(trusted)?;
+            mare_config::trust::set(&workspace_id.cwd, trusted)?;
+        }
+        {
+            let mut entries = self.entries.borrow_mut();
+            if let Some(entry) = entries.get_mut(workspace_id) {
+                entry.trusted_override = Some(trusted);
+            }
         }
         for host in hosts {
-            host.workspace.set_trusted(trusted);
+            host.apply_trust(trusted, "workspace").await?;
         }
         Ok(true)
     }
@@ -260,11 +338,11 @@ mod tests {
             assert_eq!(id.env_id, "local");
         }
 
-        // Nonexistent child path falls back via dunce::simplified without panicking.
+        // Nonexistent child path resolves its existing symlinked ancestors without panicking.
         let missing = dir.path().join("does-not-exist-yet");
         let id_missing = WorkspaceId::local(&missing);
         assert_eq!(id_missing.env_id, "local");
-        assert_eq!(id_missing.cwd, dunce::simplified(&missing));
+        assert_eq!(id_missing.cwd, mare_shared::paths::normalize_workspace_path(dir.path()).join("does-not-exist-yet"));
     }
 
     #[test]
@@ -277,5 +355,15 @@ mod tests {
         assert!(ws.is_trusted());
         ws.update_config(serde_json::json!({"a": 2}));
         assert_eq!(*ws.config_snapshot.borrow(), serde_json::json!({"a": 2}));
+    }
+
+    #[tokio::test]
+    async fn unloaded_workspace_set_trust_returns_false_without_polluting_state() {
+        let dir = TempDir::new();
+        let ws_id = WorkspaceId::local(dir.path());
+        let reg = WorkspaceRegistry::new();
+        assert!(!reg.set_trust(&ws_id, true, false).await.unwrap());
+        assert!(reg.is_empty());
+        assert!(reg.trusted_override(&ws_id).is_none());
     }
 }

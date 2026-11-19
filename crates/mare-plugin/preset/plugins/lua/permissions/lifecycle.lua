@@ -104,6 +104,9 @@ return function(D)
 		if not valid then
 			return nil, config_err
 		end
+		if not mare.trusted then
+			return false
+		end
 		if mare.args and mare.args.permission then
 			return false
 		end

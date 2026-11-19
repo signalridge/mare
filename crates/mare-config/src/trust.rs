@@ -68,7 +68,7 @@ fn lock_file_with_timeout(p: &Path, timeout: std::time::Duration) -> Result<std:
 }
 
 fn key(cwd: &Path) -> String {
-    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned()
+    mare_shared::paths::normalize_workspace_path(cwd).to_string_lossy().into_owned()
 }
 
 fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {

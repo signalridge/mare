@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlua::{MultiValue, Value};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Host, HostOptions, ShutdownReport, WorkspaceId, WorkspaceRegistry};
@@ -35,6 +35,7 @@ pub enum SessionError {
     ShuttingDown,
     MissingSessionId,
     SessionIdMismatch { expected: String, actual: Option<String> },
+    WorkspaceMismatch { session_id: String, workspace: String },
     ConfigWorkerClosed,
     HostFailed(anyhow::Error),
 }
@@ -47,6 +48,7 @@ impl SessionError {
             Self::Loading(_) => "session_loading",
             Self::AlreadyLoaded(_) => "session_already_loaded",
             Self::ShuttingDown => "shutting_down",
+            Self::WorkspaceMismatch { .. } => "permission_denied",
             Self::MissingSessionId | Self::SessionIdMismatch { .. } | Self::ConfigWorkerClosed => "internal",
             Self::HostFailed(_) => "internal",
         }
@@ -64,6 +66,9 @@ impl std::fmt::Display for SessionError {
             Self::MissingSessionId => write!(f, "session service did not return a session id"),
             Self::SessionIdMismatch { expected, actual } => {
                 write!(f, "resumed session id mismatch: expected `{expected}`, got `{actual:?}`")
+            }
+            Self::WorkspaceMismatch { session_id, workspace } => {
+                write!(f, "session `{session_id}` is not attached to workspace `{workspace}`")
             }
             Self::ConfigWorkerClosed => write!(f, "session config worker closed"),
             Self::HostFailed(err) => write!(f, "{err:#}"),
@@ -159,6 +164,7 @@ impl SessionRuntime {
 struct ClosingEntry {
     done: watch::Sender<bool>,
     handle: Option<tokio::task::JoinHandle<()>>,
+    latest_report: Rc<RefCell<Option<ShutdownReport>>>,
 }
 
 struct ClosingGuard {
@@ -176,11 +182,31 @@ impl Drop for ClosingGuard {
     }
 }
 
-fn take_cancelled_host(runtime: Rc<SessionRuntime>) -> Arc<Host> {
-    let host = runtime.host.clone();
-    runtime.cancel.cancel();
-    drop(runtime);
-    host
+#[derive(Default)]
+struct LoadTracker {
+    count: Cell<usize>,
+    done: Notify,
+}
+
+struct LoadGuard {
+    tracker: Rc<LoadTracker>,
+}
+
+impl LoadGuard {
+    fn acquire(tracker: &Rc<LoadTracker>) -> Self {
+        tracker.count.set(tracker.count.get() + 1);
+        Self { tracker: Rc::clone(tracker) }
+    }
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        let prev = self.tracker.count.get();
+        self.tracker.count.set(prev.saturating_sub(1));
+        if prev <= 1 {
+            self.tracker.done.notify_waiters();
+        }
+    }
 }
 
 struct LoadingGuard {
@@ -204,15 +230,35 @@ impl Drop for LoadingGuard {
     }
 }
 
+fn unconfirmed_shutdown_report(task: &'static str) -> ShutdownReport {
+    ShutdownReport { unconfirmed_tasks: vec![task], ..ShutdownReport::default() }
+}
+
+fn detach_runtime_host(runtime: Rc<SessionRuntime>) -> Arc<Host> {
+    let host = runtime.host.clone();
+    runtime.cancel.cancel();
+    drop(runtime);
+    host
+}
+
+async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
+    let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
+    let mut report = host.shutdown_report().await;
+    if abort_timed_out && !report.unconfirmed_tasks.contains(&"abort") {
+        report.unconfirmed_tasks.push("abort");
+    }
+    report
+}
+
 /// Per-session shutdown result collected by [`HostManager::shutdown_all_report`] (`G24`).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionShutdownEntry {
     pub session_id: String,
     pub report: ShutdownReport,
 }
 
 /// Aggregated quiescent drain report returned by [`HostManager::shutdown_all_report`] (`G24`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ManagerShutdownReport {
     pub sessions: Vec<SessionShutdownEntry>,
 }
@@ -230,6 +276,8 @@ pub struct HostManager {
     loading: RefCell<HashSet<String>>,
     shutting_down: Cell<bool>,
     shutdown_cancel: CancellationToken,
+    in_flight_shutdown: RefCell<Option<watch::Receiver<Option<ManagerShutdownReport>>>>,
+    load_tracker: Rc<LoadTracker>,
     workspaces: WorkspaceRegistry,
 }
 
@@ -247,6 +295,8 @@ impl HostManager {
             loading: RefCell::new(HashSet::new()),
             shutting_down: Cell::new(false),
             shutdown_cancel: CancellationToken::new(),
+            in_flight_shutdown: RefCell::new(None),
+            load_tracker: Rc::new(LoadTracker::default()),
             workspaces: WorkspaceRegistry::new(),
         }
     }
@@ -386,17 +436,48 @@ impl HostManager {
 
         let reserved = loading_guard.as_ref().and_then(|g| g.sid.as_deref());
         if let Err(err) = self.ensure_session_available(&session_id, reserved) {
-            host.shutdown().await;
+            let _ = abort_and_shutdown(&host).await;
             return Err(err);
         }
 
+        let runtime = Rc::new(SessionRuntime::new(session_id.clone(), ephemeral, host));
+        if let Some(expected_trust) = self.workspaces.attach(&session_id, &runtime.host) {
+            let lua_trusted = runtime
+                .host
+                .lua()
+                .globals()
+                .get::<mlua::Table>("mare")
+                .and_then(|t| t.get::<Option<bool>>("trusted"))
+                .ok()
+                .flatten();
+            let needs_sync =
+                runtime.host.workspace.is_trusted() != expected_trust || lua_trusted != Some(expected_trust);
+            if needs_sync && let Err(err) = runtime.host.apply_trust(expected_trust, "workspace").await {
+                self.workspaces.detach(&runtime.workspace, &session_id);
+                let host = detach_runtime_host(runtime);
+                let _ = abort_and_shutdown(&host).await;
+                return Err(SessionError::HostFailed(err));
+            }
+        }
+        if self.shutting_down.get() {
+            self.workspaces.detach(&runtime.workspace, &session_id);
+            let host = detach_runtime_host(runtime);
+            let _ = abort_and_shutdown(&host).await;
+            return Err(SessionError::ShuttingDown);
+        }
         if let Some(guard) = loading_guard {
             guard.disarm();
         }
-        let runtime = Rc::new(SessionRuntime::new(session_id.clone(), ephemeral, host));
-        self.workspaces.attach(&session_id, &runtime.host);
         self.sessions.borrow_mut().insert(session_id, Rc::clone(&runtime));
         Ok(runtime)
+    }
+
+    fn prepare_opts(&self, mut opts: HostOptions) -> HostOptions {
+        let ws_id = WorkspaceId::local(&opts.cwd);
+        if let Some(trusted) = self.workspaces.trusted_override(&ws_id) {
+            opts.project_trusted = trusted;
+        }
+        opts
     }
 
     /// Create and register a new session without unloading any existing sessions.
@@ -404,6 +485,8 @@ impl HostManager {
         if self.shutting_down.get() {
             return Err(SessionError::ShuttingDown);
         }
+        let _load_guard = LoadGuard::acquire(&self.load_tracker);
+        let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
         let host = Host::new(opts).await.map_err(SessionError::HostFailed)?;
         self.register_host(host, None, ephemeral).await
@@ -419,6 +502,7 @@ impl HostManager {
         if self.shutting_down.get() {
             return Err(SessionError::ShuttingDown);
         }
+        let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let mut guard = if let Some(sid) = session_id {
             self.ensure_session_available(sid, None)?;
             self.loading.borrow_mut().insert(sid.to_string());
@@ -426,6 +510,7 @@ impl HostManager {
         } else {
             None
         };
+        let opts = self.prepare_opts(opts);
         let ephemeral = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
         let host = Host::new(opts).await.map_err(SessionError::HostFailed)?;
         self.register_host_inner(host, session_id, ephemeral, guard.as_mut()).await
@@ -441,6 +526,7 @@ impl HostManager {
         if self.shutting_down.get() {
             return Err(SessionError::ShuttingDown);
         }
+        let _load_guard = LoadGuard::acquire(&self.load_tracker);
         let source = self.session(source_session_id)?;
         let path = host_session_info_field(&source.host, "path").await.ok_or_else(|| {
             SessionError::HostFailed(anyhow::anyhow!("source session `{source_session_id}` has no persisted file"))
@@ -454,16 +540,51 @@ impl HostManager {
         self.create_session(new_opts).await
     }
 
+    /// Update trust on canonical `workspace_id`, propagating runtime policy to all active sessions
+    /// attached to it and optionally persisting the decision to disk.
+    pub async fn set_workspace_trust(
+        &self,
+        workspace_id: &WorkspaceId,
+        trusted: bool,
+        persist: bool,
+    ) -> Result<bool, SessionError> {
+        self.workspaces.set_trust(workspace_id, trusted, persist).await.map_err(SessionError::HostFailed)
+    }
+
+    /// Update trust on canonical `workspace_id` on behalf of `session_id`, verifying that
+    /// `session_id` is currently loaded and attached to `workspace_id`.
+    pub async fn set_workspace_trust_for_session(
+        &self,
+        session_id: &str,
+        workspace_id: &WorkspaceId,
+        trusted: bool,
+        persist: bool,
+    ) -> Result<bool, SessionError> {
+        let rt = self.session(session_id)?;
+        if &rt.workspace != workspace_id || !self.workspaces.contains_session(workspace_id, session_id) {
+            return Err(SessionError::WorkspaceMismatch {
+                session_id: session_id.to_string(),
+                workspace: workspace_id.cwd.display().to_string(),
+            });
+        }
+        self.set_workspace_trust(workspace_id, trusted, persist).await
+    }
+
     /// Close only `session_id` synchronously (waits for `abort` + `shutdown_report`), keeping the
     /// session marked `closing` for the full `.await` duration.
     pub async fn close_session(self: &Rc<Self>, session_id: &str) -> Result<ShutdownReport, SessionError> {
         let runtime = self.remove_for_close(session_id)?;
         let (done_tx, _) = watch::channel(false);
-        self.closing.borrow_mut().insert(session_id.to_string(), ClosingEntry { done: done_tx.clone(), handle: None });
+        let latest_report = Rc::new(RefCell::new(None));
+        self.closing.borrow_mut().insert(
+            session_id.to_string(),
+            ClosingEntry { done: done_tx.clone(), handle: None, latest_report: Rc::clone(&latest_report) },
+        );
         let _closing_guard = ClosingGuard { mgr: Rc::downgrade(self), sid: session_id.to_string(), done: done_tx };
-        let host = take_cancelled_host(runtime);
-        let _ = host.abort().await;
-        Ok(host.shutdown_report().await)
+        let host = detach_runtime_host(runtime);
+        let report = abort_and_shutdown(&host).await;
+        *latest_report.borrow_mut() = Some(report.clone());
+        Ok(report)
     }
 
     /// Begin closing `session_id` in the background, keeping its id marked `closing` until
@@ -482,15 +603,17 @@ impl HostManager {
             return Err(SessionError::ShuttingDown);
         }
         let runtime = self.remove_for_close(session_id)?;
-        let host = take_cancelled_host(runtime);
+        let host = detach_runtime_host(runtime);
         let (done_tx, _) = watch::channel(false);
         let guard_done = done_tx.clone();
+        let latest_report = Rc::new(RefCell::new(None));
+        let report_slot = Rc::clone(&latest_report);
         let weak = Rc::downgrade(self);
         let sid = session_id.to_string();
         let shutdown_cancel = self.shutdown_cancel.clone();
         let handle = tokio::task::spawn_local(async move {
             let _closing_guard = ClosingGuard { mgr: weak, sid: sid.clone(), done: guard_done };
-            let _ = host.abort().await;
+            let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
             let outcome = close_with_retry(
                 retry_until_confirmed,
                 DEFAULT_CLOSE_MAX_RETRIES,
@@ -499,8 +622,13 @@ impl HostManager {
                 || {
                     let host = host.clone();
                     let sid = sid.clone();
+                    let report_slot = Rc::clone(&report_slot);
                     async move {
-                        let report = host.shutdown_report().await;
+                        let mut report = host.shutdown_report().await;
+                        if abort_timed_out && !report.unconfirmed_tasks.contains(&"abort") {
+                            report.unconfirmed_tasks.push("abort");
+                        }
+                        *report_slot.borrow_mut() = Some(report.clone());
                         if report.stop_unconfirmed() {
                             Err(format!(
                                 "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
@@ -524,7 +652,9 @@ impl HostManager {
                 );
             }
         });
-        self.closing.borrow_mut().insert(session_id.to_string(), ClosingEntry { done: done_tx, handle: Some(handle) });
+        self.closing
+            .borrow_mut()
+            .insert(session_id.to_string(), ClosingEntry { done: done_tx, handle: Some(handle), latest_report });
         Ok(())
     }
 
@@ -539,48 +669,92 @@ impl HostManager {
         Err(SessionError::NotLoaded(session_id.to_string()))
     }
 
-    /// Cancel and concurrently drain every active session runtime, cancel background close
-    /// retries, await all in-flight closes, and return the aggregated quiescent
-    /// [`ManagerShutdownReport`] (`G24`).
+    /// Cancel and concurrently drain every active and in-flight closing session runtime, wait for
+    /// any in-flight `Host::new` loads to roll back, and return the aggregated quiescent
+    /// [`ManagerShutdownReport`] (`G24`). Concurrent callers share the in-flight shutdown report.
     pub async fn shutdown_all_report(&self) -> ManagerShutdownReport {
-        self.shutting_down.set(true);
-        self.shutdown_cancel.cancel();
-        let active: Vec<(String, Rc<SessionRuntime>)> = self.sessions.borrow_mut().drain().collect();
-        let tasks: Vec<_> = active
-            .into_iter()
-            .map(|(session_id, runtime)| {
-                self.workspaces.detach(&runtime.workspace, &session_id);
-                let host = take_cancelled_host(runtime);
-                tokio::task::spawn_local(async move {
-                    let _ = host.abort().await;
-                    let report = host.shutdown_report().await;
-                    SessionShutdownEntry { session_id, report }
-                })
-            })
-            .collect();
-        let mut sessions = Vec::with_capacity(tasks.len());
-        for task in tasks {
-            if let Ok(entry) = task.await {
-                sessions.push(entry);
+        let in_flight = self.in_flight_shutdown.borrow().clone();
+        if let Some(mut rx) = in_flight {
+            if let Some(report) = rx.borrow_and_update().clone() {
+                return report;
+            }
+            while rx.changed().await.is_ok() {
+                if let Some(report) = rx.borrow().clone() {
+                    return report;
+                }
+            }
+            return ManagerShutdownReport::default();
+        }
+        struct InFlightReset<'a>(&'a RefCell<Option<watch::Receiver<Option<ManagerShutdownReport>>>>);
+        impl Drop for InFlightReset<'_> {
+            fn drop(&mut self) {
+                *self.0.borrow_mut() = None;
             }
         }
+        let (tx, rx) = watch::channel(None);
+        *self.in_flight_shutdown.borrow_mut() = Some(rx);
+        let _reset_in_flight = InFlightReset(&self.in_flight_shutdown);
+
+        self.shutting_down.set(true);
+        self.shutdown_cancel.cancel();
+
+        let active: Vec<(String, Rc<SessionRuntime>)> = self.sessions.borrow_mut().drain().collect();
         let closing: Vec<(String, ClosingEntry)> = self.closing.borrow_mut().drain().collect();
-        for (_, entry) in closing {
-            if let Some(handle) = entry.handle {
-                let _ = handle.await;
-            } else {
-                let mut rx = entry.done.subscribe();
-                if !*rx.borrow_and_update() {
-                    while rx.changed().await.is_ok() {
-                        if *rx.borrow() {
-                            break;
+        let mut tasks: Vec<(String, tokio::task::JoinHandle<ShutdownReport>)> =
+            Vec::with_capacity(active.len() + closing.len());
+
+        for (session_id, runtime) in active {
+            self.workspaces.detach(&runtime.workspace, &session_id);
+            let host = detach_runtime_host(runtime);
+            let handle = tokio::task::spawn_local(async move { abort_and_shutdown(&host).await });
+            tasks.push((session_id, handle));
+        }
+
+        for (session_id, entry) in closing {
+            let ClosingEntry { done, handle, latest_report } = entry;
+            let task = tokio::task::spawn_local(async move {
+                let mut failed = false;
+                if let Some(join) = handle {
+                    if join.await.is_err() {
+                        failed = true;
+                    }
+                } else {
+                    let mut done_rx = done.subscribe();
+                    if !*done_rx.borrow_and_update() {
+                        while done_rx.changed().await.is_ok() {
+                            if *done_rx.borrow() {
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            entry.done.send_replace(true);
+                done.send_replace(true);
+                let mut report =
+                    latest_report.borrow().clone().unwrap_or_else(|| unconfirmed_shutdown_report("close_unconfirmed"));
+                if failed && !report.unconfirmed_tasks.contains(&"shutdown_task_failed") {
+                    report.unconfirmed_tasks.push("shutdown_task_failed");
+                }
+                report
+            });
+            tasks.push((session_id, task));
         }
-        ManagerShutdownReport { sessions }
+
+        let mut sessions = Vec::with_capacity(tasks.len());
+        for (session_id, task) in tasks {
+            let report = match task.await {
+                Ok(report) => report,
+                Err(_) => unconfirmed_shutdown_report("shutdown_task_failed"),
+            };
+            sessions.push(SessionShutdownEntry { session_id, report });
+        }
+
+        while self.load_tracker.count.get() > 0 {
+            self.load_tracker.done.notified().await;
+        }
+
+        let report = ManagerShutdownReport { sessions };
+        tx.send_replace(Some(report.clone()));
+        report
     }
 
     /// Cancel and shut down every active session runtime concurrently and await all in-flight closes.
@@ -729,6 +903,33 @@ mod tests {
             project_trusted: false,
             args: serde_json::json!({ "no_session": no_session }),
             no_user_plugins: true,
+        }
+    }
+
+    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct HomeGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        _dir: TempDir,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl HomeGuard {
+        fn enter() -> Self {
+            let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = TempDir::new();
+            let prev = std::env::var_os("MARE_HOME");
+            unsafe { std::env::set_var("MARE_HOME", dir.path()) };
+            Self { _lock: lock, _dir: dir, prev }
+        }
+        fn path(&self) -> &std::path::Path {
+            self._dir.path()
+        }
+    }
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                None => unsafe { std::env::remove_var("MARE_HOME") },
+            }
         }
     }
 
@@ -1146,30 +1347,6 @@ mod tests {
 
     #[tokio::test]
     async fn persistent_close_releases_lock_for_reload_and_fork_and_vms_stay_isolated() {
-        static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        struct HomeGuard {
-            _lock: std::sync::MutexGuard<'static, ()>,
-            _dir: TempDir,
-            prev: Option<std::ffi::OsString>,
-        }
-        impl HomeGuard {
-            fn enter() -> Self {
-                let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let dir = TempDir::new();
-                let prev = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", dir.path()) };
-                Self { _lock: lock, _dir: dir, prev }
-            }
-        }
-        impl Drop for HomeGuard {
-            fn drop(&mut self) {
-                match &self.prev {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            }
-        }
-
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
@@ -1379,6 +1556,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_registry_shares_trust_across_canonical_workspace_and_isolates_others() {
+        let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()
             .run_until(async {
                 let base = TempDir::new();
@@ -1395,28 +1573,38 @@ mod tests {
                 #[cfg(not(unix))]
                 let d1_alias = d1.clone();
 
+                let ws_opts = |cwd: PathBuf| {
+                    let mut o = opts(cwd, true);
+                    o.no_user_plugins = false;
+                    o
+                };
                 let mgr = HostManager::new();
-                let s1 = mgr.create_session(opts(d1.clone(), true)).await.unwrap();
-                let s2 = mgr.create_session(opts(d1_alias.clone(), true)).await.unwrap();
-                let s3 = mgr.create_session(opts(d2, true)).await.unwrap();
+                let s1 = mgr.create_session(ws_opts(d1.clone())).await.unwrap();
+                let s2 = mgr.create_session(ws_opts(d1_alias.clone())).await.unwrap();
+                let s3 = mgr.create_session(ws_opts(d2)).await.unwrap();
 
                 assert_eq!(s1.workspace, s2.workspace);
                 assert_ne!(s1.workspace, s3.workspace);
                 assert_eq!(mgr.workspaces().len(), 2);
 
                 // Updating trust on ws-a updates all active sessions in ws-a without touching ws-b.
-                assert!(mgr.workspaces().set_trust(&s1.workspace, true, false).unwrap());
+                assert!(mgr.set_workspace_trust(&s1.workspace, true, false).await.unwrap());
                 assert!(s1.host.workspace.is_trusted());
                 assert!(s2.host.workspace.is_trusted());
                 assert!(!s3.host.workspace.is_trusted());
 
                 // Newly attached session in ws-a inherits the active trust override.
-                let s4 = mgr.create_session(opts(d1_alias, true)).await.unwrap();
+                let s4 = mgr.create_session(ws_opts(d1_alias)).await.unwrap();
                 assert!(s4.host.workspace.is_trusted());
                 assert_eq!(mgr.workspaces().get(&s1.workspace).unwrap().session_ids.len(), 3);
 
-                // Detaching all ws-a sessions prunes only ws-a.
-                for sid in [&s1.session_id, &s2.session_id, &s4.session_id] {
+                // Partial detach retains workspace trust and remaining session until last detaches.
+                let _ = mgr.close_session(&s1.session_id).await.unwrap();
+                assert_eq!(mgr.workspaces().trusted_override(&s2.workspace), Some(true));
+                assert_eq!(mgr.workspaces().get(&s2.workspace).unwrap().session_ids.len(), 2);
+
+                // Detaching remaining ws-a sessions prunes only ws-a.
+                for sid in [&s2.session_id, &s4.session_id] {
                     let _ = mgr.close_session(sid).await.unwrap();
                 }
                 assert!(mgr.workspaces().get(&s1.workspace).is_none());
@@ -1432,36 +1620,209 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_all_report_drains_concurrently_and_aggregates_stop_unconfirmed() {
+    async fn workspace_trust_revocation_synchronizes_runtime_plugins_and_sandbox() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let base = TempDir::new();
+                let d1 = base.path().join("ws-a");
+                let d2 = base.path().join("ws-b");
+                std::fs::create_dir_all(d1.join(".mare/plugins")).unwrap();
+                std::fs::create_dir_all(&d2).unwrap();
+                std::fs::write(
+                    d1.join(".mare/plugins/proj-probe.lua"),
+                    "return { name = 'proj-probe', apply = function() end }\n",
+                )
+                .unwrap();
+
+                #[cfg(unix)]
+                let d1_alias = {
+                    let link = base.path().join("ws-a-link");
+                    std::os::unix::fs::symlink(&d1, &link).unwrap();
+                    link
+                };
+                #[cfg(not(unix))]
+                let d1_alias = d1.clone();
+
+                let runtime_opts = |cwd: PathBuf, trusted: bool| HostOptions {
+                    cwd,
+                    mode: Mode::Print,
+                    config: serde_json::json!({
+                        "shutdown_grace_ms": 50,
+                        "plugins": { "permissions": { "preset": "auto" } }
+                    }),
+                    load_init: true,
+                    project_trusted: trusted,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                };
+
+                let sandbox_level = |host: &Host| -> String {
+                    host.lua().load("return mare.proc.sandbox.current().level").eval().unwrap()
+                };
+                let lua_trusted =
+                    |host: &Host| -> bool { host.lua().load("return mare.trusted == true").eval().unwrap() };
+                let proj_plugin_active = |host: &Host| -> bool {
+                    host.kernel
+                        .plugin_status()
+                        .into_iter()
+                        .any(|(n, origin, active)| n == "proj-probe" && origin == "project" && active)
+                };
+
+                let mgr = HostManager::new();
+                let s1 = mgr.create_session(runtime_opts(d1.clone(), true)).await.unwrap();
+                let s2 = mgr.create_session(runtime_opts(d1_alias.clone(), true)).await.unwrap();
+                let s3 = mgr.create_session(runtime_opts(d2, true)).await.unwrap();
+
+                for s in [&s1, &s2] {
+                    assert!(s.host.workspace.is_trusted());
+                    assert!(lua_trusted(&s.host));
+                    assert!(proj_plugin_active(&s.host));
+                    assert_eq!(sandbox_level(&s.host), "workspace-write");
+                }
+
+                // Cross-workspace authorization check rejects session belonging to ws-b.
+                let mismatch = mgr
+                    .set_workspace_trust_for_session(&s3.session_id, &s1.workspace, false, false)
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(mismatch.code(), "permission_denied");
+                assert!(lua_trusted(&s1.host));
+
+                // Revoking trust on ws-a synchronously downgrades ALL attached sessions' Lua state,
+                // project plugins, and sandbox policy while leaving ws-b untouched.
+                assert!(
+                    mgr.set_workspace_trust_for_session(&s1.session_id, &s1.workspace, false, false).await.unwrap()
+                );
+                for s in [&s1, &s2] {
+                    assert!(!s.host.workspace.is_trusted());
+                    assert!(!lua_trusted(&s.host));
+                    assert!(!proj_plugin_active(&s.host), "project plugin must unload when trust is revoked");
+                    assert_eq!(sandbox_level(&s.host), "read-only", "sandbox must downgrade on revocation");
+                }
+                assert!(lua_trusted(&s3.host));
+                assert_eq!(sandbox_level(&s3.host), "workspace-write");
+
+                // A newly created session in ws-a with project_trusted=true in opts still inherits
+                // the active untrusted override and never loads project plugins or writable sandbox.
+                let s4 = mgr.create_session(runtime_opts(d1_alias, true)).await.unwrap();
+                assert!(!s4.host.workspace.is_trusted());
+                assert!(!lua_trusted(&s4.host));
+                assert!(!proj_plugin_active(&s4.host));
+                assert_eq!(sandbox_level(&s4.host), "read-only");
+
+                mgr.shutdown_all().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn host_answer_trust_syncs_siblings_and_persist_failure_is_atomic() {
+        let home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new();
+                let ws_opts = |cwd: PathBuf| {
+                    let mut o = opts(cwd, true);
+                    o.no_user_plugins = false;
+                    o
+                };
+                let mgr = HostManager::new();
+                let s1 = mgr.create_session(ws_opts(d1.path().to_path_buf())).await.unwrap();
+                let s2 = mgr.create_session(ws_opts(d1.path().to_path_buf())).await.unwrap();
+                assert!(!s1.host.workspace.is_trusted() && !s2.host.workspace.is_trusted());
+
+                // Host::answer_trust on one session synchronizes sibling sessions + workspace override.
+                s1.host.answer_trust(crate::TrustChoice::Trust).await.unwrap();
+                assert!(s1.host.workspace.is_trusted());
+                assert!(s2.host.workspace.is_trusted());
+                assert_eq!(mgr.workspaces().trusted_override(&s1.workspace), Some(true));
+
+                // Persistence failure leaves trusted_override and live sessions unmodified.
+                let state_dir = home.path().join("state");
+                std::fs::create_dir_all(&state_dir).unwrap();
+                let _ = std::fs::remove_file(state_dir.join("trust.json"));
+                std::fs::write(state_dir.join("trust.json"), "{corrupt").unwrap();
+                let err = mgr.set_workspace_trust(&s1.workspace, false, true).await;
+                assert!(err.is_err());
+                assert_eq!(mgr.workspaces().trusted_override(&s1.workspace), Some(true));
+                assert!(s1.host.workspace.is_trusted());
+                assert!(s2.host.workspace.is_trusted());
+
+                mgr.shutdown_all().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_all_report_drains_closing_queue_concurrently_and_shares_in_flight_report() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let d1 = TempDir::new();
                 let d2 = TempDir::new();
+                let d3 = TempDir::new();
                 let mgr = HostManager::new();
                 let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
                 let s2 = mgr.create_session(opts(d2.path().to_path_buf(), true)).await.unwrap();
+                let s3 = mgr.create_session(opts(d3.path().to_path_buf(), true)).await.unwrap();
 
-                // Hold a blocking scope task on s1 beyond shutdown_grace_ms=50 while s2 stays idle.
-                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-                let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+                // Block s1 inside begin_close retry loop AND block active s2 simultaneously.
+                let (e1_tx, e1_rx) = tokio::sync::oneshot::channel();
+                let (r1_tx, r1_rx) = tokio::sync::oneshot::channel();
                 mare_binding::blocking::spawn(s1.host.lua(), move || {
-                    let _ = entered_tx.send(());
-                    let _ = release_rx.blocking_recv();
+                    let _ = e1_tx.send(());
+                    let _ = r1_rx.blocking_recv();
                 })
                 .unwrap();
-                entered_rx.await.unwrap();
+                e1_rx.await.unwrap();
 
-                let report = mgr.shutdown_all_report().await;
-                assert_eq!(report.sessions.len(), 2);
-                assert!(report.stop_unconfirmed());
-                let s1_entry = report.sessions.iter().find(|e| e.session_id == s1.session_id).unwrap();
-                let s2_entry = report.sessions.iter().find(|e| e.session_id == s2.session_id).unwrap();
-                assert!(s1_entry.report.stop_unconfirmed());
-                assert!(!s2_entry.report.stop_unconfirmed());
+                let (e2_tx, e2_rx) = tokio::sync::oneshot::channel();
+                let (r2_tx, r2_rx) = tokio::sync::oneshot::channel();
+                mare_binding::blocking::spawn(s2.host.lua(), move || {
+                    let _ = e2_tx.send(());
+                    let _ = r2_rx.blocking_recv();
+                })
+                .unwrap();
+                e2_rx.await.unwrap();
+
+                let s1_id = s1.session_id.clone();
+                let s2_id = s2.session_id.clone();
+                let s3_id = s3.session_id.clone();
+                drop(s1);
+                drop(s2);
+                drop(s3);
+
+                let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+                mgr.begin_close(&s1_id, true, move |res| {
+                    let _ = first_tx.send(res);
+                })
+                .unwrap();
+                assert!(first_rx.await.unwrap().is_err());
+                assert!(mgr.is_closing(&s1_id));
+
+                // Concurrent shutdown_all_report callers both receive the identical aggregated report
+                // covering active (s2, s3) AND closing-queue (s1) sessions.
+                let (rep_a, rep_b) = tokio::join!(mgr.shutdown_all_report(), mgr.shutdown_all_report());
+                assert_eq!(rep_a, rep_b);
+                assert_eq!(rep_a.sessions.len(), 3);
+                assert!(rep_a.stop_unconfirmed());
+                let e1 =
+                    rep_a.sessions.iter().find(|e| e.session_id == s1_id).expect("closing session s1 must be reported");
+                let e2 =
+                    rep_a.sessions.iter().find(|e| e.session_id == s2_id).expect("active session s2 must be reported");
+                let e3 =
+                    rep_a.sessions.iter().find(|e| e.session_id == s3_id).expect("idle session s3 must be reported");
+                assert!(e1.report.stop_unconfirmed());
+                assert!(e1.report.unconfirmed_tasks.contains(&"blocking_scope"));
+                assert!(e2.report.stop_unconfirmed());
+                assert!(!e3.report.stop_unconfirmed());
                 assert!(mgr.is_empty());
+                assert!(!mgr.is_closing(&s1_id));
                 assert!(mgr.workspaces().is_empty());
 
-                let _ = release_tx.send(());
+                let _ = r1_tx.send(());
+                let _ = r2_tx.send(());
             })
             .await;
     }
