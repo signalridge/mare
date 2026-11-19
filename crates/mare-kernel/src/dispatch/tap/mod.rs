@@ -30,7 +30,7 @@ use crate::Kernel;
 use crate::dispatch::runtime_fields::project_tap_arg;
 
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
-use log::{EventLogInner, EventLogState, format_session_epoch, latest_session_epoch_and_tail, rotate_epoch};
+use log::{EventLogInner, EventLogState, latest_session_epoch_and_tail, rotate_epoch, set_current_epoch};
 
 /// Default maximum number of entries retained in a session's in-memory event log.
 pub const SESSION_LOG_CAPACITY: usize = 4096;
@@ -258,8 +258,7 @@ impl EventLog {
     pub fn set_session(&self, session_id: Option<String>) {
         let mut st = self.lock();
         if st.entries.is_empty() && st.next_seq == 1 {
-            st.session_id = session_id;
-            st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
+            set_current_epoch(&mut st, session_id);
         } else if st.session_id != session_id {
             rotate_epoch(&mut st, session_id);
         }

@@ -67,6 +67,7 @@ pub(super) struct EventLogState {
     pub(super) pending_required_waiters: usize,
     pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
     pub(super) retained_by_session: HashMap<Option<String>, (String, std::collections::BTreeMap<String, Value>)>,
+    pub(super) epoch_meta: HashMap<String, (Option<String>, u64)>,
     pub(super) next_consumer_id: u64,
     pub(super) consumers: Vec<ConsumerSlot>,
 }
@@ -83,10 +84,18 @@ pub(super) fn format_session_epoch(session_id: Option<&str>, nonce: &str, counte
     format!("{}#{nonce}:{counter}", session_id.unwrap_or(""))
 }
 
+pub(super) fn set_current_epoch(st: &mut EventLogState, session_id: Option<String>) {
+    st.session_id = session_id;
+    st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
+    st.epoch_meta.insert(st.session_epoch.clone(), (st.session_id.clone(), st.epoch_counter));
+}
+
 impl Default for EventLogState {
     fn default() -> Self {
         let epoch_nonce = new_epoch_nonce();
         let session_epoch = format_session_epoch(None, &epoch_nonce, 1);
+        let mut epoch_meta = HashMap::new();
+        epoch_meta.insert(session_epoch.clone(), (None, 1));
         Self {
             limits: EventLogLimits::default(),
             public_extra: Vec::new(),
@@ -104,6 +113,7 @@ impl Default for EventLogState {
             pending_required_waiters: 0,
             last_evicted_seq_by_epoch: HashMap::new(),
             retained_by_session: HashMap::new(),
+            epoch_meta,
             next_consumer_id: 1,
             consumers: Vec::new(),
         }
@@ -184,13 +194,15 @@ pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &Session
     }
     match target {
         SessionTarget::Exact(sid) => {
-            let prefix = format!("{sid}#");
             if let Some((epoch, seq)) = st
                 .last_evicted_seq_by_epoch
                 .iter()
-                .filter_map(|(k, v)| k.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok()).map(|n| (n, k, *v)))
-                .max_by_key(|(n, _, _)| *n)
-                .map(|(_, k, v)| (k.clone(), v))
+                .filter_map(|(epoch, &seq)| {
+                    let (entry_sid, counter) = st.epoch_meta.get(epoch)?;
+                    (entry_sid.as_deref() == Some(sid.as_str())).then_some((*counter, epoch, seq))
+                })
+                .max_by_key(|(counter, _, _)| *counter)
+                .map(|(_, epoch, seq)| (epoch.clone(), seq))
             {
                 (epoch, seq)
             } else {
@@ -247,8 +259,7 @@ pub(super) fn record_retained_locked(st: &mut EventLogState, event: &str, payloa
 
 pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
     st.epoch_counter += 1;
-    st.session_id = next_session_id;
-    st.session_epoch = format_session_epoch(st.session_id.as_deref(), &st.epoch_nonce, st.epoch_counter);
+    set_current_epoch(st, next_session_id);
     st.next_seq = 1;
     st.active_turn_id = None;
     st.pending_retained.clear();
@@ -260,17 +271,18 @@ pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<Strin
 }
 
 pub(super) fn prune_stale_evicted_epochs(st: &mut EventLogState) {
-    let mut keep: HashSet<&str> = HashSet::new();
-    keep.insert(st.session_epoch.as_str());
+    let mut keep: HashSet<String> = HashSet::new();
+    keep.insert(st.session_epoch.clone());
     for entry in &st.entries {
-        keep.insert(entry.session_epoch.as_str());
+        keep.insert(entry.session_epoch.clone());
     }
     for c in &st.consumers {
         if c.alive {
-            keep.insert(c.last_epoch.as_str());
+            keep.insert(c.last_epoch.clone());
         }
     }
     st.last_evicted_seq_by_epoch.retain(|epoch, _| keep.contains(epoch.as_str()));
+    st.epoch_meta.retain(|epoch, _| keep.contains(epoch.as_str()));
 }
 
 pub(super) fn has_room(st: &EventLogState, needed_bytes: usize, limit_cap: usize, limit_bytes: usize) -> bool {
