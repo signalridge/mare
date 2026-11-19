@@ -30,14 +30,14 @@ pub fn lock_path(path: &Path) -> PathBuf {
 
 /// Private rollback intent written before an odd lock revision. It preserves the append batch's
 /// start offset if the process exits before the journal truncate is durable.
-pub(crate) fn rollback_path(path: &Path) -> PathBuf {
+pub fn rollback_path(path: &Path) -> PathBuf {
     let mut s = lock_path(path).into_os_string();
     s.push(".rollback");
     PathBuf::from(s)
 }
 
 /// Rebuildable durable-prefix watermark used by lock-free fork readers.
-pub(crate) fn commit_path(path: &Path) -> PathBuf {
+pub fn commit_path(path: &Path) -> PathBuf {
     let mut s = lock_path(path).into_os_string();
     s.push(".commit");
     PathBuf::from(s)

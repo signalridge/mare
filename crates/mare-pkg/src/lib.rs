@@ -93,5 +93,39 @@ pub const DEFAULT_CONCURRENCY: usize = 8;
 /// `extras.json` format version this mare writes (older files are migrated when written back).
 pub const EXTRAS_VERSION: u32 = 1;
 
+/// `mare-pkg`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::PackageLock,
+        root: mare_shared::artifact::Root::Config,
+        pattern: "mare-lock.json",
+        sidecars: &["mare-lock.json.lock"],
+        owner: "mare-pkg::lock",
+        format: mare_shared::artifact::Format::JsonDoc,
+        version: Some(lock::LOCK_VERSION),
+        write: mare_shared::artifact::WriteKind::Atomic,
+        lock: mare_shared::artifact::LockKind::Flock,
+        corrupt: mare_shared::artifact::CorruptPolicy::Refuse,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::Files(1),
+        content: mare_shared::artifact::ContentClass::Plain,
+    },
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::PackageExtras,
+        root: mare_shared::artifact::Root::Config,
+        pattern: "extras.json",
+        sidecars: &["extras.json.lock"],
+        owner: "mare-pkg::extras",
+        format: mare_shared::artifact::Format::JsonDoc,
+        version: Some(EXTRAS_VERSION),
+        write: mare_shared::artifact::WriteKind::Atomic,
+        lock: mare_shared::artifact::LockKind::Flock,
+        corrupt: mare_shared::artifact::CorruptPolicy::Refuse,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::Files(1),
+        content: mare_shared::artifact::ContentClass::Plain,
+    },
+];
+
 #[cfg(test)]
 mod tests;

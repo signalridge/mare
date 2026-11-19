@@ -43,11 +43,96 @@ pub use entries::{
 };
 pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
 pub use format::{CURRENT_VERSION, check_header};
-pub use lock::{LockGuard, file_identity, lock_path, lock_session, private_dir, sync_dir};
+pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, rollback_path, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
 pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};
 pub(crate) use validate::parse_line;
 pub use validate::{Checkpoint, OpenStats};
+
+/// `mare-store`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::SessionJournal,
+        root: mare_shared::artifact::Root::State,
+        pattern: "sessions/*/*.jsonl",
+        sidecars: &[],
+        owner: "mare-store",
+        format: mare_shared::artifact::Format::Jsonl,
+        version: Some(CURRENT_VERSION as u32),
+        write: mare_shared::artifact::WriteKind::Append,
+        lock: mare_shared::artifact::LockKind::Lease,
+        corrupt: mare_shared::artifact::CorruptPolicy::Journal,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::UserOwned,
+        content: mare_shared::artifact::ContentClass::UserContent,
+    },
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::SessionLock,
+        root: mare_shared::artifact::Root::State,
+        pattern: "sessions/*/*.jsonl.lock",
+        sidecars: &[],
+        owner: "mare-store::lock",
+        format: mare_shared::artifact::Format::Binary,
+        version: None,
+        write: mare_shared::artifact::WriteKind::OpenExclusive,
+        lock: mare_shared::artifact::LockKind::Lease,
+        corrupt: mare_shared::artifact::CorruptPolicy::Journal,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::WithParent,
+        content: mare_shared::artifact::ContentClass::Plain,
+    },
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::SessionRollback,
+        root: mare_shared::artifact::Root::State,
+        pattern: "sessions/*/*.jsonl.lock.rollback",
+        sidecars: &[],
+        owner: "mare-store::lock",
+        format: mare_shared::artifact::Format::Binary,
+        version: None,
+        write: mare_shared::artifact::WriteKind::Atomic,
+        lock: mare_shared::artifact::LockKind::Lease,
+        corrupt: mare_shared::artifact::CorruptPolicy::Journal,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::WithParent,
+        content: mare_shared::artifact::ContentClass::Plain,
+    },
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::SessionCommit,
+        root: mare_shared::artifact::Root::State,
+        pattern: "sessions/*/*.jsonl.lock.commit",
+        sidecars: &[],
+        owner: "mare-store::lock",
+        format: mare_shared::artifact::Format::Binary,
+        version: None,
+        write: mare_shared::artifact::WriteKind::Atomic,
+        lock: mare_shared::artifact::LockKind::Lease,
+        corrupt: mare_shared::artifact::CorruptPolicy::Journal,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::WithParent,
+        content: mare_shared::artifact::ContentClass::Plain,
+    },
+    mare_shared::artifact::Artifact {
+        id: mare_shared::artifact::ArtifactId::SessionIndex,
+        root: mare_shared::artifact::Root::State,
+        pattern: "sessions/index.sqlite",
+        sidecars: &[
+            "sessions/index.sqlite.lock",
+            "sessions/index.sqlite-wal",
+            "sessions/index.sqlite-shm",
+            "sessions/index.sqlite-journal",
+            "sessions/index.sqlite.bad-*",
+        ],
+        owner: "mare-store::index",
+        format: mare_shared::artifact::Format::Sqlite,
+        version: Some(index::SCHEMA_VERSION as u32),
+        write: mare_shared::artifact::WriteKind::Sqlite,
+        lock: mare_shared::artifact::LockKind::Flock,
+        corrupt: mare_shared::artifact::CorruptPolicy::Quarantine,
+        mode: mare_shared::paths::WriteMode::Private,
+        bound: mare_shared::artifact::Bound::WithParent,
+        content: mare_shared::artifact::ContentClass::UserContent,
+    },
+];
 
 /// Error marker for a session file locked by another process (SPEC §3.6: one writer per
 /// session). Frontends offer "fork into a new session" or "read-only view".

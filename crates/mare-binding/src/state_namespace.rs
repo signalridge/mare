@@ -15,6 +15,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+pub const ENVELOPE_VERSION: u32 = 1;
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Deserialize, Serialize)]
@@ -63,7 +64,7 @@ fn read_at(path: &Path, namespace: &str) -> Result<StateSnapshot, StateFailure> 
         .get("version")
         .and_then(Json::as_u64)
         .ok_or_else(|| failure(StateErrorCode::Corrupt, "namespace envelope has no integer version"))?;
-    if version != 1 {
+    if version != ENVELOPE_VERSION as u64 {
         return Err(failure(StateErrorCode::UnsupportedVersion, format!("unsupported namespace version {version}")));
     }
     let entry: Envelope = serde_json::from_value(value).map_err(|e| failure(StateErrorCode::Corrupt, e))?;
@@ -124,7 +125,7 @@ fn exchange_at(
             return Err(failure(StateErrorCode::RevisionExhausted, "namespace revision cannot advance safely"));
         }
         let next = Envelope {
-            version: 1,
+            version: ENVELOPE_VERSION,
             namespace: request.namespace,
             revision: current.revision + 1,
             exists: !request.delete,

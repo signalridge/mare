@@ -386,7 +386,7 @@ async fn no_user_plugins_loads_no_package_content() {
 #[tokio::test]
 async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() {
     local(async {
-        let _env = TestEnv::new().await;
+        let env = TestEnv::new().await;
         let repo = package_repo("hashed", None, "v1.0.0");
         let cfg = json!({ "packages": [{ "name": "me/hashed", "url": repo.path() }] });
         mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
@@ -418,6 +418,7 @@ async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() 
         let checkout = mare_pkg::checkout_dir(&repo.path().to_string_lossy());
         std::fs::write(checkout.join("plugins/hashed/init.lua"), "return { name = 'hashed' }\n").unwrap();
         assert!(mare_pkg::problems(&cfg).is_empty(), "{:?}", mare_pkg::problems(&cfg));
+        assert_registered(env.home.path());
     })
     .await
 }

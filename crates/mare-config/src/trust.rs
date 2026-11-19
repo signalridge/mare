@@ -7,7 +7,7 @@ use anyhow::Result;
 
 /// trust.json format version. v1: `{version, decisions: {path: bool}}`. Unknown top-level
 /// fields are kept on rewrite.
-const VERSION: u64 = 1;
+pub const VERSION: u64 = 1;
 const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(15);
 

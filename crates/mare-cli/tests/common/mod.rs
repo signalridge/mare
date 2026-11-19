@@ -345,6 +345,63 @@ pub fn run_end(leaf: &str) -> Value {
     })
 }
 
+/// Known C2 permission-mode gaps for unmigrated directory/stamp writers (shrinks to empty as M5
+/// follow-ups privatize `create_dir_all` / SQLite / `.pruned` creation).
+pub const C2_KNOWN_MODE_GAPS: &[(mare_shared::artifact::Root, &str, &str)] = &[
+    (
+        mare_shared::artifact::Root::State,
+        "sessions",
+        "mare-store/src/index/mod.rs:170 creates sessions dir via std::fs::create_dir_all (umask)",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/index.sqlite",
+        "rusqlite Connection::open creates sqlite file at umask 0644 instead of 0600",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/index.sqlite-wal",
+        "SQLite creates WAL sidecar at umask 0644 instead of 0600",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/index.sqlite.lock",
+        "mare-store/src/index/mod.rs:172 opens index lock without private::open (umask 0644)",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/index.sqlite-shm",
+        "SQLite creates SHM sidecar at umask 0644 instead of 0600",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/*/*.jsonl.snapshots",
+        "mare-binding/src/snapshot.rs creates snapshots dir via std::fs::create_dir_all (umask 0755)",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "sessions/*/*.jsonl.snapshots/blobs",
+        "mare-binding/src/snapshot.rs creates blobs dir via std::fs::create_dir_all (umask 0755)",
+    ),
+    (
+        mare_shared::artifact::Root::State,
+        "models-cache",
+        "fs/write.rs creates parent dir of models-cache via create_dir_all (umask)",
+    ),
+    (mare_shared::artifact::Root::Cache, "luac", "bytecode.rs:43 uses std::fs::create_dir_all (umask)"),
+    (
+        mare_shared::artifact::Root::Cache,
+        "luac/.pruned",
+        "bytecode.rs:147 uses std::fs::write for .pruned stamp (umask)",
+    ),
+];
+
+/// C2 scenario closure helper: assert every file under `home/{state,cache}` matches a registered
+/// artifact row and expected mode bits.
+pub fn assert_registered(home: &Path) {
+    mare_host::artifacts::assert_registered(home, C2_KNOWN_MODE_GAPS).unwrap_or_else(|e| panic!("{e}"));
+}
+
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;

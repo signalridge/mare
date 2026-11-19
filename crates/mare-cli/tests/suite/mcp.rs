@@ -25,16 +25,16 @@ mod server_process;
 /// `echo`, `crash` (exits), `slow` (answers after 10 min: never, within a test), `change` (switches to `changed_tools` and sends three list_changed), `big` (a 60 KB text,
 /// a resource link, audio and structured content). `rich` adds a resource, a template and a `greet`
 /// prompt; `instructions` is sent in the initialize result.
-struct Fake {
+pub(crate) struct Fake {
     log: std::path::PathBuf,
 }
 
 impl Fake {
-    fn new(env: &TestEnv, name: &str) -> Self {
+    pub(crate) fn new(env: &TestEnv, name: &str) -> Self {
         Self { log: env.home.path().join(format!("{name}.log")) }
     }
     /// A server entry (`command`, `args`) with this config merged over `{log}`.
-    fn entry(&self, opts: Value) -> Value {
+    pub(crate) fn entry(&self, opts: Value) -> Value {
         let mut c = json!({ "log": self.log });
         merge(&mut c, opts);
         json!({ "command": fake_mcp_bin(), "args": ["scripted", c.to_string()] })

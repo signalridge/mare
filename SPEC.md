@@ -855,6 +855,38 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 6. **上界如实声明**：文件数固定、字节数、条数、只淘汰可淘汰项的软条数、天数、随父产物、随进程、由用户删除之一。文件数固定不代表字节数有界。
 7. **检查**：每个登记产物有经生产读写路径的契约测试（权限模式、版本不符、按策略注入损坏）；所选场景结束后临时目录里的文件都能对上登记；静态扫描只检查明确可判定的内置写入约定，允许带理由的例外，不构成对可信插件的限制。场景检查只证明该场景。检查进入 `just accept` 之前，对应规则不算定稿；迁移清单里豁免的规则同样不算。
 
+**产物登记表（由 `mare_host::artifacts::render_spec_table` 生成，`UPDATE_SCHEMA=1` 更新）**：
+
+<!-- BEGIN ARTIFACTS -->
+| ID | 根 / 模式（含旁路） | 归属 | 格式 · 版本 | 写入 · 锁 | 损坏策略 | 权限 | 上界 | 内容 |
+|---|---|---|---|---|---|---|---|---|
+| `logs` | State `log/mare.log` (+ `log/mare.log.*`) | `mare-shared::logfile` | Text · None | Stream · None | WriteOnly | Private (0600) | Files(6) | Redacted |
+| `session.journal` | State `sessions/*/*.jsonl` | `mare-store` | Jsonl · 2 | Append · Lease | Journal | Private (0600) | UserOwned | UserContent |
+| `session.lock` | State `sessions/*/*.jsonl.lock` | `mare-store::lock` | Binary · None | OpenExclusive · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.rollback` | State `sessions/*/*.jsonl.lock.rollback` | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.commit` | State `sessions/*/*.jsonl.lock.commit` | `mare-store::lock` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | Plain |
+| `session.index` | State `sessions/index.sqlite` (+ `sessions/index.sqlite.lock`, `sessions/index.sqlite-wal`, `sessions/index.sqlite-shm`, `sessions/index.sqlite-journal`, `sessions/index.sqlite.bad-*`) | `mare-store::index` | Sqlite · 6 | Sqlite · Flock | Quarantine | Private (0600) | WithParent | UserContent |
+| `trust.json` | State `trust.json` (+ `trust.json.lock`) | `mare-config::trust` | JsonDoc · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `pkg.lock` | Config `mare-lock.json` (+ `mare-lock.json.lock`) | `mare-pkg::lock` | JsonDoc · 1 | Atomic · Flock | Refuse | Private (0600) | Files(1) | Plain |
+| `pkg.extras` | Config `extras.json` (+ `extras.json.lock`) | `mare-pkg::extras` | JsonDoc · 1 | Atomic · Flock | Refuse | Private (0600) | Files(1) | Plain |
+| `kernel.luac_cache` | Cache `luac/*.luac` (+ `luac/.pruned`) | `mare-kernel::bytecode` | Binary · None | Atomic · None | Discard | Private (0600) | WithParent | Plain |
+| `session.attachment` | State `sessions/*/*.attachments/*` (+ `attachments/*/*`) | `compact/projection.lua` | Binary · None | Atomic · Lease | Journal | Private (0600) | WithParent | UserContent |
+| `session.snapshot` | State `sessions/*/*.jsonl.snapshots/**` | `mare-binding::snapshot` | Jsonl · None | Atomic · None | Journal | Private (0600) | WithParent | UserContent |
+| `state.json` | State `state.json` (+ `state.json.lock`, `state.json.bak`) | `mare-binding::statefile` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `state.namespace` | State `domains/ns-*.json` (+ `domains/ns-*.lock`) | `mare-binding::state_namespace` | JsonEnvelope · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `auth.json` | Config `auth.json` (+ `auth.json.lock`, `auth.json.bak`) | `llm/auth_store.lua` | JsonDoc · None | Atomic · Flock(30000ms) | Refuse | Private (0600) | Files(1) | Secret |
+| `permissions.json` | UserPath `permissions.json` (+ `permissions.json.lock`) | `permissions/rules_file.lua` | JsonDoc · 1 | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `mcp.approvals` | State `mcp-approvals.json` (+ `mcp-approvals.json.lock`) | `mcp/approvals.lua` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `mcp.disabled` | State `mcp-disabled.json` (+ `mcp-disabled.json.lock`) | `mcp/approvals.lua` | JsonDoc · None | Atomic · Flock(5000ms) | Refuse | Private (0600) | Files(1) | Plain |
+| `mcp.oauth` | State `mcp-oauth/*-*.json` | `mare-binding::mcp::oauth` | JsonDoc · None | Atomic · None | Refuse | Private (0600) | Files(1) | Secret |
+| `mcp.tools_cache` | State `mcp-tools/*.json` | `mcp.lua` | JsonDoc · 2 | Atomic · None | Discard | Private (0600) | Files(1) | Plain |
+| `llm.models_cache` | State `models-cache/*.json` | `llm/catalog.lua` | JsonDoc · None | Atomic · None | Discard | Private (0600) | Files(1) | Plain |
+| `crash_guard` | State `crash-guard.json` (+ `crash-guard.lock`, `crash-guard.json.bad-*`) | `mare-binding::crashguard` | JsonDoc · 1 | Atomic · Flock(5000ms) | Quarantine | Private (0600) | SoftCount(64) | Plain |
+| `spill.results` | State `spill-results/*/*` | `mare-binding::spill` | Text · None | Atomic · None | Refuse | Private (0600) | AgeDays(30) | UserContent |
+| `spill.bash` | State `spill/*-*.log` | `tools/bash_output.lua` | Text · None | Stream · None | Discard | Private (0600) | PerProcess | UserContent |
+| `host.token` | State `host/token` (+ `host/.token.lock`) | `mare-binding::http_serve_auth` | Text · None | Atomic · FlockBlocking | Refuse | Private (0600) | Files(1) | Secret |
+<!-- END ARTIFACTS -->
+
 ### 3.7 核心机制登记与机制审查（2026-11-15 用户：“一定要在 MVP 初期构建好的机制，或者可以超越参考项目”）
 
 横切机制是多个功能共用的形状（注册表、配置、事件、持久化格式、错误与取消……）。它们在 MVP 期一次定对：之后每加一个功能都按机制走，而不是各自发明形状（配置层级混乱就是反例：只学了参考项目的功能，没学它们的登记与解析机制，规则又没有检查手段）。

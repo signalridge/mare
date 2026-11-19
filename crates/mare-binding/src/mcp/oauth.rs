@@ -59,7 +59,7 @@ fn safe_name(key: &str) -> String {
 }
 
 /// `<state>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
-pub(crate) fn oauth_file(key: &str, url: &str) -> PathBuf {
+pub fn oauth_file(key: &str, url: &str) -> PathBuf {
     let h = sha2::Sha256::digest(url.trim_end_matches('/').as_bytes());
     let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
     mare_shared::paths::state_dir().join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
@@ -87,7 +87,27 @@ pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
     Ok(any)
 }
 
-pub(crate) struct FileCredentialStore(pub PathBuf);
+pub struct FileCredentialStore(pub PathBuf);
+
+impl FileCredentialStore {
+    /// Save credentials using the production `CredentialStore::save` path.
+    pub async fn save_bearer(&self, access_token: &str) -> Result<(), String> {
+        let creds = serde_json::from_value::<StoredCredentials>(serde_json::json!({
+            "client_id": "test-client",
+            "token_response": {
+                "access_token": access_token,
+                "token_type": "bearer"
+            }
+        }))
+        .map_err(|e| e.to_string())?;
+        self.save(creds).await.map_err(|e| e.to_string())
+    }
+
+    /// Load credentials using the production `CredentialStore::load` path.
+    pub async fn load_present(&self) -> Result<bool, String> {
+        self.load().await.map(|c| c.is_some()).map_err(|e| e.to_string())
+    }
+}
 
 #[async_trait::async_trait]
 impl CredentialStore for FileCredentialStore {

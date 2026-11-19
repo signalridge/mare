@@ -38,6 +38,11 @@ category = "check"
 max_lines = 1016
 
 [[file]]
+path = "scripts/check_persist.py"
+category = "check"
+max_lines = 290
+
+[[file]]
 path = "scripts/check_python.py"
 category = "check"
 max_lines = 304

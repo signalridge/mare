@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use mare_shared::lua::rt_err;
 
 pub const MAX_ENTRIES: usize = 64;
-const VERSION: u32 = 1;
+pub const VERSION: u32 = 1;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_POLL: Duration = Duration::from_millis(15);
 const MAX_QUARANTINE_FILES: usize = 3;

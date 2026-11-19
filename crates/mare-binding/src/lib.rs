@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod approval;
+pub mod artifacts;
 pub mod blocking;
 pub mod cacerts;
 pub mod clipboard;
@@ -69,6 +70,7 @@ pub mod workspace;
 pub mod ws;
 pub mod yaml;
 
+pub use artifacts::ARTIFACTS;
 pub use ossandbox::{deny_read, read_mask};
 pub use winsandbox::enhanced as winsandbox_user;
 

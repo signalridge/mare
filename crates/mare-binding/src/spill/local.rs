@@ -96,6 +96,8 @@ pub(super) struct Config {
     pub cleanup_period_days: u32,
 }
 
+pub(crate) const DEFAULT_CLEANUP_DAYS: u32 = 30;
+
 impl Config {
     pub fn resolve(root: Option<&Path>, cwd: &Path, days: Option<u32>) -> io::Result<Self> {
         if !cwd.is_absolute() {
@@ -115,7 +117,7 @@ impl Config {
         if resolved.parent().is_none() {
             return Err(io::Error::other("filesystem root cannot be spill storage"));
         }
-        Ok(Self { root: resolved, cleanup_period_days: days.unwrap_or(30) })
+        Ok(Self { root: resolved, cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS) })
     }
 }
 

@@ -42,6 +42,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         let h = env.host().faux(script).config(cfg).resume().build().await;
         assert_eq!(h.state().await["message_count"], count, "resume rebuilds the post-compaction context");
         h.shutdown().await;
+        assert_registered(env.home.path());
     })
     .await
 }

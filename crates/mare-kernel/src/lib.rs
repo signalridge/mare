@@ -229,3 +229,20 @@ pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
     let _ = lua.to_value(&serde_json::json!({}))?;
     Ok(())
 }
+
+/// `mare-kernel`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[mare_shared::artifact::Artifact {
+    id: mare_shared::artifact::ArtifactId::LuacCache,
+    root: mare_shared::artifact::Root::Cache,
+    pattern: "luac/*.luac",
+    sidecars: &["luac/.pruned"],
+    owner: "mare-kernel::bytecode",
+    format: mare_shared::artifact::Format::Binary,
+    version: None,
+    write: mare_shared::artifact::WriteKind::Atomic,
+    lock: mare_shared::artifact::LockKind::None,
+    corrupt: mare_shared::artifact::CorruptPolicy::Discard,
+    mode: mare_shared::paths::WriteMode::Private,
+    bound: mare_shared::artifact::Bound::WithParent,
+    content: mare_shared::artifact::ContentClass::Plain,
+}];

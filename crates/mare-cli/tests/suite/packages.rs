@@ -25,7 +25,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A package repo with one plugin `<plugin>` (sets `mare.g[plugin] = true` when applied),
 /// optional manifest, tagged `tag`.
-pub(super) fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::TempDir {
+pub(crate) fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("plugins").join(plugin);
     std::fs::create_dir_all(&p).unwrap();
@@ -51,7 +51,7 @@ pub(super) fn package_repo(plugin: &str, manifest: Option<&str>, tag: &str) -> t
 /// A fake extras catalog (SPEC §3.3 part 3.5 tests): a git repository in a temporary directory,
 /// reached through a `file://` address — git's `url.<file://…>.insteadOf` stands in for
 /// signalridge/mare-plugins — and fetched the way `/pkg` does. Keep the returned directory alive.
-pub(super) fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
+pub(crate) fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
     for (name, toml) in [

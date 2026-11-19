@@ -38,7 +38,7 @@ use std::time::Duration;
 use mare_shared::lua::{json_to_lua, lua_to_json};
 use mlua::{Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value};
 
-pub use oauth::OAuthLogin;
+pub use oauth::{FileCredentialStore, OAuthLogin, oauth_file};
 
 fn rt_err(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(e.to_string())

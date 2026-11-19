@@ -561,6 +561,7 @@ async fn login_subcommands() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("logged out of anthropic"), "{out}");
     assert!(!std::fs::read_to_string(env.config_dir().join("auth.json")).unwrap().contains("sk-ant"));
+    assert_registered(env.home.path());
 }
 
 /// mare.provider{ proxy }: the request goes through that proxy; NO_PROXY still applies

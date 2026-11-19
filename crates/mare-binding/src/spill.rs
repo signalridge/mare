@@ -1,5 +1,5 @@
 //! Public recovery storage with owned local backends and best-effort age maintenance.
-mod local;
+pub(crate) mod local;
 
 use mare_shared::lua::rt_err;
 mod bytes;

@@ -11,6 +11,23 @@ pub mod trust;
 
 pub use options_gen::{CORE_OPTIONS, DEPRECATED_OPTIONS};
 
+/// `mare-config`-owned persistence artifacts (SPEC §3.6.1, M5 R6).
+pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[mare_shared::artifact::Artifact {
+    id: mare_shared::artifact::ArtifactId::Trust,
+    root: mare_shared::artifact::Root::State,
+    pattern: "trust.json",
+    sidecars: &["trust.json.lock"],
+    owner: "mare-config::trust",
+    format: mare_shared::artifact::Format::JsonDoc,
+    version: Some(trust::VERSION as u32),
+    write: mare_shared::artifact::WriteKind::Atomic,
+    lock: mare_shared::artifact::LockKind::FlockTimeoutMs(5000),
+    corrupt: mare_shared::artifact::CorruptPolicy::Refuse,
+    mode: mare_shared::paths::WriteMode::Private,
+    bound: mare_shared::artifact::Bound::Files(1),
+    content: mare_shared::artifact::ContentClass::Plain,
+}];
+
 use std::path::PathBuf;
 
 use serde_json::{Map, Value};

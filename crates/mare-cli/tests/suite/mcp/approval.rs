@@ -63,6 +63,7 @@ async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
         assert!(state(h.clone()).await.contains("needs_approval"));
         assert_eq!(fake.count("start"), starts);
         h.shutdown().await;
+        assert_registered(env.home.path());
     })
     .await
 }

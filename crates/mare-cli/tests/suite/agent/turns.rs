@@ -26,6 +26,7 @@ async fn tool_call_edits_file_and_session_resumes_with_same_context() {
         let h = env.host().faux(script).resume().build().await;
         assert_eq!(h.state().await["message_count"], 6);
         h.shutdown().await;
+        assert_registered(env.home.path());
     })
     .await
 }

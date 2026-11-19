@@ -16,6 +16,7 @@ pub mod agent;
 pub mod agent_registry;
 mod agent_tree;
 mod approvals;
+pub mod artifacts;
 mod child_params;
 mod child_transcript;
 mod config;

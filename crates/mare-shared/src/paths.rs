@@ -166,7 +166,7 @@ pub enum WriteMode {
 
 impl WriteMode {
     #[cfg(unix)]
-    const fn unix_mode(self) -> u32 {
+    pub const fn unix_mode(self) -> u32 {
         match self {
             Self::Private => 0o600,
             Self::Shared => 0o644,
