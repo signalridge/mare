@@ -145,11 +145,15 @@ pub(super) fn matches_pattern(pat: &str, candidate: &str) -> bool {
     }
 }
 
-pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
-    conn.primary
-        || peer_allow(&conn.host)
+pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -> bool {
+    primary
+        || peer_allow_in(cfg)
             .iter()
             .any(|pat| matches_pattern(pat, "events") || matches_pattern(pat, methods::EVENTS_SUBSCRIBE))
+}
+
+pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
+    events_stream_allowed_in(conn.primary, &conn.host.kernel.config())
 }
 
 impl Conn {

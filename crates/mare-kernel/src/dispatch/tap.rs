@@ -936,6 +936,13 @@ impl EventLog {
         Ok(st.consumers[idx].take_pending_drop())
     }
 
+    fn clear_cursor_decisions(&self, consumer_id: u64) {
+        let mut st = self.lock();
+        if let Some(c) = st.consumers.iter_mut().find(|c| c.id == consumer_id) {
+            c.decisions.clear();
+        }
+    }
+
     fn close_cursor(&self, consumer_id: u64) {
         let mut st = self.lock();
         if let Some(pos) = st.consumers.iter().position(|c| c.id == consumer_id) {
@@ -1201,6 +1208,12 @@ pub struct EventCursor {
 impl EventCursor {
     pub fn failure(&self) -> watch::Receiver<Option<String>> {
         self.failure.clone()
+    }
+
+    pub fn clear_decisions(&self) {
+        if self.active {
+            self.log.clear_cursor_decisions(self.id);
+        }
     }
 
     pub fn close(&mut self) {

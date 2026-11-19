@@ -724,8 +724,9 @@ fn read_raw_until_idle(reader: &mut std::io::BufReader<std::os::unix::net::UnixS
 }
 
 #[cfg(unix)]
-fn spawn_peer_rpc_fixture(
+fn spawn_peer_rpc_fixture_with_allow(
     turns: &[&str],
+    allow_lua: &str,
 ) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, std::path::PathBuf) {
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -733,11 +734,7 @@ fn spawn_peer_rpc_fixture(
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("init.lua"),
-        r#"mare.setup { peer = { allow = { "events*", "events.subscribe", "events.list", "prompt", "session.new" } } }"#,
-    )
-    .unwrap();
+    std::fs::write(config.join("init.lua"), format!("mare.setup {{ peer = {{ allow = {allow_lua} }} }}")).unwrap();
     let script_items: Vec<serde_json::Value> = turns.iter().map(|t| json!({ "text": t })).collect();
     let script = home.path().join("faux.json");
     std::fs::write(&script, serde_json::Value::Array(script_items).to_string()).unwrap();
@@ -754,6 +751,16 @@ fn spawn_peer_rpc_fixture(
         .to_string();
     let sock = home.path().join("state/peers").join(format!("{}.sock", rpc.pid()));
     (home, rpc, session_id, sock)
+}
+
+#[cfg(unix)]
+fn spawn_peer_rpc_fixture(
+    turns: &[&str],
+) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, std::path::PathBuf) {
+    spawn_peer_rpc_fixture_with_allow(
+        turns,
+        r#"{ "events*", "events.subscribe", "events.list", "prompt", "session.new" }"#,
+    )
 }
 
 #[cfg(unix)]
@@ -1148,19 +1155,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let _ = rpc.child.wait();
 
     // 2. Peer with `allow = { "events" }` receives initial stream passively, while `events.subscribe` is denied.
-    let home2 = tempfile::tempdir().unwrap();
-    let cfg2 = home2.path().join("config");
-    std::fs::create_dir_all(&cfg2).unwrap();
-    std::fs::write(cfg2.join("init.lua"), r#"mare.setup { peer = { allow = { "events" } } }"#).unwrap();
-    let script2 = home2.path().join("faux.json");
-    std::fs::write(&script2, json!([{ "text": "passive" }]).to_string()).unwrap();
-    let mut env2 = BTreeMap::new();
-    env2.insert("MARE_HOME".into(), home2.path().display().to_string());
-    env2.insert("MARE_FAUX_SCRIPT".into(), script2.display().to_string());
-    let mut rpc2 =
-        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env2, home2.path());
-    let _ = rpc2.call("initialize", json!({}));
-    let sock2 = home2.path().join("state/peers").join(format!("{}.sock", rpc2.pid()));
+    let (_home2, mut rpc2, _s2, sock2) = spawn_peer_rpc_fixture_with_allow(&["passive"], r#"{ "events" }"#);
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock2);
     assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (sub_denied, _) = peer_raw_call(&mut p2_r, &mut p2_w, 2, "events.subscribe", json!({}));
@@ -1172,25 +1167,39 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     let _ = rpc2.child.wait();
 
     // 3. Peer with no grants (`allow = {}`) cannot call `events.subscribe`.
-    let home3 = tempfile::tempdir().unwrap();
-    let cfg3 = home3.path().join("config");
-    std::fs::create_dir_all(&cfg3).unwrap();
-    std::fs::write(cfg3.join("init.lua"), r#"mare.setup { peer = { allow = {} } }"#).unwrap();
-    let script3 = home3.path().join("faux.json");
-    std::fs::write(&script3, json!([]).to_string()).unwrap();
-    let mut env3 = BTreeMap::new();
-    env3.insert("MARE_HOME".into(), home3.path().display().to_string());
-    env3.insert("MARE_FAUX_SCRIPT".into(), script3.display().to_string());
-    let mut rpc3 =
-        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env3, home3.path());
-    let _ = rpc3.call("initialize", json!({}));
-    let sock3 = home3.path().join("state/peers").join(format!("{}.sock", rpc3.pid()));
+    let (_home3, mut rpc3, _s3, sock3) = spawn_peer_rpc_fixture_with_allow(&[], r#"{}"#);
     let (mut p3_r, mut p3_w) = wait_for_peer_raw(&sock3);
     assert!(peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (denied3, _) = peer_raw_call(&mut p3_r, &mut p3_w, 2, "events.subscribe", json!({}));
     assert!(denied3.get("error").is_some(), "ungranted peer must be rejected: {denied3}");
     let _ = rpc3.call("shutdown", json!({}));
     let _ = rpc3.child.wait();
+
+    // 4. First `filter_only` subscription on a connection without an existing cursor still updates
+    //    `default_filter` for subsequent `session.new {}` switches (SF2).
+    let home4 = tempfile::tempdir().unwrap();
+    let script4 = home4.path().join("faux.json");
+    std::fs::write(&script4, json!([{ "text": "after-filter" }]).to_string()).unwrap();
+    let mut env4 = BTreeMap::new();
+    env4.insert("MARE_HOME".into(), home4.path().display().to_string());
+    env4.insert("MARE_FAUX_SCRIPT".into(), script4.display().to_string());
+    let mut rpc4 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env4, home4.path());
+    let _ = rpc4.call("initialize", json!({}));
+    let _ = rpc4.call("session.new", json!({ "subscribe": false }));
+    let _ = rpc4.call("events.subscribe", json!({ "include": ["agent/end"] }));
+    let s_next = rpc4.call("session.new", json!({}));
+    let s_next_id = s_next["id"].as_str().unwrap().to_string();
+    rpc4.events.clear();
+    assert!(rpc4.call("prompt", json!({ "text": "after-filter", "wait": true })).get("error").is_none());
+    while !rpc4.events.iter().any(|e| e["type"] == "agent/end") {
+        let msg = rpc4.read();
+        rpc4.dispatch(msg);
+    }
+    let next_types: Vec<&str> =
+        rpc4.events.iter().filter(|e| e["session_id"] == s_next_id).filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(next_types, vec!["agent/end"], "initial filter_only must update default_filter: {next_types:?}");
+    let _ = rpc4.call("shutdown", json!({}));
+    let _ = rpc4.child.wait();
 }
 
 #[cfg(unix)]

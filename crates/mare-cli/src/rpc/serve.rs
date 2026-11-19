@@ -241,8 +241,9 @@ async fn serve_inner<R, W>(
     *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
     if access::events_stream_allowed(&conn) {
         let initial_target: mare_kernel::SessionTarget = host.kernel.event_log().session_identity().0.into();
-        let (_, _, _, activation) = conn.open_subscription(initial_target, None, None, true, EventFilter::default());
-        if let PendingActivation::Cursor { target, slot } = activation {
+        let (_, _, _, activation) =
+            conn.open_subscription(initial_target, None, None, true, EventFilter::default(), false);
+        if let PendingActivation::Cursor { target, slot, .. } = activation {
             conn.subscriptions.borrow_mut().insert(target, slot);
         }
     }
@@ -521,22 +522,24 @@ async fn serve_inner<R, W>(
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (outcome, activations) = if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
-                        match request.await {
-                            Ok((res, acts)) => (res, acts),
-                            Err(e) => (Err(e), Vec::new()),
-                        }
-                    } else {
-                        match mare_shared::authority::scope(super::services::grant(&c), request).await {
-                            Ok((res, acts)) => (res, acts),
-                            Err(e) => (Err(e), Vec::new()),
-                        }
-                    };
-                    let reply = match outcome {
-                        Ok(v) => Message::response(id.clone(), v),
-                        Err(e) => Message::rpc_error(Some(id.clone()), e),
-                    };
+                    let (mut outcome, activations) =
+                        if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
+                            match request.await {
+                                Ok((res, acts)) => (res, acts),
+                                Err(e) => (Err(e), Vec::new()),
+                            }
+                        } else {
+                            match mare_shared::authority::scope(super::services::grant(&c), request).await {
+                                Ok((res, acts)) => (res, acts),
+                                Err(e) => (Err(e), Vec::new()),
+                            }
+                        };
                     if !c.closed.get() && c.flush_events().await {
+                        c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                        let reply = match outcome {
+                            Ok(v) => Message::response(id.clone(), v),
+                            Err(e) => Message::rpc_error(Some(id.clone()), e),
+                        };
                         c.send(&reply);
                         c.activate_subscriptions(activations);
                     }

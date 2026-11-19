@@ -240,7 +240,7 @@ pub(super) struct SubscriptionSlot {
 /// Queued cursor replacement/addition or filter update activated strictly *after* the JSON-RPC
 /// response line is sent so replay/lagged records never precede the reply frame.
 pub(super) enum PendingActivation {
-    Cursor { target: mare_kernel::SessionTarget, slot: SubscriptionSlot },
+    Cursor { target: mare_kernel::SessionTarget, slot: SubscriptionSlot, default_filter: Option<EventFilter> },
     Filter { target: mare_kernel::SessionTarget, filter: EventFilter },
 }
 
@@ -253,10 +253,7 @@ fn build_rpc_filter(
     Arc::new(move |name| {
         let tap_config = tap_config.upgrade()?;
         let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-        let allowed = primary
-            || access::peer_allow_in(&cfg).iter().any(|pat| {
-                access::matches_pattern(pat, "events") || access::matches_pattern(pat, methods::EVENTS_SUBSCRIBE)
-            });
+        let allowed = access::events_stream_allowed_in(primary, &cfg);
         let extra = proto::headless::extract_public_extra(&cfg);
         drop(cfg);
         // A peer's `include` narrows, never widens: it only ever selects public events.
@@ -318,7 +315,9 @@ impl Conn {
         last_seq: Option<u64>,
         live_only: bool,
         event_filter: EventFilter,
+        update_default: bool,
     ) -> (proto::SubscribeMode, String, u64, PendingActivation) {
+        let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
         let outcome = self.host.kernel.subscribe_cursor(
             target.clone(),
@@ -334,8 +333,30 @@ impl Conn {
         let activation = PendingActivation::Cursor {
             target,
             slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+            default_filter,
         };
         (mode, session_epoch, seq, activation)
+    }
+
+    /// Re-align `filter_only` reply `(session_epoch, seq)` to the post-flush tail right before
+    /// sending the response so `reply.seq` never trails events drained during `flush_events().await`.
+    pub(super) fn refresh_post_flush_filter_outcome(
+        &self,
+        outcome: &mut Result<J, proto::RpcError>,
+        activations: &[PendingActivation],
+    ) {
+        let Ok(value) = outcome else { return };
+        for act in activations {
+            if let PendingActivation::Filter { target, .. } = act {
+                let (cur_epoch, cur_tail) = self.host.kernel.event_log().session_tail(target);
+                *value = serde_json::to_value(proto::EventsSubscribeResult {
+                    mode: proto::SubscribeMode::Live,
+                    session_epoch: cur_epoch,
+                    seq: cur_tail + 1,
+                })
+                .unwrap_or(J::Null);
+            }
+        }
     }
 
     fn activate_subscriptions(&self, activations: Vec<PendingActivation>) {
@@ -346,13 +367,17 @@ impl Conn {
             let mut subs = self.subscriptions.borrow_mut();
             for act in activations {
                 match act {
-                    PendingActivation::Cursor { target, slot } => {
+                    PendingActivation::Cursor { target, slot, default_filter } => {
+                        if let Some(df) = default_filter {
+                            *self.default_filter.borrow_mut() = df;
+                        }
                         subs.insert(target, slot);
                     }
                     PendingActivation::Filter { target, filter } => {
                         *self.default_filter.borrow_mut() = filter.clone();
                         if let Some(slot) = subs.get(&target) {
                             *slot.filter.write().expect("event filter poisoned") = filter;
+                            slot.cursor.clear_decisions();
                         }
                     }
                 }
