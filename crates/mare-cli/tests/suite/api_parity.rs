@@ -1348,24 +1348,24 @@ fn spill_contract_is_full_and_derived() {
     assert_eq!(list_backends.access, mare_kernel::contracts::Access::Primary);
     assert_eq!(list_backends.scope, mare_kernel::contracts::Scope::Host);
 
-    for name in ["save", "read", "remove"] {
+    for name in ["save", "read", "delete"] {
         let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
         assert_eq!(method.expose, mare_kernel::contracts::Expose::Both, "{name}");
         assert_eq!(method.access, mare_kernel::contracts::Access::Primary, "{name}");
         assert_eq!(method.scope, mare_kernel::contracts::Scope::Session, "{name}");
     }
 
-    for name in ["register", "save_owned", "save_bytes", "read_owned", "read_bytes", "remove_owned"] {
+    for name in ["register", "save_owned", "save_bytes", "read_owned", "read_bytes", "delete_owned"] {
         let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
         assert_eq!(method.expose, mare_kernel::contracts::Expose::Lua, "{name}");
-        assert_eq!(method.access, mare_kernel::contracts::Access::Primary, "{name}");
+        assert!(!method.access_declared, "local-only {name} must not declare access");
         if name == "register" {
             assert!(method.registration);
         }
     }
 
     let derived_methods = derived();
-    for name in ["spill.list_backends", "spill.save", "spill.read", "spill.remove"] {
+    for name in ["spill.list_backends", "spill.save", "spill.read", "spill.delete"] {
         assert!(derived_methods.contains_key(name), "{name} must be derived from contracts");
     }
     assert!(!derived_methods.keys().any(|k| k.starts_with("output.")), "derived methods must not contain output.*");
@@ -1662,14 +1662,8 @@ fn contract_vocabulary_and_shape_invariants() {
         "terminal.resize",
         "terminal.signal",
     ];
-    const EXEMPT_NEXT_CURSOR: &[&str] = &[
-        "mcp.list_resources",
-        "mcp.list_servers",
-        "spill.read",
-        "terminal.read",
-        "terminal.send",
-        "web.list_providers",
-    ];
+    const EXEMPT_NEXT_CURSOR: &[&str] =
+        &["mcp.list_resources", "mcp.list_servers", "terminal.read", "terminal.send", "web.list_providers"];
     const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
         "agent.queue_clear",
@@ -1682,9 +1676,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "llm.get_model",
         "llm.list_models",
         "llm.set_model",
-        "spill.read",
-        "spill.remove",
-        "spill.save",
         "status.get",
         "theme.override",
         "ui.markdown_cancel",
@@ -1693,8 +1684,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_snapshot",
         "web.list_providers",
     ];
-    const EXEMPT_NON_STRING_CURSOR: &[&str] =
-        &["spill.read", "terminal.list", "terminal.open", "terminal.read", "terminal.send"];
+    const EXEMPT_NON_STRING_CURSOR: &[&str] = &["terminal.list", "terminal.open", "terminal.read", "terminal.send"];
     const EXEMPT_METHOD_VERB: &[&str] = &[
         "agent.abort",
         "agent.abort_turn",
@@ -1703,8 +1693,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "jobs.kill",
         "pkg.remove",
         "session.open_transcript",
-        "spill.remove",
-        "spill.remove_owned",
         "subagent.spawn",
         "terminal.open",
         "theme.override",
@@ -1859,12 +1847,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.short_id",
         "session.switching",
         "session.tool_state",
-        "spill.read_bytes",
-        "spill.read_owned",
-        "spill.register",
-        "spill.remove_owned",
-        "spill.save_bytes",
-        "spill.save_owned",
         "theme.inspect",
         "ui.entry_renderer",
         "ui.keymap",
@@ -1991,7 +1973,7 @@ fn contract_vocabulary_and_shape_invariants() {
             // Rule 7: session-scoped remote methods must declare `scope = "session"`
             let must_be_session = spec.remote()
                 && (matches!(service.as_str(), "agent" | "cells" | "jobs" | "terminal" | "subagent")
-                    || (service == "spill" && matches!(method.as_str(), "save" | "read" | "delete" | "remove"))
+                    || (service == "spill" && matches!(method.as_str(), "save" | "read" | "delete"))
                     || (service == "message" && method == "append")
                     || (service == "usage" && method == "get")
                     || (service == "compact" && method == "run")

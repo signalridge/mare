@@ -21,26 +21,26 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
             local old_custom = backend.save("producer", "unwrapped native handle")
             assert(not pcall(spill.read_owned, spill, "producer", old_custom.handle))
             assert(not pcall(spill.read_bytes, spill, "producer", old_custom.handle))
-            assert(not pcall(spill.remove_owned, spill, "producer", old_custom.handle))
+            assert(not pcall(spill.delete_owned, spill, "producer", old_custom.handle))
             backend.remove("producer", old_custom.handle)
             local listing = spill:list_backends().data
             listing[1].name = "changed copy"
             assert(spill:list_backends().data[1].name == "archive")
-            assert(spill:read_owned("producer", saved.handle).content == "registered text")
-            assert(not pcall(spill.read_owned, spill, "other-session", saved.handle))
+            assert(spill:read_owned("producer", saved.spill_id).content == "registered text")
+            assert(not pcall(spill.read_owned, spill, "other-session", saved.spill_id))
             local image = spill:save_bytes("producer", string.char(0,255), {backend="archive"})
-            assert(spill:read_bytes("producer", image.handle).bytes == string.char(0,255))
-            spill:remove_owned("producer", saved.handle)
-            spill:remove_owned("producer", image.handle)
+            assert(spill:read_bytes("producer", image.spill_id).bytes == string.char(0,255))
+            spill:delete_owned("producer", saved.spill_id)
+            spill:delete_owned("producer", image.spill_id)
             unregister()
             unregister()
-            assert(not pcall(spill.read_owned, spill, "producer", saved.handle))
+            assert(not pcall(spill.read_owned, spill, "producer", saved.spill_id))
             local replacement = mare.spill.new_local({root="different-archive",cleanup_period_days=0})
             local invoked = false
             local underlying_read = replacement.read
             replacement.read = function(...) invoked=true; return underlying_read(...) end
             local unmount = spill:register("archive", replacement)
-            local ok, mismatch = pcall(spill.read_owned, spill, "producer", saved.handle)
+            local ok, mismatch = pcall(spill.read_owned, spill, "producer", saved.spill_id)
             assert(not ok and tostring(mismatch):find("namespace changed",1,true) and not invoked)
             unmount()
             assert(not pcall(spill.save_owned, spill, "producer", "x", {backend="missing"}))
@@ -64,7 +64,7 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
             assert(spill:read_owned("producer", bare.handle).content == "bare text")
             assert(spill:read_bytes("producer", bare.handle).bytes == "bare text")
             assert(not pcall(spill.read_owned, spill, "other", bare.handle))
-            assert(not pcall(spill.remove_owned, spill, "producer", bare.handle))
+            assert(not pcall(spill.delete_owned, spill, "producer", bare.handle))
             mare.spill.remove("producer", bare.handle)
             return true
         "#,
@@ -506,26 +506,26 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     assert!(!types.is_empty() && std::fs::read_to_string(&types[0]).unwrap().contains("mare.SpillService"));
 
     let mut recovered = Vec::new();
-    let mut cursor = 0u64;
+    let mut offset = 0u64;
     loop {
         let page = client.call(
             "spill.read",
             json!({
                 "session_id": original["session_id"],
-                "handle": saved["handle"],
+                "spill_id": saved["spill_id"],
                 "encoding": "base64",
-                "cursor": cursor,
+                "offset": offset,
                 "limit": 999
             }),
         );
         let chunk = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();
         recovered.extend_from_slice(&chunk);
-        let next_byte = page["next_byte"].as_u64().unwrap();
-        assert!(page["size"] == data.len() as u64 && next_byte > cursor, "{page}");
-        cursor = next_byte;
-        if !page["more"].as_bool().unwrap() {
+        assert_eq!(page["size"], json!(data.len() as u64), "{page}");
+        let Some(next_offset) = page["next_offset"].as_u64() else {
             break;
-        }
+        };
+        assert!(next_offset > offset, "{page}");
+        offset = next_offset;
     }
     assert_eq!(recovered, data);
 
@@ -534,33 +534,33 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     }
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "limit": 0 }),
+        json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64", "limit": 0 }),
     );
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "cursor": data.len() + 1 }),
+        json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64", "offset": data.len() + 1 }),
     );
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "path": "/secret" }),
+        json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64", "path": "/secret" }),
     );
 
     let fork = client.call("session.fork", json!({ "session_id": original["session_id"] }));
     assert_ne!(fork["session_id"], original["session_id"]);
     client.call_err(
         "spill.read",
-        json!({ "session_id": fork["session_id"], "handle": saved["handle"], "encoding": "base64" }),
+        json!({ "session_id": fork["session_id"], "spill_id": saved["spill_id"], "encoding": "base64" }),
     );
     client.call("session.load", json!({ "path": original["path"] }));
     let page = client.call(
         "spill.read",
-        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64" }),
+        json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64" }),
     );
     assert_eq!(base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap(), data);
-    client.call("spill.remove", json!({ "session_id": original["session_id"], "handle": saved["handle"] }));
+    client.call("spill.delete", json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"] }));
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64" }),
+        json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64" }),
     );
     client.shutdown_and_wait();
 }
@@ -583,19 +583,19 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
                 suggested_name = "../tool/grep_me.txt",
                 source = { kind = "session-reference", session_id = "sess-0", label = "transcript" },
             })
-            assert(a.handle ~= b.handle and a.path ~= b.path)
+            assert(a.spill_id ~= b.spill_id and a.path ~= b.path)
             assert(a.path:find("grep_me.txt", 1, true) and not a.path:find("/../", 1, true))
             assert(type(a.retrieval_hint) == "string" and a.retrieval_hint:find(a.path, 1, true))
             assert(a.source.kind == "tool" and a.source.tool_name == "probe" and a.source.call_id == "call-1" and a.source.label == "result")
             assert(b.source.kind == "session-reference" and b.source.session_id == "sess-0" and b.source.label == "transcript")
-            assert(spill:read_owned("sess-a", a.handle).content:find("needle", 1, true))
+            assert(spill:read_owned("sess-a", a.spill_id).content:find("needle", 1, true))
             -- Descriptive source metadata never grants cross-session access.
-            assert(not pcall(spill.read_owned, spill, "sess-0", b.handle))
+            assert(not pcall(spill.read_owned, spill, "sess-0", b.spill_id))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { unknown_opt = true }))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "invalid" } }))
             assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "tool", tool_name = "p" } }))
-            spill:remove_owned("sess-a", a.handle)
-            spill:remove_owned("sess-a", b.handle)
+            spill:delete_owned("sess-a", a.spill_id)
+            spill:delete_owned("sess-a", b.spill_id)
             return true
         "#,
         )
@@ -626,7 +626,7 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
             local spill = C.cordis:get("spill")
             assert(spill:read_owned(info.id, text.handle).content == "raw spill text")
             local page = spill:read_bytes(info.id, bin.handle)
-            assert(page.bytes == BYTES and not page.more, "bytes differ")
+            assert(page.bytes == BYTES and page.next_offset == nil, "bytes differ")
             -- the session owner is still enforced (by mare.spill)
             assert(not pcall(spill.read_owned, spill, "other-session", text.handle))
             IMAGE = C.cordis:get("ui"):artifact_image({ session_id = info.id, handle = bin.handle,
@@ -719,10 +719,10 @@ end}
         json!({ "service": "raw-producer", "method": "save", "arguments": { "data": "raw text" } }),
     );
     let handle = handle.as_str().expect("handle").to_owned();
-    let page = client.call("spill.read", json!({ "session_id": session_id, "handle": handle, "encoding": "base64" }));
+    let page = client.call("spill.read", json!({ "session_id": session_id, "spill_id": handle, "encoding": "base64" }));
     let bytes = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();
     assert_eq!(bytes, b"raw text", "{page}");
-    let text = client.call("spill.read", json!({ "session_id": session_id, "handle": handle }));
+    let text = client.call("spill.read", json!({ "session_id": session_id, "spill_id": handle }));
     assert_eq!(text["content"], json!("raw text"), "{text}");
     client.shutdown_and_wait();
 }
@@ -748,59 +748,58 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     let text_saved = client.call("spill.save", json!({ "session_id": sid, "content": "hello spill" }));
     assert_eq!(text_saved["size"], json!(11));
     assert!(text_saved.get("path").is_none(), "{text_saved}");
-    let text_read = client.call("spill.read", json!({ "session_id": sid, "handle": text_saved["handle"] }));
+    let text_read = client.call("spill.read", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] }));
     assert_eq!(text_read["content"], json!("hello spill"));
-    assert_eq!(text_read["more"], json!(false));
-    assert_eq!(text_read["next_byte"], json!(11));
+    assert!(text_read.get("next_offset").is_none(), "{text_read}");
 
-    // Text mode multi-page cursor pagination over a >50 KiB single line.
+    // Text mode multi-page byte offset pagination over a >50 KiB single line.
     let long_utf8 = "界".repeat(25_000);
     let long_saved = client.call("spill.save", json!({ "session_id": sid, "content": long_utf8 }));
     let mut recovered_text = String::new();
-    let mut cursor: Option<u64> = None;
+    let mut offset: Option<u64> = None;
     let mut pages = 0usize;
     loop {
-        let mut params = json!({ "session_id": sid, "handle": long_saved["handle"] });
-        if let Some(byte_pos) = cursor {
-            params["cursor"] = json!(byte_pos);
+        let mut params = json!({ "session_id": sid, "spill_id": long_saved["spill_id"] });
+        if let Some(byte_pos) = offset {
+            params["offset"] = json!(byte_pos);
         }
         let page = client.call("spill.read", params);
         pages += 1;
         recovered_text.push_str(page["content"].as_str().unwrap());
-        if !page["more"].as_bool().unwrap() {
+        let Some(next_offset) = page["next_offset"].as_u64() else {
             break;
-        }
-        cursor = Some(page["next_byte"].as_u64().unwrap());
+        };
+        offset = Some(next_offset);
     }
     assert!(pages >= 2, "expected multiple pages for 75 KB UTF-8 text, got {pages}");
     assert_eq!(recovered_text, long_utf8);
 
-    // Mid-UTF-8 cursor is invalid_arguments, not spill.invalid_handle.
+    // Mid-UTF-8 offset is invalid_arguments, not spill.unknown_spill.
     let mid_utf8 =
-        client.call_err("spill.read", json!({ "session_id": sid, "handle": long_saved["handle"], "cursor": 1 }));
+        client.call_err("spill.read", json!({ "session_id": sid, "spill_id": long_saved["spill_id"], "offset": 1 }));
     assert_eq!(mid_utf8["data"]["code"], json!("invalid_arguments"), "{mid_utf8}");
 
     // Multi-line offset/limit pagination and parameter boundary checks.
     let lined = client.call("spill.save", json!({ "session_id": sid, "content": "line1\nline2\nline3\nline4" }));
     let lined_page =
-        client.call("spill.read", json!({ "session_id": sid, "handle": lined["handle"], "offset": 2, "limit": 2 }));
+        client.call("spill.read", json!({ "session_id": sid, "spill_id": lined["spill_id"], "offset": 6, "limit": 2 }));
     assert_eq!(lined_page["content"], json!("line2\nline3\n"));
-    assert_eq!(lined_page["more"], json!(true));
-    let lined_tail =
-        client.call("spill.read", json!({ "session_id": sid, "handle": lined["handle"], "offset": 4, "limit": 2 }));
+    let next_off = lined_page["next_offset"].as_u64().unwrap();
+    let lined_tail = client.call(
+        "spill.read",
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "offset": next_off, "limit": 2 }),
+    );
     assert_eq!(lined_tail["content"], json!("line4"));
-    assert_eq!(lined_tail["more"], json!(false));
+    assert!(lined_tail.get("next_offset").is_none(), "{lined_tail}");
 
     for bad_read in [
-        json!({ "session_id": sid, "handle": lined["handle"], "limit": 0 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "limit": 2001 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "offset": 0 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "cursor": -1 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "limit": 0 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "limit": 8_388_609 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "offset": 1 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "cursor": -1 }),
-        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "cursor": 100 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "limit": 0 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "limit": 2001 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "offset": -1 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "encoding": "base64", "limit": 0 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "encoding": "base64", "limit": 8_388_609 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "encoding": "base64", "offset": -1 }),
+        json!({ "session_id": sid, "spill_id": lined["spill_id"], "encoding": "base64", "offset": 100 }),
     ] {
         let err = client.call_err("spill.read", bad_read.clone());
         assert_eq!(err["data"]["code"], json!("invalid_arguments"), "{bad_read} -> {err}");
@@ -814,9 +813,9 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     assert_eq!(max_saved["size"], json!(8_388_608));
     let max_read = client.call(
         "spill.read",
-        json!({ "session_id": sid, "handle": max_saved["handle"], "encoding": "base64", "limit": 8_388_608 }),
+        json!({ "session_id": sid, "spill_id": max_saved["spill_id"], "encoding": "base64", "limit": 8_388_608 }),
     );
-    assert_eq!(max_read["more"], json!(false));
+    assert!(max_read.get("next_offset").is_none(), "{max_read}");
     assert_eq!(
         base64::engine::general_purpose::STANDARD.decode(max_read["data_base64"].as_str().unwrap()).unwrap().len(),
         8_388_608
@@ -839,20 +838,20 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
         }),
     );
     assert_eq!(bin_saved["size"], json!(payload.len()));
-    let bin_as_text = client.call_err("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"] }));
+    let bin_as_text = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"] }));
     assert_eq!(bin_as_text["data"]["code"], json!("invalid_arguments"), "{bin_as_text}");
 
     let bin_head = client.call(
         "spill.read",
         json!({
             "session_id": sid,
-            "handle": bin_saved["handle"],
+            "spill_id": bin_saved["spill_id"],
             "encoding": "base64",
-            "cursor": 0,
+            "offset": 0,
             "limit": 2
         }),
     );
-    assert_eq!(bin_head["more"], json!(true));
+    assert!(bin_head["next_offset"].as_u64().is_some(), "{bin_head}");
     assert_eq!(bin_head["size"], json!(payload.len()));
     let head_bytes =
         base64::engine::general_purpose::STANDARD.decode(bin_head["data_base64"].as_str().unwrap()).unwrap();
@@ -860,12 +859,12 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
         "spill.read",
         json!({
             "session_id": sid,
-            "handle": bin_saved["handle"],
+            "spill_id": bin_saved["spill_id"],
             "encoding": "base64",
-            "cursor": bin_head["next_byte"]
+            "offset": bin_head["next_offset"]
         }),
     );
-    assert_eq!(bin_tail["more"], json!(false));
+    assert!(bin_tail.get("next_offset").is_none(), "{bin_tail}");
     let mut recovered = head_bytes;
     recovered.extend_from_slice(
         &base64::engine::general_purpose::STANDARD.decode(bin_tail["data_base64"].as_str().unwrap()).unwrap(),
@@ -878,38 +877,42 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
         client.call_err("spill.save", json!({ "session_id": sid, "data_base64": encoded }));
     }
 
-    // Domain error codes: spill.unknown_backend and spill.invalid_handle.
+    // Domain error codes: spill.unknown_backend, spill.unknown_spill, and invalid_arguments for malformed locator.
     let unknown_save =
         client.call_err("spill.save", json!({ "session_id": sid, "content": "x", "backend": "no-such-backend" }));
     assert_eq!(unknown_save["data"]["code"], json!("spill.unknown_backend"), "{unknown_save}");
     let unknown_read =
-        client.call_err("spill.read", json!({ "session_id": sid, "handle": "spill:v1:no-such-backend:eA:eQ" }));
+        client.call_err("spill.read", json!({ "session_id": sid, "spill_id": "spill:v1:no-such-backend:eA:eQ" }));
     assert_eq!(unknown_read["data"]["code"], json!("spill.unknown_backend"), "{unknown_read}");
-    let bogus_handle = client.call_err("spill.read", json!({ "session_id": sid, "handle": "not-a-handle" }));
-    assert_eq!(bogus_handle["data"]["code"], json!("spill.invalid_handle"), "{bogus_handle}");
+    let bogus_handle = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": "not-a-handle" }));
+    assert_eq!(bogus_handle["data"]["code"], json!("invalid_arguments"), "{bogus_handle}");
 
     let fork = client.call("session.fork", json!({ "session_id": sid }));
     assert_ne!(fork["session_id"], original["session_id"]);
     let fork_read = client.call_err(
         "spill.read",
-        json!({ "session_id": fork["session_id"], "handle": bin_saved["handle"], "encoding": "base64" }),
+        json!({ "session_id": fork["session_id"], "spill_id": bin_saved["spill_id"], "encoding": "base64" }),
     );
-    assert_eq!(fork_read["data"]["code"], json!("spill.invalid_handle"), "{fork_read}");
-    client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": "foreign" }));
+    assert_eq!(fork_read["data"]["code"], json!("spill.unknown_spill"), "{fork_read}");
+    client.call_err("spill.read", json!({ "spill_id": bin_saved["spill_id"], "session_id": "foreign" }));
     client.call("session.load", json!({ "path": original["path"] }));
-    client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": fork["session_id"] }));
-    let resumed_page =
-        client.call("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"], "encoding": "base64" }));
+    client.call_err("spill.read", json!({ "spill_id": bin_saved["spill_id"], "session_id": fork["session_id"] }));
+    let resumed_page = client
+        .call("spill.read", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"], "encoding": "base64" }));
     assert_eq!(
         base64::engine::general_purpose::STANDARD.decode(resumed_page["data_base64"].as_str().unwrap()).unwrap(),
         payload
     );
 
-    assert_eq!(client.call("spill.remove", json!({ "session_id": sid, "handle": text_saved["handle"] })), json!({}));
-    let removed_read = client.call_err("spill.read", json!({ "session_id": sid, "handle": text_saved["handle"] }));
-    assert_eq!(removed_read["data"]["code"], json!("spill.invalid_handle"), "{removed_read}");
-    let removed_again = client.call_err("spill.remove", json!({ "session_id": sid, "handle": text_saved["handle"] }));
-    assert_eq!(removed_again["data"]["code"], json!("spill.invalid_handle"), "{removed_again}");
+    assert_eq!(
+        client.call("spill.delete", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] })),
+        json!({})
+    );
+    let removed_read = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] }));
+    assert_eq!(removed_read["data"]["code"], json!("spill.unknown_spill"), "{removed_read}");
+    let removed_again =
+        client.call_err("spill.delete", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] }));
+    assert_eq!(removed_again["data"]["code"], json!("spill.unknown_spill"), "{removed_again}");
 
     // access = "primary": peer clients are denied on every spill.* RPC method.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
@@ -917,8 +920,8 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     for (method, params) in [
         ("spill.list_backends", json!({})),
         ("spill.save", json!({ "session_id": sid, "content": "from peer" })),
-        ("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"] })),
-        ("spill.remove", json!({ "session_id": sid, "handle": bin_saved["handle"] })),
+        ("spill.read", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"] })),
+        ("spill.delete", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"] })),
     ] {
         let denied = peer.call(method, params);
         assert_eq!(denied["error"]["data"]["code"], json!("denied"), "{method} -> {denied}");

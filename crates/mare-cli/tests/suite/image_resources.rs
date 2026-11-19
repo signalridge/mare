@@ -98,14 +98,14 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
     list_backends = function() return { data = {} } end,
     save = function() error("unused") end,
     read = function() error("unused") end,
-    remove = function() return {} end,
+    delete = function() return {} end,
     save_owned = function() error("unused") end,
     read_owned = function() error("unused") end,
-    remove_owned = function() return false end,
+    delete_owned = function() return false end,
     save_bytes = function() error("unused") end,
-    read_bytes = function(_, _, session_id, handle, opts)
-      local bytes = assert((mare._backing or {})[handle])
-      return { bytes = bytes, size = #bytes, more = false }
+    read_bytes = function(_, _, session_id, spill_id, opts)
+      local bytes = assert((mare._backing or {})[spill_id])
+      return { bytes = bytes, size = #bytes }
     end,
   })
 end }"#,

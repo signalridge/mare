@@ -33,25 +33,25 @@ return {
 			end
 			return backends[name]
 		end
-		local function unpack_handle(handle)
-			if type(handle) ~= "string" or #handle > 65536 or handle:sub(1, #PREFIX) ~= PREFIX then
-				lib.fail("spill.invalid_handle", "invalid spill locator")
+		local function unpack_handle(spill_id)
+			if type(spill_id) ~= "string" or #spill_id > 65536 or spill_id:sub(1, #PREFIX) ~= PREFIX then
+				lib.fail("invalid_arguments", "invalid spill locator")
 			end
 			local name, namespace, encoded =
-				handle:sub(#PREFIX + 1):match("^([a-z][a-z0-9_-]*):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$")
+				spill_id:sub(#PREFIX + 1):match("^([a-z][a-z0-9_-]*):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$")
 			if not name then
-				lib.fail("spill.invalid_handle", "invalid spill locator")
+				lib.fail("invalid_arguments", "invalid spill locator")
 			end
 			local identity = mare.crypto.base64url_decode(namespace)
 			if identity == nil or mare.crypto.base64url_encode(identity) ~= namespace then
-				lib.fail("spill.invalid_handle", "noncanonical spill namespace")
+				lib.fail("invalid_arguments", "noncanonical spill namespace")
 			end
 			if backend(name).identity ~= identity then
-				lib.fail("spill.invalid_handle", "spill backend namespace changed: " .. name)
+				lib.fail("spill.unknown_spill", "spill backend namespace changed: " .. name)
 			end
 			local raw = mare.crypto.base64url_decode(encoded)
 			if raw == nil or mare.crypto.base64url_encode(raw) ~= encoded then
-				lib.fail("spill.invalid_handle", "noncanonical spill locator")
+				lib.fail("invalid_arguments", "noncanonical spill locator")
 			end
 			return name, raw
 		end
@@ -99,9 +99,11 @@ return {
 			end
 			local result = {}
 			for key, value in pairs(ref) do
-				result[key] = value
+				if key ~= "handle" then
+					result[key] = value
+				end
 			end
-			result.handle = PREFIX
+			result.spill_id = PREFIX
 				.. name
 				.. ":"
 				.. mare.crypto.base64url_encode(implementation.identity)
@@ -110,8 +112,12 @@ return {
 			result.backend = name
 			return result
 		end
-		local function spilled(handle)
-			return type(handle) == "string" and handle:sub(1, #PREFIX) ~= PREFIX
+		local function is_raw_handle(spill_id)
+			return type(spill_id) == "string"
+				and #spill_id > 0
+				and #spill_id <= 65536
+				and not spill_id:match("^spill:")
+				and spill_id:match("^[^:]+:.+$") ~= nil
 		end
 		local function classify_read_error(err)
 			if type(err) == "table" and type(err.code) == "string" then
@@ -136,26 +142,40 @@ return {
 			then
 				lib.fail("denied", msg)
 			end
-			lib.fail("spill.invalid_handle", msg)
+			lib.fail("spill.unknown_spill", msg)
 		end
-		local function read_for(method, owner, handle, opts)
+		local function read_for(method, owner, spill_id, opts)
+			local backend_opts = {}
+			if opts and opts.offset ~= nil then
+				backend_opts.cursor = opts.offset
+			end
+			if opts and opts.limit ~= nil then
+				backend_opts.limit = opts.limit
+			end
 			local ok, res
-			if spilled(handle) then
-				ok, res = pcall(mare.spill[method], owner, handle, strip_backend(opts))
+			if type(spill_id) == "string" and spill_id:sub(1, #PREFIX) ~= PREFIX then
+				if not is_raw_handle(spill_id) then
+					lib.fail("invalid_arguments", "invalid spill locator")
+				end
+				ok, res = pcall(mare.spill[method], owner, spill_id, next(backend_opts) and backend_opts or nil)
 			else
-				local name, raw = unpack_handle(handle)
-				ok, res = pcall(backend(name)[method], owner, raw, strip_backend(opts) or {})
+				local name, raw = unpack_handle(spill_id)
+				ok, res = pcall(backend(name)[method], owner, raw, backend_opts)
 			end
 			if not ok then
 				classify_read_error(res)
 			end
-			return res
+			local next_offset = res.more and res.next_byte or nil
+			if method == "read_bytes" then
+				return { bytes = res.bytes, next_offset = next_offset, size = res.size }
+			end
+			return { content = res.content, next_offset = next_offset }
 		end
-		local function remove_for(owner, handle)
-			local name, raw = unpack_handle(handle)
+		local function delete_for(owner, spill_id)
+			local name, raw = unpack_handle(spill_id)
 			local ok, removed = pcall(backend(name).remove, owner, raw)
 			if not ok then
-				lib.fail("spill.invalid_handle", tostring(removed))
+				lib.fail("spill.unknown_spill", tostring(removed))
 			end
 			return removed ~= false
 		end
@@ -233,7 +253,7 @@ return {
 					lib.fail("invalid_arguments", "spill.save `content` must be a string")
 				end
 				local saved = save_for("save", owner, opts.content, { backend = opts.backend })
-				return { handle = saved.handle, size = saved.size }
+				return { spill_id = saved.spill_id, size = saved.size }
 			end
 			if type(opts.data_base64) ~= "string" then
 				lib.fail("invalid_arguments", "spill.save `data_base64` must be a string")
@@ -249,45 +269,38 @@ return {
 				lib.fail("invalid_arguments", "spill payload exceeds 8 MiB limit")
 			end
 			local saved = save_for("save_bytes", owner, bytes, { backend = opts.backend })
-			return { handle = saved.handle, size = saved.size }
+			return { spill_id = saved.spill_id, size = saved.size }
 		end
 
-		function service.read(_, _, handle, opts)
+		function service.read(_, _, spill_id, opts)
 			local owner = active_session_id()
 			opts = opts or {}
 			local encoding = opts.encoding or "text"
-			bounded_int(opts.cursor, "cursor", 0)
+			bounded_int(opts.offset, "offset", 0)
 			if encoding == "base64" then
-				if opts.offset ~= nil then
-					lib.fail("invalid_arguments", "offset is only valid for text reads")
-				end
 				bounded_int(opts.limit, "base64 read limit", 1, MAX_SPILL_BYTES)
-				local page = read_for("read_bytes", owner, handle, { cursor = opts.cursor, limit = opts.limit })
+				local page = read_for("read_bytes", owner, spill_id, { offset = opts.offset, limit = opts.limit })
 				return {
 					data_base64 = mare.crypto.base64_encode(page.bytes),
-					more = page.more,
-					next_byte = page.next_byte,
+					next_offset = page.next_offset,
 					size = page.size,
 				}
 			elseif encoding == "text" then
-				bounded_int(opts.offset, "text offset", 1)
 				bounded_int(opts.limit, "text read limit", 1, MAX_TEXT_LIMIT)
-				local page =
-					read_for("read", owner, handle, { offset = opts.offset, limit = opts.limit, cursor = opts.cursor })
+				local page = read_for("read", owner, spill_id, { offset = opts.offset, limit = opts.limit })
 				return {
 					content = page.content,
-					more = page.more,
-					next_byte = page.next_byte,
+					next_offset = page.next_offset,
 				}
 			else
 				lib.fail("invalid_arguments", "unknown read encoding: " .. tostring(encoding))
 			end
 		end
 
-		function service.remove(_, _, handle)
+		function service.delete(_, _, spill_id)
 			local owner = active_session_id()
-			if not remove_for(owner, handle) then
-				lib.fail("spill.invalid_handle", "spill handle not found")
+			if not delete_for(owner, spill_id) then
+				lib.fail("spill.unknown_spill", "spill object not found")
 			end
 			return {}
 		end
@@ -298,14 +311,14 @@ return {
 		function service.save_bytes(_, _, owner, content, opts)
 			return save_for("save_bytes", owner, content, opts)
 		end
-		function service.read_owned(_, _, owner, handle, opts)
-			return read_for("read", owner, handle, opts)
+		function service.read_owned(_, _, owner, spill_id, opts)
+			return read_for("read", owner, spill_id, opts)
 		end
-		function service.read_bytes(_, _, owner, handle, opts)
-			return read_for("read_bytes", owner, handle, opts)
+		function service.read_bytes(_, _, owner, spill_id, opts)
+			return read_for("read_bytes", owner, spill_id, opts)
 		end
-		function service.remove_owned(_, _, owner, handle)
-			return remove_for(owner, handle)
+		function service.delete_owned(_, _, owner, spill_id)
+			return delete_for(owner, spill_id)
 		end
 
 		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx

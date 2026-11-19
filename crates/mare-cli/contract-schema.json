@@ -4799,6 +4799,30 @@
       "type": "object"
     }
   },
+  "spill.delete": {
+    "description": "Invalidate and delete a session-owned spill object.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "spill_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "spill_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
   "spill.list_backends": {
     "description": "Registered spill storage backends, with which one is currently selected.",
     "params": {
@@ -4836,21 +4860,15 @@
     }
   },
   "spill.read": {
-    "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill handle.",
+    "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill object.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "cursor": {
-          "type": "integer"
-        },
         "encoding": {
           "enum": [
             "text",
             "base64"
           ],
-          "type": "string"
-        },
-        "handle": {
           "type": "string"
         },
         "limit": {
@@ -4859,12 +4877,15 @@
         "offset": {
           "type": "integer"
         },
+        "spill_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "handle",
+        "spill_id",
         "session_id"
       ],
       "type": "object"
@@ -4878,44 +4899,13 @@
         "data_base64": {
           "type": "string"
         },
-        "more": {
-          "type": "boolean"
-        },
-        "next_byte": {
+        "next_offset": {
           "type": "integer"
         },
         "size": {
           "type": "integer"
         }
       },
-      "required": [
-        "more",
-        "next_byte"
-      ],
-      "type": "object"
-    }
-  },
-  "spill.remove": {
-    "description": "Invalidate and remove a session-owned spill handle.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "handle": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "handle",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
       "type": "object"
     }
   },
@@ -4945,15 +4935,15 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "handle": {
-          "type": "string"
-        },
         "size": {
           "type": "integer"
+        },
+        "spill_id": {
+          "type": "string"
         }
       },
       "required": [
-        "handle",
+        "spill_id",
         "size"
       ],
       "type": "object"
