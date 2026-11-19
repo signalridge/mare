@@ -501,15 +501,6 @@ return function(ctx, f, ...)
 end
 "#;
 
-/// The text a thread's error carried, if it is a plain runtime error.
-fn runtime_text(error: &mlua::Error) -> Option<&str> {
-    match error {
-        mlua::Error::RuntimeError(text) => Some(text),
-        mlua::Error::CallbackError { cause, .. } => runtime_text(cause),
-        _ => None,
-    }
-}
-
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     exec_ctx::install_enforcer(lua, std::rc::Rc::new(BindingEnforcer));
     let t = lua.create_table()?;
@@ -528,14 +519,12 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     values.push_front(mlua::Value::Boolean(true));
                     Ok(values)
                 }
-                Err(error) => {
-                    match runtime_text(&error).and_then(|text| mare_shared::lua_error::recall_error(&lua, text)) {
-                        Some(value) => {
-                            Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Boolean(false), mlua::Value::Table(value)]))
-                        }
-                        None => Err(error),
+                Err(error) => match mare_shared::lua_error::recall_mlua_error(&lua, &error) {
+                    Some(value) => {
+                        Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Boolean(false), mlua::Value::Table(value)]))
                     }
-                }
+                    None => Err(error),
+                },
             }
         }
     })?;

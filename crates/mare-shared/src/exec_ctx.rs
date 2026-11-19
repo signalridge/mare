@@ -48,7 +48,6 @@ pub fn bind(lua: &Lua, thread: &Thread, ctx: Option<Table>) -> mlua::Result<()> 
 /// Drop the recyclable call before removing its execution context.
 struct ScopedFuture {
     future: Option<mlua::function::AsyncCallFuture<MultiValue>>,
-    lua: Lua,
     owner: Thread,
 }
 
@@ -63,7 +62,10 @@ impl Future for ScopedFuture {
 impl Drop for ScopedFuture {
     fn drop(&mut self) {
         drop(self.future.take());
-        let _ = bind(&self.lua, &self.owner, None);
+        // WeakLua avoids a strong cycle when CoroutineDriver owns ScopedFuture inside Lua.
+        if let Some(lua) = self.owner.weak_lua().try_upgrade() {
+            let _ = bind(&lua, &self.owner, None);
+        }
     }
 }
 
@@ -96,7 +98,7 @@ fn scoped_call_future(lua: &Lua, context: Option<Table>, f: Function, args: Mult
     let owner = lua.create_thread(starter)?;
     crate::lua::attach_cov_hook(lua, &owner);
     bind(lua, &owner, context)?;
-    let mut scoped = ScopedFuture { future: None, lua: lua.clone(), owner: owner.clone() };
+    let mut scoped = ScopedFuture { future: None, owner: owner.clone() };
     owner.resume::<()>(())?;
     scoped.future = Some(slot.borrow_mut().take().expect("starter installed the call"));
     Ok(scoped)
@@ -162,16 +164,8 @@ enum YieldSlot {
 type YieldMap = Rc<RefCell<HashMap<*const c_void, Rc<RefCell<YieldSlot>>>>>;
 type PendingMap = Rc<RefCell<HashMap<*const c_void, Arc<ProxyWaker>>>>;
 
-fn runtime_text(error: &mlua::Error) -> Option<&str> {
-    match error {
-        mlua::Error::RuntimeError(text) => Some(text),
-        mlua::Error::CallbackError { cause, .. } => runtime_text(cause),
-        _ => None,
-    }
-}
-
 fn error_to_value(lua: &Lua, error: &mlua::Error) -> mlua::Result<Value> {
-    if let Some(table) = runtime_text(error).and_then(|text| crate::lua_error::recall_error(lua, text)) {
+    if let Some(table) = crate::lua_error::recall_mlua_error(lua, error) {
         return Ok(Value::Table(table));
     }
     Ok(Value::String(lua.create_string(error.to_string())?))
@@ -195,13 +189,29 @@ struct CoroutineDriverInner {
 }
 
 impl CoroutineDriverInner {
-    fn cleanup(&mut self) {
+    fn cleanup(&mut self, lua: Option<&Lua>) {
+        if let (Some(err_val), Some(ptr), Some(lua)) = (self.body_err.take(), self.exec_ptr.get(), lua) {
+            let exec_l = ptr as *mut mlua::ffi::lua_State;
+            // SAFETY: `exec_l` is owned by `self.future`, still alive until dropped below.
+            // `mlua::Thread::resume_inner` popped the error object on `Err`, leaving a stale
+            // value on top of the errored thread's stack; push the real error back so
+            // `lua_closethread` forwards it to `<close>` metamethods as Lua 5.5 expects.
+            let _ = unsafe {
+                lua.exec_raw::<()>(err_val, |l| {
+                    if mlua::ffi::lua_checkstack(exec_l, 1) != 0 {
+                        mlua::ffi::lua_xmove(l, exec_l, 1);
+                    }
+                })
+            };
+        }
         self.body_err = None;
         drop(self.future.take());
         if let Some(ptr) = self.exec_ptr.take() {
             self.exec_threads.borrow_mut().remove(&ptr);
         }
         self.pending_wakers.borrow_mut().remove(&self.co_ptr);
+        // Unblock any `await_pending` waiter when the coroutine is closed or dropped mid-wait.
+        self.proxy_waker.wake_by_ref();
     }
 
     fn step(&mut self, lua: &Lua, args: MultiValue) -> mlua::Result<MultiValue> {
@@ -261,7 +271,7 @@ impl CoroutineDriverInner {
                 }
             }
             Poll::Ready(Ok(mut vals)) => {
-                self.cleanup();
+                self.cleanup(Some(lua));
                 vals.push_front(Value::String(lua.create_string("ready")?));
                 Ok(vals)
             }
@@ -275,21 +285,7 @@ impl CoroutineDriverInner {
     }
 
     fn close(&mut self, lua: &Lua) -> MultiValue {
-        if let (Some(err_val), Some(ptr)) = (self.body_err.take(), self.exec_ptr.get()) {
-            let exec_l = ptr as *mut mlua::ffi::lua_State;
-            // SAFETY: `exec_l` is owned by `self.future`, still alive until `self.cleanup()`.
-            // `mlua::Thread::resume_inner` popped the error object on `Err`, leaving a stale
-            // value on top of the errored thread's stack; push the real error back so
-            // `lua_closethread` forwards it to `<close>` metamethods as Lua 5.5 expects.
-            let _ = unsafe {
-                lua.exec_raw::<()>(err_val, |l| {
-                    if mlua::ffi::lua_checkstack(exec_l, 1) != 0 {
-                        mlua::ffi::lua_xmove(l, exec_l, 1);
-                    }
-                })
-            };
-        }
-        self.cleanup();
+        self.cleanup(Some(lua));
         match self.close_err.borrow_mut().take() {
             Some(err) if !err.is_nil() => MultiValue::from_vec(vec![Value::Boolean(false), err]),
             _ => MultiValue::from_vec(vec![Value::Boolean(true)]),
@@ -299,7 +295,8 @@ impl CoroutineDriverInner {
 
 impl Drop for CoroutineDriverInner {
     fn drop(&mut self) {
-        self.cleanup();
+        let lua = self.future.as_ref().and_then(|f| f.owner.weak_lua().try_upgrade());
+        self.cleanup(lua.as_ref());
     }
 }
 
@@ -342,14 +339,36 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
             let Some(pw) = pw else {
                 return Ok(());
             };
-            std::future::poll_fn(|cx| if pw.arm_or_ready(cx.waker()) { Poll::Ready(()) } else { Poll::Pending }).await;
+            let mut first_poll = true;
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if !first_poll && yielded {
+                    return Poll::Ready(());
+                }
+                let already_ready = pw.arm_or_ready(cx.waker());
+                if already_ready {
+                    if first_poll {
+                        // A synchronous wake inside `step()` (e.g. cooperative yield) must yield
+                        // one scheduler turn to avoid starving single-threaded `LocalSet` peers.
+                        first_poll = false;
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    return Poll::Ready(());
+                }
+                first_poll = false;
+                Poll::Pending
+            })
+            .await;
             Ok(())
         }
     })?;
 
     let exec_threads_yield = exec_threads.clone();
+    let running_for_yield = raw_running.clone();
     let await_yield = lua.create_async_function(move |_lua, args: MultiValue| {
-        let th: mlua::Result<Thread> = raw_running.call(());
+        let th: mlua::Result<Thread> = running_for_yield.call(());
         let slot = th.ok().and_then(|t| exec_threads_yield.borrow().get(&t.to_pointer()).cloned());
         async move {
             let Some(slot) = slot else {
@@ -406,7 +425,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
                     && mlua::ffi::lua_getinfo(l, c"S".as_ptr(), &mut ar) != 0
                     && !ar.source.is_null()
                     && CStr::from_ptr(ar.source) == c"=__mlua_async_poll";
-                if !from_mlua_poll {
+                if !from_mlua_poll && mlua::ffi::lua_isyieldable(l) != 0 {
                     mlua::ffi::lua_checkstack(l, 2);
                     mlua::ffi::lua_getfield(l, mlua::ffi::LUA_REGISTRYINDEX, AWAIT_YIELD_KEY.as_ptr());
                     mlua::ffi::lua_insert(l, 1);
@@ -419,11 +438,15 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     }
 
     let dispatch = Box::into_raw(Box::new(YieldDispatch { exec_threads: exec_threads.clone() }));
-    lua.set_app_data(DispatchDrop(dispatch));
-    lua.set_named_registry_value(
+    if let Err(err) = lua.set_named_registry_value(
         YIELD_DISPATCH_KEY.to_str().expect("utf-8"),
         Value::LightUserData(mlua::LightUserData(dispatch.cast())),
-    )?;
+    ) {
+        // SAFETY: `dispatch` has not been registered in `app_data` yet.
+        unsafe { drop(Box::from_raw(dispatch)) };
+        return Err(err);
+    }
+    lua.set_app_data(DispatchDrop(dispatch));
     lua.set_named_registry_value(AWAIT_YIELD_KEY.to_str().expect("utf-8"), await_yield)?;
 
     let wrapped_f: Function = lua
@@ -439,7 +462,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
             end"#,
         )
         .set_name("=mare.coroutine_body")
-        .call(co.get::<Function>("running")?)?;
+        .call(raw_running.clone())?;
 
     let exec_threads_drv = exec_threads.clone();
     let pending_wakers_drv = pending_wakers.clone();
@@ -489,7 +512,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
             end"#,
         )
         .set_name("=mare.coroutine_trampoline")
-        .call((raw_yield, new_driver, co.get::<Function>("running")?, Value::LightUserData(Lua::poll_pending())))?;
+        .call((raw_yield, new_driver, raw_running, Value::LightUserData(Lua::poll_pending())))?;
 
     // SAFETY: `coroutine_yield_c` follows the Lua 5.5 C yield/callk protocol and reads only
     // registry values owned by this `Lua` instance.

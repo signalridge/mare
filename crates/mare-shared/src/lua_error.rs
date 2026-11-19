@@ -69,6 +69,14 @@ pub fn error_value(lua: &Lua, code: &str, message: &str, data: Value) -> mlua::R
     Ok(table)
 }
 
+fn runtime_text(error: &mlua::Error) -> Option<&str> {
+    match error {
+        mlua::Error::RuntimeError(text) => Some(text),
+        mlua::Error::CallbackError { cause, .. } => runtime_text(cause),
+        _ => None,
+    }
+}
+
 /// The `mare.Error` value an error crossing a Rust boundary carried: `text` as mlua reports it
 /// (maybe with `runtime error: ` before and a traceback after) is that value's print, which may
 /// span lines.
@@ -79,4 +87,9 @@ pub fn recall_error(lua: &Lua, text: &str) -> Option<Table> {
     }
     let printed = text.split("\nstack traceback:").next().unwrap_or(text);
     recent(lua).ok()?.get::<Option<Table>>(printed).ok().flatten()
+}
+
+/// Recall a structured `mare.Error` carried through an `mlua::Error`.
+pub fn recall_mlua_error(lua: &Lua, error: &mlua::Error) -> Option<Table> {
+    runtime_text(error).and_then(|text| recall_error(lua, text))
 }
