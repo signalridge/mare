@@ -1,0 +1,306 @@
+use super::*;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+#[tokio::test]
+async fn headless_filter_can_select_a_later_event() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let selected = Arc::new(AtomicBool::new(false));
+    let filter = selected.clone();
+    let (_tap, mut rx) = kernel.open_headless_cursor(Arc::new(move |_| {
+        filter.load(Ordering::SeqCst).then_some(HeadlessSelection { selected: true, required: false })
+    }));
+    assert!(!kernel.tapped("probe/dynamic"));
+    assert!(kernel.taps_dynamic(), "the bus must recheck a headless filter on each event");
+    selected.store(true, Ordering::SeqCst);
+    assert!(kernel.tapped("probe/dynamic"));
+    kernel.tap_event("probe/dynamic", &mlua::MultiValue::new()).await;
+    let event = rx.try_recv().expect("the later event was selected");
+    let HeadlessRecord::Event(event) = event.record else { panic!("expected event") };
+    assert_eq!(event.name, "probe/dynamic");
+}
+
+fn poll_once<F: std::future::Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[tokio::test]
+async fn single_log_assigns_contiguous_seq_and_rotates_epoch_on_session_switch() {
+    let log = EventLog::new();
+    let mut all = log.open_cursor(Arc::new(|_| Some(true)));
+    let mut only_end = log.open_cursor(Arc::new(|name| Some(name == "agent/end")));
+
+    log.set_session(Some("sess-1".into()));
+    log.admit_json("agent/start", serde_json::json!({"turn_id": "t-1", "text": "hi"})).await.unwrap();
+    log.admit_json(
+        "agent/end",
+        serde_json::json!({"text": "done", "messages": [], "usage": {}, "termination_reason": "completed"}),
+    )
+    .await
+    .unwrap();
+
+    let Some(CursorRecord::Event { event: e1, .. }) = all.try_recv().unwrap() else { panic!() };
+    let Some(CursorRecord::Event { event: e2, .. }) = all.try_recv().unwrap() else { panic!() };
+    assert_eq!((e1.seq, e2.seq), (1, 2));
+    assert_eq!(e1.session_id.as_deref(), Some("sess-1"));
+    assert_eq!(e1.turn_id.as_deref(), Some("t-1"));
+    assert_eq!(e2.turn_id.as_deref(), Some("t-1"));
+    assert_eq!(e1.session_epoch, "sess-1#1");
+
+    let Some(CursorRecord::Event { selected: s1, .. }) = only_end.try_recv().unwrap() else { panic!() };
+    let Some(CursorRecord::Event { event: s2, selected: sel2 }) = only_end.try_recv().unwrap() else { panic!() };
+    assert!(!s1 && sel2);
+    assert_eq!(s2.seq, 2);
+
+    log.switch_session(Some("sess-2".into()));
+    log.admit_json("session/changed", serde_json::json!({"id": "sess-2", "reason": "new"})).await.unwrap();
+    let Some(CursorRecord::Event { event: e3, .. }) = all.try_recv().unwrap() else { panic!() };
+    assert_ne!(e3.session_epoch, e1.session_epoch);
+    assert_eq!(e3.seq, 1);
+    assert_eq!(e3.session_id.as_deref(), Some("sess-2"));
+}
+
+#[tokio::test]
+async fn lossy_retain_coalesces_while_blocked_and_unretained_counts_dropped() {
+    let log = EventLog::with_limits(EventLogLimits {
+        capacity: 2,
+        max_bytes: 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
+        block_limit: Duration::from_secs(5),
+    });
+    let (handle, mut hcursor) =
+        log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: false, selected: true })));
+
+    log.admit_json("agent/start", serde_json::json!({"turn_id": "t1", "text": "a"})).await.unwrap();
+    log.admit_json("agent/turn-start", serde_json::json!({"turn": 1})).await.unwrap();
+    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n1"})).await.unwrap();
+    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "n2"})).await.unwrap();
+    log.admit_json("status/changed", serde_json::json!({"state": "working", "message": "1", "session": {}, "seq": 1}))
+        .await
+        .unwrap();
+    log.admit_json("status/changed", serde_json::json!({"state": "idle", "message": "2", "session": {}, "seq": 2}))
+        .await
+        .unwrap();
+
+    let mut req_fut = Box::pin(log.admit_json(
+        "agent/end",
+        serde_json::json!({"text": "ok", "messages": [], "usage": {}, "termination_reason": "completed"}),
+    ));
+    assert!(poll_once(req_fut.as_mut()).is_pending(), "required event must wait when fixed cursor stalls");
+
+    // While Required waits, a concurrent Lossy event must yield and count Dropped instead of stealing the slot.
+    log.admit_json("agent/notice", serde_json::json!({"level": "info", "text": "yield-to-req"})).await.unwrap();
+
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/start"));
+    req_fut.await.unwrap();
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/turn-start"));
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Dropped { count: 3 }));
+    handle.flush_lagged().await.unwrap();
+    assert!(matches!(hcursor.try_recv().unwrap().record, HeadlessRecord::Event(ev) if ev.name == "agent/end"));
+    let last = hcursor.try_recv().unwrap();
+    assert!(
+        matches!(last.record, HeadlessRecord::Event(ev) if ev.name == "status/changed" && ev.payload["state"] == "idle")
+    );
+}
+
+#[tokio::test]
+async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_prunes_epochs() {
+    let log = EventLog::with_limits(EventLogLimits {
+        capacity: 2,
+        max_bytes: 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
+        block_limit: Duration::from_millis(5),
+    });
+    let (handle, mut hcursor) =
+        log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+    let mut ord = log.open_cursor(Arc::new(|_| Some(true)));
+
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 1})).await.unwrap();
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 2})).await.unwrap();
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 3})).await.unwrap();
+
+    assert!(handle.failed().is_some());
+    assert!(hcursor.try_recv().is_none());
+
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 4})).await.unwrap();
+    assert!(ord.failure().borrow().is_none());
+    let lag = ord.try_recv().unwrap().unwrap();
+    assert!(matches!(lag, CursorRecord::Lagged { from_seq: 1, to_seq: 2 }), "got {lag:?}");
+    let next = ord.try_recv().unwrap().unwrap();
+    assert!(matches!(next, CursorRecord::Event { event, .. } if event.seq == 3));
+    let last = ord.try_recv().unwrap().unwrap();
+    assert!(matches!(last, CursorRecord::Event { event, .. } if event.seq == 4));
+
+    // Rotating away and flushing entries prunes unreachable evicted epochs cleanly.
+    log.switch_session(Some("s2".into()));
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 5})).await.unwrap();
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+    while let Ok(Some(_)) = ord.try_recv() {}
+    assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
+}
+
+#[tokio::test]
+async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
+    let log = EventLog::with_limits(EventLogLimits {
+        capacity: 3,
+        max_bytes: 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
+        block_limit: Duration::from_secs(5),
+    });
+    log.switch_session(Some("s1".into()));
+    let (_, epoch) = log.session_identity();
+    for n in 1..=5 {
+        log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+    }
+    // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline + lagged.
+    let mut at_boundary = log.subscribe_cursor(
+        SessionTarget::Exact("s1".into()),
+        Some(&epoch),
+        Some(2),
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+    );
+    assert_eq!(at_boundary.mode, mare_protocol::SubscribeMode::Replay);
+    assert_eq!(at_boundary.seq, 3);
+    let Some(CursorRecord::Event { event: first, .. }) = at_boundary.cursor.try_recv().unwrap() else { panic!() };
+    assert_eq!(first.seq, 3);
+
+    let mut evicted = log.subscribe_cursor(
+        SessionTarget::Exact("s1".into()),
+        Some(&epoch),
+        Some(1),
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+    );
+    assert_eq!(evicted.mode, mare_protocol::SubscribeMode::Baseline);
+    assert_eq!(evicted.seq, 6);
+    let Some(CursorRecord::Lagged { from_seq, to_seq }) = evicted.cursor.try_recv().unwrap() else { panic!() };
+    assert_eq!((from_seq, to_seq), (2, 5));
+
+    // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
+    // and does not get s2 events.
+    log.switch_session(Some("s2".into()));
+    log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+    while let Ok(Some(rec)) = at_boundary.cursor.try_recv() {
+        if let CursorRecord::Event { event, .. } = rec {
+            assert_eq!(event.session_id.as_deref(), Some("s1"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let log = EventLog::new();
+    let has_entries = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_json = Arc::clone(&calls);
+    let projector = mare_shared::wire_projection::WireProjector::new(
+        Arc::clone(&has_entries),
+        Arc::new(move |val| {
+            calls_json.fetch_add(1, Ordering::SeqCst);
+            if let Some(obj) = val.as_object_mut()
+                && let Some(Value::String(s)) = obj.get_mut("text")
+            {
+                *s = s.replace("RAW_SECRET_99", "[[mare-value:redacted]]");
+            }
+        }),
+        Arc::new(|s| s.to_owned()),
+        Arc::new(|b| b.to_vec()),
+        Arc::new(|| {
+            struct NoopStream;
+            impl mare_shared::wire_projection::ByteStreamProjector for NoopStream {
+                fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+                    chunk.to_vec()
+                }
+                fn finish(&mut self) -> Vec<u8> {
+                    Vec::new()
+                }
+            }
+            Box::new(NoopStream)
+        }),
+    );
+    log.set_wire_projector(projector);
+    let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    // Inactive: zero projector invocations.
+    log.admit_json("agent/tool-start", serde_json::json!({ "text": "plain" })).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive registry must not invoke projector");
+    let _ = cursor.try_recv().unwrap().unwrap();
+
+    // Active: both `wire_json` and ACP-consumed `TapEvent.payload` carry the projected value.
+    has_entries.store(true, Ordering::Release);
+    log.admit_json("agent/tool-start", serde_json::json!({ "text": "leak RAW_SECRET_99 here" })).await.unwrap();
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
+        panic!("expected event");
+    };
+    assert!(!event.wire_json.contains("RAW_SECRET_99"));
+    assert!(!event.payload.to_string().contains("RAW_SECRET_99"));
+    assert_eq!(event.payload["text"], "leak [[mare-value:redacted]] here");
+}
+
+#[tokio::test]
+async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_retained_flush() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct NoopByteStream;
+    impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
+        fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+            chunk.to_vec()
+        }
+        fn finish(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    // Kernel::new before wire_projection::install must still project pure-Rust admit_json calls.
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    mare_shared::wire_projection::install(
+        kernel.lua(),
+        mare_shared::wire_projection::WireProjector::new(
+            Arc::clone(&flag),
+            Arc::new(|val| {
+                if let Some(obj) = val.as_object_mut()
+                    && let Some(Value::String(s)) = obj.get_mut("message")
+                {
+                    *s = s.replace("PURE_RUST_SEC", "[[mare-value:rust]]");
+                }
+            }),
+            Arc::new(|s| s.to_owned()),
+            Arc::new(|b| b.to_vec()),
+            Arc::new(|| Box::new(NoopByteStream)),
+        ),
+    );
+
+    let log = kernel.event_log();
+    log.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+    let (_tap, mut hcursor) = log.open_headless_cursor(Arc::new(|name| {
+        Some(HeadlessSelection { selected: true, required: name == "agent/start" })
+    }));
+
+    // Pin capacity=1 with a required entry so `status/changed` is deferred into `pending_retained`,
+    // then register the secret before draining and committing the retained entry.
+    log.admit_json("agent/start", serde_json::json!({ "turn_id": "t1" })).await.unwrap();
+    log.admit_json("status/changed", serde_json::json!({ "message": "deferred PURE_RUST_SEC" })).await.unwrap();
+    flag.store(true, Ordering::Release);
+    let first = hcursor.recv().await.unwrap();
+    assert!(matches!(first.record, HeadlessRecord::Event(_)));
+
+    // Direct pure-Rust `admit_json` without any prior Lua `tap_event` projects both entries.
+    log.admit_json("status/changed", serde_json::json!({ "message": "direct PURE_RUST_SEC" })).await.unwrap();
+    let flushed = hcursor.recv().await.unwrap();
+    let HeadlessRecord::Event(ev1) = flushed.record else { panic!("expected retained event") };
+    assert!(!ev1.wire_json.contains("PURE_RUST_SEC"), "retained wire leaked: {}", ev1.wire_json);
+    assert!(ev1.wire_json.contains("[[mare-value:rust]]"), "retained wire not projected: {}", ev1.wire_json);
+
+    let direct = hcursor.recv().await.unwrap();
+    let HeadlessRecord::Event(ev2) = direct.record else { panic!("expected direct event") };
+    assert!(!ev2.wire_json.contains("PURE_RUST_SEC"), "direct wire leaked: {}", ev2.wire_json);
+    assert!(ev2.wire_json.contains("[[mare-value:rust]]"), "direct wire not projected: {}", ev2.wire_json);
+}

@@ -32,7 +32,6 @@ use crate::{
     UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
     UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, mutation,
     services,
-||||||| parent of 1b88213a (feat(protocol,kernel,cli): resumptive events.subscribe replay and multi-session RPC cursors (api-m4-2))
 };
 use schemars::JsonSchema;
 use serde_json::Value;

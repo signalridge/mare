@@ -1,0 +1,340 @@
+//! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use mare_protocol::EventParams;
+use serde_json::Value;
+use tokio::sync::Notify;
+
+use super::cursors::ConsumerSlot;
+use super::{EventLogLimits, SessionTarget, TapEvent};
+
+pub(super) struct LogEntry {
+    pub(super) offset: u64,
+    pub(super) name: String,
+    pub(super) session_id: Option<String>,
+    pub(super) session_epoch: String,
+    pub(super) seq: u64,
+    pub(super) turn_id: Option<String>,
+    pub(super) ignorable: bool,
+    pub(super) wire_json: Arc<str>,
+}
+
+impl LogEntry {
+    pub(super) fn encoded_bytes(&self) -> usize {
+        self.wire_json.len()
+    }
+
+    pub(super) fn to_tap_event(&self) -> TapEvent {
+        let payload = serde_json::from_str::<EventParams>(&self.wire_json).map(|e| e.data).unwrap_or(Value::Null);
+        TapEvent {
+            name: self.name.clone(),
+            payload,
+            session_id: self.session_id.clone(),
+            session_epoch: self.session_epoch.clone(),
+            seq: self.seq,
+            turn_id: self.turn_id.clone(),
+            ignorable: self.ignorable,
+            wire_json: Arc::clone(&self.wire_json),
+        }
+    }
+}
+
+pub(super) struct PendingRetained {
+    pub(super) name: String,
+    pub(super) payload: Value,
+    pub(super) session_epoch: String,
+    pub(super) turn_id: Option<String>,
+    pub(super) ignorable: bool,
+    pub(super) encoded_bytes: usize,
+}
+
+pub(super) struct EventLogState {
+    pub(super) limits: EventLogLimits,
+    pub(super) public_extra: Vec<String>,
+    pub(super) wire_projector: mare_shared::wire_projection::WireProjectorSlot,
+    pub(super) epoch_counter: u64,
+    pub(super) session_id: Option<String>,
+    pub(super) session_epoch: String,
+    pub(super) next_seq: u64,
+    pub(super) active_turn_id: Option<String>,
+    pub(super) tail_offset: u64,
+    pub(super) total_bytes: usize,
+    pub(super) entries: VecDeque<LogEntry>,
+    pub(super) pending_retained: Vec<PendingRetained>,
+    pub(super) pending_required_waiters: usize,
+    pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
+    pub(super) next_consumer_id: u64,
+    pub(super) consumers: Vec<ConsumerSlot>,
+}
+
+impl Default for EventLogState {
+    fn default() -> Self {
+        Self {
+            limits: EventLogLimits::default(),
+            public_extra: Vec::new(),
+            wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
+            epoch_counter: 1,
+            session_id: None,
+            session_epoch: "#1".to_string(),
+            next_seq: 1,
+            active_turn_id: None,
+            tail_offset: 0,
+            total_bytes: 0,
+            entries: VecDeque::new(),
+            pending_retained: Vec::new(),
+            pending_required_waiters: 0,
+            last_evicted_seq_by_epoch: HashMap::new(),
+            next_consumer_id: 1,
+            consumers: Vec::new(),
+        }
+    }
+}
+
+pub(super) struct EventLogInner {
+    pub(super) state: Mutex<EventLogState>,
+    pub(super) required_gate: tokio::sync::Mutex<()>,
+    pub(super) space_wake: Arc<Notify>,
+}
+
+pub(super) fn encode_wire_event(
+    st: &EventLogState,
+    kind: &str,
+    seq: u64,
+    turn_id: Option<&str>,
+    ignorable: bool,
+    data: &Value,
+    apply_projector: bool,
+) -> Result<Arc<str>, String> {
+    let session_id = st.session_id.as_deref();
+    let session_epoch = &st.session_epoch;
+    let projected_data;
+    let data = if apply_projector && let Some(proj) = st.wire_projector.active() {
+        let mut copy = data.clone();
+        proj.project_json(&mut copy);
+        projected_data = copy;
+        &projected_data
+    } else {
+        data
+    };
+    let mut buf = Vec::with_capacity(128);
+    let write_field = |buf: &mut Vec<u8>, key: &str, val: &str| -> Result<(), serde_json::Error> {
+        buf.extend_from_slice(key.as_bytes());
+        serde_json::to_writer(buf, val)
+    };
+    (|| -> Result<(), serde_json::Error> {
+        buf.push(b'{');
+        write_field(&mut buf, "\"type\":", kind)?;
+        if let Some(id) = session_id {
+            write_field(&mut buf, ",\"session_id\":", id)?;
+        }
+        write_field(&mut buf, ",\"session_epoch\":", session_epoch)?;
+        buf.extend_from_slice(format!(",\"seq\":{seq}").as_bytes());
+        if let Some(tid) = turn_id {
+            write_field(&mut buf, ",\"turn_id\":", tid)?;
+        }
+        if ignorable {
+            buf.extend_from_slice(b",\"ignorable\":true");
+        }
+        buf.extend_from_slice(b",\"data\":");
+        serde_json::to_writer(&mut buf, data)?;
+        buf.push(b'}');
+        Ok(())
+    })()
+    .map_err(|e| format!("JSON serialization failed: {e}"))?;
+    let json = String::from_utf8(buf).map_err(|e| format!("UTF-8 serialization failed: {e}"))?;
+    Ok(Arc::<str>::from(json))
+}
+
+pub(super) fn record_drop_for_matching_locked(st: &mut EventLogState, event: &str) {
+    let tail = st.tail_offset;
+    let sid = st.session_id.as_deref();
+    for c in &mut st.consumers {
+        if c.alive && c.target.matches(sid) && c.filter.select(event).is_some_and(|(selected, _)| selected) {
+            c.record_drop(tail);
+        }
+    }
+}
+
+pub(super) fn latest_session_epoch_and_tail(st: &EventLogState, target: &SessionTarget) -> (String, u64) {
+    if target.matches(st.session_id.as_deref()) {
+        return (st.session_epoch.clone(), st.next_seq.saturating_sub(1));
+    }
+    if let Some(last) = st.entries.iter().rev().find(|e| target.matches(e.session_id.as_deref())) {
+        return (last.session_epoch.clone(), last.seq);
+    }
+    match target {
+        SessionTarget::Exact(sid) => {
+            let prefix = format!("{sid}#");
+            if let Some((epoch, seq)) = st
+                .last_evicted_seq_by_epoch
+                .iter()
+                .filter_map(|(k, v)| k.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok()).map(|n| (n, k, *v)))
+                .max_by_key(|(n, _, _)| *n)
+                .map(|(_, k, v)| (k.clone(), v))
+            {
+                (epoch, seq)
+            } else {
+                (format!("{sid}#0"), 0)
+            }
+        }
+        SessionTarget::NoSession => ("#0".to_string(), 0),
+        SessionTarget::Any => (st.session_epoch.clone(), st.next_seq.saturating_sub(1)),
+    }
+}
+
+pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -> Option<String> {
+    payload
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| (event != "agent/start").then(|| st.active_turn_id.clone()).flatten())
+}
+
+pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
+    st.epoch_counter += 1;
+    st.session_id = next_session_id;
+    st.session_epoch = format!("{}#{}", st.session_id.as_deref().unwrap_or(""), st.epoch_counter);
+    st.next_seq = 1;
+    st.active_turn_id = None;
+    st.pending_retained.clear();
+    prune_stale_evicted_epochs(st);
+}
+
+pub(super) fn prune_stale_evicted_epochs(st: &mut EventLogState) {
+    let mut keep: HashSet<&str> = HashSet::new();
+    keep.insert(st.session_epoch.as_str());
+    for entry in &st.entries {
+        keep.insert(entry.session_epoch.as_str());
+    }
+    for c in &st.consumers {
+        if c.alive {
+            keep.insert(c.last_epoch.as_str());
+        }
+    }
+    st.last_evicted_seq_by_epoch.retain(|epoch, _| keep.contains(epoch.as_str()));
+}
+
+pub(super) fn has_room(st: &EventLogState, needed_bytes: usize, limit_cap: usize, limit_bytes: usize) -> bool {
+    st.entries.len() < limit_cap && st.total_bytes.saturating_add(needed_bytes) <= limit_bytes
+}
+
+pub(super) fn evict_unpinned(st: &mut EventLogState, needed_bytes: usize, limit_cap: usize, limit_bytes: usize) {
+    while !has_room(st, needed_bytes, limit_cap, limit_bytes) {
+        let Some(front) = st.entries.front() else { break };
+        let front_offset = front.offset;
+        let pinned = st.consumers.iter().any(|c| c.alive && c.fixed && c.next_offset <= front_offset);
+        if pinned {
+            break;
+        }
+        let evicted = st.entries.pop_front().expect("checked front");
+        st.total_bytes = st.total_bytes.saturating_sub(evicted.encoded_bytes());
+        st.last_evicted_seq_by_epoch.insert(evicted.session_epoch, evicted.seq);
+        for c in &mut st.consumers {
+            while let Some((off, _)) = c.decisions.front() {
+                if *off <= evicted.offset {
+                    c.decisions.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    prune_stale_evicted_epochs(st);
+}
+
+pub(super) fn fail_next_blocking_fixed_consumer(st: &mut EventLogState) -> bool {
+    let Some(front_offset) = st.entries.front().map(|e| e.offset) else { return false };
+    let mut failed_any = false;
+    for c in &mut st.consumers {
+        if c.alive && c.fixed && c.next_offset <= front_offset {
+            c.fail("event stream timed out waiting for slow consumer".to_string());
+            failed_any = true;
+        }
+    }
+    failed_any
+}
+
+pub(super) fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Option<usize>) {
+    if st.pending_required_waiters > 0 {
+        return;
+    }
+    let reserve = reserve_bytes.unwrap_or(0);
+    let current_epoch = st.session_epoch.clone();
+    let limit_cap = st.limits.capacity;
+    let limit_bytes = st.limits.max_bytes;
+    let extra_slot = usize::from(reserve_bytes.is_some());
+    while let Some(head) = st.pending_retained.first() {
+        if head.session_epoch != current_epoch {
+            st.pending_retained.remove(0);
+            continue;
+        }
+        let needed = head.encoded_bytes + reserve;
+        evict_unpinned(st, needed, limit_cap.saturating_sub(extra_slot), limit_bytes);
+        if st.entries.len() + extra_slot < limit_cap && st.total_bytes.saturating_add(needed) <= limit_bytes {
+            let item = st.pending_retained.remove(0);
+            commit_entry_locked(st, &item.name, &item.payload, item.ignorable, None);
+        } else {
+            break;
+        }
+    }
+}
+
+pub(super) fn commit_entry_locked(
+    st: &mut EventLogState,
+    event: &str,
+    payload: &Value,
+    ignorable: bool,
+    pre_encoded: Option<Arc<str>>,
+) {
+    if event == "agent/start" {
+        st.active_turn_id = payload.get("turn_id").and_then(Value::as_str).map(str::to_string);
+    }
+
+    let seq = st.next_seq;
+    let turn_id = derive_turn_id(st, event, payload);
+    let wire_json = match pre_encoded {
+        Some(wire) => wire,
+        None => match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload, true) {
+            Ok(wire) => wire,
+            Err(_) => {
+                record_drop_for_matching_locked(st, event);
+                return;
+            }
+        },
+    };
+
+    st.next_seq += 1;
+    let offset = st.tail_offset;
+    st.tail_offset += 1;
+    if event == "agent/end" {
+        st.active_turn_id = None;
+    }
+
+    st.total_bytes += wire_json.len();
+    st.entries.push_back(LogEntry {
+        offset,
+        name: event.to_string(),
+        session_id: st.session_id.clone(),
+        session_epoch: st.session_epoch.clone(),
+        seq,
+        turn_id,
+        ignorable,
+        wire_json,
+    });
+
+    let current_sid = st.session_id.as_deref();
+    for c in &mut st.consumers {
+        if !c.alive {
+            continue;
+        }
+        let decision = c.target.matches(current_sid).then(|| c.filter.select(event).map(|(sel, _)| sel)).flatten();
+        if c.decisions.len() < st.limits.capacity + 64 {
+            c.decisions.push_back((offset, decision));
+        }
+        if decision.is_some() {
+            c.wake.notify_waiters();
+        }
+    }
+}
