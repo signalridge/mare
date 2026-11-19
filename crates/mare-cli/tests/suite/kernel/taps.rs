@@ -1035,8 +1035,8 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
 
     // Deleting a session cleans up its subscription slot; `session.resume { subscribe: false }`
     // on a fresh connection opts out across an actual prompt.
-    let del_s1 = rpc.call("session.delete", json!({ "session": s1_id }));
-    assert_eq!(del_s1["deleted_id"].as_str(), Some(s1_id.as_str()), "{del_s1}");
+    let del_s1 = rpc.call("session.delete", json!({ "session_id": s1_id }));
+    assert_eq!(del_s1, json!({}), "{del_s1}");
     let _ = rpc.call("shutdown", json!({}));
     let _ = rpc.child.wait();
 
@@ -1763,8 +1763,8 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     let s2 = rpc.call("session.new", json!({}));
     let s2_id = s2["id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
-    let del = rpc.call("session.delete", json!({ "session": s1_id }));
-    assert_eq!(del["deleted_id"].as_str(), Some(s1_id.as_str()), "{del}");
+    let del = rpc.call("session.delete", json!({ "session_id": s1_id }));
+    assert_eq!(del, json!({}), "{del}");
 
     let (del_err, _) =
         peer_raw_call(&mut pr, &mut pw, 2, "events.subscribe", json!({ "session_id": s1_id, "last_seq": 0 }));

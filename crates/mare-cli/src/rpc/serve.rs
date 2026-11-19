@@ -2441,13 +2441,7 @@ pub(super) mod tests {
                 assert!(dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_some());
 
                 dispatch::insert_prompt_request_for_test("other-session-keep", "r-other", "c", json!({"turnId":"t2"}));
-                host.lua()
-                    .load(format!(
-                        r#"C.cordis:get("bus"):emit("session/deleted", {{ session_id = {sid:?} }})"#,
-                    ))
-                    .exec_async()
-                    .await
-                    .unwrap();
+                host.kernel.emit_json("session/deleted", json!({ "session_id": sid })).await;
 
                 assert!(
                     dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_none(),

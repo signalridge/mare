@@ -317,6 +317,7 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "session/loaded",
     "session/named",
     "session/new",
+    "session/deleted",
     "session/retry",
     "session/start",
     "session/switch-complete",
