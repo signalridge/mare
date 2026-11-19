@@ -187,13 +187,15 @@ local function drain_side(st, wait_turn, expected_owner)
 end
 
 -- A detached state for a pending load. No live session or agent state is touched.
-local function new_snapshot(st)
+local function new_snapshot(st, cwd)
 	local id = mare.crypto.uuid()
+	local target_dir = cwd and mare.store.dir(cwd) or st.dir
 	return {
 		id = id,
 		generation = mare.crypto.uuid(),
+		cwd = cwd,
 		created = mare.task.now(),
-		planned = require("mare_lib").session_file_path(st.dir, id),
+		planned = require("mare_lib").session_file_path(target_dir, id),
 		entries = {},
 		known_ids = {},
 		list = {},
@@ -586,8 +588,8 @@ return function(opts)
 		hold = function()
 			return hold(st)
 		end,
-		new_snapshot = function()
-			return new_snapshot(st)
+		new_snapshot = function(cwd)
+			return new_snapshot(st, cwd)
 		end,
 		revision = function()
 			return revision(st)

@@ -84,6 +84,12 @@ local AgentSpi = {}
 --- Cut a non-yielding active-items/state snapshot handle (`baseline = true` SPI).
 ---@return table
 function AgentSpi:baseline_cut() end
+--- Run a policy-bound history query under host cwd policy when outside tool context (built-in `session` only).
+---@async
+---@param fn function
+---@param ... any
+---@return any
+function HostInternal:run_query(fn, ...) end
 
 ---@class cordis.Context
 ---@field host_internal? mare.host.Internal

@@ -24,7 +24,7 @@ async fn completion_notification_failure_still_delivers_commit_events() {
             C.cordis:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
             local notify = mare.ui.notify
             mare.ui.notify = function() error('injected notification failure') end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             mare.ui.notify = notify
             return ok, tostring(err), S:info().path, S:switching(), table.concat(EVENTS, ',')
         "#,
@@ -90,7 +90,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
             if ADOPTION_FAILURE == 'false' then return false, 'injected adoption failure' end
             error('injected adoption failure')
         end
-        local ok, err = pcall(S.load, S, TARGET)
+        local ok, err = pcall(S.load, S, { path = TARGET })
         A.adopt_session = original
         return ok, tostring(err), session_before, S:info().id,
             agent_before, A:state().session_id, messages_before, mare.json.encode(A:messages())
@@ -227,7 +227,7 @@ async fn reported_agent_revision_errors_poison_before_publication() {
                         if MODE == 'nil' then return nil, 'revision refused' end
                         return false, 'revision refused'
                     end
-                    local ok, err = pcall(S.load, S, TARGET)
+                    local ok, err = pcall(S.load, S, { path = TARGET })
                     A[METHOD] = original
                     return ok, tostring(err), S:switching()
                 "#,
@@ -284,7 +284,7 @@ async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
                 .load(
                     r#"
             local request_lease = ...
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             local lease = request_lease()
             local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
             return ok, tostring(err), S:info().path, S:switching(), table.concat(EVENTS, ','), lease ~= nil, exec_ok
@@ -333,7 +333,8 @@ async fn disposing_session_during_completion_poison_barrier_survives_reload() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, { path = TARGET }); return ok, tostring(e)")
+                .await
         });
         wait_until(5, "completion listener", || {
             let h = h.clone();
@@ -386,7 +387,7 @@ async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_u
                     if spec and spec.level == 'workspace-write' then return fail() end
                     return sandbox(spec)
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 mare.proc.sandbox.set_current = sandbox
                 return ok, tostring(err), S:info().path, S:switching(), table.concat(EVENTS, ','), mare.proc.sandbox.current().level
             "#).await;
@@ -436,7 +437,7 @@ async fn double_pre_mutation_sandbox_failure_reestablishes_the_known_default() {
                     if spec then return fail() end
                     return setter(spec)
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 mare.proc.sandbox.set_current = setter
                 local p = mare.proc.sandbox.current()
                 return ok, tostring(err), S:switching(), p and p.level or ''
@@ -489,7 +490,7 @@ async fn fallback_setter_errors_after_policy_mutation_keep_the_poison_barrier() 
                     error('fallback failed after mutation')
                     return table.unpack(result, 1, result.n)
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 mare.proc.sandbox.set_current = setter
                 return ok, tostring(err), S:switching(), before, mare.proc.sandbox.current().level
             "#,
@@ -522,7 +523,7 @@ async fn failed_running_marker_poison_barrier_blocks_turns() {
         let (ok, error, switching): (bool, String, bool) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching()
         "#,
         )
@@ -550,7 +551,7 @@ async fn journal_transition_failures_poison_and_refuse_further_work() {
             let (ok, err, switching): (bool, String, bool) = eval(
                 &h,
                 r#"
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(err), S:switching()
             "#,
             )
@@ -599,7 +600,7 @@ async fn reported_request_recovery_failure_blocks_turns_and_preserves_events() {
                     if MODE == 'nil' then return nil, 'recovery refused' end
                     return false, 'recovery refused'
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 A.set_pending_request = original
                 return ok, tostring(err), S:switching(), table.concat(EVENTS, ',')
             "#).await;
@@ -631,7 +632,7 @@ async fn unavailable_resume_settings_leave_a_usable_session() {
             let (ok, err, switching): (bool, String, bool) = eval(
                 &h,
                 r#"
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(err), S:switching()
             "#,
             )
@@ -671,7 +672,7 @@ async fn failed_restore_warning_notification_does_not_poison_the_session() {
                 end
                 return notify(note, ...)
             end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching()
         "#,
         )

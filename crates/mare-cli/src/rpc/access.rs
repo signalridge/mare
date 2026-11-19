@@ -25,9 +25,7 @@ pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
-/// Protocol methods never granted to a peer: `session.transition` / `session.record` are
-/// `access = "primary"` in SPEC §5.8.1, so running them is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::SESSION_TRANSITION, methods::SESSION_RECORD];
+const PRIMARY_ONLY: &[&str] = &[];
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
@@ -47,16 +45,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::REGISTRATIONS_RELEASE,
     methods::PROVIDERS_REGISTER,
     methods::PROVIDERS_UNREGISTER,
-    methods::SESSION_NEW,
-    methods::SESSION_RESUME,
-    methods::SESSION_FORK,
-    methods::SESSION_SEARCH_SESSIONS,
-    methods::SESSION_SEARCH_EVENTS,
-    methods::SESSION_READ_EVENT,
-    methods::SESSION_TRACE_SESSION,
-    methods::SESSION_TRACE_EVENT,
-    methods::SESSION_TRANSITION,
-    methods::SESSION_REWIND,
     methods::PROMPT,
     methods::PROMPT_TRY,
     methods::STEER,
@@ -74,10 +62,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::EVENTS_SUBSCRIBE,
     methods::TOOLS_REGISTER,
     methods::TOOLS_UNREGISTER,
-    methods::SESSION_MESSAGES,
-    methods::SESSION_ENTRIES,
-    methods::SESSION_RECORD,
-    methods::SESSION_RECORDS,
     methods::MODELS_LIST,
     methods::FLAGS_LIST,
     methods::FLAGS_GET,
@@ -143,15 +127,16 @@ mod tests {
 
     #[test]
     fn history_methods_are_advertised_for_primary_and_excluded_from_peer_default() {
-        for m in [
-            methods::SESSION_SEARCH_SESSIONS,
-            methods::SESSION_SEARCH_EVENTS,
-            methods::SESSION_READ_EVENT,
-            methods::SESSION_TRACE_SESSION,
-            methods::SESSION_TRACE_EVENT,
-        ] {
-            assert!(ALL_METHODS.contains(&m), "{m} missing from ALL_METHODS");
-            assert!(!PEER_DEFAULT.contains(&m), "{m} must not be in PEER_DEFAULT");
+        let lua = mlua::Lua::new();
+        let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let session: mlua::Table = contracts.get("session").unwrap();
+        let methods_tbl: mlua::Table = session.get("methods").unwrap();
+        for name in ["search", "search_items", "get_item", "trace", "trace_item"] {
+            let spec: mlua::Table = methods_tbl.get(name).unwrap();
+            assert_eq!(spec.get::<String>("expose").unwrap(), "both", "{name}");
+            assert_eq!(spec.get::<Option<String>>("access").unwrap().as_deref(), None, "{name} must default primary");
+            let op = format!("session.{name}");
+            assert!(!PEER_DEFAULT_OPERATIONS.contains(&op.as_str()), "{op} must not be PEER_DEFAULT_OPERATIONS");
         }
     }
 
@@ -183,12 +168,20 @@ mod tests {
     }
 
     #[test]
-    fn session_transition_and_record_are_primary_only() {
-        for method in [methods::SESSION_TRANSITION, methods::SESSION_RECORD] {
-            assert!(PRIMARY_ONLY.contains(&method), "{method} must be PRIMARY_ONLY");
-            assert!(!PEER_DEFAULT.contains(&method), "{method} must not be PEER_DEFAULT");
-            assert!(ALL_METHODS.contains(&method), "{method} must be in ALL_METHODS");
-        }
+    fn session_add_record_is_primary_only_and_transition_is_lua_only() {
+        let lua = mlua::Lua::new();
+        let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let session: mlua::Table = contracts.get("session").unwrap();
+        let methods: mlua::Table = session.get("methods").unwrap();
+
+        let add_record: mlua::Table = methods.get("add_record").unwrap();
+        let add_access: Option<String> = add_record.get("access").unwrap();
+        assert_ne!(add_access.as_deref(), Some("peer"), "session.add_record must stay primary-only");
+        assert_eq!(add_record.get::<Option<String>>("expose").unwrap().as_deref(), Some("both"));
+
+        let transition: mlua::Table = methods.get("transition").unwrap();
+        let tr_expose: Option<String> = transition.get("expose").unwrap();
+        assert!(matches!(tr_expose.as_deref(), None | Some("lua")), "session.transition must stay expose=lua");
     }
 
     /// Every protocol method root is either reserved (never a service name) or a built-in

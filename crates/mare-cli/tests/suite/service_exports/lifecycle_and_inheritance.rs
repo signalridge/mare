@@ -52,11 +52,11 @@ async fn one_validation_point_refuses_a_model_on_the_setter_restoration_and_tree
             assert(not ok and type(err) == 'table' and err.code == 'llm.unknown_model', tostring(err))
             assert(P:current().ref == 'faux/echo', 'the setter changed the model')
             -- session restoration
-            assert(S:load(TARGET))
+            assert(S:load({ path = TARGET }))
             assert(refused_notes() == 1, 'restoration did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
             assert(P:current().ref == 'faux/echo', 'restoration went around the check')
             -- tree navigation: the leaf moves, the refused model does not come with it
-            assert(S:load(TREE))
+            assert(S:load({ path = TREE }))
             local ok3, err3 = pcall(S.set_leaf, S, 'm2')
             assert(ok3, 'set_leaf failed: ' .. tostring(err3))
             assert(refused_notes() == 2, 'tree navigation did not refuse through select_model: ' .. table.concat(NOTES, ' ; '))
@@ -357,12 +357,12 @@ async fn a_session_hold_outlives_the_session_providers_replacement() {
         host.reload_all().await.unwrap();
         let switched: String = eval(
             &host,
-            "local ok, e = pcall(function() return C.cordis:get('session'):new() end) return tostring(ok) .. '|' .. tostring(type(e) == 'table' and e.code or e)",
+            "local ok, e = pcall(function() return C.cordis:get('session'):create() end) return tostring(ok) .. '|' .. tostring(type(e) == 'table' and e.code or e)",
         )
         .await;
         assert!(switched.starts_with("false|busy"), "{switched}");
         exec(&host, "RELEASE()").await;
-        let after: bool = eval(&host, "return (pcall(function() return C.cordis:get('session'):new() end))").await;
+        let after: bool = eval(&host, "return (pcall(function() return C.cordis:get('session'):create() end))").await;
         assert!(after, "the switch goes through once the hold is released");
         host.shutdown().await;
     })

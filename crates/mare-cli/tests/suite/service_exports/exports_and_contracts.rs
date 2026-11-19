@@ -662,12 +662,13 @@ async fn session_restoration_needs_the_model_operations_and_changes_nothing_when
         global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
         exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current().ref").await;
-        // a peer granted reads, but neither llm.set_model nor llm.set_effort
-        let deny: mare_shared::authority::Grant =
-            std::rc::Rc::new(|_, method, access| access == "peer" && !method.starts_with("set_"));
+        // a peer granted reads (and session.update for path resolution), but neither llm.set_model nor llm.set_effort
+        let deny: mare_shared::authority::Grant = std::rc::Rc::new(|service, method, access| {
+            (access == "peer" || (service == "session" && method == "update")) && !method.starts_with("set_")
+        });
         let run = host
             .lua()
-            .load("local ok, err = pcall(S.load, S, TARGET); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
+            .load("local ok, err = pcall(S.load, S, { path = TARGET }); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
             .into_function()
             .unwrap();
         let (ok, code): (bool, String) = mare_shared::authority::scope(deny.clone(), run.call_async(())).await.unwrap();

@@ -101,7 +101,7 @@ return function(D)
 		end
 		-- --fork-session: continue in a copy (a session that had to be forked anyway already is)
 		if opts and opts.fork and S.path == s.path then
-			session.fork(session, ctx, nil, true, opts.fork)
+			D.fork.fork_at(nil, true, opts.fork)
 		end
 	end
 

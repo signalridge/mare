@@ -140,7 +140,7 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:new()").await;
+        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:create()").await;
         let status: String = eval(&h, "return A:try_prompt('old work',OLD).status").await;
         assert_eq!(status, "stale");
         assert!(!eval::<bool>(&h, "return A:busy()").await);
@@ -154,6 +154,23 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
+    let probe_dir = home.path().join("config/plugins/gen-probe");
+    std::fs::create_dir_all(&probe_dir).unwrap();
+    std::fs::write(
+        probe_dir.join("init.lua"),
+        format!(
+            r#"return {{ name = "gen-probe", inject = {{ "session" }}, apply = function(ctx)
+                mare.on("session/changed", function()
+                    local info = ctx.session:info()
+                    if info and info.generation then
+                        mare.fs.write({:?}, info.generation)
+                    end
+                end)
+            end }}"#,
+            home.path().join("gen.txt").to_string_lossy()
+        ),
+    )
+    .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "slow ".repeat(1000), "delay_ms": 10 }]).to_string()).unwrap();
     let mut child = mare_cmd()
@@ -169,18 +186,21 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({}), |_| json!(null));
     assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
-    let info = rpc.call("session.new", json!({}), |_| json!(null));
+    let info = rpc.call("session.create", json!({}), |_| json!(null));
     let owner = &info["result"];
-    assert!(owner["generation"].is_string(), "{info}");
+    let session_gen =
+        std::fs::read_to_string(home.path().join("gen.txt")).expect("test plugin wrote current session generation");
     let stale =
-        rpc.call("prompt.try", json!({"text":"old","sessionId":owner["id"],"generation":"old"}), |_| json!(null));
+        rpc.call("prompt.try", json!({"text":"old","sessionId":owner["session_id"],"generation":"old"}), |_| {
+            json!(null)
+        });
     assert_eq!(stale["result"]["status"], "stale");
     let invalid_opt = rpc.call(
         "prompt.try",
         json!({
             "text": "bad opt",
-            "sessionId": owner["id"],
-            "generation": owner["generation"],
+            "sessionId": owner["session_id"],
+            "generation": session_gen,
             "options": { "turnId": "forged" }
         }),
         |_| json!(null),
@@ -188,8 +208,8 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
         "text": "start",
-        "sessionId": owner["id"],
-        "generation": owner["generation"],
+        "sessionId": owner["session_id"],
+        "generation": session_gen,
         "options": { "source": "rpc-test", "system": "be brief" }
     });
     let started = rpc.call("prompt.try", params.clone(), |_| json!(null));
@@ -255,7 +275,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             mare.ui.set_editor=function() end
             mare.ui.confirm=function() return true end
             mare.ui.select=function() return 2 end
-            S:load(LOCKED_PATH)
+            S:load({ path = LOCKED_PATH })
             local i=S:info(); assert(i.readonly)
             return A:try_prompt("should reject",{session_id=i.id,generation=i.generation}).status
         "#,
@@ -268,7 +288,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
         let poisoned_json: String = eval(
             &h,
             r#"
-            S:new()
+            S:create()
             local i = S:info()
             mare.task.fail_session("disk full")
             -- refused at the published agent's call boundary (raised, the barrier's error) or by
@@ -534,6 +554,23 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
+    let probe_dir = home.path().join("config/plugins/gen-probe");
+    std::fs::create_dir_all(&probe_dir).unwrap();
+    std::fs::write(
+        probe_dir.join("init.lua"),
+        format!(
+            r#"return {{ name = "gen-probe", inject = {{ "session" }}, apply = function(ctx)
+                mare.on("session/changed", function()
+                    local info = ctx.session:info()
+                    if info and info.generation then
+                        mare.fs.write({:?}, info.generation)
+                    end
+                end)
+            end }}"#,
+            home.path().join("gen.txt").to_string_lossy()
+        ),
+    )
+    .unwrap();
     std::fs::write(
         home.path().join("config/init.lua"),
         r#"
@@ -583,9 +620,10 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         json!({ "include": ["agent/stream", "agent/end", "compact/start", "compact/end"] }),
     );
     inbox.reply(&mut lines, id);
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     let info = inbox.reply(&mut lines, id);
     let owner = info["result"].clone();
+    let owner_gen = std::fs::read_to_string(home.path().join("gen.txt")).unwrap();
 
     // Build enough history for compaction.
     for text in ["msg 1", "msg 2", "msg 3"] {
@@ -626,7 +664,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     );
     let id = rpc.request(
         "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
+        json!({ "text": "during compact", "sessionId": owner["session_id"], "generation": owner_gen }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(
@@ -1146,7 +1184,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     // Start an active turn so subsequent prompts enter the busy -> follow_up -> session/commit-ready path.
     let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
@@ -1265,7 +1303,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
     assert_eq!(active["result"]["started"], true, "{active}");
@@ -1375,7 +1413,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     // Send wait=true prompt; claim_prompt sets A.busy = true, then the test plugin's first agent/start listener pauses.
     let req_a = rpc.request("prompt", json!({ "text": "first", "wait": true, "requestId": "req-wait-true-cancel" }));
@@ -1482,7 +1520,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
     assert_eq!(active["result"]["started"], true, "{active}");
@@ -1605,7 +1643,7 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     // Request A (wait=true) pauses in frontend/prompt before admission.
     let req_a = rpc.request("prompt", json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }));

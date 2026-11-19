@@ -39,7 +39,7 @@ pub(super) fn trace_event_in_corpus_projected(
     if let Some(exp) = expected_gen
         && exp != actual_gen
     {
-        return Err(rt_err("stale history event; repeat search"));
+        return Err(super::coded_err("stale_session", "stale history event; repeat search"));
     }
     if target_seq == 0 || target_seq >= entries.len() {
         return Err(super::query_err("QUERY_NOT_FOUND: event unavailable in this workspace"));

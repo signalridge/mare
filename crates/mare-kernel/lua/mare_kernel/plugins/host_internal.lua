@@ -18,8 +18,23 @@ local function consumer_owner(self)
 	return nil
 end
 
+local function assert_owner(self, plugin_name)
+	local owner = consumer_owner(self)
+	if owner == nil then
+		error(
+			("permission denied: host-internal `%s` capability is restricted to built-in `%s` plugin"):format(
+				plugin_name,
+				plugin_name
+			),
+			3
+		)
+	end
+	return owner
+end
+
 return function(prims)
 	local call = prims.host_internal_call
+	local call_async = prims.host_internal_call_async
 	local enter = prims.owner.enter
 	local HostInternalService = cordis.class("HostInternalService", cordis.Service)
 
@@ -28,21 +43,13 @@ return function(prims)
 	end
 
 	local function call_internal(self, capability, plugin_label, ...)
-		local owner = consumer_owner(self)
-		if owner == nil then
-			error(
-				("permission denied: host-internal `%s` capability is restricted to built-in `%s` plugin"):format(
-					plugin_label,
-					plugin_label
-				),
-				3
-			)
-		end
+		local owner = assert_owner(self, plugin_label)
 		return enter(owner, call, plugin_label, capability, ...)
 	end
 
 	function HostInternalService:set_session_identity(id)
 		return call_internal(self, "set_session_identity", "session", id)
+	end
 	end
 
 	function HostInternalService:request_lease()
@@ -51,6 +58,11 @@ return function(prims)
 
 	function HostInternalService:baseline_read(baseline_id, part, cursor)
 		return call_internal(self, "baseline_read", "baseline", baseline_id, part, cursor)
+	end
+
+	function HostInternalService:run_query(fn, ...)
+		local owner = assert_owner(self, "session")
+		return enter(owner, call_async, "session", "run_query", fn, ...)
 	end
 
 	return HostInternalService

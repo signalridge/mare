@@ -23,7 +23,7 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
             r#"mare.ui.connected = function() return true end
                local seen
                mare.ui.select = function(o) seen = o.title; return 1 end
-               S.load(S, PATH)
+               S:load({ path = PATH })
                return seen, T:cwd()"#,
         )
         .await;
@@ -68,7 +68,7 @@ async fn readonly_choice_for_other_directory_keeps_complete_bound_history() {
                 &h,
                 r#"
                 mare.ui.select = function() return 3 end
-                S:load(TARGET)
+                S:load({ path = TARGET })
                 local ok, e = pcall(S.entries, S)
                 return ok, ok and mare.json.encode(e) or tostring(e)
             "#,
@@ -112,7 +112,7 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
             &h,
             r#"
             mare.ui.select = function() mare.task.sleep(200); return 3 end
-            return mare.task.timeout(40, function() S:load(TARGET) end)
+            return mare.task.timeout(40, function() S:load({ path = TARGET }) end)
         "#,
         )
         .await;
@@ -127,7 +127,7 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
             r#"
             local read = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function() error('injected tail failure') end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             mare.store.read_tail_snapshot = read
             return ok, tostring(err)
         "#,
@@ -173,7 +173,7 @@ async fn readonly_target_is_discarded_before_completion_can_fail() {
                 &h,
                 r#"
                 mare.ui.select = function() return 3 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 collectgarbage('collect')
                 return ok, tostring(err)
             "#,
@@ -216,7 +216,7 @@ async fn readonly_target_discard_failure_poison_barrier_preserves_index_and_unlo
             &h,
             r#"
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching()
         "#,
         )
@@ -267,7 +267,7 @@ async fn readonly_source_lock_survives_old_session_close_until_publication() {
             release_tx.send(()).unwrap();
             blocked
         });
-        exec(&h, "mare.ui.select = function() return 3 end; S:load(TARGET)").await;
+        exec(&h, "mare.ui.select = function() return 3 end; S:load({ path = TARGET })").await;
         assert!(observer.join().unwrap(), "the source lock was released before state installation");
         assert!(eval::<bool>(&h, "return S:info().readonly == true").await);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
@@ -318,7 +318,7 @@ async fn readonly_source_change_during_old_close_poison_barrier() {
             &h,
             r#"
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching()
         "#,
         )
@@ -360,9 +360,9 @@ async fn readonly_choice_can_retire_reused_current_writer() {
             &h,
             r#"
             mare.ui.select = function() return 2 end
-            S:load(TARGET)
+            S:load({ path = TARGET })
             mare.ui.select = function() return 3 end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:info().readonly == true, mare.json.encode(S:entries())
         "#,
         )
@@ -450,7 +450,7 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                     mare.fs.rename(REPLACEMENT, TARGET)
                     return read(...)
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 mare.store.read_snapshot = read
                 mare.store.index_append = append
                 return ok, tostring(err), S:info().id, INDEX_APPENDS

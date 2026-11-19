@@ -92,9 +92,9 @@ return {{
     let target_attachments = format!("{}.attachments", target_path.trim_end_matches(".jsonl"));
     assert!(!std::path::Path::new(&target_attachments).exists(), "target should start without attachments dir");
 
-    let new_res = rpc1.call("session.new", json!({}), |_| json!(null));
+    let new_res = rpc1.call("session.create", json!({}), |_| json!(null));
     assert!(new_res.get("error").is_none(), "{new_res}");
-    let old_id = new_res["result"]["id"].as_str().unwrap().to_string();
+    let old_id = new_res["result"]["session_id"].as_str().unwrap().to_string();
     let old_path = new_res["result"]["path"]
         .as_str()
         .or_else(|| new_res["result"]["planned"].as_str())
@@ -110,7 +110,7 @@ return {{
     assert!(follow_res.get("error").is_none(), "{follow_res}");
 
     let target_before = std::fs::read(&target_path).unwrap();
-    let switch_res = rpc1.call("session.resume", json!({ "session": target_path }), |_| json!(null));
+    let switch_res = rpc1.call("session.load", json!({ "path": target_path }), |_| json!(null));
     let switch_err = switch_res["error"]["message"].as_str().unwrap_or("");
     assert!(
         switch_err.contains("the active session changed") || switch_err.contains("agent context changed"),
@@ -144,8 +144,8 @@ return {{
     let state2 = rpc2.call("state.get", json!({}), |_| json!(null));
     assert_eq!(state2["result"]["session_id"], old_id, "{state2}");
 
-    let entries = rpc2.call("session.entries", json!({}), |_| json!(null));
-    let latest_queue = entries["result"]["entries"]
+    let entries = rpc2.call("session.list_items", json!({ "session_id": old_id }), |_| json!(null));
+    let latest_queue = entries["result"]["data"]
         .as_array()
         .unwrap()
         .iter()
@@ -169,9 +169,9 @@ return {{
     let after_restart = rpc2.call("prompt", json!({ "text": "AFTER-RESTART", "wait": true }), |_| json!(null));
     assert!(after_restart.get("error").is_none(), "{after_restart}");
 
-    let messages = rpc2.call("session.messages", json!({}), |_| json!(null));
+    let messages = rpc2.call("agent.list_messages", json!({ "session_id": old_id }), |_| json!(null));
     let user_messages: Vec<&Value> =
-        messages["result"]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
+        messages["result"]["data"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
     let user_texts: Vec<&str> = user_messages.iter().filter_map(|m| m["content"][0]["text"].as_str()).collect();
     assert!(user_texts.contains(&"OLD-PROMPT"), "{user_texts:?}");
     assert!(user_texts.contains(&"AFTER-RESTART"), "{user_texts:?}");
@@ -199,11 +199,11 @@ return {{
 
     assert_eq!(std::fs::read(&target_path).unwrap(), target_before, "target session file must remain unmodified");
     assert!(!std::path::Path::new(&target_attachments).exists(), "target attachments dir must remain absent");
-    let resume_target = rpc2.call("session.resume", json!({ "session": target_path }), |_| json!(null));
+    let resume_target = rpc2.call("session.load", json!({ "path": target_path }), |_| json!(null));
     assert!(resume_target.get("error").is_none(), "{resume_target}");
-    let target_messages = rpc2.call("session.messages", json!({}), |_| json!(null));
+    let target_messages = rpc2.call("agent.list_messages", json!({ "session_id": target_id }), |_| json!(null));
     let target_user_messages: Vec<&Value> =
-        target_messages["result"]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
+        target_messages["result"]["data"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
     assert_eq!(target_user_messages.len(), 1, "{target_user_messages:?}");
     assert_eq!(
         target_user_messages[0]["content"],

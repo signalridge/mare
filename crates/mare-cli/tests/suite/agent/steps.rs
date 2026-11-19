@@ -369,7 +369,7 @@ async fn readonly_session_commits_required_disclosure_in_memory() {
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end
-            S:load(PATH)
+            S:load({ path = PATH })
             local info = S:info()
             assert(info.readonly, "expected readonly session")
             local rm = A:step_participant("demo.required_ro", function()

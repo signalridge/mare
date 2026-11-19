@@ -180,6 +180,7 @@ return function(D)
 		S.last_state = nil -- the last {type="state"} record read: "running" | "closed"
 		S.crashed = nil -- the run that wrote this session last ended without a clean close
 		S.parent_session = nil
+		S.cwd = nil
 		S.created = mare.task.now()
 		S.id = mare.crypto.uuid()
 		S.generation = mare.crypto.uuid()
@@ -218,7 +219,7 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				id = S.id,
-				cwd = mare.cwd,
+				cwd = S.cwd or mare.cwd,
 				created = S.created or mare.task.now(),
 				parent_session = S.parent_session,
 			},
@@ -385,7 +386,7 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				id = snapshot.id,
-				cwd = mare.cwd,
+				cwd = snapshot.cwd or mare.cwd,
 				created = snapshot.created,
 				parent_session = snapshot.parent_session,
 			},

@@ -301,7 +301,7 @@ return function(D)
 		if not owner_matches(source) or cancel:is_cancelled() then
 			return rejected("transition source changed or cancelled")
 		end
-		local ok, err = pcall(session.new, session, ctx)
+		local ok, err = pcall(D.lifecycle.new_session)
 		if not ok then
 			return rejected(err)
 		end

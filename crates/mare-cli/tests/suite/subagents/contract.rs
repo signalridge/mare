@@ -146,7 +146,7 @@ async fn subagent_service_cancel_zero_timeout_steer_full_and_identity_by_session
               end,
             })
             local svc = C.cordis:get("subagent")
-            S:new()
+            S:create()
             local parent = S:info()
             assert(parent and parent.id)
             local child = svc:spawn({ prompt = "hold", name = "held-worker" })

@@ -276,8 +276,8 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null));
-    let old = rpc.call("session.new", json!({}), |_| json!(null));
-    let old_id = old["result"]["id"].as_str().expect("session.new returns the session id").to_string();
+    let old = rpc.call("session.create", json!({}), |_| json!(null));
+    let old_id = old["result"]["session_id"].as_str().expect("session.create returns the session id").to_string();
 
     let params = json!({ "text": "run me", "wait": false, "requestId": "req-session-moved" });
     let req_a = rpc.request("prompt", params.clone());
@@ -289,9 +289,9 @@ fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
 
     // While A is parked, the active session is replaced.
     let mut seen = Events::default();
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     let new = seen.wait(&mut rpc, id);
-    assert_ne!(new["result"]["id"].as_str(), Some(old_id.as_str()), "{new}");
+    assert_ne!(new["result"]["session_id"].as_str(), Some(old_id.as_str()), "{new}");
 
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
@@ -407,19 +407,19 @@ fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admission() {
         rpc_with_nth_prompt_gate(2, json!([{ "text": "first" }, { "text": "ran once" }]));
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/start", "agent/end"] }), |_| json!(null));
-    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1 = rpc.call("session.create", json!({}), |_| json!(null))["result"].clone();
     rpc.call("prompt", json!({ "text": "persist me", "wait": true }), |_| json!(null));
 
     let params = json!({ "text": "run me", "wait": false, "requestId": "req-reloaded" });
     let req_a = rpc.request("prompt", params.clone());
     let barrier = accept_barrier(listener);
     let mut seen = Events::default();
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     seen.wait(&mut rpc, id);
-    let id = rpc.request("session.resume", json!({ "session": s1["id"] }));
+    let id = rpc.request("session.load", json!({ "session_id": s1["session_id"] }));
     let back = seen.wait(&mut rpc, id);
-    assert_eq!(back["result"]["id"], s1["id"], "{back}");
-    assert_ne!(back["result"]["generation"], s1["generation"], "a reload is a new incarnation: {back}");
+    assert_eq!(back["result"]["session_id"], s1["session_id"], "{back}");
+    assert!(back["result"].get("generation").is_none(), "wire Session must omit generation: {back}");
     seen.starts = 0;
     release(barrier);
 
@@ -457,13 +457,13 @@ fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
         json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }, { "text": "queued reply" }]),
     );
     rpc.call("initialize", json!({}), |_| json!(null));
-    rpc.call("session.new", json!({}), |_| json!(null));
+    rpc.call("session.create", json!({}), |_| json!(null));
 
     let params = json!({ "text": "follow me", "wait": false, "requestId": "req-busy" });
     let req_a = rpc.request("prompt", params.clone());
     let barrier = accept_barrier(listener);
     let mut seen = Events::default();
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     seen.wait(&mut rpc, id);
     // the new session's own turn is running when A reaches the agent
     let id = rpc.request("prompt", json!({ "text": "busy turn", "wait": false }));
@@ -548,7 +548,7 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
         inbox.reply(&mut lines, id)
     };
     call(&mut rpc, "initialize", json!({}));
-    call(&mut rpc, "session.new", json!({}));
+    call(&mut rpc, "session.create", json!({}));
     let busy = call(&mut rpc, "prompt", json!({ "text": "busy turn", "wait": false }));
     assert_eq!(busy["result"]["started"], true, "{busy}");
     // the agent is busy: this prompt goes to the queue, whose write the policy refuses

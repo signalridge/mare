@@ -688,6 +688,8 @@ return function(D)
 				},
 			},
 		}
+	function agent.list_messages(_, _)
+		return { data = mare.json.array(mare.projection.project(s.A.messages, { preserve_invalid = true })) }
 	end
 
 	s.ctx:on("session/switch-complete", function()

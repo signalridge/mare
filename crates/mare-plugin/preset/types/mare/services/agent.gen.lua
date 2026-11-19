@@ -5,6 +5,10 @@
 ---@class mare.AgentService
 local M = {}
 
+--- List messages currently in the agent model context for the open session.
+---@return {data: table<string, any>[], next_cursor?: string}
+function M:list_messages() end
+
 --- Clear both steer and follow-up queues without cancelling the running turn.
 ---@return {cancelled: ({content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string})[]}
 function M:queue_clear() end

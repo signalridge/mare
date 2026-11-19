@@ -110,7 +110,11 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         }
         // the session service refuses a load on its own (pickers, plugins calling it directly)
         let err: String =
-            eval(&h, &format!("local ok, e = pcall(S.load, S, {:?}) return tostring(e)", path.to_str().unwrap())).await;
+            eval(
+                &h,
+                &format!("local ok, e = pcall(S.load, S, {{ path = {:?} }}) return tostring(e)", path.to_str().unwrap()),
+            )
+            .await;
         assert!(err.contains("--no-session"), "{err}");
         // completion keeps the command, dimmed
         let raw: String = eval(
@@ -290,7 +294,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         assert_eq!(before, 1);
         // in-process resume: the other session's numbers, without this one's
         global(&h, "P", path.to_string_lossy().to_string());
-        exec(&h, "S:load(P)").await;
+        exec(&h, "S:load({ path = P })").await;
         let (input, req): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.requests").await;
         assert_eq!((input, req), (4000, 2), "nothing carried over from the session before");
         // a compaction summary request reported by llm counts (outside the conversation)
@@ -299,7 +303,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         let (input, side): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.side_requests").await;
         assert_eq!((input, side), (4050, 1));
         // a new session starts at 0
-        exec(&h, "S:new()").await;
+        exec(&h, "S:create()").await;
         let req: u64 = eval(&h, "return U:totals().requests").await;
         assert_eq!(req, 0);
         // subscription-only: not "$0.0000"

@@ -109,12 +109,16 @@ pub(super) fn encode<T: Serialize>(v: &T) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).expect("history token"))
 }
 
+pub(super) fn coded_err(code: &'static str, message: impl Into<String>) -> mlua::Error {
+    mlua::Error::external(mare_shared::errors::Coded { code, message: message.into() })
+}
+
 pub(super) fn decode<T: serde::de::DeserializeOwned>(s: &str) -> mlua::Result<T> {
     if s.len() > 4096 {
-        return Err(rt_err("invalid history token"));
+        return Err(coded_err("invalid_arguments", "invalid history token"));
     }
-    let b = URL_SAFE_NO_PAD.decode(s).map_err(|_| rt_err("invalid history token"))?;
-    serde_json::from_slice(&b).map_err(|_| rt_err("invalid history token"))
+    let b = URL_SAFE_NO_PAD.decode(s).map_err(|_| coded_err("invalid_arguments", "invalid history token"))?;
+    serde_json::from_slice(&b).map_err(|_| coded_err("invalid_arguments", "invalid history token"))
 }
 
 pub(super) fn digest(v: &impl Serialize) -> String {
@@ -205,5 +209,5 @@ pub(crate) fn query_err(message: impl Into<String>) -> mlua::Error {
         "QUERY_BUDGET_EXCEEDED" => "overloaded",
         _ => return mlua::Error::runtime(message),
     };
-    mlua::Error::external(mare_shared::errors::Coded { code, message })
+    coded_err(code, message)
 }

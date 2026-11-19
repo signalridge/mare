@@ -469,20 +469,21 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         client.call("spill.list_backends", json!({})),
         json!({ "data": [{ "name": "local", "selected": true }] })
     );
-    let original = client.call("session.fork", json!({}));
+    let cur = client.call("state.get", json!({}));
+    let original = client.call("session.fork", json!({ "session_id": cur["session_id"] }));
     assert!(
-        original["id"].as_str().is_some_and(|s| !s.is_empty())
+        original["session_id"].as_str().is_some_and(|s| !s.is_empty())
             && original["path"].as_str().is_some_and(|s| !s.is_empty()),
         "{original}"
     );
-    client.call_err("spill.save", json!({ "session_id": original["id"], "content": "x", "backend": "missing" }));
+    client.call_err("spill.save", json!({ "session_id": original["session_id"], "content": "x", "backend": "missing" }));
 
     let mut data: Vec<u8> = (0u8..=255).cycle().take(256 * 511).collect();
     data.extend_from_slice(b"\x00\xff\x89PNG\r\n\x1a\n");
     let saved = client.call(
         "spill.save",
         json!({
-            "session_id": original["id"],
+            "session_id": original["session_id"],
             "data_base64": base64::engine::general_purpose::STANDARD.encode(&data),
             "backend": "local"
         }),
@@ -509,7 +510,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         let page = client.call(
             "spill.read",
             json!({
-                "session_id": original["id"],
+                "session_id": original["session_id"],
                 "handle": saved["handle"],
                 "encoding": "base64",
                 "cursor": cursor,
@@ -528,32 +529,32 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     assert_eq!(recovered, data);
 
     for encoded in ["!", "AA", "AA==\n", "AB=="] {
-        client.call_err("spill.save", json!({ "session_id": original["id"], "data_base64": encoded }));
+        client.call_err("spill.save", json!({ "session_id": original["session_id"], "data_base64": encoded }));
     }
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "limit": 0 }),
+        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "limit": 0 }),
     );
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "cursor": data.len() + 1 }),
+        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "cursor": data.len() + 1 }),
     );
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "path": "/secret" }),
+        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64", "path": "/secret" }),
     );
 
-    let fork = client.call("session.fork", json!({}));
-    assert_ne!(fork["id"], original["id"]);
-    client.call_err("spill.read", json!({ "session_id": fork["id"], "handle": saved["handle"], "encoding": "base64" }));
-    client.call("session.resume", json!({ "session": original["path"] }));
+    let fork = client.call("session.fork", json!({ "session_id": original["session_id"] }));
+    assert_ne!(fork["session_id"], original["session_id"]);
+    client.call_err("spill.read", json!({ "session_id": fork["session_id"], "handle": saved["handle"], "encoding": "base64" }));
+    client.call("session.load", json!({ "path": original["path"] }));
     let page = client
-        .call("spill.read", json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64" }));
+        .call("spill.read", json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64" }));
     assert_eq!(base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap(), data);
-    client.call("spill.remove", json!({ "session_id": original["id"], "handle": saved["handle"] }));
+    client.call("spill.remove", json!({ "session_id": original["session_id"], "handle": saved["handle"] }));
     client.call_err(
         "spill.read",
-        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64" }),
+        json!({ "session_id": original["session_id"], "handle": saved["handle"], "encoding": "base64" }),
     );
     client.shutdown_and_wait();
 }
@@ -732,7 +733,7 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     assert_eq!(missing_sid["code"], json!(-32602), "{missing_sid}");
 
     let original = client.call("session.fork", json!({}));
-    let sid = original["id"].as_str().unwrap().to_owned();
+    let sid = original["session_id"].as_str().unwrap().to_owned();
     let text_saved = client.call("spill.save", json!({ "session_id": sid, "content": "hello spill" }));
     assert_eq!(text_saved["size"], json!(11));
     assert!(text_saved.get("path").is_none(), "{text_saved}");
@@ -877,7 +878,7 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     assert_eq!(bogus_handle["data"]["code"], json!("spill.invalid_handle"), "{bogus_handle}");
 
     let fork = client.call("session.fork", json!({}));
-    assert_ne!(fork["id"], original["id"]);
+    assert_ne!(fork["id"], original["session_id"]);
     let fork_read = client.call_err(
         "spill.read",
         json!({ "session_id": fork["id"], "handle": bin_saved["handle"], "encoding": "base64" }),

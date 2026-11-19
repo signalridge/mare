@@ -633,7 +633,7 @@ async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume
 
         let mut rt = Term::in_env(_env, json!([]), json!({}), json!({}), 90, 24).await;
         global(&rt.vt.host, "S", rt.vt.host.service_table("session").unwrap());
-        exec(&rt.vt.host, &format!("S:load({path:?})")).await;
+        exec(&rt.vt.host, &format!("S:load({{ path = {path:?} }})")).await;
         rt.until("resumed", |s| s.contains("omega")).await;
 
         let hist = rt.history();

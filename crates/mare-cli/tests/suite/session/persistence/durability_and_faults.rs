@@ -59,12 +59,17 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  local S = require('cordis').class('ProbeSession', mare.Service)
                  function S:constructor(c) S.super.constructor(self, c, 'session') end
                  for _, name in ipairs({
-                   'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'new', 'load',
+                   'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'create', 'close', 'load',
                    'set_leaf', 'set_name', 'update', 'label_item', 'archive', 'unarchive', 'delete',
+                   'search', 'search_items', 'get_item', 'trace', 'trace_item',
                    'rewind', 'rewind_conversation', 'fork', 'commit', 'append_compaction', 'append_prune',
                  }) do
                    S[name] = function() return true end
                  end
+                 function S:get() return { session_id = cur.id, cwd = mare.cwd, loaded = true, created_at = 0, updated_at = 0 } end
+                 function S:list_items() return { data = {} } end
+                 function S:add_record() return { item_id = 'probe-r', durable = false } end
+                 function S:list_records() return { data = {} } end
                  function S:records() return {} end
                  function S:entries() return {} end
                  function S:path_to() return {} end
@@ -965,7 +970,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
 
             -- Read-only view returns status = "read_only"
             mare.ui.select = function() return 2 end
-            sess:load(LOCKED_PATH)
+            sess:load({ path = LOCKED_PATH })
             local ro_info = sess:info()
             assert(ro_info.readonly == true)
             local ro_msg = sess:persist_message({
@@ -1035,7 +1040,7 @@ async fn partial_session_stays_unexpanded_across_agent_writes_and_tool_normaliza
         let (full_reads, tail_len, ok_dup, res_ok): (i64, i64, bool, bool) = eval(
             &h,
             r#"
-            assert(S:load(TARGET))
+            assert(S:load({ path = TARGET }))
             local full_reads = 0
             local orig_snap = mare.store.read_snapshot
             local orig_read = mare.store.read

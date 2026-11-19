@@ -58,7 +58,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         drop(lock);
         // /delete of the current session: everything goes, and its index row
         global(&h, "P", path.clone());
-        exec(&h, "S.load(S, P)").await;
+        exec(&h, "S:load({ path = P })").await;
         exec(&h, r#"CM:run("/delete")"#).await;
         wait_until(WAIT_SECS, "the delete", || {
             let p = path.clone();
@@ -292,7 +292,8 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, { path = TARGET }); return ok, tostring(e)")
+                .await
         });
         wait_until(5, "cwd selection", || {
             let h = h.clone();
@@ -342,7 +343,7 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<bool>(&loader, "local ok = pcall(S.load, S, TARGET); return ok").await
+            eval::<bool>(&loader, "local ok = pcall(S.load, S, { path = TARGET }); return ok").await
         });
         wait_until(5, "cwd selection", || {
             let h = h.clone();

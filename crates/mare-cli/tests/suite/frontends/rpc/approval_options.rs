@@ -235,7 +235,7 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
     let (child, mut rpc) = spawn(home.path(), "mare.setup { model = 'faux/echo' }\n", true);
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     assert!(set(&mut rpc, json!({ "plugins.approvals.policy": "never" })).get("error").is_none());
-    let new = rpc.call("session.new", json!({}), |_| json!(null));
+    let new = rpc.call("session.create", json!({}), |_| json!(null));
     assert!(new.get("error").is_none(), "{new}");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
     finish(child, rpc);

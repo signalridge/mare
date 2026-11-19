@@ -350,7 +350,7 @@ return function(D)
 		end
 	end
 
-	function session.fork(_, _, before_id, keep_all, opts)
+	local function fork_at(before_id, keep_all, opts, target)
 		local before = ctx.policy:decide(
 			"session/before-fork",
 			table.pack({
@@ -366,7 +366,7 @@ return function(D)
 		local lease <close> = D.store.begin_switch()
 		lease.defer_source_close = S.file
 		D.store.require_idle()
-		if S.readonly and S.lenient then
+		if not target and S.readonly and S.lenient then
 			error("Cannot fork a damaged read-only view; back up or repair the source first", 0)
 		end
 		local owner = S.id
@@ -381,7 +381,19 @@ return function(D)
 		end
 		local revision = D.store.revision()
 		local source = S
-		if S.path then
+		if target then
+			if not target.path or not mare.fs.exists(target.path) then
+				require("mare_lib").fail("unknown_session", "fork target session has no persisted file")
+			end
+			local entries = mare.store.read_fork_snapshot(target.path, target.id)
+			validate_source(entries, target.path)
+			source = D.store.new_snapshot()
+			source.path = target.path
+			local history =
+				require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
+			history.apply_entries(entries, true)
+			source.id = source.id or target.id
+		elseif S.path then
 			local entries = mare.store.read_fork_snapshot(S.path, S.id)
 			validate_source(entries, S.path)
 			source = D.store.new_snapshot()
@@ -421,4 +433,73 @@ return function(D)
 			return msgs
 		end)
 	end
+
+	local fork_receipts = {}
+	function session.fork(_, _, opts)
+		local lib = require("mare_lib")
+		if type(opts) ~= "table" or type(opts.session_id) ~= "string" or opts.session_id == "" then
+			lib.fail("invalid_arguments", "session.fork requires { session_id = string }")
+		end
+		if opts.before_item_id ~= nil and (type(opts.before_item_id) ~= "string" or opts.before_item_id == "") then
+			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
+		end
+		if opts.name ~= nil and type(opts.name) ~= "string" then
+			lib.fail("invalid_arguments", "name must be a string")
+		end
+		local req_id = opts.request_id
+		local req_fp
+		if req_id ~= nil then
+			if type(req_id) ~= "string" or req_id == "" then
+				lib.fail("invalid_arguments", "request_id must be a non-empty string")
+			end
+			req_fp = mare.json.encode_strict({
+				session_id = opts.session_id,
+				before_item_id = opts.before_item_id or false,
+				name = opts.name or false,
+			})
+			local prev = fork_receipts[req_id]
+			if prev then
+				if prev.fp ~= req_fp then
+					lib.fail("request_id_conflict", "request_id was reused with different parameters")
+				end
+				if S.id == prev.snapshot.session_id then
+					return D.current_session_snapshot()
+				end
+				return prev.snapshot
+			end
+		end
+		local target
+		if opts.session_id ~= S.id then
+			target = D.metadata.resolve_any(opts.session_id)
+			if not target then
+				lib.fail("unknown_session", ("no session matches %q"):format(opts.session_id))
+			end
+			if target.id == S.id then
+				target = nil
+			end
+		end
+		local ok, err = pcall(fork_at, opts.before_item_id, opts.before_item_id == nil, {
+			name = opts.name ~= "" and opts.name or nil,
+		}, target)
+		if not ok then
+			if type(err) == "table" and type(err.code) == "string" then
+				error(err, 0)
+			end
+			local msg = tostring(err)
+			if msg:find("entry is absent", 1, true) then
+				lib.fail("session.unknown_entry", msg)
+			elseif msg:find("turn is running", 1, true) or msg:find("switching", 1, true) then
+				lib.fail("busy", msg)
+			else
+				lib.fail("invalid_arguments", msg)
+			end
+		end
+		local snap = D.current_session_snapshot()
+		if req_id ~= nil then
+			fork_receipts[req_id] = { fp = req_fp, snapshot = snap }
+		end
+		return snap
+	end
+
+	return { fork_at = fork_at }
 end

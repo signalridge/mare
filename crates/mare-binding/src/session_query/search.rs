@@ -305,7 +305,7 @@ fn search_title_only(
         cmp.then_with(|| a.2["session_id"].as_str().cmp(&b.2["session_id"].as_str()))
     });
     if offset > sessions_out.len() || (offset > 0 && offset == sessions_out.len()) {
-        return Err(rt_err("invalid history cursor"));
+        return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
     }
     let end = (offset + PAGE).min(sessions_out.len());
     let more = end < sessions_out.len();
@@ -470,7 +470,7 @@ pub(super) fn search_sources(
     let validated = validate_search_args(&args)?;
 
     if events && eligible.is_empty() {
-        return Err(rt_err("session unavailable in this workspace"));
+        return Err(super::coded_err("unavailable", "session unavailable in this workspace"));
     }
 
     sort_eligible_by_created(&mut eligible, events, validated.order);
@@ -530,7 +530,7 @@ pub(super) fn search_sources(
     })?;
 
     if ranked.hits.is_empty() && offset > 0 {
-        return Err(rt_err("invalid history cursor"));
+        return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
     }
 
     let hits = format_ranked_hits(ranked.hits, &batch.documents, &batch.metas);
@@ -590,13 +590,13 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                 let guard = CancelOnDrop(cancel.clone());
                 let prepared: mlua::Result<_> = (|| {
                     let live = parse_live(&lua, &opts)?;
-                    let args: Search =
-                        serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                    let args: Search = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
+                        .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
                     if events && args.session_id.is_none() {
-                        return Err(rt_err("session_id is required"));
+                        return Err(super::coded_err("invalid_arguments", "session_id is required"));
                     }
                     if !events && args.session_id.is_some() {
-                        return Err(rt_err("use filters for session search"));
+                        return Err(super::coded_err("invalid_arguments", "use filters for session search"));
                     }
                     let source = scope(&lua)?;
                     if !args.query.trim().is_empty() {

@@ -359,12 +359,14 @@ fn a_peer_never_takes_over_the_sessions_ui() {
 fn peer_gets_only_the_default_methods() {
     let s = session(json!([]), "");
     let mut c = s.peer();
-    for m in ["prompt", "tools.register", "options.get", "options.set", "config.describe", "state.get", "session.new"] {
+    for m in ["prompt", "tools.register", "options.get", "options.set", "config.describe", "state.get"] {
         assert_eq!(err_code(&c.call(m, json!({ "text": "x", "tools": [] }), |_| json!(null))), METHOD_NOT_FOUND, "{m}");
     }
     let hook_denied =
         c.call("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
     assert_eq!(hook_denied["error"]["data"]["code"], json!("denied"), "{hook_denied}");
+    let denied_create = c.call("session.create", json!({}), |_| json!(null));
+    assert_eq!(denied_create["error"]["data"]["code"], "denied", "{denied_create}");
     let info = c.call("peer.info", json!({}), |_| json!(null));
     let allowed: Vec<&str> = info["result"]["allowed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(allowed.contains(&"peer.message") && !allowed.contains(&"prompt"), "{info}");
@@ -374,22 +376,22 @@ fn peer_gets_only_the_default_methods() {
     s.shutdown();
 }
 
-/// A peer allowed `session.new` gets a new session: the session service's own `session/before-switch`
+/// A peer allowed `session.create` gets a new session: the session service's own `session/before-switch`
 /// decision runs inside the peer's authorized operation (policy.decide is the point owner's check,
 /// access = "peer"). The allow stays narrow: a method it does not name is still refused, and a peer
-/// without the allow is refused session.new itself (peer_gets_only_the_default_methods).
+/// without the allow is refused session.create itself (peer_gets_only_the_default_methods).
 #[test]
-fn a_peer_allowed_session_new_starts_a_session_and_nothing_else() {
-    let mut s = session(json!([]), r#"allow = { "session.new" }"#);
+fn a_peer_allowed_session_create_starts_a_session_and_nothing_else() {
+    let mut s = session(json!([]), r#"allow = { "session.create" }"#);
     let before = s.primary.call("state.get", json!({}), |_| json!(null));
     let before = before["result"]["session_id"].as_str().expect("a session id").to_string();
     let mut c = s.peer();
-    let r = c.call("session.new", json!({}), |_| json!(null));
-    assert!(r.get("error").is_none(), "the allowed session.new was refused: {r}");
+    let r = c.call("session.create", json!({}), |_| json!(null));
+    assert!(r.get("error").is_none(), "the allowed session.create was refused: {r}");
     // a new session, not the current one handed back
     let after = s.primary.call("state.get", json!({}), |_| json!(null));
     let after = after["result"]["session_id"].as_str().expect("a session id").to_string();
-    assert_ne!(after, before, "session.new left the session as it was: {r}");
+    assert_ne!(after, before, "session.create left the session as it was: {r}");
     assert_eq!(err_code(&c.call("options.set", json!({ "key": "x", "value": 1 }), |_| json!(null))), METHOD_NOT_FOUND);
     s.shutdown();
 }
@@ -1533,7 +1535,8 @@ end }"#;
 
 /// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
 fn seed_ambiguous_sessions(s: &Session) {
-    let dir = s._home.path().join("state/sessions/seeded");
+    let work_dir = dunce::canonicalize(s._home.path().join("work")).unwrap();
+    let dir = s._home.path().join("state/sessions").join(mare_store::cwd_slug(&work_dir));
     std::fs::create_dir_all(&dir).unwrap();
     for (n, id, name) in [
         (1, "abcd1111-0000-0000-0000-000000000001", "Secret Alpha"),
@@ -1544,7 +1547,7 @@ fn seed_ambiguous_sessions(s: &Session) {
             dir.join(format!("2026-01-0{n}T00-00-00_{n}.jsonl")),
             format!(
                 "{}\n{}\n",
-                json!({ "type": "session", "version": 2, "id": id, "cwd": "/tmp" }),
+                json!({ "type": "session", "version": 2, "id": id, "cwd": work_dir }),
                 json!({ "type": "name", "name": name }),
             ),
         )
@@ -1575,9 +1578,9 @@ fn assert_names_no_other_session(resp: &Value, ctx: &str) {
 /// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:635 and :659 (the serialized
 /// error carries no internal secret).
 #[test]
-fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
+fn session_load_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
     for (grant, may_list) in
-        [(r#"allow = { "session.resume" }"#, false), (r#"allow = { "session.resume", "session.list" }"#, true)]
+        [(r#"allow = { "session.load" }"#, false), (r#"allow = { "session.load", "session.list" }"#, true)]
     {
         let mut s = session(json!([]), grant);
         seed_ambiguous_sessions(&s);
@@ -1588,10 +1591,10 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
         assert!(archived.get("error").is_none(), "{archived}");
         let mut c = s.peer();
 
-        let ambiguous = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        let ambiguous = c.call("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
         assert_eq!(ambiguous["error"]["data"]["code"], "invalid_arguments", "{ambiguous}");
         assert!(ambiguous["error"]["message"].as_str().unwrap().contains("give more of the id"), "{ambiguous}");
-        let by_name = c.call("session.resume", json!({ "session": "Secret Gamma" }), |_| json!(null));
+        let by_name = c.call("session.load", json!({ "session_id": "Secret Gamma" }), |_| json!(null));
         assert_eq!(by_name["error"]["data"]["code"], "invalid_arguments", "{by_name}");
         assert!(by_name["error"]["message"].as_str().unwrap().contains("archived"), "{by_name}");
         if may_list {
@@ -1601,13 +1604,13 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
             }
             assert!(by_name["error"]["message"].as_str().unwrap().contains("efef3333"), "{by_name}");
         } else {
-            assert_names_no_other_session(&ambiguous, "ambiguous, resume-only grant");
-            assert_names_no_other_session(&by_name, "archived, resume-only grant");
+            assert_names_no_other_session(&ambiguous, "ambiguous, load-only grant");
+            assert_names_no_other_session(&by_name, "archived, load-only grant");
         }
-        let none = c.call("session.resume", json!({ "session": "zzzz-none" }), |_| json!(null));
+        let none = c.call("session.load", json!({ "session_id": "zzzz-none" }), |_| json!(null));
         assert_eq!(none["error"]["data"]["code"], "invalid_arguments", "{none}");
         assert!(none["error"]["message"].as_str().unwrap().contains("zzzz-none"), "{none}");
-        let empty = c.call("session.resume", json!({ "session": "" }), |_| json!(null));
+        let empty = c.call("session.load", json!({ "session_id": "" }), |_| json!(null));
         assert_eq!(empty["error"]["data"]["code"], "invalid_arguments", "{empty}");
         s.shutdown();
     }
@@ -1619,12 +1622,12 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
 /// before and after its access changes).
 #[test]
 fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connection() {
-    let mut s = session(json!([]), r#"allow = { "session.resume", "session.list" }"#);
+    let mut s = session(json!([]), r#"allow = { "session.load", "session.list" }"#);
     seed_ambiguous_sessions(&s);
     let mut c = s.peer();
     // granted: every detail is there; revoked: none of them anywhere in the error object
     let ambiguous = |c: &mut Sock| {
-        let r = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        let r = c.call("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "invalid_arguments", "{r}");
         r
     };
@@ -1639,9 +1642,9 @@ fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connectio
         let r = s.primary.call("options.set", json!({ "values": { "peer": { "allow": allow } } }), |_| json!(null));
         assert!(r.get("error").is_none(), "{r}");
     };
-    set(&mut s, json!(["session.resume"]));
+    set(&mut s, json!(["session.load"]));
     assert_names_no_other_session(&ambiguous(&mut c), "revoked on the same connection");
-    set(&mut s, json!(["session.resume", "session.list"]));
+    set(&mut s, json!(["session.load", "session.list"]));
     assert_detailed(&ambiguous(&mut c), "granted again");
     s.shutdown();
 }
@@ -1651,7 +1654,7 @@ fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connectio
 /// caller who may list — nothing of the failure crosses the wire.
 /// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
 #[test]
-fn session_resume_lookup_failure_is_masked_internal_for_peers() {
+fn session_load_lookup_failure_is_masked_internal_for_peers() {
     let home_marker = tempfile::tempdir().unwrap();
     let marker = home_marker.path().join("fault-reached");
     // a replacement session service (same stub as the RPC selector tests) whose list() fails
@@ -1662,13 +1665,13 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     );
     let s = session_env(
         json!([]),
-        r#"allow = { "session.resume", "session.list" }"#,
+        r#"allow = { "session.load", "session.list" }"#,
         false,
         &[],
         &[("session.lua", plugin.as_str())],
     );
     let mut c = s.peer();
-    let r = c.call("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+    let r = c.call("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
     assert!(marker.exists(), "the injected listing failure was never reached: {r}");
     assert_eq!(r["error"]["data"]["code"], "internal", "{r}");
     let whole = r["error"].to_string();
@@ -1857,8 +1860,9 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
         };
 
         // Switch session while ui.select is pending; then approve the stale ui.select prompt.
-        let switched = s.primary.call("session.new", json!({}), |_| json!(null));
-        assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.new failed: {switched}");
+        let switched = s.primary.call("session.create", json!({}), |_| json!(null));
+        assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.create failed: {switched}");
+        let new_session_id = switched["result"]["session_id"].as_str().expect("session_id");
         s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
 
         let t0 = Instant::now();
@@ -1878,10 +1882,10 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
             "queue_only={queue_only}: expected non-empty rejection reason on session switch: {status}"
         );
 
-        let entries = s.primary.call("session.entries", json!({}), |_| json!(null));
-        let messages = entries["result"]["entries"]
+        let entries = s.primary.call("session.list_items", json!({ "session_id": new_session_id }), |_| json!(null));
+        let messages = entries["result"]["data"]
             .as_array()
-            .expect("session.entries array")
+            .expect("session.list_items array")
             .iter()
             .filter(|e| e["type"] == "message")
             .count();
@@ -1983,6 +1987,11 @@ fn peer_session_list_and_primary_session_mutations() {
         ("session.archive", json!({ "session_id": sid })),
         ("session.unarchive", json!({ "session_id": sid })),
         ("session.delete", json!({ "session_id": sid })),
+        ("session.search", json!({ "query": "hello" })),
+        ("session.search_items", json!({ "session_id": sid, "query": "hello" })),
+        ("session.get_item", json!({ "item_id": "invalid" })),
+        ("session.trace", json!({ "session_id": sid })),
+        ("session.trace_item", json!({ "session_id": sid, "seq": 1 })),
     ] {
         let denied = peer.call(method, params, |_| json!(null));
         assert_eq!(

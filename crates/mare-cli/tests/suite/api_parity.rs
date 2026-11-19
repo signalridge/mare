@@ -136,20 +136,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "prompt.try",
     "providers.register",
     "providers.unregister",
-    "session.entries",
-    "session.fork",
-    "session.messages",
-    "session.new",
-    "session.read_event",
-    "session.record",
-    "session.records",
-    "session.resume",
-    "session.rewind",
-    "session.search_events",
-    "session.search_sessions",
-    "session.trace_event",
-    "session.trace_session",
-    "session.transition",
     "state.get",
     "steer",
     "tools.register",
@@ -181,36 +167,8 @@ fn rpc_has_no_domain_methods_outside_contracts() {
             "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
         );
     }
-    // B18b-B18d session methods remain in AWAITING_CONTRACT while `contracts/session.lua` covers B18a + SPI.
-    const SESSION_REMAINING_BATCHES: &[&str] = &[
-        "session.entries",
-        "session.fork",
-        "session.messages",
-        "session.new",
-        "session.read_event",
-        "session.record",
-        "session.records",
-        "session.resume",
-        "session.rewind",
-        "session.search_events",
-        "session.search_sessions",
-        "session.trace_event",
-        "session.trace_session",
-        "session.transition",
-    ];
-    for method in SESSION_REMAINING_BATCHES {
-        assert!(AWAITING_CONTRACT.contains(method), "session method `{method}` left AWAITING_CONTRACT");
-    }
-    for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
-            // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases;
-            // B18b-d wait for session wave.
-            if *method == "ui.select.highlight"
-                || B8B_FS_WATCH_METHODS.contains(method)
-                || SESSION_REMAINING_BATCHES.contains(method)
-            {
-                continue;
-            }
+            if *method == "ui.select.highlight" || B8B_FS_WATCH_METHODS.contains(method) {
             assert!(
                 method.split('.').next() != Some(service.as_str()),
                 "`{method}` is hand-written RPC of `{service}`, which has a contract"

@@ -231,7 +231,7 @@ async fn durable_policy_survives_restart_and_new_session_resets_default() {
             r#"
             local restored = Q:policy()
             local denied = RUN().refused == true
-            S:new()
+            S:create()
             return restored,denied,Q:policy()
         "#,
         )

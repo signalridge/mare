@@ -1,4 +1,38 @@
 {
+  "agent.list_messages": {
+    "description": "List messages currently in the agent model context for the open session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
   "agent.queue_clear": {
     "description": "Clear both steer and follow-up queues without cancelling the running turn.",
     "params": {
@@ -3125,6 +3159,48 @@
       "type": "object"
     }
   },
+  "session.add_record": {
+    "description": "Append a custom plugin record outside the model message tree.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {},
+        "kind": {
+          "type": "string"
+        },
+        "persist": {
+          "type": "boolean"
+        },
+        "sync": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "durable": {
+          "type": "boolean"
+        },
+        "item_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "durable"
+      ],
+      "type": "object"
+    }
+  },
   "session.archive": {
     "description": "Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path.",
     "params": {
@@ -3145,6 +3221,117 @@
       "type": "object"
     }
   },
+  "session.close": {
+    "description": "Unload the active session runtime and release its lock without exiting the host.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "session.create": {
+    "description": "Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "subscribe": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
+      "type": "object"
+    }
+  },
   "session.delete": {
     "description": "Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path.",
     "params": {
@@ -3162,6 +3349,276 @@
     "result": {
       "additionalProperties": false,
       "properties": {},
+      "type": "object"
+    }
+  },
+  "session.fork": {
+    "description": "Create a new session forked from an active or saved session (optionally before an item).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "before_item_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
+      "type": "object"
+    }
+  },
+  "session.get": {
+    "description": "Fetch one session snapshot by id, unique prefix, or path.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
+      "type": "object"
+    }
+  },
+  "session.get_item": {
+    "description": "Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "type": "integer"
+        },
+        "before": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "max_bytes": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "item_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk": {
+          "type": "string"
+        },
+        "chunk_offset": {
+          "type": "integer"
+        },
+        "event": {},
+        "generation": {
+          "type": "string"
+        },
+        "neighbors": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "event_id": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "event_id",
+              "seq",
+              "type",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_offset": {
+          "type": "integer"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "total_bytes": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "generation",
+        "seq",
+        "neighbors"
+      ],
       "type": "object"
     }
   },
@@ -3263,6 +3720,10 @@
                 "description": "Optional user-assigned or generated session name.",
                 "type": "string"
               },
+              "name_revision": {
+                "description": "Monotonic revision of the session name when loaded.",
+                "type": "integer"
+              },
               "parent_session_id": {
                 "description": "Parent or fork-origin session id, if any.",
                 "type": "string"
@@ -3306,6 +3767,928 @@
       },
       "required": [
         "data"
+      ],
+      "type": "object"
+    }
+  },
+  "session.list_items": {
+    "description": "List journal items of the open session, optionally filtered by branch, entry types, order, or limit.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "enum": [
+            "current",
+            "all"
+          ],
+          "type": "string"
+        },
+        "direction": {
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "leaf_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "session.list_records": {
+    "description": "List custom plugin records of the given kind in the open session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "enum": [
+            "current",
+            "all"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {},
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "session.load": {
+    "description": "Load an existing session by session_id, unique prefix, name, or (for primary) path.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "subscribe": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
+      "type": "object"
+    }
+  },
+  "session.rewind": {
+    "description": "Move the active session leaf back before an item (optionally summarizing or restoring files).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "before_item_id": {
+          "type": "string"
+        },
+        "restore_files": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "summarize": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
+      "type": "object"
+    }
+  },
+  "session.search": {
+    "description": "Full-text and metadata search across persisted and live sessions in the active workspace.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "event_filters": {
+          "additionalProperties": false,
+          "properties": {
+            "event_types": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "seq_from": {
+              "type": "integer"
+            },
+            "seq_to": {
+              "type": "integer"
+            },
+            "surfaces": {
+              "items": {
+                "enum": [
+                  "current",
+                  "shadowed",
+                  "log-only"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "time_from": {
+              "type": "string"
+            },
+            "time_to": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "filters": {
+          "additionalProperties": false,
+          "properties": {
+            "archived": {
+              "type": "boolean"
+            },
+            "availability": {
+              "items": {
+                "enum": [
+                  "live",
+                  "persisted"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "created_at_from": {
+              "type": "string"
+            },
+            "created_at_to": {
+              "type": "string"
+            },
+            "exclude_id": {
+              "type": "string"
+            },
+            "exclude_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_root_sessions": {
+              "type": "boolean"
+            },
+            "parent_session_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "query": {
+          "type": "string"
+        },
+        "sort_direction": {
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "sort_key": {
+          "enum": [
+            "relevance",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "string"
+        },
+        "step_bound": {
+          "type": "boolean"
+        },
+        "title_query": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "hits": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "archived": {
+                "type": "boolean"
+              },
+              "availability": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "event_id": {
+                "type": "string"
+              },
+              "position": {
+                "additionalProperties": false,
+                "properties": {
+                  "seq": {
+                    "type": "integer"
+                  },
+                  "text_offset": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "text_offset"
+                ],
+                "type": "object"
+              },
+              "rank": {
+                "additionalProperties": false,
+                "properties": {
+                  "document_length": {
+                    "type": "integer"
+                  },
+                  "match_count": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "match_count",
+                  "document_length"
+                ],
+                "type": "object"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string"
+              },
+              "timestamp": {},
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "updated_at": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session_id",
+              "event_id",
+              "title",
+              "snippet",
+              "position"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hits",
+        "generation",
+        "incomplete"
+      ],
+      "type": "object"
+    }
+  },
+  "session.search_items": {
+    "description": "Search matching entries inside one session under workspace policy.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "event_filters": {
+          "additionalProperties": false,
+          "properties": {
+            "event_types": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "seq_from": {
+              "type": "integer"
+            },
+            "seq_to": {
+              "type": "integer"
+            },
+            "surfaces": {
+              "items": {
+                "enum": [
+                  "current",
+                  "shadowed",
+                  "log-only"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "time_from": {
+              "type": "string"
+            },
+            "time_to": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "filters": {
+          "additionalProperties": false,
+          "properties": {
+            "archived": {
+              "type": "boolean"
+            },
+            "availability": {
+              "items": {
+                "enum": [
+                  "live",
+                  "persisted"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "created_at_from": {
+              "type": "string"
+            },
+            "created_at_to": {
+              "type": "string"
+            },
+            "exclude_id": {
+              "type": "string"
+            },
+            "exclude_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_root_sessions": {
+              "type": "boolean"
+            },
+            "parent_session_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "query": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "sort_direction": {
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "sort_key": {
+          "enum": [
+            "relevance",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "string"
+        },
+        "step_bound": {
+          "type": "boolean"
+        },
+        "title_query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "hits": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "archived": {
+                "type": "boolean"
+              },
+              "availability": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "event_id": {
+                "type": "string"
+              },
+              "position": {
+                "additionalProperties": false,
+                "properties": {
+                  "seq": {
+                    "type": "integer"
+                  },
+                  "text_offset": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "text_offset"
+                ],
+                "type": "object"
+              },
+              "rank": {
+                "additionalProperties": false,
+                "properties": {
+                  "document_length": {
+                    "type": "integer"
+                  },
+                  "match_count": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "match_count",
+                  "document_length"
+                ],
+                "type": "object"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string"
+              },
+              "timestamp": {},
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "updated_at": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session_id",
+              "event_id",
+              "title",
+              "snippet",
+              "position"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hits",
+        "generation",
+        "incomplete"
+      ],
+      "type": "object"
+    }
+  },
+  "session.trace": {
+    "description": "Trace ancestor and descendant session lineage under workspace policy.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "ancestors": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "created": {},
+              "session_id": {
+                "type": "string"
+              },
+              "title_available": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "session_id",
+              "title_available"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "descendants": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "metadata_only": {
+          "type": "boolean"
+        },
+        "parent_boundary": {
+          "type": "boolean"
+        },
+        "root": {
+          "additionalProperties": false,
+          "properties": {
+            "created": {},
+            "session_id": {
+              "type": "string"
+            },
+            "title_available": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "session_id",
+            "title_available"
+          ],
+          "type": "object"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "target": {
+          "additionalProperties": false,
+          "properties": {
+            "created": {},
+            "session_id": {
+              "type": "string"
+            },
+            "title_available": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "session_id",
+            "title_available"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "target",
+        "ancestors",
+        "descendants",
+        "complete",
+        "parent_boundary",
+        "metadata_only",
+        "scope",
+        "incomplete"
+      ],
+      "type": "object"
+    }
+  },
+  "session.trace_item": {
+    "description": "Trace compaction surface and replacement links for one session entry.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "availability": {
+          "type": "string"
+        },
+        "derived_event_seqs": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "entry_id": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "replaced_by": {
+          "type": "integer"
+        },
+        "replaced_event_seqs": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "replacement_chain": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "role": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source_event_seqs": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "timestamp": {},
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "event_id",
+        "seq",
+        "type",
+        "surface",
+        "replacement_chain",
+        "replaced_event_seqs",
+        "source_event_seqs",
+        "derived_event_seqs",
+        "summary",
+        "availability",
+        "incomplete"
       ],
       "type": "object"
     }
@@ -3381,6 +4764,10 @@
         "name": {
           "description": "Optional user-assigned or generated session name.",
           "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
         },
         "parent_session_id": {
           "description": "Parent or fork-origin session id, if any.",

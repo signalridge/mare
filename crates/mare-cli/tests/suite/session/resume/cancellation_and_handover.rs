@@ -24,7 +24,7 @@ async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() mare.task.sleep(500); return 1 end
-            local ok = mare.task.timeout(50, function() S:load(TARGET) end)
+            local ok = mare.task.timeout(50, function() S:load({ path = TARGET }) end)
             return ok
         "#,
         )
@@ -122,8 +122,11 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<(bool, String)>(&loader, r#"local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)"#)
-                .await
+            eval::<(bool, String)>(
+                &loader,
+                r#"local ok, err = pcall(S.load, S, { path = TARGET }); return ok, tostring(err)"#,
+            )
+            .await
         });
         wait_until(5, "interactive session selection", || {
             let h = h.clone();
@@ -132,7 +135,7 @@ async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
         .await;
         let reply = h.prompt("DURING-LOAD-PROMPT", json!({})).await.unwrap();
         let (other_switch, switch_error): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.new, S); return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.create, S); return ok, tostring(err)").await;
         assert!(!other_switch && switch_error.contains("switch") && switch_error.contains("retry"), "{switch_error}");
         let continuing: String = eval(&h, "return mare.json.encode(A:continue())").await;
         let continuing: serde_json::Value = serde_json::from_str(&continuing).unwrap();
@@ -181,7 +184,7 @@ async fn notification_wake_waits_until_session_resume_finishes() {
         .await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
-            eval::<bool>(&loader, "local ok = pcall(S.load, S, TARGET); return ok").await
+            eval::<bool>(&loader, "local ok = pcall(S.load, S, { path = TARGET }); return ok").await
         });
         wait_until(5, "interactive session selection", || {
             let h = h.clone();
@@ -220,7 +223,7 @@ async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer(
             r#"
             local original = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
-            local finished = mare.task.timeout(40, function() S:load(TARGET) end)
+            local finished = mare.task.timeout(40, function() S:load({ path = TARGET }) end)
             mare.store.read_tail_snapshot = original
             local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then f:close() end
@@ -267,7 +270,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         let (finished, waiting, switching, active): (bool, bool, bool, String) = eval(
             &h,
             r#"
-            local load = mare.task.spawn(function() S:load(TARGET) end)
+            local load = mare.task.spawn(function() S:load({ path = TARGET }) end)
             local ready = mare.task.timeout(2000, function() CHANGED_RX:recv() end)
             if not ready then
                 RELEASE_TX:send(true)
@@ -358,9 +361,9 @@ async fn locked_sources_offer_fork_and_damaged_sources_hide_it() {
                     for _, item in ipairs(opts.items) do MENU_ITEMS[#MENU_ITEMS + 1] = item.label end
                     return 1
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 local fork_ok, fork_err = true, ''
-                if DAMAGED then fork_ok, fork_err = pcall(S.fork, S, nil, true) end
+                if DAMAGED then fork_ok, fork_err = pcall(S.fork, S, { session_id = S:info().id }) end
                 local info = S:info()
                 return ok, tostring(err), info.path or '', DAMAGED_PATH,
                     table.concat(MENU_ITEMS, ', '), info.readonly == true, fork_ok, tostring(fork_err)
@@ -405,7 +408,7 @@ async fn yielding_agent_publication_is_refused_before_session_handover() {
             r#"
             local original = A.adopt_session
             A.adopt_session = function() mare.task.sleep(1000) end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             A.adopt_session = original
             return ok, tostring(err), S:info().id, S:switching()
         "#,
@@ -442,7 +445,7 @@ async fn request_recovery_failure_still_delivers_commit_events() {
             C.cordis:on("session/loaded", function() LOADED = LOADED + 1 end)
             local original = A.set_pending_request
             A.set_pending_request = function() error("injected recovery failure") end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             A.set_pending_request = original
             return ok, tostring(err), S:info().path, S:switching(), CHANGED, LOADED
         "#,
@@ -495,7 +498,7 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
                     FAIL_NEXT_APPEND()
                     return orig(self, ev)
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(err), S:switching(), changed, loaded
             "#,
             )
@@ -547,7 +550,7 @@ async fn cancelling_resume_picker_or_directory_choice_keeps_current_session() {
                 r#"
                 mare.ui.connected = function() return true end
                 mare.ui.select = function() return nil end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(err), S:info().id, S:switching()
             "#,
             )
@@ -578,7 +581,7 @@ async fn select_cancellation_releases_target_before_returning() {
             local read = mare.store.read_tail_snapshot
             mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
             local selected = mare.task.select(
-                function() S:load(TARGET) end,
+                function() S:load({ path = TARGET }) end,
                 function() mare.task.sleep(40); return true end)
             mare.store.read_tail_snapshot = read
             local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
@@ -618,7 +621,7 @@ async fn cancelling_an_outer_select_cannot_leave_a_background_session_switch() {
             mare.ui.connected = function() return true end
             mare.ui.select = function() mare.task.sleep(180); return 1 end
             local finished = mare.task.timeout(40, function()
-                return mare.task.select(function() return S:load(TARGET) end, function() mare.task.sleep(1000) end)
+                return mare.task.select(function() return S:load({ path = TARGET }) end, function() mare.task.sleep(1000) end)
             end)
             mare.task.sleep(250)
             return finished, S:info().id, S:switching()
@@ -661,7 +664,7 @@ async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
             let (ok, err, after_id, after): (bool, String, String, String) = eval(
                 &h,
                 r#"
-            local ok, e = pcall(S.load, S, TARGET)
+            local ok, e = pcall(S.load, S, { path = TARGET })
             return ok, tostring(e), S:info().id, mare.json.encode(A:messages())
         "#,
             )
@@ -703,7 +706,7 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
                 return tail
             end
             mare.store.read_snapshot = function(...) mare.task.sleep(500); return original_read(...) end
-            local finished = mare.task.timeout(50, function() S:load(TARGET) end)
+            local finished = mare.task.timeout(50, function() S:load({ path = TARGET }) end)
             io.stderr, mare.store.read_snapshot, mare.store.read_tail_snapshot = stderr, original_read, original_tail
             return finished, printed
         "#,
@@ -755,7 +758,7 @@ async fn locked_fork_keeps_the_selected_working_directory() {
             LOADED_CWD = ''
             C.cordis:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
             mare.ui.select = function() return 1 end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:info().path or '', LOADED_CWD
         "#,
         )
@@ -798,7 +801,7 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
                 LOADED_COUNT = LOADED_COUNT + 1
             end)
             LOAD_TASK = mare.task.spawn(function()
-                S:load(TARGET_A)
+                S:load({ path = TARGET_A })
             end)
             assert(mare.task.timeout(2000, function() return CHANGED_RX:recv() end), "switch did not reach barrier")
             assert(S:switching(), "expected session switch to be active")
@@ -1088,7 +1091,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             HOLD_B_GATE = true
             CM:run("/resume " .. TARGET_B)
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "direct /resume did not reach gate")
-            LOAD_A = mare.task.spawn(function() S:load(TARGET_A) end)
+            LOAD_A = mare.task.spawn(function() S:load({ path = TARGET_A }) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch")
             B_RELEASE_TX:send(true)
         "#,
@@ -1127,7 +1130,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             end
             CM:run("/resume")
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "picker /resume did not reach gate: " .. SELECT_DBG .. " N=" .. table.concat(N, ";") .. " sw=" .. tostring(S:switching()))
-            LOAD_A2 = mare.task.spawn(function() S:load(TARGET_A) end)
+            LOAD_A2 = mare.task.spawn(function() S:load({ path = TARGET_A }) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch (2)")
             B_RELEASE_TX:send(true)
         "#,

@@ -88,8 +88,8 @@ async fn invoke_export(
     method: &str,
     arguments: J,
     confined: bool,
+    cancel: tokio_util::sync::CancellationToken,
 ) -> Result<J, mare_kernel::ServiceCallError> {
-    let cancel = request_cancel();
     let reader = super::tree_hooks::connection_ctx(conn);
     if !confined {
         return conn.host.kernel.call_service_export(conn.ctx_id, reader, service, method, arguments, cancel).await;
@@ -138,7 +138,17 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     if spec.scope != mare_kernel::contracts::Scope::Session {
-        let value = invoke_export(conn, service, method, arguments, spec.confined).await.map_err(error)?;
+        let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close") {
+            let req = request_cancel();
+            if req.is_cancelled() {
+                return Err(error(mare_kernel::ServiceCallError::Cancelled));
+            }
+            // Committed session switches cannot roll back once started; report the committed outcome (M8-CG #1).
+            tokio_util::sync::CancellationToken::new()
+        } else {
+            request_cancel()
+        };
+        let value = invoke_export(conn, service, method, arguments, spec.confined, cancel).await.map_err(error)?;
         if service == "fs" && method == "write" {
             conn.watch_wake.notify_waiters();
         }

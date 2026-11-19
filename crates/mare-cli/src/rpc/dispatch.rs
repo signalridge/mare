@@ -8,7 +8,6 @@ use super::host_tools::{register_tools_batch, unregister_tools};
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::*;
-use crate::session_addr::{SelectorError, resolve_session};
 
 fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::core(code, message)
@@ -637,47 +636,6 @@ async fn handle(
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
-        methods::SESSION_NEW => {
-            let sp: proto::SessionNewParams = params(p).map_err(invalid)?;
-            super::call_service_committing(host, "session", "new", vec![]).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, sp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_RESUME => {
-            let sp: proto::SessionResumeParams = params_req(p).map_err(invalid)?;
-            // a selector that names no session, several, or an archived one is the caller's
-            // argument error and keeps its message; anything else stays masked as internal
-            // the matches it lists (titles, short ids) are what `session.list` shows: a caller
-            // without that grant hears only that the selector needs fixing
-            let path = resolve_session(host, &sp.session, conn.is_owner(), false).await.map_err(|e| match e
-                .downcast_ref::<SelectorError>(
-            ) {
-                Some(err) if super::services::permits(conn, "session", "list") => invalid(err.detail.clone()),
-                Some(err) => invalid(err.plain.clone()),
-                None => internal(e),
-            })?;
-            super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, sp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_FORK => {
-            let fp: proto::SessionForkParams = params(p).map_err(invalid)?;
-            let args = match fp.before_entry {
-                Some(id) => vec![J::String(id)],
-                None => vec![J::Null, J::Bool(true)],
-            };
-            super::call_service_committing(host, "session", "fork", args).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, fp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_SEARCH_SESSIONS
-        | methods::SESSION_SEARCH_EVENTS
-        | methods::SESSION_READ_EVENT
-        | methods::SESSION_TRACE_SESSION
-        | methods::SESSION_TRACE_EVENT => super::history::query(host, method, p).await,
         methods::PROMPT_TRY => {
             let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
             if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
@@ -708,111 +666,6 @@ async fn handle(
                 true,
             )
             .await
-        }
-        methods::SESSION_TRANSITION => {
-            let mut input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
-            let reject_attachment = |content: &J| -> Result<(), proto::RpcError> {
-                if let Some(arr) = content.as_array() {
-                    for b in arr {
-                        if b.get("type").and_then(J::as_str) == Some("image")
-                            && b.get("attachment").is_some_and(|v| !v.is_null())
-                        {
-                            return Err(rpc_err(
-                                proto::ErrorCode::InvalidArguments,
-                                "external transition content cannot specify internal image `attachment`",
-                            ));
-                        }
-                    }
-                }
-                Ok(())
-            };
-            if let Some(initial) = input.spec.get_mut("initial").and_then(J::as_object_mut) {
-                if let Some(content) = initial.get("content") {
-                    reject_attachment(content)?;
-                }
-                if !conn.is_owner() && matches!(initial.get("kind").and_then(J::as_str), None | Some("input")) {
-                    initial.insert("source".into(), json!("peer"));
-                }
-            }
-            if let Some(messages) = input.spec.get_mut("messages").and_then(J::as_array_mut) {
-                for m in messages.iter_mut() {
-                    if let Some(obj) = m.as_object_mut() {
-                        if let Some(content) = obj.get("content") {
-                            reject_attachment(content)?;
-                        }
-                        if !conn.is_owner() {
-                            obj.insert("source".into(), json!("peer"));
-                        }
-                    }
-                }
-            }
-            let mut opts = json!(input.expected);
-            if input.defer {
-                opts["defer"] = J::Bool(true);
-            }
-            super::call_service_committing(host, "session", "transition", vec![input.spec, opts]).await
-        }
-        methods::SESSION_REWIND => {
-            let rp: proto::SessionRewindParams = params(p).map_err(invalid)?;
-            let before = rp.before_entry.map(J::String).unwrap_or(J::Null);
-            let mut opts = serde_json::Map::new();
-            if let Some(text) = rp.text {
-                opts.insert("text".into(), J::String(text));
-            }
-            if rp.summarize {
-                opts.insert("summarize".into(), J::Bool(true));
-            }
-            let lua = host.lua();
-            let mut mv = mlua::MultiValue::new();
-            mv.push_back(json_to_lua(lua, &before).map_err(|e| internal(e.into()))?);
-            mv.push_back(json_to_lua(lua, &J::Object(opts)).map_err(|e| internal(e.into()))?);
-            let req_cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let mut r = match mare_shared::cancel::or_cancel_both(
-                host.call_service("session", "rewind", mv),
-                &req_cancel,
-                Some(&session_cancel),
-            )
-            .await
-            {
-                Ok(res) => res.map_err(|e| internal(coded(lua, e)))?,
-                Err(_) => {
-                    return Err(proto::RpcError::core(proto::ErrorCode::Cancelled, "`session.rewind` cancelled"));
-                }
-            };
-            match r.pop_front() {
-                Some(mlua::Value::Nil) | None => {
-                    let err = r
-                        .pop_front()
-                        .map(|v| lua_to_json(lua, v))
-                        .transpose()
-                        .map_err(|e| internal(e.into()))?
-                        .unwrap_or(J::Null);
-                    let detail = r
-                        .pop_front()
-                        .map(|v| lua_to_json(lua, v))
-                        .transpose()
-                        .map_err(|e| internal(e.into()))?
-                        .filter(|v| !v.is_null());
-                    let msg = err.as_str().map(str::to_owned).unwrap_or_else(|| "session.rewind failed".to_owned());
-                    let code = if detail.as_ref().and_then(|d| d.get("rewound")).and_then(|v| v.as_bool()) == Some(true)
-                    {
-                        "unavailable"
-                    } else if msg.contains("turn is running") {
-                        "busy"
-                    } else if msg.contains("no such session entry") {
-                        "invalid_arguments"
-                    } else {
-                        "internal"
-                    };
-                    let mut rpc = proto::RpcError::coded(code, msg);
-                    if let Some(data) = detail {
-                        rpc = rpc.with_data(data);
-                    }
-                    Err(rpc)
-                }
-                Some(v) => lua_to_json(lua, v).map_err(|e| internal(e.into())),
-            }
         }
         methods::PROMPT => {
             let cancel = super::request_cancel();
@@ -857,7 +710,7 @@ async fn handle(
             if let Some(err) = resume_err {
                 return Err(proto::RpcError::coded(
                     "unavailable",
-                    format!("startup blocked: {err} — session.new or session.resume can fix it"),
+                    format!("startup blocked: {err} — session.create or session.load can fix it"),
                 ));
             }
             check_open()?;
@@ -1192,32 +1045,6 @@ async fn handle(
             mare_binding::state_namespace::compare_exchange(host.lua(), p.clone().unwrap_or(J::Null), None).await,
         )
         .map_err(|e| internal(e.into())),
-        methods::SESSION_MESSAGES => {
-            let m = call_service(host, "agent", "messages", vec![]).await.map_err(internal)?;
-            let messages = match m {
-                J::Array(a) => a,
-                _ => vec![],
-            };
-            Ok(serde_json::to_value(proto::SessionMessagesResult { messages }).unwrap_or(J::Null))
-        }
-        methods::SESSION_ENTRIES => {
-            let e = call_service(host, "session", "entries", vec![]).await.map_err(internal)?;
-            let leaf = call_service(host, "session", "leaf", vec![]).await.map_err(internal)?;
-            let entries = match e {
-                J::Array(a) => a,
-                _ => vec![],
-            };
-            let leaf = leaf.as_str().map(str::to_string);
-            Ok(serde_json::to_value(proto::SessionEntriesResult { entries, leaf }).unwrap_or(J::Null))
-        }
-        methods::SESSION_RECORD => {
-            let rp: proto::SessionRecordParams = params_req(p).map_err(invalid)?;
-            super::records::write(host, rp).await.map_err(internal)
-        }
-        methods::SESSION_RECORDS => {
-            let rp: proto::SessionRecordsParams = params_req(p).map_err(invalid)?;
-            super::records::read(host, rp).await.map_err(internal)
-        }
         methods::MODELS_LIST => {
             let m = call_service(host, "llm", "models", vec![]).await.map_err(internal)?;
             let cur = call_service(host, "llm", "current", vec![]).await.unwrap_or(J::Null);
@@ -1446,6 +1273,11 @@ mod tests {
                     let _ = shutdown_rx.await;
                 }));
 
+            let resolve_host = host.clone();
+            let resolve_task = tokio::task::spawn_local(async move {
+                crate::session_addr::resolve_session(&resolve_host, "isolated-target", true, false).await
+            });
+
             // Drive the client from a separate OS thread with bounded timeouts so a blocked
             // single-threaded server LocalSet fails promptly instead of hanging.
             let client_thread = std::thread::spawn(move || {
@@ -1465,21 +1297,11 @@ mod tests {
                         .expect("initialize timeout")
                         .unwrap();
 
-                    // Start session.resume; it must enter spawn_blocking(load_index_for_query)
-                    // against the isolated session root.
-                    cw.write_all(
-                        br#"{"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session":"isolated-target"}}"#,
-                    )
-                    .await
-                    .unwrap();
-                    cw.write_all(b"\n").await.unwrap();
-                    cw.flush().await.unwrap();
-
                     entered_rx
                         .recv_timeout(std::time::Duration::from_secs(5))
-                        .expect("session.resume did not enter index work");
+                        .expect("resolve_session did not enter index work");
 
-                    // While session.resume's index work is held, options.get must still respond.
+                    // While index work is held, options.get must still respond.
                     cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
                     cw.write_all(b"\n").await.unwrap();
                     cw.flush().await.unwrap();
@@ -1487,20 +1309,26 @@ mod tests {
                     line.clear();
                     tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
                         .await
-                        .expect("options.get blocked while session.resume index work was held")
+                        .expect("options.get blocked while index work was held")
                         .unwrap();
                     let opt_resp: J = serde_json::from_str(&line).unwrap();
                     assert_eq!(opt_resp["id"], 3, "{opt_resp}");
                     assert!(opt_resp["result"].is_object(), "{opt_resp}");
 
-                    // Release session.resume and verify it actually indexed and resolved the
-                    // isolated session (skipping any session/switch-complete event notifications).
+                    // Release index work, then load the isolated session via `session.load`.
                     release_tx.send(()).unwrap();
+                    cw.write_all(
+                        br#"{"jsonrpc":"2.0","id":2,"method":"session.load","params":{"session_id":"isolated-target"}}"#,
+                    )
+                    .await
+                    .unwrap();
+                    cw.write_all(b"\n").await.unwrap();
+                    cw.flush().await.unwrap();
                     let res_resp: J = loop {
                         line.clear();
                         tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
                             .await
-                            .expect("session.resume did not finish after release")
+                            .expect("session.load did not finish after release")
                             .unwrap();
                         let v: J = serde_json::from_str(&line).unwrap();
                         if v.get("id").is_some() {
@@ -1508,7 +1336,7 @@ mod tests {
                         }
                     };
                     assert_eq!(res_resp["id"], 2, "{res_resp}");
-                    assert_eq!(res_resp["result"]["id"], iso_id, "{res_resp}");
+                    assert_eq!(res_resp["result"]["session_id"], iso_id, "{res_resp}");
                 });
             });
 
@@ -1517,6 +1345,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             client_thread.join().unwrap();
+            assert_eq!(resolve_task.await.unwrap().unwrap(), iso_path.to_string_lossy());
             assert!(isolated_sessions.join(mare_store::index::DB_NAME).is_file());
             let _ = shutdown_tx.send(());
             server_task.await.unwrap();

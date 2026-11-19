@@ -22,8 +22,8 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
     c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let refused = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
-    assert!(msg.starts_with("startup blocked:") && msg.contains("session.new"), "{refused}");
-    c.call("session.new", json!({}), |_| json!(null));
+    assert!(msg.starts_with("startup blocked:") && msg.contains("session.create"), "{refused}");
+    c.call("session.create", json!({}), |_| json!(null));
     let ok = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     assert!(ok["result"]["turnId"].is_string(), "{ok}");
     c.call("shutdown", json!({}), |_| json!(null));
@@ -65,7 +65,14 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       children = function() return {} end,
       short_id = function(_, id) return id end,
       open_transcript = function() end,
-      new = function() open("stub-") end,
+      create = function()
+        open("stub-")
+        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
+      close = function() return {} end,
+      get = function()
+        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
       list = function()
         local out = {}
         for i, s in ipairs(all) do
@@ -80,15 +87,28 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
         end
         return { data = out }
       end,
-      load = function(_, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
-      fork = function() open("fork-") end,
+      load = function(_, opts)
+        for _, s in ipairs(all) do
+          if s.id == (opts and opts.session_id) or s.path == (opts and opts.path) then cur = s end
+        end
+        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
+      fork = function()
+        open("fork-")
+        return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
+      list_items = function() return { data = { { id = "e1", type = "message", from = cur.id } }, leaf_id = "e1" } end,
+      add_record = function() return { item_id = "r1", durable = false } end,
+      list_records = function() return { data = {} } end,
       leaf = function() return "e1" end,
       entry_id = function() return nil end,
       id_of = function() return nil end,
       file_changes = function() return {} end,
       path_to = function() return {} end,
       set_leaf = function() return true end,
+      hold = function() return function() end end,
+      switching = function() return false end,
       set_name = function() return true end,
       update = function(_, name)
         cur.name = name
@@ -107,6 +127,11 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       record_request_end = function() return "mock-req-end" end,
       record_request_aborted = function() return "mock-req-abort" end,
       baseline_cut = function() return { parts = {} } end,
+      search = function() return { hits = {}, generation = "g0", incomplete = false } end,
+      search_items = function() return { hits = {}, generation = "g0", incomplete = false } end,
+      get_item = function() return {} end,
+      trace = function() return {} end,
+      trace_item = function() return {} end,
     }
     local Session = require("cordis").class("Session", mare.Service)
     function Session:constructor(c)
@@ -134,19 +159,19 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
-    let new = c.call("session.new", json!({}), |_| json!(null));
-    assert_eq!(new["result"]["id"], "stub-2", "{new}");
+    let new = c.call("session.create", json!({}), |_| json!(null));
+    assert_eq!(new["result"]["session_id"], "stub-2", "{new}");
     let list = c.call("session.list", json!({}), |_| json!(null));
     let ids: Vec<&str> =
         list["result"]["data"].as_array().into_iter().flatten().filter_map(|s| s["session_id"].as_str()).collect();
     assert_eq!(ids, ["stub-1", "stub-2"], "{list}");
-    let resumed = c.call("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
-    assert_eq!(resumed["result"]["id"], "stub-1", "{resumed}");
-    let forked = c.call("session.fork", json!({}), |_| json!(null));
-    assert_eq!(forked["result"]["id"], "fork-3", "{forked}");
-    let entries = c.call("session.entries", json!({}), |_| json!(null));
-    assert_eq!(entries["result"]["leaf"], "e1", "{entries}");
-    assert_eq!(entries["result"]["entries"][0]["from"], "fork-3", "{entries}");
+    let resumed = c.call("session.load", json!({ "session_id": "stub-1" }), |_| json!(null));
+    assert_eq!(resumed["result"]["session_id"], "stub-1", "{resumed}");
+    let forked = c.call("session.fork", json!({ "session_id": "stub-1" }), |_| json!(null));
+    assert_eq!(forked["result"]["session_id"], "fork-3", "{forked}");
+    let entries = c.call("session.list_items", json!({ "session_id": "fork-3" }), |_| json!(null));
+    assert_eq!(entries["result"]["leaf_id"], "e1", "{entries}");
+    assert_eq!(entries["result"]["data"][0]["from"], "fork-3", "{entries}");
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

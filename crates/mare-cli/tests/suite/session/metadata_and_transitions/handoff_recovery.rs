@@ -66,7 +66,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 RECOVERED_EV = ev
                 SIGNAL_RECOVERED()
             end)
-            assert(C.cordis:get("session"):load(TARGET_PATH))
+            assert(C.cordis:get("session"):load({ path = TARGET_PATH }))
         "#,
         )
         .await;
@@ -157,7 +157,7 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 RECOVERED_B_EV = ev
                 SIGNAL_RECOVERED_B()
             end)
-            assert(C.cordis:get("session"):load(TARGET_PATH_B))
+            assert(C.cordis:get("session"):load({ path = TARGET_PATH_B }))
         "#,
         )
         .await;
@@ -236,7 +236,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         let (sid, sgen, saved_path): (String, String, String) = eval(
             &h2,
             r#"
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             local r = C.cordis:get("agent"):prompt('unrelated before restart', {})
             assert(not r.error, tostring(r.error))
             local info = C.cordis:get("session"):info()
@@ -287,7 +287,7 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
                 LZ11_EV = ev
                 SIGNAL_LZ11()
             end)
-            assert(C.cordis:get("session"):load(LZ11_PATH))
+            assert(C.cordis:get("session"):load({ path = LZ11_PATH }))
         "#,
         )
         .await;

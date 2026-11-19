@@ -67,15 +67,12 @@ pub use options::*;
 pub mod content;
 
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
-/// History search, event reading, and lineage tracing wire contracts.
-pub mod history;
 /// Outbound peer-client resources and idle subscriptions.
 pub mod peer_client;
 pub mod services;
 
 pub use peer_client::*;
 
-pub use history::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
@@ -83,15 +80,10 @@ pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWat
 
 /// Structured agent run outcomes.
 pub mod outcome;
-/// Session-owned custom records.
-pub mod records;
 /// Message components shared by session records and public payloads (M5 R1).
 pub mod session_records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
-pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};
-/// Session transition wire types.
-pub mod mutation;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.3";
@@ -361,16 +353,6 @@ pub mod methods {
     pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
     pub const PROVIDER_STREAM: &str = "provider.stream";
     pub const PROVIDER_STREAM_DELTA: &str = "provider.stream_delta";
-    pub const SESSION_NEW: &str = "session.new";
-    pub const SESSION_RESUME: &str = "session.resume";
-    pub const SESSION_FORK: &str = "session.fork";
-    pub const SESSION_SEARCH_SESSIONS: &str = "session.search_sessions";
-    pub const SESSION_SEARCH_EVENTS: &str = "session.search_events";
-    pub const SESSION_READ_EVENT: &str = "session.read_event";
-    pub const SESSION_TRACE_SESSION: &str = "session.trace_session";
-    pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
-    pub const SESSION_TRANSITION: &str = "session.transition";
-    pub const SESSION_REWIND: &str = "session.rewind";
     pub const PROMPT: &str = "prompt";
     pub const PROMPT_TRY: &str = "prompt.try";
     pub const STEER: &str = "steer";
@@ -388,14 +370,6 @@ pub mod methods {
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
     pub const TOOLS_UNREGISTER: &str = "tools.unregister";
-    /// read the conversation of the current session (pi `get_messages`)
-    pub const SESSION_MESSAGES: &str = "session.messages";
-    /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
-    pub const SESSION_ENTRIES: &str = "session.entries";
-    /// write a session-owned custom record (optionally with durable sync)
-    pub const SESSION_RECORD: &str = "session.record";
-    /// read custom records of a given kind for the expected session owner
-    pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
     /// list registered extension CLI flags and their resolved values
@@ -550,66 +524,6 @@ pub struct ServerCapabilities {
     pub methods: Vec<String>,
     /// callbacks the server will use (subset of what the host declared)
     pub callbacks: ClientCapabilities,
-}
-
-// ---------------------------------------------------------------------------
-// sessions
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionNewParams {
-    /// subscribe this RPC connection to the created session's events (default: true; pass false to opt out)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscribe: Option<bool>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionResumeParams {
-    /// session file path, or a session id (prefix)
-    pub session: String,
-    /// subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscribe: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionForkParams {
-    /// fork the path before this entry id (default: copy the whole current path)
-    #[serde(default)]
-    pub before_entry: Option<String>,
-    /// subscribe this RPC connection to the forked session's events (default: true; pass false to opt out)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscribe: Option<bool>,
-}
-
-/// Session description (`session.new` / `resume` / `fork` results).
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionInfo {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generation: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaf: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRewindParams {
-    #[serde(default)]
-    pub before_entry: Option<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub summarize: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,22 +1352,6 @@ pub struct ApprovalRequestResult {
     /// shown to the model when denied
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionMessagesResult {
-    /// the model-visible conversation (messages after the latest compaction)
-    pub messages: Vec<Value>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionEntriesResult {
-    /// every entry of the session file in order (tree: `id` / `parent`)
-    pub entries: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaf: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

@@ -319,7 +319,7 @@ return {
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
-			ctx.session:new()
+			ctx.session:create()
 			local info = ctx.session:info()
 			local tid = "tr-lz57"
 			local turn_id = "transition:" .. tid
@@ -333,7 +333,7 @@ return {
 				initial = { kind = "input", content = "run handoff", source = "handoff" },
 			}, { sync = true }))
 			local path = ctx.session:info().path
-			ctx.session:new()
+			ctx.session:create()
 			local f = mare.store.open(path, { existing = true, auxiliary = true })
 			f:append({
 				type = "message",
@@ -364,7 +364,7 @@ return {
 				ev_got = { kind = "failed", ev = ev }
 				tx:send(true)
 			end)
-			assert(ctx.session:load(path))
+			assert(ctx.session:load({ path = path }))
 			rx:recv()
 			local recs = ctx.session:records("session/transition-initial")
 			local msgs = ctx.agent:messages()
@@ -396,7 +396,7 @@ return {
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
-			ctx.session:new()
+			ctx.session:create()
 			local info = ctx.session:info()
 			local tid = "tr-lz57-int"
 			local turn_id = "transition:" .. tid
@@ -410,7 +410,7 @@ return {
 				initial = { kind = "input", content = "run handoff", source = "handoff" },
 			}, { sync = true }))
 			local path = ctx.session:info().path
-			ctx.session:new()
+			ctx.session:create()
 			local f = mare.store.open(path, { existing = true, auxiliary = true })
 			f:append({
 				type = "message",
@@ -442,7 +442,7 @@ return {
 				ev_got = { kind = "failed", ev = ev }
 				tx:send(true)
 			end)
-			assert(ctx.session:load(path))
+			assert(ctx.session:load({ path = path }))
 			rx:recv()
 			local recs = ctx.session:records("session/transition-initial")
 			mare.fs.write("__OUT_PATH__", mare.json.encode({

@@ -24,12 +24,12 @@ pub(super) fn read_projected(
         .sessions
         .iter_mut()
         .find(|e| e[0]["id"] == p.session_id)
-        .ok_or_else(|| rt_err("event unavailable in this workspace"))?;
+        .ok_or_else(|| super::coded_err("unavailable", "event unavailable in this workspace"))?;
     if p.generation != digest(entries) {
-        return Err(rt_err("stale history event; repeat search"));
+        return Err(super::coded_err("stale_session", "stale history event; repeat search"));
     }
     if p.seq == 0 || p.seq >= entries.len() {
-        return Err(rt_err("event unavailable in this workspace"));
+        return Err(super::coded_err("unavailable", "event unavailable in this workspace"));
     }
     for entry in entries.iter_mut() {
         projector.project_json(entry);
@@ -37,7 +37,7 @@ pub(super) fn read_projected(
     let e = &entries[p.seq];
     let (before, after) = (args.before.unwrap_or(0), args.after.unwrap_or(0));
     if before > 10 || after > 10 {
-        return Err(rt_err("event neighborhood must be 0..10"));
+        return Err(super::coded_err("invalid_arguments", "event neighborhood must be 0..10"));
     }
     let encoded = serde_json::to_string(e).map_err(rt_err)?;
     let start = p.seq.saturating_sub(before).max(1);

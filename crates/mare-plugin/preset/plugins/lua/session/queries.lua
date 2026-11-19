@@ -52,6 +52,64 @@ return function(D)
 		end
 		return S.list
 	end
+	function session.list_items(_, _, opts)
+		local lib = require("mare_lib")
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.list_items options must be a table")
+		end
+		opts = opts or {}
+		local branch = opts.branch or "all"
+		if branch ~= "current" and branch ~= "all" then
+			lib.fail("invalid_arguments", "branch must be `current` or `all`")
+		end
+		local direction = opts.direction or "asc"
+		if direction ~= "asc" and direction ~= "desc" then
+			lib.fail("invalid_arguments", "direction must be `asc` or `desc`")
+		end
+		local types_set
+		if opts.types ~= nil then
+			if type(opts.types) ~= "table" then
+				lib.fail("invalid_arguments", "types must be an array of strings")
+			end
+			types_set = {}
+			for _, t in ipairs(opts.types) do
+				if type(t) ~= "string" or t == "" then
+					lib.fail("invalid_arguments", "types entries must be non-empty strings")
+				end
+				types_set[t] = true
+			end
+		end
+		local limit
+		if opts.limit ~= nil then
+			if type(opts.limit) ~= "number" or opts.limit < 1 or opts.limit % 1 ~= 0 then
+				lib.fail("invalid_arguments", "limit must be a positive integer")
+			end
+			limit = opts.limit
+		end
+		ensure_full()
+		local source = branch == "current" and (S.leaf and D.history.events_for(S.leaf) or {}) or S.list
+		local out = {}
+		local n = #source
+		local start_i, stop_i, step_i = 1, n, 1
+		if direction == "desc" then
+			start_i, stop_i, step_i = n, 1, -1
+		end
+		for i = start_i, stop_i, step_i do
+			local e = source[i]
+			if not types_set or types_set[e.type] then
+				out[#out + 1] = e
+				if limit and #out >= limit then
+					break
+				end
+			end
+		end
+		local projected = mare.projection.project(out, { preserve_invalid = true })
+		local res = { data = mare.json.array(projected) }
+		if type(S.leaf) == "string" and S.leaf ~= "" then
+			res.leaf_id = S.leaf
+		end
+		return res
+	end
 	function session.path_to(_, _, leaf)
 		ensure_full()
 		return path_to(leaf or S.leaf)
@@ -74,6 +132,9 @@ return function(D)
 		if type(opts.name) == "string" then
 			snap.name = opts.name
 		end
+		if opts.name_revision ~= nil then
+			snap.name_revision = math.floor(tonumber(opts.name_revision) or 0)
+		end
 		if type(opts.path) == "string" and opts.path ~= "" then
 			snap.path = opts.path
 		end
@@ -92,6 +153,11 @@ return function(D)
 		return snap
 	end
 
+	function D.normalize_cwd(p)
+		local r = mare.fs.resolve(p)
+		return (#r > 1 and r:gsub("[/\\]+$", "")) or r
+	end
+
 	function D.current_session_snapshot()
 		local archived = false
 		local idx_updated
@@ -106,8 +172,9 @@ return function(D)
 		return D.session_snapshot({
 			session_id = S.id,
 			name = S.name,
-			cwd = mare.cwd,
-			path = S.path,
+			name_revision = S.name_revision or 0,
+			cwd = S.cwd or mare.cwd,
+			path = S.path or ((not disabled) and S.planned) or nil,
 			parent_session_id = S.parent_session,
 			leaf_id = S.leaf,
 			loaded = true,
@@ -117,6 +184,108 @@ return function(D)
 			created_at = created,
 			updated_at = tonumber(idx_updated) or math.max(created, mare.task.now()),
 		})
+	end
+
+	function session.get(_, _, session_id)
+		local lib = require("mare_lib")
+		if type(session_id) ~= "string" or session_id == "" then
+			lib.fail("invalid_arguments", "session_id must be a non-empty string")
+		end
+		local unrestricted = mare.contracts.permitted("session", "update")
+		local resolved_host_cwd = D.normalize_cwd(mare.cwd)
+		if
+			session_id == S.id
+			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
+		then
+			if not unrestricted and D.normalize_cwd(S.cwd or mare.cwd) ~= resolved_host_cwd then
+				lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
+			end
+			return D.current_session_snapshot()
+		end
+		local resolved_query = (not unrestricted and (session_id:find("[/\\]") or session_id:find("%.jsonl$"))) and nil
+			or session_id
+		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
+		local hits = {}
+		local resolved_path = unrestricted and mare.fs.exists(session_id) and mare.fs.resolve(session_id) or nil
+		if aok and type(arows) == "table" then
+			for _, r in ipairs(arows) do
+				if resolved_path and (r.path == resolved_path or r.path == session_id) then
+					hits = { r }
+					break
+				elseif resolved_query and r.id == resolved_query then
+					hits = { r }
+					break
+				elseif resolved_query and type(r.id) == "string" and r.id:sub(1, #resolved_query) == resolved_query then
+					hits[#hits + 1] = r
+				end
+			end
+		end
+		if #hits > 1 then
+			lib.fail("invalid_arguments", ("session id %q is ambiguous (%d matches)"):format(session_id, #hits))
+		end
+		local row = hits[1]
+		if row then
+			if row.id == S.id then
+				if not unrestricted and D.normalize_cwd(S.cwd or mare.cwd) ~= resolved_host_cwd then
+					lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
+				end
+				return D.current_session_snapshot()
+			end
+			local row_cwd = (type(row.cwd) == "string" and row.cwd ~= "" and row.cwd) or mare.cwd
+			if not unrestricted and D.normalize_cwd(row_cwd) ~= resolved_host_cwd then
+				lib.fail("denied", "restricted callers cannot inspect sessions outside the current project")
+			end
+			local hdr = {}
+			if type(row.path) == "string" and row.path ~= "" then
+				local ok_rc, rc = pcall(mare.store.read_from_compaction, row.path)
+				if ok_rc and type(rc) == "table" and type(rc.header) == "table" then
+					hdr = rc.header
+				end
+			end
+			local created = tonumber(hdr.created) or tonumber(row.created) or 0
+			return D.session_snapshot({
+				session_id = row.id,
+				name = (type(row.title) == "string" and row.title ~= "" and row.title)
+					or (type(hdr.name) == "string" and hdr.name ~= "" and hdr.name)
+					or nil,
+				cwd = (type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd) or row_cwd,
+				path = row.path,
+				parent_session_id = (
+					type(hdr.parent_session) == "string"
+					and hdr.parent_session ~= ""
+					and hdr.parent_session
+				)
+					or (type(row.parent_session) == "string" and row.parent_session ~= "" and row.parent_session)
+					or nil,
+				loaded = false,
+				archived = row.archived == true,
+				created_at = created,
+				updated_at = tonumber(row.updated) or created,
+			})
+		end
+		if resolved_path then
+			local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved_path)
+			local hdr = (ok_rc and type(rc) == "table" and type(rc.header) == "table") and rc.header or nil
+			if hdr and type(hdr.id) == "string" and hdr.id ~= "" then
+				local st = mare.fs.stat(resolved_path)
+				local created = tonumber(hdr.created) or (st and tonumber(st.mtime)) or 0
+				return D.session_snapshot({
+					session_id = hdr.id,
+					name = type(hdr.name) == "string" and hdr.name ~= "" and hdr.name or nil,
+					cwd = (type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd) or mare.cwd,
+					path = resolved_path,
+					parent_session_id = type(hdr.parent_session) == "string"
+							and hdr.parent_session ~= ""
+							and hdr.parent_session
+						or nil,
+					loaded = false,
+					archived = false,
+					created_at = created,
+					updated_at = (st and tonumber(st.mtime)) or created,
+				})
+			end
+		end
+		lib.fail("unknown_session", ("no session matches %q"):format(session_id))
 	end
 
 	function session.list(_, _, opts)
@@ -140,10 +309,7 @@ return function(D)
 			lib.fail("invalid_arguments", "loaded must be a boolean")
 		end
 		local unrestricted = mare.contracts.permitted("session", "update")
-		local function normalize_cwd(p)
-			local r = mare.fs.resolve(p)
-			return (#r > 1 and r:gsub("[/\\]+$", "")) or r
-		end
+		local normalize_cwd = D.normalize_cwd
 		local resolved_host_cwd = normalize_cwd(mare.cwd)
 		local resolved_cwd_filter = cwd_filter and normalize_cwd(cwd_filter) or nil
 		if not unrestricted then
@@ -238,6 +404,7 @@ return function(D)
 				filtered[#filtered + 1] = D.session_snapshot({
 					session_id = sid,
 					name = name,
+					name_revision = is_loaded and (S.name_revision or 0) or nil,
 					cwd = row_cwd,
 					path = row.path,
 					parent_session_id = parent_id,
@@ -307,5 +474,40 @@ return function(D)
 				},
 			},
 		}
+
+	local function run_history(store_fn, args)
+		if not (ctx.host_internal and ctx.host_internal.run_query) then
+			require("mare_lib").fail("unavailable", "history query host capability is unavailable")
+		end
+		local snap = session.live_snapshot(session, ctx)
+		local exec_opts = snap and { live_sessions = { snap } } or nil
+		return ctx.host_internal:run_query(store_fn, args, exec_opts)
+	end
+
+	function session.search(_, _, opts)
+		return run_history(mare.store.search_sessions, opts or {})
+	end
+
+	function session.search_items(_, _, opts)
+		return run_history(mare.store.search_events, opts or {})
+	end
+
+	function session.get_item(_, _, opts)
+		local args = {
+			event_id = opts.item_id,
+			before = opts.before,
+			after = opts.after,
+			offset = opts.offset,
+			max_bytes = opts.max_bytes,
+		}
+		return run_history(mare.store.read_event, args)
+	end
+
+	function session.trace(_, _, session_id)
+		return run_history(mare.store.trace_session, { session_id = session_id })
+	end
+
+	function session.trace_item(_, _, opts)
+		return run_history(mare.store.trace_event, opts or {})
 	end
 end

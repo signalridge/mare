@@ -21,6 +21,7 @@ Defined in `types/mare/services/agent.gen.lua`, `types/mare/services/agent.lua`.
 
 | | |
 |---|---|
+| `ctx.agent:list_messages()` | List messages currently in the agent model context for the open session. |
 | `ctx.agent:queue_clear()` | Clear both steer and follow-up queues without cancelling the running turn. |
 | `ctx.agent:queue_list()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small). |
 | `ctx.agent:queue_remove(id)` | Remove one queued input by id and return its item metadata. |
@@ -422,10 +423,24 @@ Defined in `types/mare/services/session.gen.lua`, `types/mare/services/session.l
 
 | | |
 |---|---|
+| `ctx.session:add_record(kind, data, opts)` | Append a custom plugin record outside the model message tree. |
 | `ctx.session:archive(session_id)` | Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:close(session_id)` | Unload the active session runtime and release its lock without exiting the host. |
+| `ctx.session:create(opts)` | Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id). |
 | `ctx.session:delete(session_id)` | Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:fork(opts)` | Create a new session forked from an active or saved session (optionally before an item). |
+| `ctx.session:get(session_id)` | Fetch one session snapshot by id, unique prefix, or path. |
+| `ctx.session:get_item(opts)` | Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors. |
 | `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
 | `ctx.session:list(opts)` | List saved sessions in the index, newest first. |
+| `ctx.session:list_items(opts)` | List journal items of the open session, optionally filtered by branch, entry types, order, or limit. |
+| `ctx.session:list_records(kind, opts)` | List custom plugin records of the given kind in the open session. |
+| `ctx.session:load(opts)` | Load an existing session by session_id, unique prefix, name, or (for primary) path. |
+| `ctx.session:rewind(opts)` | Move the active session leaf back before an item (optionally summarizing or restoring files). |
+| `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |
+| `ctx.session:search_items(opts)` | Search matching entries inside one session under workspace policy. |
+| `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
+| `ctx.session:trace_item(opts)` | Trace compaction surface and replacement links for one session entry. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 | `ctx.session:record(kind, data, opts)` | A plugin's own record ({type="custom", kind, data}); outside the message tree. When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before returning, and refuses disabled, read-only or unstable sessions. |
@@ -442,16 +457,12 @@ Defined in `types/mare/services/session.gen.lua`, `types/mare/services/session.l
 | `ctx.session:entries(opts)` |  |
 | `ctx.session:path_to(leaf)` |  |
 | `ctx.session:leaf()` | The id of the entry the session continues from (nil before the first message). |
-| `ctx.session:load(path)` |  |
-| `ctx.session:new()` |  |
 | `ctx.session:set_leaf(id)` | Move the leaf to an entry of this session (nil: before the first message). Moves only once the move is written; an unknown id is an error. |
 | `ctx.session:entry_id(msg)` | The session entry id of a message in the current context (nil when unknown). |
 | `ctx.session:tool_state(call, state, info, owner)` | Record one tool execution state marker for nested / sandbox orchestrators. |
 | `ctx.session:id_of(msg)` | Alias for `entry_id`: the session entry id of a message in the current context. |
 | `ctx.session:file_changes()` | Files edited by tools in this session (`old`/`new` content or false when absent). |
 | `ctx.session:set_name(name)` | Written before it takes effect (kept for the first write when there's no file yet). |
-| `ctx.session:rewind(before, opts)` | Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata. |
-| `ctx.session:fork(before_id, keep_all, opts)` | New session with the path before `before_id` (or the whole current path with `keep_all`), with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` / `opts.name`: the new session's id and name (--fork-session --session-id / --name). |
 | `ctx.session:rewind_conversation(before, opts)` | Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a draft is there, and with `summarize` carry a summary of what was left onto the new position (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs. |
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. Agent providers must reject prompt/continue and defer notification wakes during this interval. An indeterminate failure requires a new host/VM; plugin reload does not clear it. |
 | `ctx.session:commit(batch, opts)` | Atomically append accepted user messages and the complete remaining identified inbox. |

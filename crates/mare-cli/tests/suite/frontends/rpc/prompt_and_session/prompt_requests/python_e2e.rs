@@ -235,9 +235,10 @@ fn rpc_python_client_end_to_end() {
     let eseq: Vec<u64> = c.events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(eseq.windows(2).all(|w| w[0] < w[1]), "{eseq:?}");
 
-    let msgs = c.call("session.messages", json!({}))["messages"].as_array().unwrap().clone();
+    let sid = c.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    let msgs = c.call("agent.list_messages", json!({ "session_id": sid }))["data"].as_array().unwrap().clone();
     assert!(msgs.iter().any(|m| m["role"] == "assistant"));
-    assert!(c.call("session.entries", json!({})).get("entries").is_some());
+    assert!(c.call("session.list_items", json!({ "session_id": sid })).get("data").is_some());
     let models = c.call("models.list", json!({}))["models"].as_array().unwrap().clone();
     assert!(models.iter().any(|m| m["ref"] == "faux/echo"));
 
@@ -260,7 +261,7 @@ fn rpc_python_client_end_to_end() {
     c.tool_update(&slow_call_id, json!({ "output": "working..." }));
     let live_update = c.wait_event("agent/tool-update");
     assert_eq!(live_update["data"]["partial"]["output"], "working...", "{live_update}");
-    let err = c.call_err("session.new", json!({}));
+    let err = c.call_err("session.create", json!({}));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
     assert_eq!(c.call("abort", json!({}))["ok"], true);
     c.tool_update(&slow_call_id, json!({ "output": "late-after-cancel" }));
@@ -650,7 +651,10 @@ fn rpc_python_client_end_to_end() {
             .collect();
         assert_eq!(image_user_msgs.len(), 0, "no separate user message carries the tool image");
 
-        for msg_source in [&r["result"]["messages"], &c.call("session.messages", json!({}))["messages"]] {
+        let sid = c.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+        for msg_source in
+            [&r["result"]["messages"], &c.call("agent.list_messages", json!({ "session_id": sid }))["data"]]
+        {
             let tr: Vec<&Value> =
                 msg_source.as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").collect();
             let names: Vec<&str> = tr.iter().map(|m| m["tool_name"].as_str().unwrap()).collect();

@@ -4,6 +4,7 @@
 ---@class mare.Session
 ---@field session_id string
 ---@field name? string
+---@field name_revision? integer
 ---@field cwd string
 ---@field path? string
 ---@field parent_session_id? string
@@ -96,10 +97,6 @@ function SessionService:path_to(leaf) end
 --- The id of the entry the session continues from (nil before the first message).
 ---@return string|nil
 function SessionService:leaf() end
----@async
----@param path string
-function SessionService:load(path) end
-function SessionService:new() end
 --- Move the leaf to an entry of this session (nil: before the first message). Moves only once
 --- the move is written; an unknown id is an error.
 ---@param id string|nil
@@ -127,18 +124,6 @@ function SessionService:file_changes() end
 ---@param name string
 ---@return boolean|nil ok, string? err
 function SessionService:set_name(name) end
---- Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata.
----@param before string|false|nil
----@param opts? {text?: string, summarize?: boolean}
----@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err, {rewound?: boolean, id?: string, generation?: string, path?: string, name?: string, leaf?: string, summarizeError?: string}? detail
-function SessionService:rewind(before, opts) end
---- New session with the path before `before_id` (or the whole current path with `keep_all`),
---- with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` /
---- `opts.name`: the new session's id and name (--fork-session --session-id / --name).
----@param before_id? string
----@param keep_all? boolean
----@param opts? {id?: string, name?: string}
-function SessionService:fork(before_id, keep_all, opts) end
 --- Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a
 --- draft is there, and with `summarize` carry a summary of what was left onto the new position
 --- (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs.

@@ -352,6 +352,7 @@ mod tests {
                 "abort",
                 "halt",
                 "baseline_cut",
+                "list_messages",
             ]))
         );
         assert_eq!(
@@ -361,12 +362,15 @@ mod tests {
                 "info",
                 "available",
                 "entries",
+                "list_items",
                 "path_to",
                 "leaf",
                 "entry_id",
                 "id_of",
                 "records",
+                "list_records",
                 "list",
+                "get",
                 "children",
                 "file_changes",
                 "short_id",

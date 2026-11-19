@@ -280,31 +280,65 @@ return function(D)
 		return {}
 	end
 
-	function session.rewind(_, _, before, opts)
-		local ok, err, detail = session.rewind_conversation(session, ctx, before, opts)
-		if not ok then
-			if type(detail) == "table" and detail.rewound then
-				return nil,
-					err,
-					{
-						rewound = true,
-						id = S.id,
-						generation = S.generation,
-						path = S.path,
-						name = S.name,
-						leaf = S.leaf,
-						summarizeError = detail.summarize_error,
-					}
-			end
-			return nil, err
+	function session.rewind(_, _, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.rewind options must be a table")
 		end
-		return {
-			id = S.id,
-			generation = S.generation,
-			path = S.path,
-			name = S.name,
-			leaf = S.leaf,
-		}
+		opts = opts or {}
+		if opts.session_id ~= nil then
+			if type(opts.session_id) ~= "string" or opts.session_id == "" then
+				lib.fail("invalid_arguments", "session_id must be a non-empty string")
+			end
+			if opts.session_id ~= S.id then
+				lib.fail("unknown_session", ("session `%s` is not open in this process"):format(opts.session_id))
+			end
+		end
+		local before_item_id = opts.before_item_id
+		if before_item_id ~= nil and (type(before_item_id) ~= "string" or before_item_id == "") then
+			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
+		end
+		local restore_files = opts.restore_files == true
+		local changes_turn
+		if restore_files then
+			local changes = D.follow.changes and D.follow.changes()
+			if not changes or type(changes.rewind) ~= "function" then
+				lib.fail("unsupported", "file restoration requires the changes service")
+			end
+			local target_before = before_item_id or false
+			for _, rec in ipairs(session.records(session, ctx, "changes/turn") or {}) do
+				if type(rec) == "table" and rec.before == target_before and type(rec.turn) == "string" then
+					changes_turn = rec.turn
+					break
+				end
+			end
+		end
+		local ok, err, detail = session.rewind_conversation(session, ctx, before_item_id or false, {
+			summarize = opts.summarize == true,
+		})
+		if not ok then
+			local msg = tostring(err or "session.rewind failed")
+			if type(detail) == "table" and detail.rewound then
+				lib.fail("unavailable", msg, {
+					rewound = true,
+					session = D.current_session_snapshot(),
+					leaf = S.leaf,
+					summarize_error = detail.summarize_error,
+				})
+			elseif msg:find("turn is running", 1, true) then
+				lib.fail("busy", msg)
+			elseif msg:find("no such session entry", 1, true) then
+				lib.fail("session.unknown_entry", msg)
+			else
+				lib.fail("persist_failed", msg)
+			end
+		end
+		if restore_files and changes_turn then
+			local changes = D.follow.changes()
+			if changes then
+				changes:rewind(changes_turn, {})
+			end
+		end
+		return D.current_session_snapshot()
 	end
 
 	return {
@@ -312,5 +346,6 @@ return function(D)
 		archive_children = archive_children,
 		delete_files = delete_files,
 		format_child_failures = format_child_failures,
+		resolve_any = resolve_any,
 	}
 end

@@ -56,7 +56,7 @@ return function(D)
 						if not drained then
 							return why
 						end
-						session.new(session, ctx)
+						D.lifecycle.new_session()
 						ui.clear()
 					end)
 					new_pending = false
@@ -68,7 +68,7 @@ return function(D)
 				end)
 				return
 			end
-			session.new(session, ctx)
+			D.lifecycle.new_session()
 			ui.clear()
 		end,
 	})
@@ -258,7 +258,7 @@ return function(D)
 	--- fork at `e` (a message of yours): a new session holding what came before it, the message
 	--- back in the input to send again or edit (pi's /fork)
 	local function fork_at(e)
-		session.fork(session, ctx, e.id)
+		D.fork.fork_at(e.id)
 		ui.set_editor(user_text(e.message), { keep_draft = true })
 		ui.notify("Forked to new session")
 	end
@@ -342,7 +342,7 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			session.fork(session, ctx, nil, true)
+			D.fork.fork_at(nil, true)
 			ui.notify("Cloned session")
 		end,
 	})
@@ -455,7 +455,7 @@ return function(D)
 				end
 				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove
 				-- an open session journal while this process holds its lock.
-				local switched, serr = pcall(session.new, session, ctx)
+				local switched, serr = pcall(D.lifecycle.new_session)
 				if not switched then
 					ui.notify("Session not deleted: " .. tostring(serr), "warning")
 					return

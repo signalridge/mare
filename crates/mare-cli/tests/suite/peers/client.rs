@@ -17,8 +17,8 @@ fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits
     let opened = sender.primary.call("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
     assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.child.id());
-    let switched = sender.primary.call("session.new", json!({}), |_| json!(null));
-    assert!(switched["result"]["id"].is_string(), "{switched}");
+    let switched = sender.primary.call("session.create", json!({}), |_| json!(null));
+    assert!(switched["result"]["session_id"].is_string(), "{switched}");
     let still_open = sender.primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
     assert!(still_open["result"]["value"].is_object(), "client must survive session switch: {still_open}");
     let mut unprivileged = sender.peer();
@@ -120,7 +120,7 @@ end }"#,
         )
         .await;
         assert_eq!(denied, "permission_denied");
-        exec(&host, "C.cordis:get('session'):new()").await;
+        exec(&host, "C.cordis:get('session'):create()").await;
         let state: String = eval(&host, "return assert(CLIENT:status()).state").await;
         assert_eq!(state, "idle");
         exec(&host, "CLIENT:close(); CLIENT:close()").await;
@@ -338,8 +338,12 @@ fn queue_only_enqueues_without_waking_idle_receiver() {
     assert_eq!(status["result"]["state"], "idle", "{status}");
     let prompted = receiver.primary.call("prompt", json!({"text":"next turn","wait":true}), |_| json!(null));
     assert!(prompted.get("error").is_none(), "{prompted}");
-    let messages = receiver.primary.call("session.messages", json!({}), |_| json!(null));
-    assert!(messages["result"]["messages"].to_string().contains("stay queued until next turn"), "{messages}");
+    let sid = receiver.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let messages = receiver.primary.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    assert!(messages["result"]["data"].to_string().contains("stay queued until next turn"), "{messages}");
     sender.shutdown();
     receiver.shutdown();
 }

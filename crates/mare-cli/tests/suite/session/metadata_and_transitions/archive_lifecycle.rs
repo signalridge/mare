@@ -138,12 +138,12 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
             assert(not r_a.error, tostring(r_a.error))
             local info_a = C.cordis:get("session"):info()
 
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             local r_b = C.cordis:get("agent"):prompt('session B', {})
             assert(not r_b.error, tostring(r_b.error))
             local info_b = C.cordis:get("session"):info()
 
-            local loaded, lerr = C.cordis:get("session"):load(info_a.path)
+            local loaded, lerr = C.cordis:get("session"):load({ path = info_a.path })
             assert(loaded, tostring(lerr))
             assert(C.cordis:get("session"):info().id == info_a.id)
 
@@ -151,7 +151,7 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
             C.cordis:get("policy"):voter('session/before-switch', function()
                 if not switched_concurrently then
                     switched_concurrently = true
-                    local ok, serr = C.cordis:get("session"):load(info_b.path)
+                    local ok, serr = C.cordis:get("session"):load({ path = info_b.path })
                     assert(ok, tostring(serr))
                 end
                 return { decision = 'allow' }
@@ -279,7 +279,7 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
             cf:close()
             mare.store.index_append({ path = child_path })
 
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             local res, err = C.cordis:get("session"):archive(s.id)
             assert(res, tostring(err))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = true })
@@ -355,7 +355,7 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
             end
 
             local sess = C.cordis:get("session")
-            sess:new()
+            sess:create()
             local ok_a, err = pcall(sess.archive, sess, s.id)
             assert(not ok_a and type(err) == "table" and err.code == "session.partial_failure", tostring(err))
             local ok_arch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = true })
@@ -431,7 +431,7 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
             assert(not waited.timed_out, "child agent timed out")
             assert(waited.status == "completed", "child status: " .. tostring(waited.status))
 
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             local ares, aerr = C.cordis:get("session"):archive(pinfo.id)
             assert(ares, tostring(aerr))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = true })

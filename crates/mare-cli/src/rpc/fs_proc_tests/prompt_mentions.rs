@@ -250,8 +250,8 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             let mut cr = BufReader::new(cr);
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
-            // 1. session.transition is primary-only (`access = "primary"`): peer must be rejected
-            // even when `peer.allow` includes `session.transition` and `*`.
+            // 1. session.transition is internal Lua-only (`expose = "lua"`), not exposed over RPC:
+            // peer must be rejected with METHOD_NOT_FOUND even when `peer.allow` includes `session.transition`.
             let trans = call_rpc(
                 &mut cw,
                 &mut cr,

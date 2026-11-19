@@ -139,7 +139,7 @@ async fn a_full_reload_neither_replays_startup_nor_leaves_the_session() {
             resumed_id,
             "-r opened the session"
         );
-        exec(&h, "C.cordis:get('session'):new()").await;
+        exec(&h, "C.cordis:get('session'):create()").await;
         h.prompt("second", serde_json::json!({})).await.unwrap();
         let new_id: String = eval(&h, "return C.cordis:get('session'):info().id").await;
         assert_ne!(new_id, resumed_id);
@@ -171,17 +171,17 @@ async fn a_config_reloads_remembered_session_does_not_replace_the_one_resumed_af
         h.prompt("in A", serde_json::json!({})).await.unwrap();
         let (a_id, a_path): (String, String) =
             eval(&h, "local i = C.cordis:get('session'):info() return i.id, i.path").await;
-        exec(&h, "C.cordis:get('session'):new()").await;
+        exec(&h, "C.cordis:get('session'):create()").await;
         h.prompt("in B", serde_json::json!({})).await.unwrap();
         let (b_id, b_path): (String, String) =
             eval(&h, "local i = C.cordis:get('session'):info() return i.id, i.path").await;
-        exec(&h, &format!("C.cordis:get('session'):load({a_path:?})")).await;
+        exec(&h, &format!("C.cordis:get('session'):load({{ path = {a_path:?} }})")).await;
         assert_eq!(eval::<String>(&h, "return C.cordis:get('session'):info().id").await, a_id, "back in A");
 
         std::fs::write(env.config_dir().join("init.lua"), init(501)).unwrap();
         let r = h.reload_config().await.unwrap();
         assert!(r["reloaded"].as_array().unwrap().iter().any(|n| n == "session"), "{r}");
-        exec(&h, &format!("C.cordis:get('session'):load({b_path:?})")).await;
+        exec(&h, &format!("C.cordis:get('session'):load({{ path = {b_path:?} }})")).await;
         assert_eq!(eval::<String>(&h, "return C.cordis:get('session'):info().id").await, b_id, "resumed B");
         h.kernel.reload(Some("notify")).await.unwrap();
         let after: String = eval(&h, "return C.cordis:get('session'):info().id").await;

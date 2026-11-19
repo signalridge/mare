@@ -63,7 +63,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         let owned: mlua::AnyUserData = eval(&host, "return mare._native_client").await;
         let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
 
-        exec(&host, "S:new()").await;
+        exec(&host, "S:create()").await;
         let second: String = eval(&host, "return S:info().id").await;
         assert_ne!(first, second);
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
@@ -260,8 +260,8 @@ fn rpc_client_survives_switch_and_closes_with_rpc_connection() {
     let Session { mut child, mut primary, _home, .. } = sender;
     let opened = primary.call("peer.client_connect", json!({"target":"rpc-lifetime-receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    let switched = primary.call("session.new", json!({}), |_| json!(null));
-    assert!(switched["result"]["id"].is_string(), "{switched}");
+    let switched = primary.call("session.create", json!({}), |_| json!(null));
+    assert!(switched["result"]["session_id"].is_string(), "{switched}");
     let status = primary.call("peer.client_status", json!({"handle":handle}), |_| json!(null));
     assert!(status["result"]["value"].is_object(), "{status}");
     assert!(closed_rx.try_recv().is_err(), "client closed during session switch");

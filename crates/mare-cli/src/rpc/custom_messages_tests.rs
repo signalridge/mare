@@ -105,7 +105,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert!(init["error"].is_null(), "{init}");
 
             let sess =
-                rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.new", json!({}), &mut callbacks).await;
+                rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.create", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
             let sid = sess["result"]["id"].as_str().unwrap().to_string();
 
@@ -157,13 +157,12 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut cr,
                 &mut cw,
                 6,
-                "session.record",
+                "session.add_record",
                 json!({
                     "kind": "disconnect/entry",
                     "data": { "x": 1 },
-                    "sessionId": sess["result"]["id"],
-                    "generation": sess["result"]["generation"],
-                    "persist": true,
+                    "session_id": sess["result"]["session_id"],
+                    "sync": true,
                 }),
                 &mut callbacks,
             )
@@ -171,7 +170,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             assert_eq!(peer_rec["error"]["code"], -32601, "{peer_rec}");
             assert!(
                 peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on the peer socket"),
-                "expected peer rejection on session.record: {peer_rec}"
+                "expected peer rejection on session.add_record: {peer_rec}"
             );
 
             let (p_client, p_server) = tokio::io::duplex(65536);
@@ -221,13 +220,12 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                     &mut pcr,
                     &mut pcw,
                     2,
-                    "session.record",
+                    "session.add_record",
                     json!({
                         "kind": "disconnect/entry",
                         "data": { "x": 1 },
-                        "sessionId": sess["result"]["id"],
-                        "generation": sess["result"]["generation"],
-                        "persist": true,
+                        "session_id": sess["result"]["session_id"],
+                        "sync": true,
                     }),
                     &mut primary_callbacks,
                 )
@@ -236,7 +234,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 rec
             };
             let (rec, ()) = tokio::join!(primary_rec_fut, peer_cb_fut);
-            assert_eq!(rec["result"]["written"], true, "{rec}");
+            assert_eq!(rec["result"]["durable"], true, "{rec}");
+            assert!(rec["result"]["item_id"].is_string(), "{rec}");
 
             let xform = rpc_call_handling_callbacks(
                 &mut cr,

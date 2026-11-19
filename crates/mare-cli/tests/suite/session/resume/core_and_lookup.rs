@@ -51,7 +51,8 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
-        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, { path = PATH }); return ok, tostring(e)").await;
         assert!(!ok);
         assert!(err.contains("damaged") && err.contains("read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
@@ -77,7 +78,8 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
-        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, PATH); return ok, tostring(e)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, { path = PATH }); return ok, tostring(e)").await;
         assert!(!ok && err.contains("another mare process"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         drop(lock);
@@ -119,7 +121,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let (ok, err): (bool, String) = eval(
             &h,
             r#"mare.ui.select = function() return 2 end
-               local ok, e = pcall(S.load, S, PATH) return ok, tostring(e)"#,
+               local ok, e = pcall(S.load, S, { path = PATH }) return ok, tostring(e)"#,
         )
         .await;
         assert!(ok, "{err}");
@@ -192,7 +194,7 @@ async fn a_session_is_open_at_most_once_per_process() {
                local ok, e = pcall(mare.store.open, path)
                local second = ok and "opened" or tostring(e)
                -- resuming the session that is open right now releases it first, then reopens
-               local rok, re = pcall(S.load, S, path)
+               local rok, re = pcall(S.load, S, { path = path })
                return second, rok and "ok" or tostring(re), S:info().readonly ~= true"#,
         )
         .await;
@@ -214,7 +216,8 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         fake_ui(&h).await;
         let gone = env.home.path().join("state/sessions/nowhere/gone.jsonl");
         global(&h, "GONE", gone.to_string_lossy().to_string());
-        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, GONE) return ok, tostring(e)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, { path = GONE }) return ok, tostring(e)").await;
         assert!(!ok && err.contains("not found"), "{err}");
         assert!(!gone.exists() && !gone.with_extension("jsonl.lock").exists());
         // an index row whose file is gone (deleted behind the index's back): never listed,
@@ -308,7 +311,7 @@ async fn resuming_a_session_whose_directory_is_gone_runs_in_the_current_one() {
         let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
-        let cwd: String = eval(&h, "S.load(S, P) return T:cwd()").await;
+        let cwd: String = eval(&h, "S:load({ path = P }) return T:cwd()").await;
         // dunce: `canonicalize` gives `\\?\C:\…` on Windows, `env.cwd` the plain form
         assert_eq!(dunce::canonicalize(&cwd).unwrap(), env.cwd);
         h.shutdown().await;
@@ -374,7 +377,7 @@ async fn unsupported_session_is_rejected_without_switching_or_modifying_it() {
                 &h,
                 r#"
                 local before = S:info().id
-                local ok, e = pcall(S.load, S, PATH)
+                local ok, e = pcall(S.load, S, { path = PATH })
                 return ok, tostring(e), before, S:info().id
             "#,
             )

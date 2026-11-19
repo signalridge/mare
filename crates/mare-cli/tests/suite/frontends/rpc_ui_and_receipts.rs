@@ -1091,11 +1091,15 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     let saved_card = cards.iter().find(|d| d["title"] == "Saved Card").expect("missing Saved Card event");
     assert_eq!(saved_card["persistent"], true, "{saved_card}");
 
-    let entries = c.call("session.entries", json!({}), |_| json!(null));
-    let entries_str = entries["result"]["entries"].to_string();
-    assert!(entries_str.contains("Saved Card"), "persistent card missing from session.entries: {entries_str}");
-    assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.entries: {entries_str}");
-    assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.entries: {entries_str}");
+    let cur = c.call("session.list", json!({ "loaded": true }), |_| json!(null))["result"]["data"][0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let entries = c.call("session.list_items", json!({ "session_id": cur }), |_| json!(null));
+    let entries_str = entries["result"]["data"].to_string();
+    assert!(entries_str.contains("Saved Card"), "persistent card missing from session.list_items: {entries_str}");
+    assert!(!entries_str.contains("Temp Card"), "temporary card leaked into session.list_items: {entries_str}");
+    assert!(!entries_str.contains("ephemeral-banner"), "ui.print leaked into session.list_items: {entries_str}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
@@ -1146,14 +1150,14 @@ async fn c9_interaction_interrupt_session_switch_and_tui_print_projection() {
             -- 2) Session switch during active interaction keeps requested and resolved session_id identical.
             local before_sid = C.cordis:get("session"):info().id
             mare.ui.select = function()
-              C.cordis:get("session"):new()
+              C.cordis:get("session"):create()
               return 1
             end
             local picked = mare.ui.select({ title = "SwitchWait", items = { "A" } })
             assert(picked == 1)
             res_rx:recv()
             local after_sid = C.cordis:get("session"):info().id
-            assert(before_sid ~= after_sid, "session:new must switch session id")
+            assert(before_sid ~= after_sid, "session:create must switch session id")
             assert(#reqs == 2 and #ress == 2, ("expected 2 pairs, got %d/%d"):format(#reqs, #ress))
             assert(reqs[2].session_id == before_sid, "requested session_id mismatch: " .. tostring(reqs[2].session_id))
             assert(ress[2].session_id == before_sid, "resolved session_id must match requested: " .. tostring(ress[2].session_id))

@@ -217,7 +217,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "P", path.to_string_lossy().to_string());
-        exec(&h, "S.load(S, P)").await;
+        exec(&h, "S:load({ path = P })").await;
         // capture each view: default, then Ctrl+F through the filters, then Esc
         exec(
             &h,

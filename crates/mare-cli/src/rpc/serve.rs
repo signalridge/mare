@@ -1322,8 +1322,6 @@ pub(super) mod tests {
                                     apply = function(ctx)
                                         local Session = require("cordis").class("RpcTestSession", mare.Service)
                                         function Session:constructor(c)
-                                            -- `new` is also a required session method.
-                                            self.new = function() end
                                             Session.super.constructor(self, c, "session")
                                         end
                                         function Session:info(...) return rpc_test_session_info(...) end
@@ -1331,9 +1329,11 @@ pub(super) mod tests {
                                             "record", "records", "set_sandbox_mode", "available", "switching",
                                             "child", "children", "short_id", "open_transcript", "entries",
                                             "path_to", "leaf", "entry_id", "id_of", "file_changes", "load",
+                                            "create", "close", "get", "list_items", "add_record", "list_records",
                                             "set_leaf", "set_name", "update", "label_item", "archive",
                                             "unarchive", "delete", "rewind", "rewind_conversation", "fork",
                                             "list", "commit", "append_compaction", "append_prune", "transition",
+                                            "search", "search_items", "get_item", "trace", "trace_item",
                                             "persist_message", "record_tool_state", "record_request",
                                             "record_request_end", "record_request_aborted",
                                             "baseline_cut",
@@ -1521,7 +1521,7 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
-                        "peer": { "allow": ["prompt", "session.new"] },
+                        "peer": { "allow": ["prompt", "session.create"] },
                         "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
@@ -1543,9 +1543,9 @@ pub(super) mod tests {
                 let init1 = rpc_read_reply(&mut cr1, 1).await;
                 assert!(init1.get("result").is_some(), "{init1}");
 
-                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
                 let info1 = rpc_read_reply(&mut cr1, 2).await;
-                let sid = info1["result"]["id"].as_str().unwrap().to_string();
+                let sid = info1["result"]["session_id"].as_str().unwrap().to_string();
 
                 rpc_send(
                     &mut cw1,
@@ -1853,8 +1853,8 @@ pub(super) mod tests {
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
-                // Start a committed `session.new` so the request task stays in flight until `on_new` finishes.
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                // Start a committed `session.create` so the request task stays in flight until `on_new` finishes.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
                 entered.notified().await;
 
                 // Close the connection while the request is in flight.
@@ -2034,8 +2034,8 @@ pub(super) mod tests {
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 1).await;
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
-                // Wait until `session.new` has committed and entered post-commit completion on `st.ctx`.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+                // Wait until `session.create` has committed and entered post-commit completion on `st.ctx`.
                 hold_completion_entered.notified().await;
 
                 // Cancel the RPC caller's request while post-commit completion is running: the
@@ -2056,7 +2056,7 @@ pub(super) mod tests {
                     .to_string();
                 assert_ne!(after_id, before_id, "committed session switch must not roll back");
                 assert!(reply.get("error").is_none(), "a started switch answers with its result: {reply}");
-                assert_eq!(reply["result"]["id"], after_id, "the reply names the session now active: {reply}");
+                assert_eq!(reply["result"]["session_id"], after_id, "the reply names the session now active: {reply}");
 
                 drop(cw);
                 drop(cr);
@@ -2671,9 +2671,9 @@ pub(super) mod tests {
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
                 let info = rpc_read_reply(&mut cr, 2).await;
-                let sid = info["result"]["id"].as_str().unwrap().to_string();
+                let sid = info["result"]["session_id"].as_str().unwrap().to_string();
 
                 rpc_send(
                     &mut cw,

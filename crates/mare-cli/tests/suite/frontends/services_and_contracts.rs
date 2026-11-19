@@ -240,8 +240,8 @@ end}
         json!({ "name": "usage", "replace": true, "methods": empty }),
         Some("already_provided"),
     );
-    let switched_to = client.call("session.new", json!({}));
-    let session = switched_to["id"].as_str().unwrap().to_string();
+    let switched_to = client.call("session.create", json!({}));
+    let session = switched_to["session_id"].as_str().unwrap().to_string();
     *handler.borrow_mut() = Box::new(|_, msg| ServiceReply::Result(msg["params"]["arguments"]["text"].clone()));
     let mut where_method = echo.clone();
     where_method["scope"] = json!("session");
@@ -1004,7 +1004,7 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
     let methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
     let full: serde_json::Map<String, Value> = methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
     client.call("services.register", json!({ "name": "usage", "methods": full }));
-    let session = client.call("session.new", json!({}))["id"].as_str().unwrap().to_string();
+    let session = client.call("session.create", json!({}))["session_id"].as_str().unwrap().to_string();
     let get = |client: &mut crate::common::rpc::RpcClient| {
         client.call(
             "services.call",

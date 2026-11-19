@@ -38,7 +38,7 @@ async fn switching_rejects_an_inflight_agent_persistence_write() {
         })
         .await;
         let (ok, error): (bool, String) =
-            eval(&h, "local ok, e = pcall(S.load, S, TARGET); return ok, tostring(e)").await;
+            eval(&h, "local ok, e = pcall(S.load, S, { path = TARGET }); return ok, tostring(e)").await;
         exec(&h, "RELEASE_PERSIST = true").await;
         writing.await.unwrap();
         assert!(!ok && error.contains("persist"), "{error}");
@@ -160,7 +160,7 @@ async fn cancelled_persistence_releases_the_switch_barrier() {
             local finished = mare.task.timeout(40, function()
                 A:append({role='user', content={{type='text',text='CANCEL'}}})
             end)
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return finished, waiting, ok, tostring(err)
         "#,
         )
@@ -196,7 +196,7 @@ async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
         .await;
         h.prompt("OLD-QUEUED", json!({})).await.unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)").await;
+            eval(&h, "local ok, err = pcall(S.load, S, { path = TARGET }); return ok, tostring(err)").await;
         assert!(!ok && err.contains("persist"), "{err}");
         assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
         assert_eq!(std::fs::read(&target).unwrap(), target_before);
@@ -229,9 +229,9 @@ async fn tool_context_cannot_begin_or_publish_a_session_switch() {
             r#"
             local id = S:info().id
             local ok, err, adopting, adopt_err, sync_ok, sync_err = mare.exec.run({tool="probe"}, function()
-                local ok, err = pcall(S.new, S)
+                local ok, err = pcall(S.create, S)
                 local aok, aerr = pcall(A.adopt_session, A, {id="forged", messages={}})
-                local sok, serr = pcall(mare.task.call_sync, function() return S:new() end)
+                local sok, serr = pcall(mare.task.call_sync, function() return S:create() end)
                 return ok, tostring(err), aok, tostring(aerr), sok, tostring(serr)
             end)
             return ok, err, adopting, adopt_err, sync_ok, sync_err, S:info().id == id
@@ -278,7 +278,7 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
             done_tx:send({ok=ok, value=value, err=err})
           end)
           ready_rx:recv()
-          S:load(before.path)
+          S:load({ path = before.path })
           local after = S:info()
           release_tx:send(true)
           local result = done_rx:recv()
@@ -357,7 +357,7 @@ async fn ordinary_writes_inside_finish_switch_window_are_rejected_without_comple
                     t_err = type(t_err) == "table" and (tostring(t_err.code) .. ":" .. tostring(t_err.message)) or tostring(t_err),
                 })
             end)
-            S:load(TARGET)
+            S:load({ path = TARGET })
             local out = done_rx:recv()
             return switching_in_window, out.r_ok, out.r_err, out.p_ok, out.p_err, out.t_ok, out.t_err, hook_ok
         "#,

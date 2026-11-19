@@ -169,7 +169,7 @@ end }"#,
         exec(&h,r#"
             local ch_tx, ch_rx = mare.task.channel()
             local unsub = C.cordis:on("session/changed", function() ch_tx:send(true) end)
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             assert(ch_rx:recv())
             unsub()
         "#).await;
