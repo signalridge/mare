@@ -178,6 +178,26 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
     assert_eq!(final_wait["result"]["status"], "completed", "{final_wait}");
     assert_eq!(final_wait["result"]["timed_out"], false, "{final_wait}");
 
+    // Steering or cancelling an already-completed child returns false cleanly (and unknown fails).
+    let steer_done =
+        rpc.call("subagent.steer", json!({ "session_id": session_id, "text": "after-done" }), |_| json!(null));
+    assert_eq!(steer_done["result"]["delivered"], false, "{steer_done}");
+    let cancel_done = rpc.call("subagent.cancel", json!({ "session_id": session_id }), |_| json!(null));
+    assert_eq!(cancel_done["result"]["cancelled"], false, "{cancel_done}");
+    let neg_to = rpc.call("subagent.wait", json!({ "session_id": session_id, "timeout_ms": -1 }), |_| json!(null));
+    assert!(neg_to.get("error").is_some(), "timeout_ms = -1 must fail: {neg_to}");
+
+    // Real RPC subagent.cancel on a running child + idempotency + timeout_ms=0 probe.
+    let c_spawn =
+        rpc.call("subagent.spawn", json!({ "prompt": "cancellable work", "name": "cancel-real" }), |_| json!(null));
+    let c_sid = c_spawn["result"]["session_id"].as_str().expect("c_sid").to_string();
+    let probe = rpc.call("subagent.wait", json!({ "session_id": c_sid, "timeout_ms": 0 }), |_| json!(null));
+    assert!(probe.get("error").is_none(), "{probe}");
+    let c1 = rpc.call("subagent.cancel", json!({ "session_id": c_sid }), |_| json!(null));
+    assert!(c1.get("error").is_none(), "{c1}");
+    let c2 = rpc.call("subagent.cancel", json!({ "session_id": c_sid }), |_| json!(null));
+    assert_eq!(c2["result"]["cancelled"], false, "second cancel must be idempotent false: {c2}");
+
     let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);

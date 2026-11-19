@@ -111,6 +111,24 @@ pub(crate) fn now_ms() -> i64 {
 /// are pruned (collected first, then oldest-first) while running entries are always kept.
 const MAX_ENTRIES: usize = 64;
 
+pub(crate) fn restricted_source() -> Option<String> {
+    mare_shared::authority::restricted().then(|| "peer".to_string())
+}
+
+pub(crate) fn try_send_steer(
+    tx: &mpsc::Sender<(String, Option<String>)>,
+    text: String,
+    source: Option<String>,
+) -> Result<bool, String> {
+    match tx.try_send((text, source)) {
+        Ok(()) => Ok(true),
+        Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            Err(format!("steer queue is full (capacity {STEER_QUEUE_CAPACITY})"))
+        }
+    }
+}
+
 impl AgentRegistry {
     fn prune_locked(inner: &mut RegistryInner) {
         let finished_count = inner.entries.values().filter(|e| e.info.status != AgentStatus::Running).count();
@@ -212,13 +230,7 @@ impl AgentRegistry {
             }
             entry.steer.clone()
         };
-        match sender.try_send((text, source)) {
-            Ok(()) => Ok(true),
-            Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                Err(format!("steer queue is full (capacity {STEER_QUEUE_CAPACITY})"))
-            }
-        }
+        try_send_steer(&sender, text, source)
     }
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
@@ -226,7 +238,7 @@ impl AgentRegistry {
         let id =
             Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
         let entry = &inner.entries[id];
-        let was_running = entry.info.status == AgentStatus::Running;
+        let was_running = entry.info.status == AgentStatus::Running && !entry.cancel.is_cancelled();
         entry.cancel.cancel();
         Ok(was_running)
     }
@@ -246,6 +258,14 @@ impl AgentRegistry {
             (id, entry.result_rx.clone(), entry.cancel.clone())
         };
 
+        if let Some(0) = timeout_ms {
+            if let Some(done) = rx.borrow().clone() {
+                let status = self.record_collected_locked(&id);
+                return Ok(Self::build_wait_result(id, done, status, &agent_cancel));
+            }
+            return Ok(self.timed_out_result(&id));
+        }
+
         let wait_fut = async {
             rx.wait_for(Option::is_some)
                 .await
@@ -253,7 +273,7 @@ impl AgentRegistry {
                 .unwrap_or_else(|_| Err(crate::agent::ChildError::Failed("agent task dropped".into())))
         };
 
-        let outcome = match (timeout_ms.filter(|ms| *ms > 0), cancel) {
+        let outcome = match (timeout_ms, cancel) {
             (Some(ms), Some(tok)) => {
                 tokio::select! {
                     biased;
@@ -278,18 +298,29 @@ impl AgentRegistry {
             (None, None) => wait_fut.await,
         };
 
-        let info_status = {
-            let mut inner = self.inner.lock().unwrap();
-            let status = if let Some(entry) = inner.entries.get_mut(&id) {
-                entry.collected = true;
-                Some(entry.info.status.clone())
-            } else {
-                None
-            };
-            Self::prune_locked(&mut inner);
-            status
+        let info_status = self.record_collected_locked(&id);
+        Ok(Self::build_wait_result(id, outcome, info_status, &agent_cancel))
+    }
+
+    fn record_collected_locked(&self, id: &str) -> Option<AgentStatus> {
+        let mut inner = self.inner.lock().unwrap();
+        let status = if let Some(entry) = inner.entries.get_mut(id) {
+            entry.collected = true;
+            Some(entry.info.status.clone())
+        } else {
+            None
         };
-        Ok(match outcome {
+        Self::prune_locked(&mut inner);
+        status
+    }
+
+    fn build_wait_result(
+        id: String,
+        outcome: Result<serde_json::Value, crate::agent::ChildError>,
+        info_status: Option<AgentStatus>,
+        agent_cancel: &CancellationToken,
+    ) -> AgentWaitResult {
+        match outcome {
             Ok(value) => {
                 let err = value.get("error").and_then(|v| v.as_str()).map(str::to_string);
                 let status = info_status.filter(|s| *s != AgentStatus::Running).unwrap_or_else(|| {
@@ -307,7 +338,7 @@ impl AgentRegistry {
                     timed_out: false,
                     text: value.get("text").and_then(|v| v.as_str()).map(str::to_string),
                     messages: value.get("messages").and_then(|v| v.as_array()).cloned(),
-                    usage: value.get("usage").cloned(),
+                    usage: value.get("usage").filter(|v| v.is_object()).cloned(),
                     error: err,
                 }
             }
@@ -329,7 +360,7 @@ impl AgentRegistry {
                     error: Some(err.to_string()),
                 }
             }
-        })
+        }
     }
 
     fn timed_out_result(&self, id: &str) -> AgentWaitResult {
@@ -515,5 +546,24 @@ mod tests {
         // Dropping receiver (or cancelling/finishing) stops delivery without panicking or blocking.
         drop(steer_rx);
         assert!(!reg.steer("worker", "after-close".into()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn zero_timeout_returns_immediately_when_running_and_filters_null_usage() {
+        let reg = AgentRegistry::default();
+        let res = reg.reserve_name(Some("z-worker")).unwrap();
+        let (entry, res_tx, _steer_rx) = dummy_entry(11, Some("z-worker"));
+        reg.insert(res, entry);
+
+        let running = reg.wait("z-worker", Some(0), None).await.unwrap();
+        assert!(running.timed_out);
+        assert_eq!(running.status, AgentStatus::Running);
+
+        reg.mark_finished("child-11", AgentStatus::Completed, None);
+        res_tx.send(Some(Ok(serde_json::json!({ "text": "ok", "usage": null })))).unwrap();
+        let done = reg.wait("z-worker", Some(0), None).await.unwrap();
+        assert!(!done.timed_out);
+        assert_eq!(done.status, AgentStatus::Completed);
+        assert_eq!(done.usage, None, "null usage must be filtered to None");
     }
 }

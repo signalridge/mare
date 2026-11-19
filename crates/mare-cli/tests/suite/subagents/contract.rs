@@ -101,11 +101,82 @@ async fn subagent_service_methods_paginate_and_raise_coded_errors() {
             local w2 = svc:wait(b.session_id, { timeout_ms = 10000 })
             assert(w1.session_id == a.session_id and w1.status == "completed" and w1.timed_out == false)
             assert(w2.session_id == b.session_id and w2.status == "completed")
+
+            local bad_cur_ok, bad_cur_err = pcall(function() return svc:list({ cursor = "1e999" }) end)
+            assert(not bad_cur_ok and bad_cur_err.code == "invalid_arguments", tostring(bad_cur_err))
+            local neg_ok, neg_err = pcall(function() return svc:wait(a.session_id, { timeout_ms = -1 }) end)
+            assert(not neg_ok and neg_err.code == "invalid_arguments", tostring(neg_err))
+            local steer_done = svc:steer(a.session_id, "too-late")
+            assert(steer_done.delivered == false)
+            local cancel_done = svc:cancel(a.session_id)
+            assert(cancel_done.cancelled == false)
             return a.name .. ":" .. b.name
             "#,
         )
         .await;
         assert_eq!(summary, "alpha:beta");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_service_cancel_zero_timeout_steer_full_and_identity_by_session_id() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "slow_hold", "arguments": {} }] },
+                { "text": "finished" }
+            ]))
+            .config(json!({ "agents": { "max_active": 1 } }))
+            .build()
+            .await;
+        expose(&h);
+        let ok: String = eval(
+            &h,
+            r#"
+            T:register("slow_hold", {
+              description = "Hold child open briefly",
+              parameters = { type = "object", properties = {} },
+              execute = function(_, tctx)
+                mare.task.sleep(3000, tctx.cancel)
+                return { content = "ok" }
+              end,
+            })
+            local svc = C.cordis:get("subagent")
+            S:new()
+            local parent = S:info()
+            assert(parent and parent.id)
+            local child = svc:spawn({ prompt = "hold", name = "held-worker" })
+            local ident = mare.subagent.identity(child.session_id)
+            assert(ident and ident.child_session_id == child.session_id, "identity must accept session_id string")
+
+            local z = svc:wait(child.session_id, { timeout_ms = 0 })
+            assert(z.timed_out == true and z.status == "running", "zero timeout must return running immediately")
+
+            local rej_ok, rej_err = pcall(function() return svc:spawn({ prompt = "over-cap" }) end)
+            assert(not rej_ok and rej_err.code == "subagent.spawn_rejected", tostring(rej_err))
+
+            for i = 1, 64 do
+              local s = svc:steer(child.session_id, "s-" .. i)
+              assert(s.delivered == true)
+            end
+            local full_ok, full_err = pcall(function() return svc:steer(child.session_id, "overflow") end)
+            assert(not full_ok and full_err.code == "subagent.steer_rejected", tostring(full_err))
+
+            local c1 = svc:cancel(child.session_id)
+            assert(c1.cancelled == true)
+            local c2 = svc:cancel(child.session_id)
+            assert(c2.cancelled == false)
+            local w = svc:wait(child.session_id, { timeout_ms = 5000 })
+            assert(w.status == "cancelled" or w.status == "completed")
+            return "ok"
+            "#,
+        )
+        .await;
+        assert_eq!(ok, "ok");
         h.shutdown().await;
     })
     .await;

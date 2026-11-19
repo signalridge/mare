@@ -24,18 +24,16 @@ mare.subagent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
+---@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
+---@return mare.SubagentHandle
+function mare.subagent.spawn(opts) end
 ---@class mare.SubagentHandle
----@field id fun(self: mare.SubagentHandle): string
 ---@field session_id fun(self: mare.SubagentHandle): string
 ---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo
 ---@field next_event async fun(self: mare.SubagentHandle): {name: string, payload: any}|nil
 ---@field wait async fun(self: mare.SubagentHandle): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}
 ---@field cancel fun(self: mare.SubagentHandle)
 ---@field steer fun(self: mare.SubagentHandle, text: string): boolean
-
----@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
----@return mare.SubagentHandle
-function mare.subagent.spawn(opts) end
 ---@class mare.SubagentInfo
 ---@field session_id string
 ---@field name? string
@@ -81,7 +79,7 @@ function mare.subagent.steer(id, text) end
 ---@return boolean
 function mare.subagent.cancel(id) end
 --- A host-owned binding, if the child has a transcript. For display association only.
----@param id integer
+---@param id string|integer
 ---@return {child_session_id: string, parent_session: string, parent_generation: string}|nil
 function mare.subagent.identity(id) end
 --- What of a config value would not reach a sub-agent's VM: "<function site>: <reason>" for each

@@ -381,10 +381,46 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                     }),
                     "expected consumed steered message with source=peer: {wait_res}"
                 );
+                let spawn_denied_err =
+                    call_rpc(&mut gcw, &mut gcr, 4, "subagent.cancel", json!({"session_id": subagent_sid})).await;
+                assert_eq!(
+                    spawn_denied_err["error"]["data"]["code"], "denied",
+                    "ungranted subagent.cancel must be denied: {spawn_denied_err}"
+                );
                 drop(gcr);
                 drop(gcw);
                 g_task.await.unwrap();
                 gate_host.shutdown().await;
+
+                // Peer with empty peer.allow is denied on subagent.spawn and subagent.cancel.
+                let bare_host = Host::new(mare_host::HostOptions {
+                    cwd: gate_ws.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({ "model": "faux/echo", "permissions": {"preset": "full-access"} }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({"no_session": true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let (bc, bs) = tokio::io::duplex(65536);
+                let (bsr, bsw) = tokio::io::split(bs);
+                let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
+                let (bcr, mut bcw) = tokio::io::split(bc);
+                let mut bcr = BufReader::new(bcr);
+                let _ = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+                for (req_id, method, params) in [
+                    (1, "subagent.spawn", json!({"prompt": "denied"})),
+                    (2, "subagent.cancel", json!({"session_id": "any"})),
+                ] {
+                    let denied = call_rpc(&mut bcw, &mut bcr, req_id, method, params).await;
+                    assert_eq!(denied["error"]["data"]["code"], "denied", "{method} must fail with denied: {denied}");
+                }
+                drop(bcr);
+                drop(bcw);
+                b_task.await.unwrap();
+                bare_host.shutdown().await;
             }
 
             drop(cr);

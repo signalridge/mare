@@ -30,8 +30,10 @@ return {
 			local msg = tostring(err)
 			if msg:find("steer queue is full", 1, true) then
 				lib.fail("subagent.steer_rejected", msg)
+			elseif msg:find("unknown subagent:", 1, true) then
+				lib.fail("subagent.unknown_subagent", msg)
 			end
-			lib.fail("subagent.unknown_subagent", msg)
+			error(err, 0)
 		end
 
 		local function require_runtime()
@@ -55,14 +57,20 @@ return {
 				opts = type(opts) == "table" and opts or {}
 				local start_idx = 1
 				if opts.cursor ~= nil then
+					if type(opts.cursor) ~= "string" or not opts.cursor:match("^%d+$") then
+						lib.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
+					end
 					local parsed = tonumber(opts.cursor)
-					if not parsed or parsed < 1 or math.floor(parsed) ~= parsed then
+					if not parsed or parsed < 1 or parsed >= math.huge or math.floor(parsed) ~= parsed then
 						lib.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
 					end
 					start_idx = parsed
 				end
 				local limit = opts.limit
-				if limit ~= nil and (type(limit) ~= "number" or limit < 1 or math.floor(limit) ~= limit) then
+				if
+					limit ~= nil
+					and (type(limit) ~= "number" or limit < 1 or limit >= math.huge or math.floor(limit) ~= limit)
+				then
 					lib.fail("invalid_arguments", "limit must be a positive integer")
 				end
 				local data = {}
@@ -83,9 +91,20 @@ return {
 			end,
 			wait = function(_, _, session_id, opts)
 				require_runtime()
+				if type(opts) == "table" and opts.timeout_ms ~= nil then
+					if math.type(opts.timeout_ms) ~= "integer" or opts.timeout_ms < 0 then
+						lib.fail("invalid_arguments", "invalid timeout_ms: must be >= 0")
+					end
+				end
 				local ok, res = pcall(mare.subagent.wait, session_id, opts)
 				if not ok then
-					lib.fail("subagent.unknown_subagent", tostring(res))
+					local msg = tostring(res)
+					if msg:find("unknown subagent:", 1, true) then
+						lib.fail("subagent.unknown_subagent", msg)
+					elseif msg:find("invalid timeout_ms:", 1, true) then
+						lib.fail("invalid_arguments", msg)
+					end
+					error(res, 0)
 				end
 				return res
 			end,
@@ -101,7 +120,11 @@ return {
 				require_runtime()
 				local ok, cancelled = pcall(mare.subagent.cancel, session_id)
 				if not ok then
-					lib.fail("subagent.unknown_subagent", tostring(cancelled))
+					local msg = tostring(cancelled)
+					if msg:find("unknown subagent:", 1, true) then
+						lib.fail("subagent.unknown_subagent", msg)
+					end
+					error(cancelled, 0)
 				end
 				return { cancelled = cancelled }
 			end,
@@ -204,7 +227,7 @@ return {
 					return { content = "failed to spawn subagent: " .. tostring(handle_or_err), is_error = true }
 				end
 				local handle = handle_or_err
-				local session_id = handle:id()
+				local session_id = handle:session_id()
 				local info = mare.subagent.get(session_id)
 				if a.wait == true then
 					local res = mare.subagent.wait(session_id, { cancel = t.cancel })
@@ -259,7 +282,7 @@ return {
 			parameters = {
 				type = "object",
 				properties = {
-					id = { type = "string", description = "Subagent id (e.g. agent-1) or name" },
+					id = { type = "string", description = "Subagent session_id or unique name" },
 					timeout_ms = { type = "integer", description = "Optional timeout in milliseconds" },
 				},
 				required = { "id" },
