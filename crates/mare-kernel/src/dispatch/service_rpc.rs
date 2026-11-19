@@ -521,6 +521,7 @@ impl Kernel {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
             mare_shared::schema::shape_empty(&mut json, &definition.spec.result);
+            mare_shared::wire_projection::project_json(self.lua(), &mut json);
             json
         };
         definition.response.validate(&json!({"value":result})).map_err(ServiceCallError::Result)?;

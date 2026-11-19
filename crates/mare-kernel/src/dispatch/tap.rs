@@ -236,6 +236,7 @@ impl ConsumerSlot {
 struct EventLogState {
     limits: EventLogLimits,
     public_extra: Vec<String>,
+    wire_projector: Option<mare_shared::wire_projection::WireProjector>,
     epoch_counter: u64,
     session_id: Option<String>,
     session_epoch: String,
@@ -256,6 +257,7 @@ impl Default for EventLogState {
         Self {
             limits: EventLogLimits::default(),
             public_extra: Vec::new(),
+            wire_projector: None,
             epoch_counter: 1,
             session_id: None,
             session_epoch: "#1".to_string(),
@@ -274,14 +276,28 @@ impl Default for EventLogState {
 }
 
 fn encode_wire_event(
+    st: &EventLogState,
     kind: &str,
-    session_id: Option<&str>,
-    session_epoch: &str,
     seq: u64,
     turn_id: Option<&str>,
     ignorable: bool,
     data: &Value,
+    apply_projector: bool,
 ) -> Result<Arc<str>, String> {
+    let session_id = st.session_id.as_deref();
+    let session_epoch = &st.session_epoch;
+    let projected_data;
+    let data = if apply_projector
+        && let Some(proj) = st.wire_projector.as_ref()
+        && proj.is_active()
+    {
+        let mut copy = data.clone();
+        proj.project_json(&mut copy);
+        projected_data = copy;
+        &projected_data
+    } else {
+        data
+    };
     let mut buf = Vec::with_capacity(128);
     let write_field = |buf: &mut Vec<u8>, key: &str, val: &str| -> Result<(), serde_json::Error> {
         buf.extend_from_slice(key.as_bytes());
@@ -462,11 +478,23 @@ impl EventLog {
     /// on JSON serialization failure so the kernel can record a diagnostic without throwing to
     /// the emitter.
     pub async fn admit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.admit_json_projected(event, payload, None).await
+    }
+
+    pub async fn admit_json_projected(
+        &self,
+        event: &str,
+        mut payload: Value,
+        projector: Option<mare_shared::wire_projection::WireProjector>,
+    ) -> Result<(), String> {
         if headless::is_process_only(event) {
             return Ok(());
         }
         let encoded = {
             let mut st = self.lock();
+            if st.wire_projector.is_none() && projector.is_some() {
+                st.wire_projector = projector;
+            }
             let public = headless::is_public_with(event, &st.public_extra);
             let mut filter_wants = false;
             let mut headless_required = false;
@@ -488,22 +516,18 @@ impl EventLog {
             let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
             let retain = def.is_some_and(|d| d.retain);
             let ignorable = def.is_some_and(|d| d.ignorable);
+            if let Some(proj) = st.wire_projector.as_ref().filter(|p| p.is_active()) {
+                proj.project_json(&mut payload);
+            }
             let turn_id = derive_turn_id(&st, event, &payload);
-            let wire_json = match encode_wire_event(
-                event,
-                st.session_id.as_deref(),
-                &st.session_epoch,
-                st.next_seq,
-                turn_id.as_deref(),
-                ignorable,
-                &payload,
-            ) {
-                Ok(wire_json) => wire_json,
-                Err(err) => {
-                    record_drop_for_matching_locked(&mut st, event);
-                    return Err(err);
-                }
-            };
+            let wire_json =
+                match encode_wire_event(&st, event, st.next_seq, turn_id.as_deref(), ignorable, &payload, false) {
+                    Ok(wire_json) => wire_json,
+                    Err(err) => {
+                        record_drop_for_matching_locked(&mut st, event);
+                        return Err(err);
+                    }
+                };
             if wire_json.len() > st.limits.max_event_bytes {
                 record_drop_for_matching_locked(&mut st, event);
                 return Ok(());
@@ -924,23 +948,13 @@ fn commit_entry_locked(
     let turn_id = derive_turn_id(st, event, payload);
     let wire_json = match pre_encoded {
         Some(wire) => wire,
-        None => {
-            match encode_wire_event(
-                event,
-                st.session_id.as_deref(),
-                &st.session_epoch,
-                seq,
-                turn_id.as_deref(),
-                ignorable,
-                payload,
-            ) {
-                Ok(wire) => wire,
-                Err(_) => {
-                    record_drop_for_matching_locked(st, event);
-                    return;
-                }
+        None => match encode_wire_event(st, event, seq, turn_id.as_deref(), ignorable, payload, true) {
+            Ok(wire) => wire,
+            Err(_) => {
+                record_drop_for_matching_locked(st, event);
+                return;
             }
-        }
+        },
     };
 
     st.next_seq += 1;
@@ -1124,7 +1138,8 @@ impl Kernel {
                 return;
             }
         };
-        if let Err(err) = self.0.event_log.admit_json(event, payload).await {
+        let projector = mare_shared::wire_projection::hook(self.lua());
+        if let Err(err) = self.0.event_log.admit_json_projected(event, payload, projector).await {
             self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
         }
     }
@@ -1277,5 +1292,53 @@ mod event_log_tests {
         log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
         while let Ok(Some(_)) = ord.try_recv() {}
         assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
+    }
+
+    #[tokio::test]
+    async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let log = EventLog::new();
+        let has_entries = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_json = Arc::clone(&calls);
+        let projector = mare_shared::wire_projection::WireProjector::new(
+            Arc::clone(&has_entries),
+            Arc::new(move |val| {
+                calls_json.fetch_add(1, Ordering::SeqCst);
+                if let Some(obj) = val.as_object_mut()
+                    && let Some(Value::String(s)) = obj.get_mut("text")
+                {
+                    *s = s.replace("RAW_SECRET_99", "[[mare-value:redacted]]");
+                }
+            }),
+            Arc::new(|s| s.to_owned()),
+            Arc::new(|b| b.to_vec()),
+        );
+        let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+        // Inactive: zero projector invocations.
+        log.admit_json_projected("agent/tool-start", serde_json::json!({ "text": "plain" }), Some(projector.clone()))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive registry must not invoke projector");
+        let _ = cursor.try_recv().unwrap().unwrap();
+
+        // Active: both `wire_json` and ACP-consumed `TapEvent.payload` carry the projected value.
+        has_entries.store(true, Ordering::Release);
+        log.admit_json_projected(
+            "agent/tool-start",
+            serde_json::json!({ "text": "leak RAW_SECRET_99 here" }),
+            Some(projector),
+        )
+        .await
+        .unwrap();
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
+            panic!("expected event");
+        };
+        assert!(!event.wire_json.contains("RAW_SECRET_99"));
+        assert!(!event.payload.to_string().contains("RAW_SECRET_99"));
+        assert_eq!(event.payload["text"], "leak [[mare-value:redacted]] here");
     }
 }

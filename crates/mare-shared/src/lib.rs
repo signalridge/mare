@@ -31,6 +31,7 @@ pub mod style;
 pub mod trusted_callers;
 pub mod txn_scope;
 pub mod ui;
+pub mod wire_projection;
 
 pub mod image_resource;
 pub mod layout;

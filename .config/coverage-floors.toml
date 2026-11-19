@@ -827,6 +827,7 @@ version = 2
 "crates/mare-shared/src/trusted_callers.rs" = 89.36
 "crates/mare-shared/src/txn_scope.rs" = 100.00
 "crates/mare-shared/src/ui.rs" = 95.06
+"crates/mare-shared/src/wire_projection.rs" = 95.00
 "crates/mare-store/src/bounded.rs" = 95.02
 "crates/mare-store/src/entries.rs" = 93.44
 "crates/mare-store/src/files.rs" = 95.33

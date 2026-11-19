@@ -277,7 +277,27 @@ impl Conn {
         if self.overflowed.get() {
             return;
         }
-        let Ok(s) = serde_json::to_string(m) else {
+        let projected;
+        let outbound = if let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua()) {
+            let mut copy = m.clone();
+            if let Some(params) = &mut copy.params {
+                proj.project_json(params);
+            }
+            if let Some(result) = &mut copy.result {
+                proj.project_json(result);
+            }
+            if let Some(err) = &mut copy.error {
+                err.message = proj.project_str(&err.message);
+                if let Some(data) = &mut err.data {
+                    proj.project_json(data);
+                }
+            }
+            projected = copy;
+            &projected
+        } else {
+            m
+        };
+        let Ok(s) = serde_json::to_string(outbound) else {
             self.fail_stream();
             return;
         };

@@ -23,10 +23,14 @@ struct Entry {
     active: bool,
 }
 #[derive(Clone)]
-struct State(Arc<Mutex<Registry>>, tokio::sync::watch::Sender<u64>);
+struct State(Arc<Mutex<Registry>>, tokio::sync::watch::Sender<u64>, Arc<AtomicBool>);
 impl Default for State {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Registry::default())), tokio::sync::watch::channel(0).0)
+        Self(
+            Arc::new(Mutex::new(Registry::default())),
+            tokio::sync::watch::channel(0).0,
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 }
 struct Changes {
@@ -420,7 +424,43 @@ pub fn authorize(
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
-    lua.set_app_data(State::default());
+    let state_val = State::default();
+    lua.set_app_data(state_val.clone());
+    let has_entries = Arc::clone(&state_val.2);
+    let r_json = Arc::clone(&state_val.0);
+    let r_str = Arc::clone(&state_val.0);
+    let r_bytes = Arc::clone(&state_val.0);
+    let projector = mare_shared::wire_projection::WireProjector::new(
+        has_entries,
+        Arc::new(move |value| {
+            let guard = r_json.lock().expect("projection registry unavailable");
+            if guard.entries.is_empty() {
+                return;
+            }
+            let r = guard.clone();
+            drop(guard);
+            JsonProjector(Some(r)).project_json(value);
+        }),
+        Arc::new(move |input| {
+            let guard = r_str.lock().expect("projection registry unavailable");
+            if guard.entries.is_empty() {
+                return input.to_owned();
+            }
+            let r = guard.clone();
+            drop(guard);
+            r.project(input)
+        }),
+        Arc::new(move |bytes| {
+            let guard = r_bytes.lock().expect("projection registry unavailable");
+            if guard.entries.is_empty() {
+                return bytes.to_vec();
+            }
+            let r = guard.clone();
+            drop(guard);
+            r.project_bytes(bytes)
+        }),
+    );
+    mare_shared::wire_projection::install(lua, projector);
     let api = lua.create_table()?;
     api.set(
         "register",
@@ -451,6 +491,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     .ok_or_else(|| error("PROJECTION_COLLISION: could not allocate a safe reference"))?;
                 r.entries.push(Entry { value, reference: reference.clone(), active: true });
                 r.revision += 1;
+                state.2.store(true, Ordering::Release);
                 state.1.send_replace(r.revision);
             }
             Ok(Lease { state, reference })

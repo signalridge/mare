@@ -129,11 +129,11 @@ fn emit_delta(conn: &Conn, handle: &str, stream: proto::ProcessOutputStream, byt
     if bytes.is_empty() || conn.closed.get() {
         return;
     }
-    let note = proto::ProcessOutputDeltaNotification {
-        process_handle: handle.to_string(),
-        stream,
-        data_base64: STANDARD.encode(bytes),
+    let data_base64 = match mare_shared::wire_projection::active_projector(conn.host.lua()) {
+        Some(proj) => STANDARD.encode(proj.project_bytes(bytes)),
+        None => STANDARD.encode(bytes),
     };
+    let note = proto::ProcessOutputDeltaNotification { process_handle: handle.to_string(), stream, data_base64 };
     conn.notify(methods::PROCESS_OUTPUT_DELTA, serde_json::to_value(note).unwrap_or(J::Null));
 }
 

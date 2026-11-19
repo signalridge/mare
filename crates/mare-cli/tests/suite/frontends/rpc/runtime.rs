@@ -687,3 +687,127 @@ fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
     }
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
+    const SECRET: &str = "sk-fallback-raw-secret-98765";
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    let plugins = config.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(config.join("init.lua"), "mare.setup { public_events = { 'probe/*' } }\n").unwrap();
+    std::fs::write(
+        plugins.join("leak-probe.lua"),
+        format!(
+            r#"
+            return {{
+                name = "leak-probe",
+                inject = {{ "bus" }},
+                provide = {{ "secret_probe" }},
+                contracts = {{
+                    ["secret_probe"] = {{
+                        methods = {{
+                            raw = {{
+                                doc = "return unprojected secret directly",
+                                expose = "both",
+                                params = {{
+                                    type = "object",
+                                    properties = {{ msg = {{ type = "string" }} }},
+                                    required = {{ "msg" }},
+                                    additionalProperties = false,
+                                }},
+                                order = {{ "msg" }},
+                                result = {{
+                                    type = "object",
+                                    properties = {{ text = {{ type = "string" }} }},
+                                    required = {{ "text" }},
+                                    additionalProperties = false,
+                                }},
+                            }},
+                        }},
+                    }},
+                }},
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local SECRET = "{SECRET}"
+                    local Svc = cordis.class("LeakProbeService", mare.Service)
+                    function Svc:constructor(c)
+                        Svc.super.constructor(self, c, "secret_probe")
+                    end
+                    function Svc:raw(msg)
+                        return {{ text = tostring(msg) .. ":" .. SECRET }}
+                    end
+                    KEEP_CORE_FALLBACK_LEASE = mare.projection.register(SECRET)
+                    ctx:plugin(Svc)
+                    ctx:on("agent/start", function()
+                        ctx.bus:emit("probe/raw", {{ text = "event-leak:" .. SECRET }})
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "ok" }, { "text": "ok2" }])).unwrap()).unwrap();
+
+    // 1 & 2. RPC path: raw event emitted by plugin + raw contracted service RPC return.
+    let mut rpc_child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rpc_stderr = rpc_child.stderr.take().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(rpc_child.stdout.take().unwrap()), rpc_child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+    assert!(rpc.call("events.subscribe", json!({ "include": ["*"] }), |_| json!(null)).get("error").is_none());
+
+    let svc_res = rpc.call(
+        "services.call",
+        json!({ "service": "secret_probe", "method": "raw", "arguments": { "msg": "rpc-leak" } }),
+        |_| panic!("unexpected callback"),
+    );
+    if svc_res.get("error").is_some() {
+        let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+        let _ = rpc_child.wait();
+        let err_out = std::io::read_to_string(rpc_stderr).unwrap_or_default();
+        panic!("svc_res={svc_res}\nstderr={err_out}");
+    }
+    let svc_text = svc_res["result"]["text"].as_str().expect("result.text");
+    assert!(!svc_text.contains(SECRET), "RPC service result leaked plaintext: {svc_res}");
+    assert!(svc_text.contains("[[mare-value:"), "expected projection placeholder in RPC result: {svc_res}");
+
+    let prompt_res = rpc.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    assert!(prompt_res.get("error").is_none(), "{prompt_res}");
+    assert!(rpc.call("shutdown", json!({}), |_| json!(null)).get("error").is_none());
+    let msgs: Vec<serde_json::Value> = rpc.into_messages().collect();
+    assert_eq!(rpc_child.wait().unwrap().code(), Some(0));
+
+    let probe_ev = msgs
+        .iter()
+        .find(|m| m["method"] == "event" && m["params"]["type"] == "probe/raw")
+        .unwrap_or_else(|| panic!("missing probe/raw RPC event in {msgs:?}"));
+    let ev_text = probe_ev["params"]["data"]["text"].as_str().expect("probe/raw text");
+    assert!(!ev_text.contains(SECRET), "RPC raw event leaked plaintext: {probe_ev}");
+    assert!(ev_text.contains("[[mare-value:"), "expected projection placeholder in RPC event: {probe_ev}");
+
+    // 3. Headless `-p --json` path: raw event emitted during turn must also be projected.
+    let out = mare_cmd()
+        .args(["-p", "--json", "--no-session", "--model", "faux/echo", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "headless failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains(SECRET), "headless --json leaked plaintext:\n{stdout}");
+    assert!(stdout.contains("\"type\":\"probe/raw\""), "expected probe/raw line in headless --json:\n{stdout}");
+    assert!(stdout.contains("[[mare-value:"), "expected projection placeholder in headless --json:\n{stdout}");
+}

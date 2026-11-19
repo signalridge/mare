@@ -760,7 +760,9 @@ async fn run_inner(
     }
     let (tap, mut rx) = setup_tap(&host, json, stream_deltas);
     if json {
-        write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
+        let mut rec = serde_json::to_value(session_record(&host).await)?;
+        mare_shared::wire_projection::project_json(host.lua(), &mut rec);
+        write_line(output, "session", rec).await;
     }
     let mut tap_failure = tap.failure.clone();
     let mut state = HeadlessRunState::new(json);
@@ -796,13 +798,26 @@ async fn run_inner(
     if !event_failed && !stdout_closed() {
         drain_ready(&mut rx, &mut state, output, &mut res).await;
     }
+    let wire_projector = mare_shared::wire_projection::hook(host.lua());
     drop(host);
     if stdout_closed() {
         tracing::info!("headless: stdout closed — the turn was stopped");
         return Ok(STDOUT_CLOSED_CODE);
     }
-    let (settled, invalid_output, save_warning) =
+    let (mut settled, invalid_output, save_warning) =
         build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
+    if let Some(proj) = wire_projector.as_ref().filter(|p| p.is_active()) {
+        if let Ok(mut settled_val) = serde_json::to_value(&settled) {
+            proj.project_json(&mut settled_val);
+            if let Ok(projected) = serde_json::from_value::<headless::Settled>(settled_val) {
+                settled = projected;
+            }
+        }
+        settled.text = proj.project_str(&settled.text);
+        if let Some(err) = settled.error.as_mut() {
+            *err = proj.project_str(err);
+        }
+    }
     let notes = StderrNotes { save_warning: save_warning.as_deref(), resume_hint: resume_hint.as_deref() };
     emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials, notes).await
 }
