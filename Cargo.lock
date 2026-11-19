@@ -2258,6 +2258,7 @@ dependencies = [
  "mare-protocol",
  "mare-shared",
  "mlua",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

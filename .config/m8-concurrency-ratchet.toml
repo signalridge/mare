@@ -78,6 +78,7 @@
 "crates/mare-pkg/src/git.rs" = 1
 "crates/mare-plugin/src/pkg_binding.rs" = 8
 "crates/mare-shared/src/authority.rs" = 1
+"crates/mare-shared/src/private.rs" = 1
 
 [unbounded_channel]
 "crates/mare-binding/src/mcp/oauth.rs" = 1
@@ -115,7 +116,7 @@
 "crates/mare-binding/src/platform/pipe.rs" = 1
 "crates/mare-binding/src/proc/mod.rs" = 3
 "crates/mare-binding/src/proc/run.rs" = 3
-"crates/mare-binding/src/pty.rs" = 7
+"crates/mare-binding/src/pty.rs" = 8
 "crates/mare-binding/src/pty/output.rs" = 2
 "crates/mare-binding/src/pty/read.rs" = 2
 "crates/mare-binding/src/sandbox/execution.rs" = 1
@@ -135,6 +136,7 @@
 "crates/mare-cli/src/signals.rs" = 2
 "crates/mare-config/src/trust.rs" = 1
 "crates/mare-kernel/src/dispatch/tap.rs" = 1
+"crates/mare-kernel/src/dispatch/tap/admission.rs" = 1
 "crates/mare-pkg/src/git.rs" = 1
 "crates/mare-pkg/src/lock.rs" = 1
 "crates/mare-shared/src/cancel.rs" = 2
@@ -167,8 +169,9 @@
 "crates/mare-binding/src/platform/notify.rs" = 1
 "crates/mare-binding/src/platform/pipe.rs" = 1
 "crates/mare-binding/src/proc/mod.rs" = 3
+"crates/mare-binding/src/proc/manager.rs" = 2
 "crates/mare-binding/src/proc/run.rs" = 4
-"crates/mare-binding/src/pty.rs" = 9
+"crates/mare-binding/src/pty.rs" = 10
 "crates/mare-binding/src/pty/output.rs" = 2
 "crates/mare-binding/src/pty/read.rs" = 2
 "crates/mare-binding/src/sandbox.rs" = 1
@@ -206,6 +209,7 @@
 "crates/mare-host/src/lib.rs" = 1
 "crates/mare-host/src/startup/lifecycle.rs" = 1
 "crates/mare-kernel/src/bytecode.rs" = 2
+"crates/mare-kernel/src/dispatch/mod.rs" = 1
 "crates/mare-kernel/src/dispatch/policy_prims.rs" = 1
 "crates/mare-kernel/src/dispatch/timing.rs" = 1
 "crates/mare-kernel/src/lua_env/watchdog.rs" = 1

@@ -255,6 +255,63 @@
       "type": "object"
     }
   },
+  "baseline.read": {
+    "description": "Read one page of a baseline part (`entries`, `active_items`, ...), or `{ status = \"stale\" }` when expired, superseded, or from another session epoch.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_id": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "part": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseline_id",
+        "part"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "array"
+            },
+            "next_cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": [
+                "stale"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    }
+  },
   "cells.cancel": {
     "description": "Cancel an active cell owned by this caller.",
     "params": {
@@ -584,6 +641,303 @@
         "is_error"
       ],
       "title": "mare.CellResult",
+      "type": "object"
+    }
+  },
+  "commands.get": {
+    "description": "Current definition data of command `name` (or alias), or nil if absent.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "alias_of": {
+          "type": "string"
+        },
+        "args": {
+          "type": "string"
+        },
+        "auto_execute": {
+          "type": "boolean"
+        },
+        "availability": {
+          "oneOf": [
+            {
+              "enum": [
+                "always",
+                "idle",
+                "session",
+                "main",
+                "running",
+                "tui"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "enum": [
+                  "always",
+                  "idle",
+                  "session",
+                  "main",
+                  "running",
+                  "tui"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "local_only": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "commands.list": {
+    "description": "Registered non-alias slash commands, sorted by name (data only, no callbacks).",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "alias_of": {
+                "type": "string"
+              },
+              "args": {
+                "type": "string"
+              },
+              "auto_execute": {
+                "type": "boolean"
+              },
+              "availability": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "always",
+                      "idle",
+                      "session",
+                      "main",
+                      "running",
+                      "tui"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "enum": [
+                        "always",
+                        "idle",
+                        "session",
+                        "main",
+                        "running",
+                        "tui"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "local_only": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "commands.register": {
+    "description": "Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "alias_of": {
+          "type": "string"
+        },
+        "args": {
+          "type": "string"
+        },
+        "auto_execute": {
+          "type": "boolean"
+        },
+        "availability": {
+          "oneOf": [
+            {
+              "enum": [
+                "always",
+                "idle",
+                "session",
+                "main",
+                "running",
+                "tui"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "enum": [
+                  "always",
+                  "idle",
+                  "session",
+                  "main",
+                  "running",
+                  "tui"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "local_only": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "complete",
+              "run"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "commands.run": {
+    "description": "Run a slash command line; returns {result?} on success and throws a coded error on failure.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "additionalProperties": true,
+          "properties": {
+            "content": {
+              "items": {
+                "additionalProperties": true,
+                "properties": {
+                  "data": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "line": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "result": {}
+      },
       "type": "object"
     }
   },

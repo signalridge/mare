@@ -97,7 +97,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         .unwrap();
 
     let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call("initialize", json!({ "capabilities": { "hooks": true } }), |_| json!(null));
+    let init = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
     // Unauthorized peer is denied on all message.* RPC methods without peer.allow.
@@ -140,7 +140,7 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     assert_eq!(nt_live_dup["result"]["duplicate"], true, "{nt_live_dup}");
 
     // Busy deferred path with request_id also must not write durable operation receipt.
-    rpc.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/ready", "mode": "policy" }] }), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }), |_| json!(null));
     let mut held_req: Option<Value> = None;
     let prompt_id = rpc.request("prompt", json!({ "text": "hold", "wait": false }));
     loop {
@@ -148,13 +148,13 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
         if msg["id"] == prompt_id {
             break;
         }
-        if msg["method"] == "hook.call" && msg["params"]["event"] == "request/ready" {
+        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "request/ready" {
             held_req = Some(msg["id"].clone());
         }
     }
     while held_req.is_none() {
         let msg = rpc.read();
-        if msg["method"] == "hook.call" && msg["params"]["event"] == "request/ready" {
+        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "request/ready" {
             held_req = Some(msg["id"].clone());
         }
     }

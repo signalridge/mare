@@ -25,6 +25,7 @@ pub enum CoreErrorCode {
     Unsupported,
     UnsupportedVersion,
     RequestIdConflict,
+    PersistFailed,
     InvalidNamespace,
     InvalidValue,
     ReadOnly,
@@ -57,6 +58,7 @@ impl CoreErrorCode {
         Self::Unsupported,
         Self::UnsupportedVersion,
         Self::RequestIdConflict,
+        Self::PersistFailed,
         Self::InvalidNamespace,
         Self::InvalidValue,
         Self::ReadOnly,
@@ -89,6 +91,7 @@ impl CoreErrorCode {
             Self::Unsupported => "unsupported",
             Self::UnsupportedVersion => "unsupported_version",
             Self::RequestIdConflict => "request_id_conflict",
+            Self::PersistFailed => "persist_failed",
             Self::InvalidNamespace => "invalid_namespace",
             Self::InvalidValue => "invalid_value",
             Self::ReadOnly => "read_only",
@@ -127,6 +130,7 @@ impl CoreErrorCode {
             | Self::Unsupported
             | Self::UnsupportedVersion
             | Self::RequestIdConflict
+            | Self::PersistFailed
             | Self::InvalidNamespace
             | Self::InvalidValue
             | Self::ReadOnly

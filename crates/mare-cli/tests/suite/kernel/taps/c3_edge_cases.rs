@@ -187,11 +187,16 @@ fn c3_rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_drop
 
     let mut line = String::new();
     assert!(p2_r.read_line(&mut line).unwrap() > 0);
-    let lagged: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(lagged["method"], "lagged", "expected lagged record after eviction: {lagged}");
-    let from_seq = lagged["params"]["from_seq"].as_u64().unwrap();
-    let to_seq = lagged["params"]["to_seq"].as_u64().unwrap();
-    assert!(from_seq <= to_seq && from_seq >= 1, "invalid lagged seq range: {lagged}");
+    let snap: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap["method"], "snapshot", "expected baseline snapshot after eviction: {snap}");
+    assert!(snap["params"]["baseline_id"].as_str().is_some(), "missing baseline_id: {snap}");
+    assert_eq!(snap["params"]["session_id"], session_id, "{snap}");
+    assert_eq!(snap["params"]["session_epoch"], epoch, "{snap}");
+    assert_eq!(
+        snap["params"]["seq"].as_u64().map(|s| s + 1),
+        sub_evicted["result"]["seq"].as_u64(),
+        "snapshot seq + 1 must equal subscribe reply seq: sub={sub_evicted}, snap={snap}"
+    );
 
     // Oversized >1MiB event emits `dropped { count: 1 }` on live RPC peer stream with zero seq gap.
     assert!(rpc.call("prompt", json!({ "text": "emit-oversized", "wait": true })).get("error").is_none());
@@ -313,8 +318,10 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
 
     let mut line = String::new();
     assert!(pr.read_line(&mut line).unwrap() > 0);
-    let lagged: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(lagged["method"], "lagged", "expected lagged record on epoch mismatch: {lagged}");
+    let snap: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap["method"], "snapshot", "expected baseline snapshot on epoch mismatch: {snap}");
+    assert!(snap["params"]["baseline_id"].as_str().is_some(), "missing baseline_id: {snap}");
+    assert_eq!(snap["params"]["session_epoch"], epoch_2, "{snap}");
 
     let _ = rpc2.call("shutdown", json!({}));
     let _ = rpc2.child.wait();

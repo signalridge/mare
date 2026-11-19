@@ -161,7 +161,6 @@ pub(super) async fn serve_inner<R, W>(
         active_provider_streams: RefCell::new(HashMap::new()),
         owned_disposers: RefCell::new(HashMap::new()),
         tool_registrations: RefCell::new(HashMap::new()),
-        tree_hooks: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -387,7 +386,7 @@ pub(super) async fn serve_inner<R, W>(
             match item.record {
                 mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
                     let retain_filter =
-                        |name: &str| event_selected_for_rpc(&ev_conn.host, ev_conn.primary, &item.filter, name);
+                        |name: &str| event_selected_for_rpc(&ev_conn.host, ev_conn.is_owner(), &item.filter, name);
                     match ev_conn.host.kernel.reanchor_with_baseline(
                         ev_conn.ctx_id,
                         item.target.clone(),
@@ -2683,20 +2682,20 @@ pub(super) mod tests {
                 .await;
                 let reply = rpc_read_reply(&mut cr, 3).await;
                 assert!(reply["result"]["turnId"].is_string(), "{reply}");
-                assert!(dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_some());
+                assert!(host.prompt_receipts.get(&sid, "r-del-ev").is_some());
 
-                dispatch::insert_prompt_request_for_test("other-session-keep", "r-other", "c", json!({"turnId":"t2"}));
+                host.prompt_receipts.insert("other-session-keep".into(), "r-other".into(), [0u8; 32], json!({"turnId":"t2"}));
                 host.kernel.emit_json("session/deleted", json!({ "session_id": sid })).await;
 
                 assert!(
-                    dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_none(),
+                    host.prompt_receipts.get(&sid, "r-del-ev").is_none(),
                     "session/deleted listener in serve.rs must clear deleted session receipts"
                 );
                 assert!(
-                    dispatch::get_prompt_request_for_test("other-session-keep", "r-other").is_some(),
+                    host.prompt_receipts.get("other-session-keep", "r-other").is_some(),
                     "session/deleted for one session must not clear another session's receipts"
                 );
-                dispatch::remove_prompt_requests_session("other-session-keep");
+                host.prompt_receipts.remove_session("other-session-keep");
 
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr, 4).await;

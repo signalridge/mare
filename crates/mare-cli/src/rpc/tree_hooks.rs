@@ -52,7 +52,7 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 
     fn subscribe_refused(&self, event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
-        if !conn.primary && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+        if !conn.is_owner() && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
             return Some(format!("not a public event for a peer hook: {event}"));
         }
         None

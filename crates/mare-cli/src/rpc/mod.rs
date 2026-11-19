@@ -164,8 +164,6 @@ struct Conn {
     active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
     owned_disposers: RefCell<HashMap<String, Function>>,
     tool_registrations: RefCell<HashMap<String, Function>>,
-    /// remote hooks on the cordis tree: registration id -> the listener's dispose
-    tree_hooks: RefCell<HashMap<String, mlua::Value>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -362,7 +360,7 @@ impl Conn {
     ) -> Result<(proto::SubscribeMode, String, u64, PendingActivation), proto::RpcError> {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
-        let wants = build_rpc_filter(&self.host, self.primary, Arc::clone(&filter));
+        let wants = build_rpc_filter(&self.host, self.is_owner(), Arc::clone(&filter));
         let (outcome, snapshot) = if live_only {
             (
                 self.host.kernel.subscribe_cursor(
@@ -376,7 +374,7 @@ impl Conn {
                 None,
             )
         } else {
-            let retain_filter = |name: &str| event_selected_for_rpc(&self.host, self.primary, &filter, name);
+            let retain_filter = |name: &str| event_selected_for_rpc(&self.host, self.is_owner(), &filter, name);
             self.host
                 .kernel
                 .subscribe_with_baseline(

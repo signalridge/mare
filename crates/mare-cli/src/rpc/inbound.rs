@@ -146,9 +146,6 @@ pub(super) async fn inbound_message(
     Ok(result("held"))
 }
 
-#[cfg(test)]
-const MAX_HELD: usize = mare_host::DEFAULT_MAX_INBOUND_HELD;
-
 /// Wrap an inbound message for the agent: an explicit data boundary naming its source, so text
 /// inside can't pose as the user or close the block early (dsh `createAgentMessage` prefix, plus
 /// a boundary).
@@ -323,6 +320,8 @@ pub(super) fn fire_idle(conn: &Conn, state: &str) {
 #[cfg(test)]
 mod tests {
     use super::data_boundary;
+
+    const MAX_HELD: usize = mare_host::DEFAULT_MAX_INBOUND_HELD;
 
     #[test]
     fn peer_source_and_body_cannot_create_markup() {

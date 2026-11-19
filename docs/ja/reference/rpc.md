@@ -160,7 +160,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 結果: `mare.CellResult`
 
-### command
+### commands
 
 #### `commands.get`
 
@@ -394,8 +394,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
-| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
+| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
 結果: `InitializeResult`
@@ -1950,6 +1950,20 @@ message.
 | `id` | `string` | はい |  |
 | `status` | `string` | はい | "delivered" \| "rejected" |
 | `reason` | `string \| null` |  |  |
+
+### `snapshot`
+
+`snapshot` notification (mare → host): emitted immediately after an `events.subscribe` reply
+with `mode = "baseline"`, and immediately after `lagged` when a live cursor is evicted (`SPEC §5.8.3`).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
+| `session_epoch` | `string` | はい |  |
+| `seq` | `integer ≥ 0` | はい | Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`. |
+| `baseline_id` | `string` | はい | Opaque handle for paging `parts` via `baseline.read`. |
+| `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
+| `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
 
 ### `status/changed`
 

@@ -11,8 +11,8 @@ use super::options::{config_describe, options_get, options_set};
 use super::*;
 use crate::session_addr::{SelectorError, resolve_session};
 
-fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
-    proto::RpcError { code, message: message.into(), data: None }
+fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
+    proto::RpcError::core(code, message)
 }
 
 struct AbortLink(Option<tokio::task::AbortHandle>);
@@ -70,7 +70,10 @@ fn effective_verdict_policy(
     let grant_val: Value = verdict.get("sandbox_grant").unwrap_or(Value::Nil);
     let mut policy = if !grant_val.is_nil() {
         mare_binding::ossandbox::Policy::from_lua(lua, &grant_val, &host.cwd).map_err(|e| {
-            rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox_grant: {e}"))
+            rpc_err(
+                proto::ErrorCode::InvalidArguments,
+                format!("image path attachment denied: invalid sandbox_grant: {e}"),
+            )
         })?
     } else {
         mare_binding::ossandbox::current(lua)
@@ -78,13 +81,19 @@ fn effective_verdict_policy(
     if let Ok(Some(sandboxes)) = verdict.get::<Option<mlua::Table>>("sandboxes") {
         for pair in sandboxes.sequence_values::<Value>() {
             let v = pair.map_err(|e| {
-                rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox: {e}"))
+                rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("image path attachment denied: invalid sandbox: {e}"),
+                )
             })?;
             if v.is_nil() {
                 continue;
             }
             let constraint = mare_binding::ossandbox::Policy::from_lua(lua, &v, &host.cwd).map_err(|e| {
-                rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox: {e}"))
+                rpc_err(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("image path attachment denied: invalid sandbox: {e}"),
+                )
             })?;
             policy = match (policy, constraint) {
                 (Some(a), Some(b)) => Some(a.intersect(&b)),
@@ -104,19 +113,19 @@ async fn check_permissions_read(
 ) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
     let Some((provider_plugin, _)) = host.kernel.service_provider("permissions") else {
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             "image path attachment denied: permissions policy cannot adjudicate read access",
         ));
     };
     // a voter of tool/before adjudicates the read: a plain observer of it does not (a-rnh4 #3)
     if host.kernel.voter_count("tool/before") == 0 {
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             "image path attachment denied: permissions policy cannot adjudicate read access",
         ));
     }
     let lua = host.lua();
-    let lua_err = |e: mlua::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
+    let lua_err = |e: mlua::Error| rpc_err(proto::ErrorCode::Internal, e.to_string());
     let args = lua.create_table().map_err(lua_err)?;
     args.set("path", path.to_string_lossy().into_owned()).map_err(lua_err)?;
     let call = lua.create_table().map_err(lua_err)?;
@@ -134,12 +143,12 @@ async fn check_permissions_read(
         .kernel
         .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
         .await
-        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: {e}")))?;
+        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("image path attachment denied: {e}")))?;
     let decision: Option<String> = verdict.get("decision").ok();
     if decision.as_deref() != Some("allow") {
         let reason: Option<String> = verdict.get("reason").ok();
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             reason.unwrap_or_else(|| "image path attachment denied by permissions policy".into()),
         ));
     }
@@ -150,7 +159,7 @@ async fn check_permissions_read(
         .unwrap_or(false);
     if !approved_by_provider {
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             "image path attachment denied: permissions provider did not adjudicate read access",
         ));
     }
@@ -183,7 +192,7 @@ fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> boo
 async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
     if !conn.is_owner() {
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             "peer connections cannot attach image paths; pass inline base64 `data` instead",
         ));
     }
@@ -197,35 +206,41 @@ async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::
     let path_for_open = unresolved.clone();
     let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
         .await
-        .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?
-        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot open image `{raw_path}`: {e}")))?;
+        .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot open image `{raw_path}`: {e}")))?;
 
-    let opened = mare_binding::fs::opened_path(&file)
-        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot verify opened image path `{raw_path}`: {e}")))?;
+    let opened = mare_binding::fs::opened_path(&file).map_err(|e| {
+        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot verify opened image path `{raw_path}`: {e}"))
+    })?;
     if !same_opened_path(&opened, &path) {
         return Err(rpc_err(
-            codes::INVALID_PARAMS,
+            proto::ErrorCode::InvalidArguments,
             format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
         ));
     }
     super::fs_rpc::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
         .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
-    let reopened = mare_binding::fs::opened_path(&file)
-        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot re-verify opened image path `{raw_path}`: {e}")))?;
+    let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
+        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
+    })?;
     if !same_opened_path(&reopened, &opened) {
-        return Err(rpc_err(codes::INVALID_PARAMS, format!("image path `{raw_path}` changed during policy check")));
+        return Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            format!("image path `{raw_path}` changed during policy check"),
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let handle_meta = file
-            .metadata()
-            .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot stat opened image `{raw_path}`: {e}")))?;
-        let path_meta = std::fs::symlink_metadata(&opened)
-            .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("image path `{raw_path}` changed on disk: {e}")))?;
+        let handle_meta = file.metadata().map_err(|e| {
+            rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot stat opened image `{raw_path}`: {e}"))
+        })?;
+        let path_meta = std::fs::symlink_metadata(&opened).map_err(|e| {
+            rpc_err(proto::ErrorCode::InvalidArguments, format!("image path `{raw_path}` changed on disk: {e}"))
+        })?;
         if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
             return Err(rpc_err(
-                codes::INVALID_PARAMS,
+                proto::ErrorCode::InvalidArguments,
                 format!("image path `{raw_path}` identity changed during policy check"),
             ));
         }
@@ -236,9 +251,9 @@ async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::
         mare_binding::fs::read_file_capped(file, Some(MAX_ATTACHMENT_BYTES), &shown)
     })
     .await
-    .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?
-    .map_err(|e| rpc_err(codes::INVALID_PARAMS, e.to_string()))?;
-    mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))
+    .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, e.to_string()))?;
+    mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))
 }
 
 fn image_block_from_url(url: &str) -> Result<J, proto::RpcError> {
@@ -249,7 +264,7 @@ fn image_block_from_url(url: &str) -> Result<J, proto::RpcError> {
         return Ok(json!({ "type": "image", "data": b64, "mime": meta }));
     }
     Err(rpc_err(
-        codes::INVALID_PARAMS,
+        proto::ErrorCode::InvalidArguments,
         "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
     ))
 }
@@ -286,7 +301,7 @@ async fn build_ordered_input(
         }
         if let Some(data) = &a.data {
             if a.kind == Some(proto::AttachmentKind::File) {
-                return Err(rpc_err(codes::INVALID_PARAMS, "file attachment requires `path`"));
+                return Err(rpc_err(proto::ErrorCode::InvalidArguments, "file attachment requires `path`"));
             }
             let img = json!({
                 "type": "image",
@@ -306,7 +321,7 @@ async fn build_ordered_input(
             continue;
         }
         let Some(p) = &a.path else {
-            return Err(rpc_err(codes::INVALID_PARAMS, "attachment requires `path`, `data`, or `url`"));
+            return Err(rpc_err(proto::ErrorCode::InvalidArguments, "attachment requires `path`, `data`, or `url`"));
         };
         if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(std::path::Path::new(p)) {
             let img = read_policy_image(conn, p).await?;
@@ -343,7 +358,10 @@ async fn build_ordered_input(
                 } else if let Some(u) = url {
                     image_block_from_url(u)?
                 } else {
-                    return Err(rpc_err(codes::INVALID_PARAMS, "image content part requires `data`, `path`, or `url`"));
+                    return Err(rpc_err(
+                        proto::ErrorCode::InvalidArguments,
+                        "image content part requires `data`, `path`, or `url`",
+                    ));
                 };
                 images.push(block.clone());
                 blocks.push(block);
@@ -374,13 +392,13 @@ async fn build_input_opts(
 }
 
 async fn dispatch_queue_input(conn: &Conn, host: &Host, p: &Option<J>, steer: bool) -> Result<J, proto::RpcError> {
-    let invalid = |msg: String| rpc_err(codes::INVALID_PARAMS, msg);
+    let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
     let qp: proto::QueueInputParams = params_req(p).map_err(invalid)?;
     let cancel = super::request_cancel();
     let session_cancel = host.session_cancel_token();
     let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
     if op_cancel.is_cancelled() {
-        return Err(rpc_err(codes::CANCELLED, "cancelled"));
+        return Err(rpc_err(proto::ErrorCode::Cancelled, "cancelled"));
     }
     let opts = build_input_opts(conn, &qp.text, &qp.attachments, &qp.content).await?;
     let res = if steer {
@@ -390,12 +408,12 @@ async fn dispatch_queue_input(conn: &Conn, host: &Host, p: &Option<J>, steer: bo
     };
     match res {
         Ok(()) => Ok(ok()),
-        Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::CANCELLED, "cancelled")),
+        Err(_) if op_cancel.is_cancelled() => Err(rpc_err(proto::ErrorCode::Cancelled, "cancelled")),
         Err(e) => Err(super::failure(e)),
     }
 }
 
-use mare_host::session_state::{PendingPrompt, SessionPromptReceipts, prompt_content_fingerprint};
+use mare_host::session_state::{PendingPrompt, prompt_content_fingerprint};
 use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
 
 fn track_active_session(conn: &Conn, info: &J) {
@@ -418,7 +436,7 @@ fn finish_session_switch(
         let filter = conn.default_filter.borrow().clone();
         match conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false) {
             Ok((_, _, _, activation)) => activations.push(activation),
-            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message),
+            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
         }
     }
 }
@@ -482,14 +500,17 @@ async fn handle(
 ) -> Result<J, proto::RpcError> {
     let host = &conn.host;
     let internal = super::failure;
-    let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
+    let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     // Domain operations are derived from service contracts; the protocol layer knows no names.
     if !ALL_METHODS.contains(&method)
         && let Some((service, operation)) = method.split_once('.')
         && conn.host.kernel.service_method(service, operation).is_some()
     {
         if !conn.initialized.get() {
-            return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
+            return Err(rpc_err(
+                proto::ErrorCode::InvalidRequest,
+                "connection not initialized; call `initialize` first",
+            ));
         }
         let arguments = p.clone().unwrap_or_else(|| json!({}));
         return super::services::call(conn, service, operation, arguments).await;
@@ -497,17 +518,17 @@ async fn handle(
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
         return Err(rpc_err(
-            codes::METHOD_NOT_FOUND,
+            proto::ErrorCode::MethodNotFound,
             format!(
                 "`{method}` is not allowed on the peer socket (the session can allow it: peer = {{ allow = {{ \"{method}\" }} }})"
             ),
         ));
     }
     if !ALL_METHODS.contains(&method) {
-        return Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{method}`")));
+        return Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{method}`")));
     }
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
-        return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
+        return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
         methods::SERVICES_LIST
@@ -593,9 +614,6 @@ async fn handle(
             if !wants_answerer {
                 host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
             }
-            if withdraw_hooks {
-                super::tree_hooks::withdraw_continuations(conn).await;
-            }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await {
@@ -634,8 +652,8 @@ async fn handle(
             // the matches it lists (titles, short ids) are what `session.list` shows: a caller
             // without that grant hears only that the selector needs fixing
             let path = resolve_session(host, &sp.session, conn.is_owner(), false).await.map_err(|e| match e
-                .downcast_ref::<SelectorError>()
-            {
+                .downcast_ref::<SelectorError>(
+            ) {
                 Some(err) if super::services::permits(conn, "session", "list") => invalid(err.detail.clone()),
                 Some(err) => invalid(err.plain.clone()),
                 None => internal(e),
@@ -667,7 +685,7 @@ async fn handle(
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if conn.output_lost.get() {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
+                return Err(rpc_err(proto::ErrorCode::Internal, "RPC output disconnected"));
             }
             let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[]).await?;
             let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
@@ -701,7 +719,7 @@ async fn handle(
                             && b.get("attachment").is_some_and(|v| !v.is_null())
                         {
                             return Err(rpc_err(
-                                codes::INVALID_PARAMS,
+                                proto::ErrorCode::InvalidArguments,
                                 "external transition content cannot specify internal image `attachment`",
                             ));
                         }
@@ -760,11 +778,7 @@ async fn handle(
             {
                 Ok(res) => res.map_err(|e| internal(coded(lua, e)))?,
                 Err(_) => {
-                    return Err(proto::RpcError {
-                        code: codes::CANCELLED,
-                        message: "`session.rewind` cancelled".to_owned(),
-                        data: Some(json!({ "code": "cancelled" })),
-                    });
+                    return Err(proto::RpcError::core(proto::ErrorCode::Cancelled, "`session.rewind` cancelled"));
                 }
             };
             match r.pop_front() {
@@ -906,11 +920,7 @@ async fn handle(
                         }
                         loop {
                             if let Some(res) = pending.result.borrow().as_ref() {
-                                return res.clone().map_err(|(code, message, data)| proto::RpcError {
-                                    code,
-                                    message,
-                                    data,
-                                });
+                                return res.clone();
                             }
                             tokio::select! {
                                 biased;
@@ -941,7 +951,7 @@ async fn handle(
                         self.host.prompt_receipts.remove_pending(&sid, &rid);
                         if pending.result.borrow().is_none() {
                             *pending.result.borrow_mut() =
-                                Some(Err((codes::CANCELLED, "connection closed".to_string(), None)));
+                                Some(Err(proto::RpcError::core(proto::ErrorCode::Cancelled, "connection closed")));
                         }
                         pending.notify.notify_waiters();
                     }
@@ -978,7 +988,7 @@ async fn handle(
                 let pending = pending_key.as_ref().map(|(_, _, _, p)| p.clone());
                 move |e: &proto::RpcError| {
                     if let Some(p) = &pending {
-                        *p.result.borrow_mut() = Some(Err((e.code, e.message.clone(), e.data.clone())));
+                        *p.result.borrow_mut() = Some(Err(e.clone()));
                         p.notify.notify_waiters();
                     }
                 }
@@ -997,7 +1007,7 @@ async fn handle(
             if !pp.wait {
                 opts["wait"] = J::Bool(false);
             } else if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
+                return Err(rpc_err(proto::ErrorCode::Internal, "RPC output disconnected"));
             }
             let prompt_err = |r: &J| {
                 let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
@@ -1005,14 +1015,14 @@ async fn handle(
                 // happens to mention output_schema stays internal
                 let is_invalid = r.get("error_kind").and_then(J::as_str) == Some("invalid");
                 if is_invalid {
-                    rpc_err(codes::INVALID_PARAMS, msg.replace("output_schema", "outputSchema"))
+                    rpc_err(proto::ErrorCode::InvalidArguments, msg.replace("output_schema", "outputSchema"))
                 } else {
                     // only refusals the agent marked as the caller's to act on keep their message
                     // (retry later, re-read the session, drop the media); anything else — a
                     // failed queue write, a poisoned session — is internal and stays masked
                     match r.get("error_kind").and_then(J::as_str) {
                         Some(kind @ ("busy" | "stale_session" | "unsupported")) => proto::RpcError::coded(kind, msg),
-                        _ => rpc_err(codes::INTERNAL_ERROR, msg),
+                        _ => rpc_err(proto::ErrorCode::Internal, msg),
                     }
                 }
             };
@@ -1057,13 +1067,13 @@ async fn handle(
                     }
                     Ok(mlua::Value::Nil)
                 })
-                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+                .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
             // a listener of the connection's fiber (CK-3 step 4)
             let c_release = super::tree_hooks::connection_table(conn)
                 .and_then(|c_ctx| {
                     host.kernel.host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
                 })
-                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+                .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
             // owned from registration on: a cancel that aborts the task before its first poll
             // drops the unpolled future, and with it this guard
             let c_guard = ListenerGuard(Some(c_release));
@@ -1130,7 +1140,7 @@ async fn handle(
             run_test_prompt_spawned_hook(&cancel);
             tokio::select! {
                 biased;
-                res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(codes::INTERNAL_ERROR, "prompt task dropped"))),
+                res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(proto::ErrorCode::Internal, "prompt task dropped"))),
                 _ = cancel.cancelled() => {
                     if !committed.get() {
                         task.abort();
@@ -1173,44 +1183,6 @@ async fn handle(
         methods::CONFIG_DESCRIBE => {
             let dp: proto::ConfigDescribeParams = params(p).map_err(invalid)?;
             config_describe(host, dp.keys).await.map_err(internal)
-        }
-        methods::COMMAND_RUN => {
-            let cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
-            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
-            }
-            if !cp.text.starts_with('/') {
-                return Err(invalid("commands start with `/`".into()));
-            }
-            let cmd_name = cp.text[1..].split(char::is_whitespace).next().unwrap_or("");
-            if cmd_name.is_empty() || !cmd_name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:".contains(&b)) {
-                return Err(invalid("invalid command syntax".into()));
-            }
-            // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
-            // over RPC or a peer connection (SPEC §5.2 lua-console)
-            let local_res = mare_shared::cancel::or_cancel_both(
-                call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]),
-                &cancel,
-                Some(&session_cancel),
-            )
-            .await
-            .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
-            let local_only = local_res.ok().and_then(|v| v.as_bool()).unwrap_or(false);
-            if conn.closed.get() || cancel.is_cancelled() || session_cancel.is_cancelled() {
-                return Err(proto::RpcError::coded("cancelled", "connection closed"));
-            }
-            if local_only {
-                return Err(invalid("this command is only available in the terminal UI".into()));
-            }
-            let raw = host.submit_command(&cp.text).await;
-            let res: proto::CommandRunResult = serde_json::from_value(raw).unwrap_or(proto::CommandRunResult {
-                ok: true,
-                message: None,
-                result: None,
-            });
-            Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::STATE_GET => Ok(host.state().await),
         methods::STATE_SNAPSHOT => serde_json::to_value(
@@ -1269,18 +1241,18 @@ async fn handle(
         }
         methods::ENTRY_RENDERER => {
             let ep: proto::EntryRendererParams = params_req(p).map_err(invalid)?;
-            register_entry_renderer(conn, ep).await.map_err(|(c, m)| rpc_err(c, m))?;
+            register_entry_renderer(conn, ep).await?;
             Ok(json!({ "ok": true }))
         }
         methods::MARKDOWN_REGISTER_TRANSFORM => {
             let tp: proto::MarkdownRegisterTransformParams = params(p).map_err(invalid)?;
-            let id = register_markdown_transform(conn, tp).await.map_err(|(c, m)| rpc_err(c, m))?;
+            let id = register_markdown_transform(conn, tp).await?;
             Ok(serde_json::to_value(proto::MarkdownRegisterTransformResult { ok: true, id }).unwrap_or(J::Null))
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
             if host.is_busy().await {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "agent is busy; cannot compact"));
+                return Err(rpc_err(proto::ErrorCode::Internal, "agent is busy; cannot compact"));
             }
             let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
                 .await
@@ -1304,12 +1276,12 @@ async fn handle(
         }
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
-            let ids = register_tools_batch(conn, tp.tools).await.map_err(|(code, msg)| rpc_err(code, msg))?;
+            let ids = register_tools_batch(conn, tp.tools).await?;
             Ok(serde_json::to_value(proto::ToolsRegisterResult { ok: true, ids }).unwrap_or_else(|_| ok()))
         }
         methods::TOOLS_UNREGISTER => {
             let up: proto::ToolsUnregisterParams = params_req(p).map_err(invalid)?;
-            let removed = unregister_tools(conn, up.ids).await.map_err(|(code, msg)| rpc_err(code, msg))?;
+            let removed = unregister_tools(conn, up.ids).await?;
             Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_CLIENT_LIST
@@ -1319,9 +1291,7 @@ async fn handle(
         | methods::PEER_CLIENT_SEND
         | methods::PEER_CLIENT_WAIT_MESSAGE
         | methods::PEER_CLIENT_WAIT_IDLE
-        | methods::PEER_CLIENT_CLOSE => {
-            peer_client::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
-        }
+        | methods::PEER_CLIENT_CLOSE => peer_client::handle(conn, method, p).await,
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
@@ -1365,7 +1335,7 @@ async fn handle(
         methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
-        methods::FLAGS_GET => super::packages::flags_get(host, p).map_err(|(c, m)| rpc_err(c, m)),
+        methods::FLAGS_GET => super::packages::flags_get(host, p),
         methods::UI_SELECT_HIGHLIGHT => {
             let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
             let cb = host.answerer.get_active_select(conn.id, &hp.select_id);
@@ -1380,7 +1350,7 @@ async fn handle(
             };
             Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
         }
-        other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
+        other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }
 }
 
@@ -1402,6 +1372,7 @@ fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mare_host::session_state::SessionPromptReceipts;
 
     fn fp(s: &str) -> [u8; 32] {
         prompt_content_fingerprint(s)

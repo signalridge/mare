@@ -112,7 +112,7 @@ pub(super) fn spawn_peer_rpc_fixture(
 ) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, std::path::PathBuf) {
     spawn_peer_rpc_fixture_with_allow(
         turns,
-        r#"{ "events*", "events.subscribe", "events.list", "prompt", "session.new" }"#,
+        r#"{ "events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.new" }"#,
     )
 }
 
@@ -237,7 +237,7 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
     let (epoch, tail_seq) = read_raw_until_idle(&mut p1_r);
     drop((p1_r, p1_w));
 
-    // Case 1: last_seq beyond the tail -> mode = "baseline" + interim `lagged`, then live.
+    // Case 1: last_seq beyond the tail -> mode = "baseline" + `snapshot`, then live.
     let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock);
     assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (sub_beyond, pre_beyond) = peer_raw_call(
@@ -247,22 +247,28 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
         "events.subscribe",
         json!({ "session_id": session_id, "session_epoch": epoch, "last_seq": tail_seq + 50 }),
     );
-    assert!(pre_beyond.is_empty(), "baseline beyond tail must not pre-deliver: {pre_beyond:?}");
+    assert!(pre_beyond.is_empty(), "baseline snapshot must follow events.subscribe reply: {pre_beyond:?}");
     assert_eq!(sub_beyond["result"]["mode"], "baseline", "{sub_beyond}");
     assert_eq!(sub_beyond["result"]["session_epoch"], epoch, "{sub_beyond}");
     let mut line = String::new();
     p2_r.read_line(&mut line).unwrap();
-    let lagged: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(lagged["method"], "lagged", "{lagged}");
-    assert_eq!(lagged["params"]["from_seq"], 1, "{lagged}");
-    assert!(lagged["params"]["to_seq"].as_u64().unwrap() >= tail_seq, "{lagged}");
+    let snap1: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap1["method"], "snapshot", "{snap1}");
+    assert_eq!(snap1["params"]["session_id"], session_id, "{snap1}");
+    assert_eq!(snap1["params"]["session_epoch"], epoch, "{snap1}");
+    assert_eq!(snap1["params"]["seq"], sub_beyond["result"]["seq"].as_u64().unwrap() - 1, "{snap1}");
+    assert!(snap1["params"]["baseline_id"].as_str().is_some_and(|s| !s.is_empty()), "{snap1}");
+    let mut parts: Vec<&str> =
+        snap1["params"]["parts"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    parts.sort();
+    assert_eq!(parts, vec!["active_items", "entries"], "{snap1}");
 
     assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
     let t2 = read_raw_until_agent_end(&mut p2_r);
-    assert!(t2.first().unwrap().1["params"]["seq"].as_u64().unwrap() > tail_seq);
+    assert_eq!(t2.first().unwrap().1["params"]["seq"].as_u64(), sub_beyond["result"]["seq"].as_u64());
     drop((p2_r, p2_w));
 
-    // Case 2: mismatched session_epoch -> mode = "baseline" + interim `lagged`.
+    // Case 2: mismatched session_epoch -> mode = "baseline" + `snapshot`.
     let (mut p3_r, mut p3_w) = wait_for_peer_raw(&sock);
     assert!(peer_raw_call(&mut p3_r, &mut p3_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (sub_epoch, pre_epoch) = peer_raw_call(
@@ -277,14 +283,14 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
     assert_eq!(sub_epoch["result"]["session_epoch"], epoch, "{sub_epoch}");
     line.clear();
     p3_r.read_line(&mut line).unwrap();
-    let lagged2: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(lagged2["method"], "lagged", "{lagged2}");
+    let snap2: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap2["method"], "snapshot", "{snap2}");
 
     assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
     let _t3 = read_raw_until_agent_end(&mut p3_r);
     drop((p3_r, p3_w));
 
-    // Case 3: missing `last_seq` on a non-empty log -> mode = "baseline" + interim `lagged`.
+    // Case 3: missing `last_seq` on a non-empty log -> mode = "baseline" + `snapshot`.
     let (mut p4_r, mut p4_w) = wait_for_peer_raw(&sock);
     assert!(peer_raw_call(&mut p4_r, &mut p4_w, 1, "initialize", json!({})).0.get("error").is_none());
     let (sub_missing, pre_missing) =
@@ -294,10 +300,9 @@ fn last_seq_beyond_the_tail_or_another_epoch_needs_a_baseline() {
     assert_eq!(sub_missing["result"]["session_epoch"], epoch, "{sub_missing}");
     line.clear();
     p4_r.read_line(&mut line).unwrap();
-    let lagged3: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(lagged3["method"], "lagged", "{lagged3}");
-    assert_eq!(lagged3["params"]["from_seq"], 1, "{lagged3}");
-    assert!(lagged3["params"]["to_seq"].as_u64().unwrap() > tail_seq, "{lagged3}");
+    let snap3: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap3["method"], "snapshot", "{snap3}");
+    assert!(snap3["params"]["seq"].as_u64().unwrap() > tail_seq, "{snap3}");
 
     let _ = rpc.call("shutdown", json!({}));
     let _ = rpc.child.wait();
@@ -728,4 +733,219 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
 
     let _ = rpc.call("shutdown", json!({}));
     let _ = rpc.child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
+    use serde_json::json;
+    use std::io::BufRead;
+
+    let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two", "three"]);
+    let (mut live_r, mut live_w) = wait_for_peer_raw(&sock);
+    assert!(peer_raw_call(&mut live_r, &mut live_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(
+        peer_raw_call(&mut live_r, &mut live_w, 2, "events.subscribe", json!({ "session_id": session_id }))
+            .0
+            .get("error")
+            .is_none()
+    );
+
+    // Live client observes turn 1 & turn 2 (drain through idle so turn boundaries stay clean).
+    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
+    let live_t1 = read_raw_until_idle(&mut live_r);
+    assert!(rpc.call("prompt", json!({ "text": "two", "wait": true })).get("error").is_none());
+    let live_t2 = read_raw_until_idle(&mut live_r);
+
+    // Reconnecting client subscribes without prior seq -> gets mode = "baseline" and `snapshot`
+    // immediately after the subscribe reply.
+    let (mut rc_r, mut rc_w) = wait_for_peer_raw(&sock);
+    assert!(peer_raw_call(&mut rc_r, &mut rc_w, 1, "initialize", json!({})).0.get("error").is_none());
+    let (sub_res, pre) =
+        peer_raw_call(&mut rc_r, &mut rc_w, 2, "events.subscribe", json!({ "session_id": session_id }));
+    assert!(pre.is_empty(), "snapshot must not precede subscribe reply: {pre:?}");
+    assert_eq!(sub_res["result"]["mode"], "baseline", "{sub_res}");
+    let mut line = String::new();
+    rc_r.read_line(&mut line).unwrap();
+    let snap: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snap["method"], "snapshot", "{snap}");
+    let baseline_id = snap["params"]["baseline_id"].as_str().unwrap().to_string();
+    let snap_seq = snap["params"]["seq"].as_u64().unwrap();
+    assert_eq!(sub_res["result"]["seq"].as_u64(), Some(snap_seq + 1), "{sub_res} vs {snap}");
+
+    // Trigger turn 3 (new writes and completion!) *while* the client has not read `entries` yet.
+    assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
+    let live_t3 = read_raw_until_agent_end(&mut live_r);
+
+    // Page `entries` and `active_items` via `baseline.read`; collect post-S notifications returned
+    // before the `baseline.read` replies!
+    let mut buffered = Vec::new();
+    let mut entries = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut rpc_id = 10u64;
+    loop {
+        let mut params = json!({ "baseline_id": baseline_id, "part": "entries" });
+        if let Some(c) = cursor.take() {
+            params["cursor"] = json!(c);
+        }
+        let (reply, pre) = peer_raw_call(&mut rc_r, &mut rc_w, rpc_id, "baseline.read", params);
+        rpc_id += 1;
+        buffered.extend(pre.into_iter().map(|(_, v)| v));
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert!(reply["result"].get("status").is_none(), "baseline became stale unexpectedly: {reply}");
+        entries.extend(reply["result"]["data"].as_array().unwrap().iter().cloned());
+        match reply["result"].get("next_cursor").and_then(serde_json::Value::as_str) {
+            Some(next) => cursor = Some(next.to_string()),
+            None => break,
+        }
+    }
+    let (active_reply, pre) = peer_raw_call(
+        &mut rc_r,
+        &mut rc_w,
+        rpc_id,
+        "baseline.read",
+        json!({ "baseline_id": baseline_id, "part": "active_items" }),
+    );
+    buffered.extend(pre.into_iter().map(|(_, v)| v));
+    assert!(active_reply.get("error").is_none(), "{active_reply}");
+
+    // Cut `entries` must contain turn 1 and turn 2 (4 messages: user+assistant x2), NOT turn 3.
+    let msg_texts: Vec<String> = entries
+        .iter()
+        .filter(|e| e["type"] == "message")
+        .filter_map(|e| e["message"]["content"].as_array().and_then(|c| c.first()).and_then(|b| b["text"].as_str()))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(msg_texts, vec!["one", "one", "two", "two"], "cut entries must match pre-turn-3 prefix: {entries:?}");
+
+    // Drain post-S turn-3 events until agent/end -> strictly contiguous starting at snap_seq + 1.
+    while !buffered.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "agent/end") {
+        let mut l = String::new();
+        assert!(rc_r.read_line(&mut l).unwrap() > 0);
+        buffered.push(serde_json::from_str(&l).unwrap());
+    }
+    let post_events: Vec<&serde_json::Value> = buffered.iter().filter(|v| v["method"] == "event").collect();
+    assert_eq!(post_events.first().unwrap()["params"]["seq"].as_u64(), Some(snap_seq + 1));
+    for w in post_events.windows(2) {
+        let a = w[0]["params"]["seq"].as_u64().unwrap();
+        let b = w[1]["params"]["seq"].as_u64().unwrap();
+        assert_eq!(b, a + 1, "post-snapshot events must be contiguous");
+    }
+    let rc_t3_types: Vec<&str> =
+        post_events.iter().map(|v| v["params"]["type"].as_str().unwrap()).filter(|t| *t != "status/changed").collect();
+    let live_t3_types: Vec<&str> =
+        live_t3.iter().map(|(_, v)| v["params"]["type"].as_str().unwrap()).filter(|t| *t != "status/changed").collect();
+    assert_eq!(rc_t3_types, live_t3_types);
+    let _ = (live_t1, live_t2);
+
+    let _ = rpc.call("shutdown", json!({}));
+    let _ = rpc.child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn baseline_is_stale_after_an_epoch_change_or_idle_expiry() {
+    use serde_json::json;
+    use std::io::BufRead;
+
+    let (_home, mut rpc, session_id, sock) = spawn_peer_rpc_fixture(&["one", "two"]);
+    let (mut p_r, mut p_w) = wait_for_peer_raw(&sock);
+    assert!(peer_raw_call(&mut p_r, &mut p_w, 1, "initialize", json!({})).0.get("error").is_none());
+    let (sub1, _) = peer_raw_call(&mut p_r, &mut p_w, 2, "events.subscribe", json!({ "session_id": session_id }));
+    assert!(sub1.get("error").is_none(), "{sub1}");
+    let _ = rpc.call("prompt", json!({ "text": "one", "wait": true }));
+
+    // New subscriber gets a baseline with baseline_id.
+    let (mut c1_r, mut c1_w) = wait_for_peer_raw(&sock);
+    assert!(peer_raw_call(&mut c1_r, &mut c1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    let (sub_b1, _) = peer_raw_call(&mut c1_r, &mut c1_w, 2, "events.subscribe", json!({ "session_id": session_id }));
+    assert_eq!(sub_b1["result"]["mode"], "baseline", "{sub_b1}");
+    let mut line = String::new();
+    c1_r.read_line(&mut line).unwrap();
+    let snap1: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_string();
+
+    // Rotate session epoch while reading -> existing baseline becomes stale!
+    let s2 = rpc.call("session.new", json!({}));
+    assert!(s2.get("error").is_none(), "{s2}");
+    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let (stale_epoch, _) =
+        peer_raw_call(&mut c1_r, &mut c1_w, 3, "baseline.read", json!({ "baseline_id": bid1, "part": "entries" }));
+    assert_eq!(stale_epoch["result"]["status"], "stale", "{stale_epoch}");
+
+    // Also: once all parts of a baseline are completely read, the baseline is released -> subsequent read is stale.
+    let (sub_b2, _) = peer_raw_call(&mut c1_r, &mut c1_w, 4, "events.subscribe", json!({ "session_id": s2_id }));
+    assert_eq!(sub_b2["result"]["mode"], "baseline", "{sub_b2}");
+    let snap2 = loop {
+        line.clear();
+        c1_r.read_line(&mut line).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if v["method"] == "snapshot" {
+            break v;
+        }
+    };
+    let bid2 = snap2["params"]["baseline_id"].as_str().unwrap().to_string();
+    for part in snap2["params"]["parts"].as_array().unwrap() {
+        let p = part.as_str().unwrap();
+        let mut cursor: Option<String> = None;
+        let mut id = 10;
+        loop {
+            let mut req = json!({ "baseline_id": bid2, "part": p });
+            if let Some(c) = cursor.take() {
+                req["cursor"] = json!(c);
+            }
+            let (r, _) = peer_raw_call(&mut c1_r, &mut c1_w, id, "baseline.read", req);
+            id += 1;
+            assert!(r["result"].get("data").is_some(), "{r}");
+            match r["result"].get("next_cursor").and_then(serde_json::Value::as_str) {
+                Some(n) => cursor = Some(n.to_string()),
+                None => break,
+            }
+        }
+    }
+    let (after_release, _) =
+        peer_raw_call(&mut c1_r, &mut c1_w, 99, "baseline.read", json!({ "baseline_id": bid2, "part": "entries" }));
+    assert_eq!(after_release["result"]["status"], "stale", "{after_release}");
+
+    let _ = rpc.call("shutdown", json!({}));
+    let _ = rpc.child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn baseline_read_is_denied_to_ungranted_peer_and_isolated_between_granted_peers() {
+    use serde_json::json;
+    use std::io::BufRead;
+
+    let (_home, mut rpc, session_id, sock) =
+        spawn_peer_rpc_fixture_with_allow(&["one"], r#"{ "events*", "events.subscribe" }"#);
+
+    let (mut pr, mut pw) = wait_for_peer_raw(&sock);
+    assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
+    let (denied, _) =
+        peer_raw_call(&mut pr, &mut pw, 2, "baseline.read", json!({ "baseline_id": "any", "part": "entries" }));
+    assert!(denied.get("error").is_some(), "ungranted peer must be denied baseline.read: {denied}");
+
+    let _ = rpc.call("shutdown", json!({}));
+    let _ = rpc.child.wait();
+
+    // Two granted peers cannot read each other's `baseline_id`.
+    let (_home2, mut rpc2, s2_id, sock2) = spawn_peer_rpc_fixture(&["one"]);
+    let (mut p1_r, mut p1_w) = wait_for_peer_raw(&sock2);
+    let (mut p2_r, mut p2_w) = wait_for_peer_raw(&sock2);
+    assert!(peer_raw_call(&mut p1_r, &mut p1_w, 1, "initialize", json!({})).0.get("error").is_none());
+    assert!(peer_raw_call(&mut p2_r, &mut p2_w, 1, "initialize", json!({})).0.get("error").is_none());
+    let (sub1, _) = peer_raw_call(&mut p1_r, &mut p1_w, 2, "events.subscribe", json!({ "session_id": s2_id }));
+    assert_eq!(sub1["result"]["mode"], "baseline", "{sub1}");
+    let mut line = String::new();
+    p1_r.read_line(&mut line).unwrap();
+    let snap1: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let bid1 = snap1["params"]["baseline_id"].as_str().unwrap();
+
+    let (stolen, _) =
+        peer_raw_call(&mut p2_r, &mut p2_w, 2, "baseline.read", json!({ "baseline_id": bid1, "part": "entries" }));
+    assert_eq!(stolen["result"]["status"], "stale", "other peer must see stale for foreign baseline_id: {stolen}");
+    let _ = session_id;
+    let _ = rpc2.call("shutdown", json!({}));
+    let _ = rpc2.child.wait();
 }

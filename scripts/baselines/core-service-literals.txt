@@ -17,7 +17,6 @@ crates/mare-host/src/approvals/child.rs:usage
 crates/mare-host/src/approvals/net.rs:agent
 crates/mare-host/src/approvals/net.rs:approvals
 crates/mare-host/src/approvals/net.rs:approvals
-crates/mare-host/src/approvals/net.rs:session
 crates/mare-host/src/approvals/permission_grants.rs:session
 crates/mare-host/src/approvals/permission_grants.rs:session
 crates/mare-host/src/approvals/permission_grants.rs:session
@@ -44,8 +43,6 @@ crates/mare-host/src/plugins/introspect.rs:status
 crates/mare-host/src/startup/lifecycle.rs:session
 crates/mare-host/src/startup/trust.rs:context
 crates/mare-host/src/ui_wait.rs:ui
-crates/mare-kernel/src/dispatch/contracts.rs:baseline
-crates/mare-kernel/src/dispatch/contracts.rs:baseline
 crates/mare-kernel/src/dispatch/contracts.rs:session
 crates/mare-kernel/src/dispatch/contracts.rs:session
 crates/mare-kernel/src/dispatch/policy.rs:permissions

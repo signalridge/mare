@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, Value};
 use serde_json::Value as J;
 use sha2::Digest;
 
@@ -204,7 +204,7 @@ fn restore_saved_ui(lua: &Lua, saved: Vec<(&'static str, Value)>) {
     if saved.is_empty() {
         return;
     }
-    if let Ok(ui) = lua.globals().get::<Table>("mare").and_then(|m| m.get::<Table>("ui")) {
+    if let Ok(ui) = crate::ui_wait::mare_ui_table(lua) {
         for (k, v) in saved {
             let _ = ui.set(k, v);
         }
@@ -261,7 +261,7 @@ impl Drop for InboundHeldGuard {
     }
 }
 
-pub type PendingPromptOutcome = Result<J, (i64, String, Option<J>)>;
+pub type PendingPromptOutcome = Result<J, mare_protocol::RpcError>;
 
 /// In-flight prompt entry shared by concurrent duplicate `requestId` callers.
 pub struct PendingPrompt {

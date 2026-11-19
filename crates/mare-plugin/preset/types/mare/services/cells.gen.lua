@@ -26,7 +26,7 @@ function M:reset() end
 
 --- Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.
 ---@param code string
----@param opts? {capabilities?: string[], cell_id?: string, max_output_tokens?: integer, state_owner?: string, timeout_ms?: any, yield_time_ms?: integer, cancel?: (fun(): mare.Token|nil), wait_cancel?: (fun(): mare.Token|nil)}
+---@param opts? {capabilities?: string[], cell_id?: string, max_output_tokens?: integer, state_owner?: string, timeout_ms?: integer|boolean, yield_time_ms?: integer, cancel?: (fun(): mare.Token|nil), wait_cancel?: (fun(): mare.Token|nil)}
 ---@return mare.CellResult
 function M:start(code, opts) end
 

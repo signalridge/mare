@@ -48,13 +48,17 @@ pub(crate) fn ui_print_payload(kernel: &mare_kernel::Kernel, text: &str) -> serd
     payload
 }
 
+pub(crate) fn mare_ui_table(lua: &mlua::Lua) -> mlua::Result<Table> {
+    lua.globals().get::<Table>("mare")?.get("ui")
+}
+
 impl Host {
     /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
     /// the public events `ui/wait-start` / `ui/wait-end` with `{kind, title}`, plus the paired
     /// `interaction/requested` / `interaction/resolved` observation events and `ui/print`.
     pub(crate) fn install_wait_hook(&self) -> Result<()> {
         let lua = self.lua();
-        let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
+        let ui: Table = mare_ui_table(lua)?;
         let k = self.kernel.clone();
         let hook_waits = self.waits.clone();
         let hook = lua.create_async_function(move |_, (phase, info, interaction): (String, Value, Value)| {

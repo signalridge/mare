@@ -5,8 +5,8 @@
 use super::tree_hooks::connection_call;
 use super::*;
 
-fn internal_err(e: mlua::Error) -> (i64, String) {
-    (codes::INTERNAL_ERROR, e.to_string())
+fn internal_err(e: mlua::Error) -> proto::RpcError {
+    proto::RpcError::core(proto::ErrorCode::Internal, e.to_string())
 }
 
 async fn invoke_render_callback(
@@ -42,9 +42,9 @@ async fn invoke_render_callback(
 pub(super) async fn register_entry_renderer(
     conn: &Rc<Conn>,
     p: proto::EntryRendererParams,
-) -> Result<(), (i64, String)> {
+) -> Result<(), proto::RpcError> {
     if p.kind.trim().is_empty() {
-        return Err((codes::INVALID_PARAMS, "entry kind must be a non-empty string".into()));
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "entry kind must be a non-empty string"));
     }
     let host = &conn.host;
     let lua = host.lua();
@@ -73,7 +73,7 @@ pub(super) async fn register_entry_renderer(
 pub(super) async fn register_markdown_transform(
     conn: &Rc<Conn>,
     p: proto::MarkdownRegisterTransformParams,
-) -> Result<String, (i64, String)> {
+) -> Result<String, proto::RpcError> {
     let host = &conn.host;
     let lua = host.lua();
 

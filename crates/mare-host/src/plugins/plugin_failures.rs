@@ -351,6 +351,7 @@ mod tests {
                 "persist_error",
                 "abort",
                 "halt",
+                "baseline_cut",
             ]))
         );
         assert_eq!(
@@ -371,6 +372,7 @@ mod tests {
                 "short_id",
                 "live_snapshot",
                 "release_operation",
+                "baseline_cut",
             ]))
         );
         assert_eq!(

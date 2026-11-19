@@ -34,6 +34,12 @@ pub fn act_for_sync<R>(grant: Option<Grant>, f: impl FnOnce() -> R) -> R {
     GRANT.sync_scope(grant, f)
 }
 
+/// Synchronous companion to [`act_for`]`(None, ..)` for kernel-owned non-yielding SPI hooks
+/// (e.g. `baseline = true` snapshot cuts triggered from an authorized peer `events.subscribe`).
+pub fn as_host<R>(f: impl FnOnce() -> R) -> R {
+    GRANT.sync_scope(None, f)
+}
+
 /// The grant of the current scope, to carry into work spawned from it.
 pub fn current() -> Option<Grant> {
     GRANT.try_with(|g| g.clone()).ok().flatten()

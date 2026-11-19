@@ -965,7 +965,7 @@ fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
         "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"sandbox\", { execution_mode = \"vm-script\", script_persistence = true })\n-- bumped\n",
     )
     .unwrap();
-    let reloaded = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
+    let reloaded = rpc.call("commands.run", json!({ "line": "/reload" }), |_| json!(null));
     assert!(reloaded.get("error").is_none(), "{reloaded}");
 
     let deadline = std::time::Instant::now();

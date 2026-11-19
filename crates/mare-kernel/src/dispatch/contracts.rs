@@ -353,31 +353,44 @@ fn validate_order_schema(
     Ok(properties)
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code)]
+struct MethodAttrs {
+    doc: Json,
+    expose: Json,
+    access: Json,
+    scope: Json,
+    params: Json,
+    order: Json,
+    result: Json,
+    registration: Option<bool>,
+    optional: Option<bool>,
+    authorizes: Json,
+    callbacks: Json,
+    lua: Json,
+    errors: Json,
+    poisoned: Json,
+    confined: Option<bool>,
+    baseline: Option<bool>,
+}
+
 fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::Result<MethodSpec> {
-    for key in table.clone().pairs::<String, Value>() {
-        let key = key?.0;
-        if !matches!(
-            key.as_str(),
-            "doc"
-                | "expose"
-                | "access"
-                | "scope"
-                | "params"
-                | "order"
-                | "result"
-                | "registration"
-                | "optional"
-                | "authorizes"
-                | "callbacks"
-                | "lua"
-                | "errors"
-                | "poisoned"
-                | "confined"
-                | "baseline"
-        ) {
+    let mut attr_map = serde_json::Map::new();
+    for pair in table.clone().pairs::<String, Value>() {
+        let (key, val) = pair?;
+        let probe = serde_json::Map::from_iter([(key.clone(), Json::Null)]);
+        if serde_json::from_value::<MethodAttrs>(Json::Object(probe)).is_err() {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
+        let encoded = match val {
+            Value::Boolean(b) => Json::Bool(b),
+            Value::Nil => Json::Null,
+            _ => Json::Number(0.into()),
+        };
+        attr_map.insert(key, encoded);
     }
+    let attrs: MethodAttrs = serde_json::from_value(Json::Object(attr_map)).map_err(mlua::Error::external)?;
     let doc = table.get::<Option<String>>("doc")?.unwrap_or_default();
     let expose = keyword(
         service,
@@ -418,10 +431,10 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         },
         Scope::Host,
     )?;
-    let registration = table.get::<Option<bool>>("registration")?.unwrap_or(false);
-    let optional = table.get::<Option<bool>>("optional")?.unwrap_or(false);
-    let confined = table.get::<Option<bool>>("confined")?.unwrap_or(false);
-    let baseline = table.get::<Option<bool>>("baseline")?.unwrap_or(false);
+    let registration = attrs.registration.unwrap_or(false);
+    let optional = attrs.optional.unwrap_or(false);
+    let confined = attrs.confined.unwrap_or(false);
+    let baseline = attrs.baseline.unwrap_or(false);
     if baseline && expose != Expose::Spi {
         return Err(error(service, format!("`{method}`: `baseline = true` requires `expose = \"spi\"`")));
     }

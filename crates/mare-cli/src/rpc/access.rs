@@ -25,10 +25,9 @@ pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
-/// Protocol methods never granted to a peer: a slash command can do anything the user can
-/// (SPEC 5.8.1 part six, D16), and `session.transition` / `session.record` are `access = "primary"`
-/// in SPEC §5.8.1, so running them is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN, methods::SESSION_TRANSITION, methods::SESSION_RECORD];
+/// Protocol methods never granted to a peer: `session.transition` / `session.record` are
+/// `access = "primary"` in SPEC §5.8.1, so running them is the primary's.
+const PRIMARY_ONLY: &[&str] = &[methods::SESSION_TRANSITION, methods::SESSION_RECORD];
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
@@ -46,9 +45,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::SERVICES_REGISTER,
     methods::SERVICES_UNREGISTER,
     methods::REGISTRATIONS_RELEASE,
-    methods::COMMANDS_REGISTER,
-    methods::COMMANDS_LIST,
-    methods::COMMANDS_UNREGISTER,
     methods::PROVIDERS_REGISTER,
     methods::PROVIDERS_UNREGISTER,
     methods::SESSION_NEW,
@@ -69,7 +65,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::OPTIONS_GET,
     methods::OPTIONS_SET,
     methods::CONFIG_DESCRIBE,
-    methods::COMMAND_RUN,
     methods::STATE_GET,
     methods::STATE_SNAPSHOT,
     methods::STATE_COMPARE_EXCHANGE,
@@ -79,9 +74,6 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::EVENTS_SUBSCRIBE,
     methods::TOOLS_REGISTER,
     methods::TOOLS_UNREGISTER,
-    methods::HOOKS_SUBSCRIBE,
-    methods::HOOKS_UNSUBSCRIBE,
-    methods::HOOKS_NEXT,
     methods::SESSION_MESSAGES,
     methods::SESSION_ENTRIES,
     methods::SESSION_RECORD,
