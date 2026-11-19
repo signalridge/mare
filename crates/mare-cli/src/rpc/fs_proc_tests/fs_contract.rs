@@ -39,7 +39,17 @@ async fn fs_contract_validates_schema_and_uses_snake_case_payloads() {
 
             let capped =
                 call_rpc(&mut cw, &mut cr, 4, "fs.read", json!({"path": "dir/item.txt", "max_bytes": 5})).await;
-            assert!(capped.get("error").is_some(), "max_bytes exceeded must fail: {capped}");
+            assert_eq!(
+                capped["error"]["data"]["code"], "fs.too_large",
+                "max_bytes exceeded must fail with fs.too_large: {capped}"
+            );
+
+            let missing_rd = call_rpc(&mut cw, &mut cr, 10, "fs.read", json!({"path": "dir/missing.txt"})).await;
+            assert_eq!(missing_rd["error"]["data"]["code"], "fs.not_found", "{missing_rd}");
+            let missing_st = call_rpc(&mut cw, &mut cr, 11, "fs.stat", json!({"path": "dir/missing.txt"})).await;
+            assert_eq!(missing_st["error"]["data"]["code"], "fs.not_found", "{missing_st}");
+            let missing_ls = call_rpc(&mut cw, &mut cr, 12, "fs.list", json!({"path": "missing_dir"})).await;
+            assert_eq!(missing_ls["error"]["data"]["code"], "fs.not_found", "{missing_ls}");
 
             let listed = call_rpc(
                 &mut cw,
@@ -144,10 +154,22 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
                 (7, outside_file.to_string_lossy().into_owned()),
             ] {
                 let rd = call_rpc(&mut cw, &mut cr, id, "fs.read", json!({"path": bad_read})).await;
-                assert!(rd.get("error").is_some(), "expected sandbox read denial for {id}: {rd}");
+                assert_eq!(rd["error"]["data"]["code"], "denied", "expected sandbox read denial for {id}: {rd}");
                 let st = call_rpc(&mut cw, &mut cr, id + 10, "fs.stat", json!({"path": bad_read})).await;
-                assert!(st.get("error").is_some(), "expected sandbox stat denial for {id}: {st}");
+                assert_eq!(st["error"]["data"]["code"], "denied", "expected sandbox stat denial for {id}: {st}");
             }
+            let denied_missing = call_rpc(
+                &mut cw,
+                &mut cr,
+                19,
+                "fs.read",
+                json!({"path": outside.path().join("does-not-exist.txt").to_string_lossy()}),
+            )
+            .await;
+            assert_eq!(
+                denied_missing["error"]["data"]["code"], "denied",
+                "policy denial must happen before existence check: {denied_missing}"
+            );
 
             let listed = call_rpc(&mut cw, &mut cr, 20, "fs.list", json!({"path": "."})).await;
             let names: Vec<&str> = listed["result"]["data"]
@@ -176,7 +198,7 @@ async fn fs_contract_enforces_sandbox_boundaries_across_rpc_and_lua() {
                 )
                 .await
                 .unwrap_err();
-            assert_eq!(ro_lua.code(), "fs.io_failed", "read-only must deny fs service export write outside exec_ctx: {ro_lua}");
+            assert_eq!(ro_lua.code(), "denied", "read-only must deny fs service export write outside exec_ctx: {ro_lua}");
             let rpc_ro = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -278,8 +300,8 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
                     .unwrap_err();
                 assert_eq!(
                     err.code(),
-                    "fs.io_failed",
-                    "kernel service export write to {} must fail with fs.io_failed: {err}",
+                    "denied",
+                    "kernel service export write to {} must fail with denied: {err}",
                     protected_lua.display()
                 );
             }
@@ -770,7 +792,7 @@ async fn fs_contract_create_new_refuses_existing_file() {
                     json!({"path": "existing.txt", "data_base64": new_payload, "create_new": true, "atomic": atomic}),
                 )
                 .await;
-                assert_eq!(res["error"]["data"]["code"], "fs.io_failed", "create_new atomic={atomic}: {res}");
+                assert_eq!(res["error"]["data"]["code"], "fs.already_exists", "create_new atomic={atomic}: {res}");
             }
             assert_eq!(std::fs::read_to_string(ws.path().join("existing.txt")).unwrap(), "original-bytes");
 

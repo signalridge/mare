@@ -43,6 +43,39 @@ fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
         .unwrap_or(0)
 }
 
+fn fs_nil_err(lua: &Lua, e: &std::io::Error) -> mlua::Result<MultiValue> {
+    use std::io::ErrorKind;
+    let msg = e.to_string();
+    let kind = if (e.kind() == ErrorKind::PermissionDenied
+        && (msg.contains("sandbox:") || msg.contains("blocked by policy") || msg.contains("outside")))
+        || msg.contains("sandbox:")
+    {
+        Some("denied")
+    } else if msg.contains("(too_large)") {
+        Some("too_large")
+    } else if e.kind() == ErrorKind::NotFound {
+        Some("not_found")
+    } else if e.kind() == ErrorKind::AlreadyExists {
+        Some("already_exists")
+    } else {
+        None
+    };
+    Ok(MultiValue::from_vec(match kind {
+        Some(k) => vec![Value::Nil, Value::String(lua.create_string(&msg)?), Value::String(lua.create_string(k)?)],
+        None => vec![Value::Nil, Value::String(lua.create_string(&msg)?)],
+    }))
+}
+
+fn fs_policy_nil_err(lua: &Lua, e: mlua::Error) -> mlua::Result<MultiValue> {
+    let msg = e.to_string();
+    let denied = msg.contains("sandbox:");
+    Ok(MultiValue::from_vec(if denied {
+        vec![Value::Nil, Value::String(lua.create_string(&msg)?), Value::String(lua.create_string("denied")?)]
+    } else {
+        vec![Value::Nil, Value::String(lua.create_string(&msg)?)]
+    }))
+}
+
 fn resolve_and_check_exec_read(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
     let physical = crate::ossandbox::resolve(path);
     super::read::check_with_resolved(path, &physical, |target| {
@@ -120,7 +153,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let strict = bool_opt(opts.as_ref(), "strict")?;
             let physical = match resolve_and_check_exec_read(lua, &path) {
                 Ok(p) => p,
-                Err(e) if strict => return nil_err(lua, e),
+                Err(e) if strict => return fs_policy_nil_err(lua, e),
                 Err(e) => return Err(e),
             };
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c)?;
@@ -128,12 +161,12 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             if !policies.is_empty()
                 && let Err(e) = super::read::check_read_resolved(&policies, &path, &physical, &policy_cwd)
             {
-                return if strict { nil_err(lua, e) } else { Ok(MultiValue::from_vec(vec![Value::Nil])) };
+                return if strict { fs_nil_err(lua, &e) } else { Ok(MultiValue::from_vec(vec![Value::Nil])) };
             }
             let target = physical;
             let m = match std::fs::metadata(&target) {
                 Ok(m) => m,
-                Err(e) if strict => return nil_err(lua, e),
+                Err(e) if strict => return fs_nil_err(lua, &e),
                 Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
             };
             let t = lua.create_table()?;
@@ -219,7 +252,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     // thread: copying 128 MiB into fresh Lua memory stalled timers ~160 ms on
                     // Windows, where first-touch page faults are slow
                     Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_external_string(b)?)])),
-                    Err(e) => nil_err(&lua, e),
+                    Err(e) => fs_nil_err(&lua, &e),
                 }
             }
         })?,
@@ -396,7 +429,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 .map_err(rt_err)?;
                 match r {
                     Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
-                    Err(e) => nil_err(&lua, e),
+                    Err(e) => fs_nil_err(&lua, &e),
                 }
             }
         })?,
@@ -520,7 +553,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         }
                         Ok(MultiValue::from_vec(vec![Value::Table(t)]))
                     }
-                    Err(e) => nil_err(&lua, e),
+                    Err(e) => fs_nil_err(&lua, &e),
                 }
             }
         })?,
