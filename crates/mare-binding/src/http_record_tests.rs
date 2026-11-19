@@ -580,3 +580,126 @@ fn a_non_utf8_body_holding_a_token_is_refused() {
     let it = interaction(&req, 200, Some("image/png"), &plain, None).unwrap();
     assert_eq!(it["response"]["bodyEncoding"], "base64", "a binary body without a credential is kept: {it}");
 }
+
+// Backlog HTTP-RECORD-DEEP-ENCODINGS (review/batch/b-http-secret/terra.md): base64 tool outputs
+// (Kubernetes secrets, URL-safe tokens, base64-encoded JSON or UTF-16 text) and secrets split across
+// SSE JSON delta events must still trigger refusal before writing the cassette.
+#[test]
+fn append_refuses_a_credential_in_base64_or_split_across_sse_events() {
+    const TEST: &str = "http_record::tests::append_refuses_a_credential_in_base64_or_split_across_sse_events";
+    const KEY: &str = "MARE_COV_DEEP_SECRET_7F3A19";
+    const VALUE: &str = "deep-secret-token-7f3a19+/_=";
+    if std::env::var("MARE_COV_HTTP_RECORD_CHILD").as_deref() != Ok(TEST) {
+        run_isolated(TEST, &[(KEY, std::ffi::OsStr::new(VALUE))]);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.json");
+    append(&path, json!({ "id": 1 }), None).unwrap();
+
+    let std_b64 = base64::engine::general_purpose::STANDARD.encode(VALUE.as_bytes());
+    let url_b64_nopad = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(VALUE.as_bytes());
+    let json_b64 = base64::engine::general_purpose::STANDARD.encode(json!({ "db": VALUE }).to_string().as_bytes());
+    let utf16_b64 = base64::engine::general_purpose::STANDARD
+        .encode([0xFFu8, 0xFE].into_iter().chain(VALUE.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<_>>());
+
+    let sse_openai_tool = concat_sse(&[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"secret\":\""}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":&VALUE[..12]}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":format!("{}\"}}", &VALUE[12..])}}]}}]}),
+    ]);
+    let sse_anthropic_text = concat_sse(&[
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":&VALUE[..10]}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":&VALUE[10..]}}),
+    ]);
+    let sse_responses_b64 = concat_sse(&[
+        json!({"type":"response.output_text.delta","output_index":0,"delta":&std_b64[..10]}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":&std_b64[10..]}),
+    ]);
+
+    let req_only = |body: String| RequestSnapshot {
+        method: "POST".into(),
+        url: "https://api.example.com/v1/chat".into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: Some(body.into_bytes()),
+    };
+    let sse_resp = |sse: String| {
+        (
+            RequestSnapshot {
+                method: "POST".into(),
+                url: "https://api.example.com/v1/chat".into(),
+                headers: vec![],
+                body: None,
+            },
+            "text/event-stream",
+            sse,
+        )
+    };
+
+    let mut cases: Vec<(&str, RequestSnapshot, &str, String)> = vec![
+        (
+            "k8s-base64",
+            req_only(json!({"messages":[{"content":json!({"data":{"pw":std_b64}}).to_string()}]}).to_string()),
+            "application/json",
+            "{}".into(),
+        ),
+        (
+            "url-safe-nopad-base64",
+            req_only(json!({"payload": url_b64_nopad}).to_string()),
+            "application/json",
+            "{}".into(),
+        ),
+        ("json-inside-base64", req_only(json!({"blob": json_b64}).to_string()), "application/json", "{}".into()),
+        ("utf16-inside-base64", req_only(json!({"blob": utf16_b64}).to_string()), "application/json", "{}".into()),
+        (
+            "basic-auth-base64",
+            req_only(json!({"auth": format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("u:{VALUE}")))}).to_string()),
+            "application/json",
+            "{}".into(),
+        ),
+    ];
+    for (name, sse) in [
+        ("sse-openai-tool", sse_openai_tool),
+        ("sse-anthropic-text", sse_anthropic_text),
+        ("sse-responses-b64", sse_responses_b64),
+    ] {
+        let (req, ct, body) = sse_resp(sse);
+        cases.push((name, req, ct, body));
+    }
+
+    let mut leaked = vec![];
+    for (name, req, resp_ct, resp_body) in cases {
+        let before = std::fs::read(&path).unwrap();
+        let chunks = [(0, Bytes::from(resp_body.into_bytes()))];
+        match interaction(&req, 200, Some(resp_ct), &chunks, None).and_then(|it| append(&path, it, None)) {
+            Err(error) if error.contains(&format!("value of ${KEY}")) => {
+                assert_eq!(std::fs::read(&path).unwrap(), before, "{name}: cassette modified on refusal");
+            }
+            outcome => leaked.push(format!("{name}: {outcome:?}")),
+        }
+    }
+    assert!(leaked.is_empty(), "not refused for deep credential: {leaked:?}");
+
+    let sk_sse = concat_sse(&[
+        json!({"choices":[{"index":0,"delta":{"content":"here is sk-ant-01234"}}]}),
+        json!({"choices":[{"index":0,"delta":{"content":"56789abcdef"}}]}),
+    ]);
+    let (sk_req, sk_ct, sk_body) = sse_resp(sk_sse);
+    let err = interaction(&sk_req, 200, Some(sk_ct), &[(0, Bytes::from(sk_body))], None)
+        .and_then(|it| append(&path, it, None))
+        .unwrap_err();
+    assert!(err.contains("sk- key"), "split sk- key across SSE events must be refused: {err}");
+
+    let safe_b64 = base64::engine::general_purpose::STANDARD.encode(b"ordinary non-secret payload");
+    let safe_sse = concat_sse(&[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \""}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Paris\"}"}}]}}]}),
+    ]);
+    let safe_req = req_only(json!({"note": safe_b64}).to_string());
+    let it = interaction(&safe_req, 200, Some("text/event-stream"), &[(0, Bytes::from(safe_sse))], None).unwrap();
+    append(&path, it, None).unwrap();
+}
+
+fn concat_sse(events: &[Value]) -> String {
+    events.iter().map(|v| format!("data: {v}\n\n")).collect::<String>() + "data: [DONE]\n\n"
+}

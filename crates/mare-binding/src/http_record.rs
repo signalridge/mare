@@ -17,6 +17,7 @@
 //! variable) before it is written: a hit refuses the write and leaves the existing file untouched. `MARE_RECORD_PHASE=<label>` tags interactions
 //! with a session phase (`metadata.phases`, one label per interaction).
 
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
@@ -162,11 +163,7 @@ fn interaction(
             // not UTF-8 (binary, text cut mid-character, or UTF-16 text): stored as base64, where the
             // write-time scan cannot see a secret — its text form is checked first (what a BOM says
             // the text is, else lossy UTF-8), and a credential refuses it
-            let bytes = e.as_bytes();
-            let text = match encoding_rs::Encoding::for_bom(bytes) {
-                Some((encoding, bom)) => encoding.decode_without_bom_handling(&bytes[bom..]).0.into_owned(),
-                None => String::from_utf8_lossy(bytes).into_owned(),
-            };
+            let text = decode_utf8_or_bom_lossy(e.as_bytes());
             let mut hits = vec![];
             decoded_secrets(&Value::String(text.clone()), 0, &mut hits);
             if redact_body(text.as_bytes(), content_type).1 {
@@ -302,12 +299,114 @@ fn form_decode(raw: &str) -> String {
     url::form_urlencoded::parse(format!("k={raw}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default()
 }
 
+fn decode_utf8_or_bom_lossy(bytes: &[u8]) -> String {
+    match encoding_rs::Encoding::for_bom(bytes) {
+        Some((encoding, bom)) => encoding.decode_without_bom_handling(&bytes[bom..]).0.into_owned(),
+        None => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Decode a standalone base64 (or `"Basic <b64>"`) token if it yields UTF-8 or BOM-tagged text.
+fn decode_base64_text(raw: &str) -> Option<String> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .as_bytes()
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case(b"basic "))
+        .map_or(trimmed, |_| trimmed[6..].trim_start());
+    // 8-byte minimum credential value encodes to >= 11 unpadded base64 characters.
+    if candidate.len() < 11 {
+        return None;
+    }
+    let decoded = [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD]
+        .into_iter()
+        .find_map(|engine| engine.decode(candidate).ok())?;
+    if decoded.len() < 8 {
+        return None;
+    }
+    if let Some((encoding, bom)) = encoding_rs::Encoding::for_bom(&decoded) {
+        return Some(encoding.decode_without_bom_handling(&decoded[bom..]).0.into_owned());
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Reassemble multi-event JSON SSE string deltas (`data: {...}`) by stream slot & field path so
+/// credentials split across streamed chunks or tool-call arguments cannot evade scanning.
+fn sse_assembled_streams(raw: &str) -> Vec<String> {
+    if !raw.contains("data:") {
+        return Vec::new();
+    }
+    let events: Vec<Value> = raw
+        .lines()
+        .filter_map(|line| line.trim_end_matches('\r').strip_prefix("data:"))
+        .map(str::trim)
+        .filter(|payload| !payload.is_empty() && *payload != "[DONE]")
+        .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
+        .collect();
+    if events.len() < 2 {
+        return Vec::new();
+    }
+    let mut streams: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut path = String::new();
+    for event in &events {
+        collect_sse_strings(event, &mut path, &mut streams);
+    }
+    streams.into_values().filter_map(|(count, buf)| (count > 1).then_some(buf)).collect()
+}
+
+fn collect_sse_strings(value: &Value, path: &mut String, out: &mut BTreeMap<String, (usize, String)>) {
+    match value {
+        Value::String(s) if !s.is_empty() => {
+            let entry = out.entry(path.clone()).or_insert_with(|| (0, String::new()));
+            entry.0 += 1;
+            entry.1.push_str(s);
+        }
+        Value::Array(items) => {
+            let base = path.len();
+            for (i, item) in items.iter().enumerate() {
+                let slot = item.get("index").and_then(Value::as_u64).unwrap_or(i as u64);
+                path.push('[');
+                path.push_str(&slot.to_string());
+                path.push(']');
+                collect_sse_strings(item, path, out);
+                path.truncate(base);
+            }
+        }
+        Value::Object(map) => {
+            let base = path.len();
+            for key in ["output_index", "content_index", "index"] {
+                if let Some(idx) = map.get(key).and_then(Value::as_u64) {
+                    path.push('#');
+                    path.push_str(&idx.to_string());
+                }
+            }
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "id" | "model" | "object" | "role" | "type" | "finish_reason" | "stop_reason" | "signature"
+                ) {
+                    continue;
+                }
+                let before_field = path.len();
+                path.push('.');
+                path.push_str(k);
+                collect_sse_strings(v, path, out);
+                path.truncate(before_field);
+            }
+            path.truncate(base);
+        }
+        _ => {}
+    }
+}
+
 /// Secrets in what `value` decodes to: every JSON string as it is (no JSON escapes); each form /
 /// percent-decoded component that decoding changed (a form body re-encoded after a field was
 /// redacted, or kept in the client's encoding; a re-encoded URL query; a value that is itself
-/// encoded, as a whole URL in one query value), scanned again as a string; and a string that is
-/// JSON itself (an object, an array or a string literal). The serialized cassette holds these only
-/// in encoded form, where a known credential is not found verbatim.
+/// encoded, as a whole URL in one query value), scanned again as a string; standalone base64 (or
+/// `Basic <b64>`) payloads yielding UTF-8 / BOM text; reassembled SSE `data:` JSON string streams;
+/// and a string that is JSON itself (an object, an array or a string literal). The serialized
+/// cassette holds these only in encoded form, where a known credential is not found verbatim.
 fn decoded_secrets(value: &Value, depth: usize, hits: &mut Vec<String>) {
     match value {
         Value::String(s) => {
@@ -331,6 +430,12 @@ fn decoded_secrets(value: &Value, depth: usize, hits: &mut Vec<String>) {
                 serde_json::from_str::<Value>(s)
             {
                 decoded_secrets(&inner, depth + 1, hits);
+            }
+            if let Some(decoded) = decode_base64_text(s) {
+                decoded_secrets(&Value::String(decoded), depth + 1, hits);
+            }
+            for assembled in sse_assembled_streams(s) {
+                decoded_secrets(&Value::String(assembled), depth + 1, hits);
             }
         }
         Value::Array(items) => items.iter().for_each(|item| decoded_secrets(item, depth, hits)),
