@@ -78,6 +78,19 @@ pub fn parse_with(command: &str, shell: Shell, budget: Budget, sinks: &[String])
     }
 }
 
+/// Analyze a literal argument vector constructed from a `mare.tool.command` template using the
+/// same nested-shell and wrapper rules as `parse_with`, without shell word-splitting.
+pub fn parse_argv(argv: Vec<String>, shell: Shell, budget: Budget, sinks: &[String]) -> Parsed {
+    if argv.is_empty() {
+        return Parsed::no("no command");
+    }
+    let segments = vec![Segment { argv, op: None }];
+    match shell {
+        Shell::Bash => finalize_bash_segments(segments, budget, 0, sinks),
+        Shell::PowerShell => finalize_powershell_segments(segments, 0),
+    }
+}
+
 // ---- bash ---------------------------------------------------------------------------------------
 
 const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "ash"];
@@ -208,6 +221,10 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     if let Some(reason) = reject_reason {
         return Parsed::no_with(reason, segments);
     }
+    finalize_bash_segments(segments, budget, depth, sinks)
+}
+
+fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sinks: &[String]) -> Parsed {
     if segments.is_empty() {
         return Parsed::no("no command");
     }
@@ -446,6 +463,10 @@ fn parse_powershell(src: &str, depth: u8) -> Parsed {
     } else if pending_op.is_some() {
         return Parsed::no("syntax error");
     }
+    finalize_powershell_segments(segments, depth)
+}
+
+fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
     if segments.is_empty() {
         return Parsed::no("no command");
     }

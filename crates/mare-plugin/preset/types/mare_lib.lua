@@ -181,11 +181,23 @@ function M.prompt_section(ctx, def) end
 ---@type {llm: integer, mcp: integer, context: integer}
 M.READY_ORDER = {}
 
+--- Policy-relevant subset of a tool definition or call info.
+---@param src? table
+---@return table
+function M.tool_policy_info(src) end
+
 --- Canonical call/metadata binding for a frozen policy evaluation (not an authorization token).
 ---@param call table
 ---@param info? table
 ---@return string
 function M.policy_binding(call, info) end
+
+--- Expand a `command.argv` placeholder template with `args` and optional `defaults`.
+---@param tpl string[]
+---@param defaults? table<string, string|number|boolean>
+---@param args? table
+---@return string[]|nil argv, string? err
+function M.expand_argv_template(tpl, defaults, args) end
 
 ---@param inbox table
 ---@return boolean

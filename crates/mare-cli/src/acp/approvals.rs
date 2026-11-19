@@ -15,12 +15,10 @@ use tokio_util::sync::CancellationToken;
 use mare_host::Host;
 
 fn acp_tool_kind(info: &J) -> ToolKind {
-    if info.get("command_tool").and_then(|v| v.as_bool()) == Some(true) {
-        return ToolKind::Execute;
-    }
-    match info.get("side_effect").and_then(|v| v.as_str()) {
-        Some("read") => ToolKind::Read,
-        Some("write") => ToolKind::Edit,
+    match super::helpers::acp_tool_kind_str(info) {
+        "execute" => ToolKind::Execute,
+        "read" => ToolKind::Read,
+        "edit" => ToolKind::Edit,
         _ => ToolKind::Other,
     }
 }

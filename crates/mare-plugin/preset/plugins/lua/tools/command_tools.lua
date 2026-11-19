@@ -20,7 +20,6 @@ return function(D)
 			end
 		end
 		table.sort(required)
-		local first = def.command[1]
 		local argv_template = {}
 		for i, item in ipairs(def.command) do
 			argv_template[i] = item
@@ -48,35 +47,13 @@ return function(D)
 				return ("%s(%s)"):format(def.name, table.concat(parts, ", "))
 			end,
 			execute = function(a, t)
-				local argv = {}
-				for i, item in ipairs(def.command) do
-					if i > 1 then
-						local only = string.match(item, "^{([%w_]+)}$")
-						if only then
-							local v = a[only]
-							if v == nil and def.params[only] then
-								v = def.params[only].default
-							end
-							if v ~= nil then
-								argv[#argv + 1] = tostring(v)
-							end
-						else
-							argv[#argv + 1] = (
-								string.gsub(item, "{([%w_]+)}", function(k)
-									local v = a[k]
-									if v == nil and def.params[k] then
-										v = def.params[k].default
-									end
-									return v ~= nil and tostring(v) or ""
-								end)
-							)
-						end
-					end
-				end
+				local expanded, err = require("mare_lib").expand_argv_template(argv_template, defaults, a)
+				assert(expanded, err)
+				local cmd = table.remove(expanded, 1)
 				local pol = tools.env_policy(tools, ctx)
 				local r = mare.proc.run({
-					cmd = first,
-					args = argv,
+					cmd = cmd,
+					args = expanded,
 					stderr = "merge",
 					cancel = t.cancel,
 					env = tools.process_env(tools, ctx),

@@ -200,6 +200,13 @@ fn word_scan(script: &str, windows: bool) -> Option<Match> {
     })
 }
 
+fn script_match(script: &str, depth: usize, windows: bool) -> Option<Match> {
+    match parse_literal(script) {
+        Some(cmds) => cmds.iter().find_map(|c| exec_match(c, depth + 1, windows)),
+        None => word_scan(script, windows),
+    }
+}
+
 fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
     if depth > MAX_DEPTH || argv.is_empty() {
         return None;
@@ -235,14 +242,14 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         "trap" => {
             let i = usize::from(rest.first().is_some_and(|a| a == "--"));
             let action = rest.get(i).filter(|a| !a.starts_with('-'))?;
-            return parse_literal(action)?.iter().find_map(|c| exec_match(c, depth + 1, windows));
+            return script_match(action, depth, windows);
         }
         // bash -c / -lc '<script>' (and sh, zsh, …)
         "bash" | "sh" | "zsh" | "dash" | "ksh" => {
             if let Some(pos) = rest.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
                 && let Some(script) = rest.get(pos + 1)
             {
-                return parse_literal(script)?.iter().find_map(|c| exec_match(c, depth + 1, windows));
+                return script_match(script, depth, windows);
             }
         }
         _ => {}

@@ -214,12 +214,7 @@ return function(D, projection)
 						arguments = snap.arguments,
 						snapshot = snap.hash,
 						approval_key = approval_key,
-					}, {
-						side_effect = def.side_effect,
-						idempotent = def.idempotent,
-						unconfined = def.unconfined,
-						permission_request = def.permission_request == true,
-					})
+					}, require("mare_lib").tool_policy_info(def))
 				end
 				local before_info = table.copy(info)
 				before_info.model = admit_model

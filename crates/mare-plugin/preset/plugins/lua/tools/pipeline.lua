@@ -80,14 +80,7 @@ return function(D)
 		if running then
 			running[tok] = true
 		end
-		local info = {
-			side_effect = def.side_effect,
-			idempotent = def.idempotent,
-			unconfined = def.unconfined,
-			permission_request = def.permission_request == true,
-			command_tool = def.command_tool == true,
-			command = def.command,
-		}
+		local info = require("mare_lib").tool_policy_info(def)
 		local function persisted(state, c)
 			return D.results.persist_state(opts.on_state, info, state, c)
 		end

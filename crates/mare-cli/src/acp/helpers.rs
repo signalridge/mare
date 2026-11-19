@@ -196,17 +196,30 @@ fn tool_kind_str(name: &str) -> &'static str {
     }
 }
 
-fn tool_call_update_start(id: &J, name: &str, arguments: &J) -> J {
+/// Derive ACP tool kind from kernel tool policy metadata (`command_tool`, `side_effect`).
+pub(super) fn acp_tool_kind_str(info: &J) -> &'static str {
+    if info.get("command_tool").and_then(|v| v.as_bool()) == Some(true) {
+        return "execute";
+    }
+    match info.get("side_effect").and_then(|v| v.as_str()) {
+        Some("read") => "read",
+        Some("write") => "edit",
+        _ => "other",
+    }
+}
+
+fn tool_call_update_start(id: &J, name: &str, arguments: &J, info: Option<&J>) -> J {
     let arg = arguments
         .as_object()
         .and_then(|o| o.get("path").or_else(|| o.get("command")))
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let kind = info.map(acp_tool_kind_str).unwrap_or_else(|| tool_kind_str(name));
     json!({
         "sessionUpdate": "tool_call",
         "toolCallId": id,
         "title": if arg.is_empty() { name.to_string() } else { format!("{name} {arg}") },
-        "kind": tool_kind_str(name),
+        "kind": kind,
         "status": "in_progress",
         "rawInput": arguments,
     })
@@ -248,7 +261,7 @@ pub(super) fn to_update(name: &str, p: &J) -> Option<J> {
         },
         "agent/tool-start" => {
             let c = &p["call"];
-            Some(tool_call_update_start(&c["id"], c["name"].as_str().unwrap_or("tool"), &c["arguments"]))
+            Some(tool_call_update_start(&c["id"], c["name"].as_str().unwrap_or("tool"), &c["arguments"], p.get("info")))
         }
         "agent/tool-end" => {
             let r = &p["result"];
@@ -344,7 +357,7 @@ pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {
                                     }
                                     let name = block.get("name").and_then(J::as_str).unwrap_or("tool");
                                     let args = block.get("arguments").unwrap_or(&J::Null);
-                                    out.push(tool_call_update_start(id_val, name, args));
+                                    out.push(tool_call_update_start(id_val, name, args, None));
                                 }
                             }
                             _ => {}

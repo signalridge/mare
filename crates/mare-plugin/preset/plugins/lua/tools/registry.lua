@@ -95,6 +95,10 @@ return function(D)
 			assert(type(def.command) == "table", "command declaration must be a table")
 			if def.command.shell ~= nil or def.command.arg ~= nil then
 				assert(
+					def.command.argv == nil and def.command.defaults == nil,
+					"command declaration cannot mix {shell, arg} and {argv}"
+				)
+				assert(
 					type(def.command.shell) == "string"
 						and def.command.shell ~= ""
 						and type(def.command.arg) == "string"

@@ -855,3 +855,85 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn command_tool_additional_permissions_survives_policy_binding_through_tools_execute() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("allowed")).unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let result_json: String = eval(
+            &h,
+            r#"
+            local ran, answered = 0, 0
+            local T = C.cordis:get("tools")
+            T:register("custom_cmd", {
+                description = "custom shell command tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "bash", arg = "cmd" },
+                parameters = {
+                    type = "object",
+                    properties = {
+                        cmd = { type = "string" },
+                        additional_permissions = { type = "object" },
+                        justification = { type = "string" },
+                        scope = { type = "string" },
+                    },
+                    required = { "cmd" },
+                },
+                execute = function(a)
+                    ran = ran + 1
+                    return { content = "ran:" .. tostring(a.cmd) }
+                end,
+            })
+            local approve_session = function()
+                answered = answered + 1
+                return { decision = "allow_session" }
+            end
+            local r1 = T:execute({
+                id = "cmd-add-1",
+                name = "custom_cmd",
+                arguments = {
+                    cmd = "echo one",
+                    additional_permissions = { write = { mare.cwd .. "/allowed" } },
+                    justification = "write report output",
+                    scope = "session",
+                },
+            }, { approve = approve_session })
+            local r2 = T:execute({
+                id = "cmd-add-2",
+                name = "custom_cmd",
+                arguments = {
+                    cmd = "echo two",
+                    additional_permissions = { write = { mare.cwd .. "/allowed" } },
+                    justification = "write second output",
+                    scope = "session",
+                },
+            }, { approve = approve_session })
+            return mare.json.encode({
+                r1_err = r1.is_error == true,
+                r1_refused = r1.refused == true,
+                r1_content = r1.content,
+                r2_err = r2.is_error == true,
+                r2_refused = r2.refused == true,
+                r2_content = r2.content,
+                ran = ran,
+                answered = answered,
+            })
+        "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["r1_err"], json!(false), "{v}");
+        assert_eq!(v["r1_refused"], json!(false), "{v}");
+        assert_eq!(v["r1_content"], json!("ran:echo one"), "{v}");
+        assert_eq!(v["r2_err"], json!(false), "{v}");
+        assert_eq!(v["r2_refused"], json!(false), "{v}");
+        assert_eq!(v["r2_content"], json!("ran:echo two"), "{v}");
+        assert_eq!(v["ran"], json!(2), "{v}");
+        assert!(v["answered"].as_u64().unwrap_or(0) >= 1, "{v}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -227,7 +227,7 @@ return function(D)
 				ps[#ps + 1] = tostring(sg.op or "") .. "\0" .. table.concat(norm_argv(sg.argv, false, shell), "\0")
 			end
 			key_cmd = table.concat(ps, " ; ")
-		elseif repr and repr.text then
+		elseif repr and repr.text and not missing_repr then
 			key_cmd = "=" .. tostring(repr.text)
 		else
 			key_cmd = "=" .. mare.json.encode(args)

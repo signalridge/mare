@@ -80,62 +80,6 @@ return function(D)
 		end
 		return out
 	end
-	local function expand_argv_template(spec, args)
-		local tpl = spec.argv
-		if
-			type(tpl) ~= "table"
-			or #tpl == 0
-			or type(tpl[1]) ~= "string"
-			or tpl[1] == ""
-			or tpl[1]:find("{", 1, true)
-		then
-			return nil, "command template executable must be a literal string"
-		end
-		local defaults = type(spec.defaults) == "table" and spec.defaults or nil
-		local argv = { tpl[1] }
-		for i = 2, #tpl do
-			local item = tpl[i]
-			if type(item) ~= "string" then
-				return nil, "command template item must be a string"
-			end
-			local only = string.match(item, "^{([%w_]+)}$")
-			if only then
-				local v = args[only]
-				if v == nil and defaults then
-					v = defaults[only]
-				end
-				if v ~= nil then
-					local vt = type(v)
-					if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
-						return nil, "command template argument is not analyzable"
-					end
-					argv[#argv + 1] = tostring(v)
-				end
-			else
-				local bad = false
-				local replaced = string.gsub(item, "{([%w_]+)}", function(k)
-					local v = args[k]
-					if v == nil and defaults then
-						v = defaults[k]
-					end
-					if v ~= nil then
-						local vt = type(v)
-						if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
-							bad = true
-							return ""
-						end
-					end
-					return v ~= nil and tostring(v) or ""
-				end)
-				if bad then
-					return nil, "command template argument is not analyzable"
-				end
-				argv[#argv + 1] = replaced
-			end
-		end
-		return argv
-	end
-
 	local function resolve_command(call, info)
 		if not (info and info.command_tool == true) then
 			return nil
@@ -169,13 +113,16 @@ return function(D)
 			return { kind = "shell", shell = shell, text = text }
 		end
 		if type(spec.argv) == "table" then
-			local argv, err = expand_argv_template(spec, args)
+			local argv, err = require("mare_lib").expand_argv_template(spec.argv, spec.defaults, args)
 			if not argv then
 				return { kind = "unanalyzable", reason = err }
 			end
+			local exe = argv[1] and argv[1]:match("[^/\\]+$")
+			exe = exe and exe:lower():gsub("%.exe$", "") or ""
+			local ps_bin = exe == "pwsh" or exe == "powershell"
 			return {
 				kind = "argv",
-				shell = mare.os == "windows" and "powershell" or "bash",
+				shell = (ps_bin or mare.os == "windows") and "powershell" or "bash",
 				argv = argv,
 				text = table.concat(argv, " "),
 			}
@@ -203,7 +150,7 @@ return function(D)
 		if repr.kind == "shell" then
 			parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
 		elseif repr.kind == "argv" then
-			parsed = { analyzable = true, segments = { { argv = repr.argv } } }
+			parsed = mare.text.shell_parse(repr.argv, { shell = shell, safe_sinks = popt.safe_sinks })
 		else
 			parsed = {
 				analyzable = false,
@@ -254,8 +201,9 @@ return function(D)
 			-- allow rules never apply; a forbidden/prompt rule whose command word appears
 			-- anywhere in the text still asks (unanalyzable syntax must not dodge it)
 			local seen = {}
-			if type(command) == "string" and command ~= "" then
-				local _, commands = mare.text.dangerous(command, { shell = shell })
+			local scan_cmd = parsed.script or command
+			if type(scan_cmd) == "string" and scan_cmd ~= "" then
+				local _, commands = mare.text.dangerous(scan_cmd, { shell = shell })
 				for _, argv in ipairs(commands or {}) do
 					if argv[1] then
 						seen[exe_key(argv[1], shell)] = true
@@ -263,7 +211,7 @@ return function(D)
 				end
 				-- A syntax error or unsupported shell may have no literal parse. Over-reporting
 				-- command-like words is safe for deny/prompt rules; it must never grant an allow.
-				for word in command:gmatch("[^%s;&|()<>\"'`]+") do
+				for word in scan_cmd:gmatch("[^%s;&|()<>\"'`]+") do
 					seen[exe_key(word, shell)] = true
 				end
 			end
