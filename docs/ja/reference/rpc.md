@@ -180,34 +180,47 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 #### `fs.list`
 
-Policy-constrained directory listing (filtered by `can_read`).
-
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `path` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
-
-Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `max_bytes` | `integer` |  |  |
 | `path` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data_base64` | `string` | はい |  |
 
 #### `fs.stat`
-
-Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `path` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `created_at_ms` | `integer` | はい |  |
+| `is_directory` | `boolean` | はい |  |
+| `is_file` | `boolean` | はい |  |
+| `mode` | `integer` |  |  |
+| `modified_at_ms` | `integer` | はい |  |
+| `nlink` | `integer` |  |  |
+| `size` | `integer` | はい |  |
 
 #### `fs.unwatch`
 
@@ -229,8 +242,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 結果: `FsWatchResult`
 
 #### `fs.write`
-
-Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1465,13 +1476,26 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `stop_unconfirmed` | `boolean` | はい |  |
+| `stopped` | `boolean` | はい |  |
+| `terminal_id` | `string` | はい |  |
 
 #### `terminal.list`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `terminal.open`
 
@@ -1502,7 +1526,30 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | はい |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | はい |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `line_begin` | `integer` | はい |  |
+| `line_end` | `integer` | はい |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | はい |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | はい |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | はい |  |
+| `terminal_id` | `string` | はい |  |
+| `text` | `string` | はい |  |
+| `total_lines` | `integer` | はい |  |
+| `truncated` | `boolean` | はい |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.resize`
 
@@ -1512,7 +1559,14 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` | はい | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cols` | `integer` | はい |  |
+| `ok` | `boolean` | はい |  |
+| `rows` | `integer` | はい |  |
+| `terminal_id` | `string` | はい |  |
 
 #### `terminal.send`
 
@@ -1525,7 +1579,28 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | はい |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | はい |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | はい |  |
+| `output` | `string` | はい |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | はい |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | はい |  |
+| `terminal_id` | `string` | はい |  |
+| `timed_out` | `boolean` | はい |  |
+| `truncated` | `boolean` | はい |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.signal`
 
@@ -1534,7 +1609,14 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | はい |  |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `delivered` | `boolean` | はい |  |
+| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | はい |  |
+| `target_pgid` | `integer` | はい |  |
+| `terminal_id` | `string` | はい |  |
 
 ### theme
 
@@ -1631,7 +1713,12 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `ui.markdown_cancel`
 
@@ -1650,7 +1737,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `id` | `string` | はい |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | はい |  |
-| `viewport` | `object` |  |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果: `mare.MarkdownSnapshot`
@@ -1694,7 +1781,11 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `text` | `string` | はい |  |
 | `timestamp` | `integer` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
 
 ### usage
 

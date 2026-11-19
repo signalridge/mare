@@ -255,6 +255,165 @@
       "type": "object"
     }
   },
+  "fs.list": {
+    "description": "List directory entries filtered by the active sandbox read policy.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "file_name": {
+                "type": "string"
+              },
+              "is_directory": {
+                "type": "boolean"
+              },
+              "is_file": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "file_name",
+              "is_file",
+              "is_directory"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "fs.read": {
+    "description": "Read a file as base64, bounded by active sandbox policy and optional max_bytes.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data_base64": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data_base64"
+      ],
+      "type": "object"
+    }
+  },
+  "fs.stat": {
+    "description": "Inspect file metadata within the active sandbox read policy.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at_ms": {
+          "type": "integer"
+        },
+        "is_directory": {
+          "type": "boolean"
+        },
+        "is_file": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "integer"
+        },
+        "modified_at_ms": {
+          "type": "integer"
+        },
+        "nlink": {
+          "type": "integer"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "is_file",
+        "is_directory",
+        "size",
+        "created_at_ms",
+        "modified_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "fs.write": {
+    "description": "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "atomic": {
+          "type": "boolean"
+        },
+        "create_new": {
+          "type": "boolean"
+        },
+        "data_base64": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "data_base64"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
   "jobs.background": {
     "description": "Mark a job as backgrounded so completion emits a notification.",
     "params": {
@@ -2125,6 +2284,618 @@
         "timed_out"
       ],
       "title": "mare.SubagentWaitResult",
+      "type": "object"
+    }
+  },
+  "terminal.close": {
+    "description": "Stop and close an owned PTY session cleanly.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "grace_ms": {
+          "description": "Optional SIGTERM grace period in milliseconds (0..30000, default 3000).",
+          "maximum": 30000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminal_id": {
+          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "exit_signal": {
+          "type": "integer"
+        },
+        "stop_unconfirmed": {
+          "type": "boolean"
+        },
+        "stopped": {
+          "type": "boolean"
+        },
+        "terminal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "stopped",
+        "stop_unconfirmed"
+      ],
+      "type": "object"
+    }
+  },
+  "terminal.list": {
+    "description": "List PTY sessions owned by the caller connection or plugin.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "alternate_screen": {
+                "type": "boolean"
+              },
+              "cols": {
+                "type": "integer"
+              },
+              "command_exit_code": {
+                "type": "integer"
+              },
+              "cursor": {
+                "type": "integer"
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "exit_signal": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pid": {
+                "type": "integer"
+              },
+              "prompt_generation": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "integer"
+              },
+              "screen": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "exited"
+                ],
+                "type": "string"
+              },
+              "terminal_id": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "view_truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "terminal_id",
+              "cols",
+              "rows",
+              "status",
+              "cursor",
+              "truncated"
+            ],
+            "title": "mare.TerminalSessionSnapshot",
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "terminal.open": {
+    "description": "Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "buffer_bytes": {
+          "maximum": 4194304,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "cols": {
+          "description": "Terminal columns (1..500, default 80).",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "emulate": {
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "Optional unique name within this owner (1..128 bytes).",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rows": {
+          "description": "Terminal rows (1..200, default 24).",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scrollback_lines": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "alternate_screen": {
+          "type": "boolean"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command_exit_code": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "exit_signal": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "prompt_generation": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "exited"
+          ],
+          "type": "string"
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "view_truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "cols",
+        "rows",
+        "status",
+        "cursor",
+        "truncated"
+      ],
+      "title": "mare.TerminalSessionSnapshot",
+      "type": "object"
+    }
+  },
+  "terminal.read": {
+    "description": "Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "cursor": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "description": "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
+          "maximum": 4194304,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "screen": {
+          "type": "boolean"
+        },
+        "terminal_id": {
+          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "wait_ms": {
+          "description": "Optional bounded wait in milliseconds (0..60000).",
+          "maximum": 60000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "terminal_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "alternate_screen": {
+          "type": "boolean"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command_exit_code": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "exit_signal": {
+          "type": "integer"
+        },
+        "line_begin": {
+          "type": "integer"
+        },
+        "line_end": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_cursor": {
+          "type": "integer"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "prompt_generation": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "exited"
+          ],
+          "type": "string"
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "total_lines": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "view_truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "cols",
+        "rows",
+        "status",
+        "cursor",
+        "truncated",
+        "text",
+        "total_lines",
+        "line_begin",
+        "line_end",
+        "next_cursor"
+      ],
+      "type": "object"
+    }
+  },
+  "terminal.resize": {
+    "description": "Resize an owned PTY window.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cols": {
+          "description": "Terminal columns (1..500, default 80).",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "Terminal rows (1..200, default 24).",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "terminal_id": {
+          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cols": {
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "terminal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "cols",
+        "rows",
+        "ok"
+      ],
+      "type": "object"
+    }
+  },
+  "terminal.send": {
+    "description": "Send input bytes/text to an owned PTY and optionally wait for output/exit, capped at `max_bytes` bytes.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "description": "Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`.",
+          "maximum": 4194304,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "screen": {
+          "type": "boolean"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "terminal_id": {
+          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "wait_ms": {
+          "description": "Optional bounded wait in milliseconds (0..60000).",
+          "maximum": 60000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "terminal_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "alternate_screen": {
+          "type": "boolean"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command_exit_code": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "exit_signal": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_cursor": {
+          "type": "integer"
+        },
+        "output": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "prompt_generation": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "exited"
+          ],
+          "type": "string"
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "view_truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "cols",
+        "rows",
+        "status",
+        "cursor",
+        "truncated",
+        "output",
+        "next_cursor",
+        "timed_out"
+      ],
+      "type": "object"
+    }
+  },
+  "terminal.signal": {
+    "description": "Deliver a signal to the foreground process group of an owned PTY.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "signal": {
+          "enum": [
+            "SIGINT",
+            "SIGTERM",
+            "SIGKILL",
+            "SIGTSTP",
+            "SIGHUP"
+          ],
+          "type": "string"
+        },
+        "terminal_id": {
+          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "signal"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "type": "boolean"
+        },
+        "signal": {
+          "enum": [
+            "SIGINT",
+            "SIGTERM",
+            "SIGKILL",
+            "SIGTSTP",
+            "SIGHUP"
+          ],
+          "type": "string"
+        },
+        "target_pgid": {
+          "type": "integer"
+        },
+        "terminal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminal_id",
+        "signal",
+        "target_pgid",
+        "delivered"
+      ],
       "type": "object"
     }
   },

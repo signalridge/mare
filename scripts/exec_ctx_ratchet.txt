@@ -5,7 +5,6 @@ crates/mare-binding/src/clipboard.rs
 crates/mare-binding/src/fs/dir.rs
 crates/mare-binding/src/fs/mod.rs
 crates/mare-binding/src/fs/no_follow.rs
-crates/mare-binding/src/fs/read.rs
 crates/mare-binding/src/fs/write.rs
 crates/mare-binding/src/http_record.rs
 crates/mare-binding/src/http_serve_auth.rs

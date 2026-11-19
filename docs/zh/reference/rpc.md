@@ -180,34 +180,47 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 #### `fs.list`
 
-Policy-constrained directory listing (filtered by `can_read`).
-
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
-
-Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `max_bytes` | `integer` |  |  |
 | `path` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data_base64` | `string` | 是 |  |
 
 #### `fs.stat`
-
-Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `created_at_ms` | `integer` | 是 |  |
+| `is_directory` | `boolean` | 是 |  |
+| `is_file` | `boolean` | 是 |  |
+| `mode` | `integer` |  |  |
+| `modified_at_ms` | `integer` | 是 |  |
+| `nlink` | `integer` |  |  |
+| `size` | `integer` | 是 |  |
 
 #### `fs.unwatch`
 
@@ -229,8 +242,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 结果: `FsWatchResult`
 
 #### `fs.write`
-
-Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1465,13 +1476,26 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `stop_unconfirmed` | `boolean` | 是 |  |
+| `stopped` | `boolean` | 是 |  |
+| `terminal_id` | `string` | 是 |  |
 
 #### `terminal.list`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `terminal.open`
 
@@ -1502,7 +1526,30 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | 是 |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | 是 |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `line_begin` | `integer` | 是 |  |
+| `line_end` | `integer` | 是 |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | 是 |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | 是 |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | 是 |  |
+| `terminal_id` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+| `total_lines` | `integer` | 是 |  |
+| `truncated` | `boolean` | 是 |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.resize`
 
@@ -1512,7 +1559,14 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `rows` | `integer` | 是 | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cols` | `integer` | 是 |  |
+| `ok` | `boolean` | 是 |  |
+| `rows` | `integer` | 是 |  |
+| `terminal_id` | `string` | 是 |  |
 
 #### `terminal.send`
 
@@ -1525,7 +1579,28 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | 是 |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | 是 |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | 是 |  |
+| `output` | `string` | 是 |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | 是 |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | 是 |  |
+| `terminal_id` | `string` | 是 |  |
+| `timed_out` | `boolean` | 是 |  |
+| `truncated` | `boolean` | 是 |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.signal`
 
@@ -1534,7 +1609,14 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
 | `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `delivered` | `boolean` | 是 |  |
+| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
+| `target_pgid` | `integer` | 是 |  |
+| `terminal_id` | `string` | 是 |  |
 
 ### theme
 
@@ -1631,7 +1713,12 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `ui.markdown_cancel`
 
@@ -1650,7 +1737,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `id` | `string` | 是 |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | 是 |  |
-| `viewport` | `object` |  |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | 是 |  |
 
 结果: `mare.MarkdownSnapshot`
@@ -1694,7 +1781,11 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `text` | `string` | 是 |  |
 | `timestamp` | `integer` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
 
 ### usage
 

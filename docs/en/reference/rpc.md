@@ -180,34 +180,47 @@ Result: `OkResult`
 
 #### `fs.list`
 
-Policy-constrained directory listing (filtered by `can_read`).
-
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
-
-Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE_BENEATH`).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `max_bytes` | `integer` |  |  |
 | `path` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data_base64` | `string` | yes |  |
 
 #### `fs.stat`
-
-Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `mode`, `nlink`).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `created_at_ms` | `integer` | yes |  |
+| `is_directory` | `boolean` | yes |  |
+| `is_file` | `boolean` | yes |  |
+| `mode` | `integer` |  |  |
+| `modified_at_ms` | `integer` | yes |  |
+| `nlink` | `integer` |  |  |
+| `size` | `integer` | yes |  |
 
 #### `fs.unwatch`
 
@@ -229,8 +242,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 Result: `FsWatchResult`
 
 #### `fs.write`
-
-Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and active snapshot capture).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1465,13 +1476,26 @@ Result: `mare.SubagentWaitResult`
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `stop_unconfirmed` | `boolean` | yes |  |
+| `stopped` | `boolean` | yes |  |
+| `terminal_id` | `string` | yes |  |
 
 #### `terminal.list`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `terminal.open`
 
@@ -1502,7 +1526,30 @@ Result: `mare.TerminalSessionSnapshot`
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | yes |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | yes |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `line_begin` | `integer` | yes |  |
+| `line_end` | `integer` | yes |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | yes |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | yes |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | yes |  |
+| `terminal_id` | `string` | yes |  |
+| `text` | `string` | yes |  |
+| `total_lines` | `integer` | yes |  |
+| `truncated` | `boolean` | yes |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.resize`
 
@@ -1512,7 +1559,14 @@ Result: `object`
 | `rows` | `integer` | yes | Terminal rows (1..200, default 24). |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cols` | `integer` | yes |  |
+| `ok` | `boolean` | yes |  |
+| `rows` | `integer` | yes |  |
+| `terminal_id` | `string` | yes |  |
 
 #### `terminal.send`
 
@@ -1525,7 +1579,28 @@ Result: `object`
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `alternate_screen` | `boolean` |  |  |
+| `cols` | `integer` | yes |  |
+| `command_exit_code` | `integer` |  |  |
+| `cursor` | `integer` | yes |  |
+| `exit_code` | `integer` |  |  |
+| `exit_signal` | `integer` |  |  |
+| `name` | `string` |  |  |
+| `next_cursor` | `integer` | yes |  |
+| `output` | `string` | yes |  |
+| `pid` | `integer` |  |  |
+| `prompt_generation` | `integer` |  |  |
+| `rows` | `integer` | yes |  |
+| `screen` | `string` |  |  |
+| `status` | `"running" \| "exited"` | yes |  |
+| `terminal_id` | `string` | yes |  |
+| `timed_out` | `boolean` | yes |  |
+| `truncated` | `boolean` | yes |  |
+| `view_truncated` | `boolean` |  |  |
 
 #### `terminal.signal`
 
@@ -1534,7 +1609,14 @@ Result: `object`
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `delivered` | `boolean` | yes |  |
+| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
+| `target_pgid` | `integer` | yes |  |
+| `terminal_id` | `string` | yes |  |
 
 ### theme
 
@@ -1631,7 +1713,12 @@ Result: `ToolsUnregisterResult`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `ui.markdown_cancel`
 
@@ -1650,7 +1737,7 @@ Result: `object`
 | `id` | `string` | yes |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | yes |  |
-| `viewport` | `object` |  |  |
+| `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
 | `session_id` | `string` | yes |  |
 
 Result: `mare.MarkdownSnapshot`
@@ -1694,7 +1781,11 @@ Result: `UiSelectHighlightResult`
 | `text` | `string` | yes |  |
 | `timestamp` | `integer` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
 
 ### usage
 

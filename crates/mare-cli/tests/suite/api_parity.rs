@@ -1130,6 +1130,25 @@ fn generated_declarations_keep_lua_only_types() {
     ] {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
     }
+    let jobs = std::fs::read_to_string(dir.join("jobs.gen.lua")).unwrap();
+    for method in ["background", "kill", "list", "read"] {
+        let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
+    }
+    let mcp = std::fs::read_to_string(dir.join("mcp.gen.lua")).unwrap();
+    for method in [
+        "list_servers",
+        "list_tools",
+        "connect",
+        "reconnect",
+        "list_resources",
+        "read_resource",
+        "list_prompts",
+        "get_prompt",
+    ] {
+        let declaration = mcp.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "mcp.gen.lua has no {method}");
+    }
     assert!(mcp.contains("mare.McpServerStatus"), "mcp.gen.lua lost mare.McpServerStatus: {mcp}");
     let terminal = std::fs::read_to_string(dir.join("terminal.gen.lua")).unwrap();
     for method in ["open", "send", "read", "signal", "resize", "close", "list"] {
