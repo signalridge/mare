@@ -24,7 +24,7 @@ return function(D)
 		end
 	end
 
-	local function public_job(job)
+	local function event_job(job)
 		local out = {}
 		for key, value in pairs(job) do
 			if key ~= "handle" then
@@ -34,11 +34,32 @@ return function(D)
 		return out
 	end
 
+	local function public_job(job)
+		local st = job.status == "killed" and "cancelled" or job.status
+		return {
+			job_id = job.id,
+			kind = job.kind,
+			description = job.description,
+			label = job.label,
+			owner = job.owner,
+			status = st,
+			exit_code = job.code,
+			exit_signal = job.signal,
+			background = job.background,
+			started_at_ms = job.started and math.floor(job.started) or nil,
+			ended_at_ms = job.ended and math.floor(job.ended) or nil,
+			kill_requested = job.kill_requested,
+			kill_reason = job.kill_reason,
+			stop_unconfirmed = job.stop_unconfirmed,
+			over_limit = job.over_limit,
+		}
+	end
+
 	local function changed(job)
 		sync_exit_guard()
 		-- Local listeners retain the process handle; the public event is a separate JSON payload.
 		ctx.bus:emit("jobs/internal-changed", { job = job })
-		ctx.bus:emit("jobs/changed", { job = public_job(job) })
+		ctx.bus:emit("jobs/changed", { job = event_job(job) })
 	end
 
 	local function record(data)
@@ -234,16 +255,18 @@ return function(D)
 		return out
 	end
 
-	--- list(owner?) -> { data = jobs in start order (without internal handle) }
-	function service.list(_, _, owner)
+	--- list(opts?) -> { data = jobs in start order (without internal handle), next_cursor? }
+	function service.list(_, _, opts)
+		local o = type(opts) == "table" and opts or {}
+		local owner = type(opts) == "string" and opts or o.owner
 		local data = {}
 		for _, j in ipairs(raw_list(owner)) do
 			data[#data + 1] = public_job(j)
 		end
-		return { data = mare.json.array(data) }
+		return require("mare_lib").paginate(data, o)
 	end
 
-	--- background(id): from now on, finishing sends a notification
+	--- background(job_id): from now on, finishing sends a notification
 	function service.background(_, _, id)
 		local j = jobs[id]
 		if not j then
@@ -257,12 +280,15 @@ return function(D)
 		return {}
 	end
 
-	--- kill(id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
-	--- opts.silent: no completion notification (the model asked for it, or it is foreground).
-	function service.kill(_, _, id, reason, opts)
+	--- cancel(job_id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
+	--- Idempotent for already-ended jobs; raises `jobs.unknown_job` if unknown.
+	function service.cancel(_, _, id, reason, opts)
 		local j = jobs[id]
-		if not j or j.status ~= "running" then
-			return { killed = false }
+		if not j then
+			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
+		end
+		if j.status ~= "running" then
+			return {}
 		end
 		j.kill_requested = true
 		j.kill_reason = reason
@@ -279,32 +305,75 @@ return function(D)
 			end
 		end)
 		changed(j)
-		return { killed = true }
+		return {}
 	end
 
-	--- read(id, opts?) -> { text, dropped?, done? }: new output since the last read (consumed)
-	--- with a trailing [status: ...] line. opts.max_bytes: at most this much (capped at read_max_bytes).
-	function service.read(_, _, id, opts)
-		local j = jobs[id]
-		if not j then
-			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
-		end
+	local function resolve_read_max(opts)
 		local max = cfg.read_max_bytes
 		local req_max = opts and tonumber(opts.max_bytes)
 		if req_max then
 			max = math.max(1, math.min(math.floor(req_max), cfg.read_max_bytes))
 		end
-		local r = j.handle:read({ max_bytes = max })
-		if r.done then
-			-- the model saw the final state: no completion notice needed
-			j.notified = true
-		end
+		return max
+	end
+
+	local function sync_exited(j)
 		if j.status == "running" then
 			local hst = j.handle:status()
 			if hst.state == "exited" then
 				finish(j, hst)
 			end
 		end
+	end
+
+	--- Non-consuming byte-offset read for the public `jobs.read` service contract.
+	function service.read(_, _, id, opts)
+		local j = jobs[id]
+		if not j then
+			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
+		end
+		local max = resolve_read_max(opts)
+		local offset = opts and tonumber(opts.offset) and math.max(0, math.floor(tonumber(opts.offset))) or 0
+		local r = j.handle:read_at(offset, { max_bytes = max })
+		sync_exited(j)
+		local total_bytes = (j.handle:status().bytes or r.next or 0)
+		local next_pos = r.next or offset
+		local done = j.status ~= "running" and next_pos >= total_bytes
+		local parts = {}
+		if (r.dropped or 0) > 0 then
+			parts[#parts + 1] = ("[%d bytes of earlier output were dropped from the buffer]"):format(r.dropped)
+		end
+		local text = mare.text.sanitize(r.text or "")
+		if text ~= "" then
+			parts[#parts + 1] = (string.gsub(text, "\n$", ""))
+		end
+		if not done and next_pos < total_bytes then
+			parts[#parts + 1] = "[more output: call job_output again]"
+		elseif not done and j.status == "running" then
+			parts[#parts + 1] = "[more output: call job_output again]"
+		end
+		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))
+		return {
+			text = table.concat(parts, "\n"),
+			dropped = r.dropped,
+			next_offset = (not done) and next_pos or nil,
+			done = done,
+		}
+	end
+
+	--- Consuming read helper used only by model-facing `job_output` / `job_write` tools.
+	local function read_unread(id, opts)
+		local j = jobs[id]
+		if not j then
+			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
+		end
+		local max = resolve_read_max(opts)
+		local r = j.handle:read({ max_bytes = max })
+		if r.done then
+			-- the model saw the final state: no completion notice needed
+			j.notified = true
+		end
+		sync_exited(j)
 		local parts = {}
 		if (r.dropped or 0) > 0 then
 			parts[#parts + 1] = ("[%d bytes of earlier output were dropped from the buffer]"):format(r.dropped)
@@ -456,6 +525,9 @@ return function(D)
 						read = function()
 							return { text = "", dropped = 0, done = true }
 						end,
+						read_at = function()
+							return { text = "", next = 0, dropped = 0 }
+						end,
 						tail = function()
 							return ""
 						end,
@@ -493,5 +565,5 @@ return function(D)
 		return fn()
 	end
 
-	return { service = service, with_reader = with_reader, raw_list = raw_list }
+	return { service = service, with_reader = with_reader, raw_list = raw_list, read_unread = read_unread }
 end

@@ -1083,7 +1083,7 @@ fn generated_declarations_keep_lua_only_types() {
         assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
     }
     let jobs = std::fs::read_to_string(dir.join("jobs.gen.lua")).unwrap();
-    for method in ["background", "kill", "list", "read"] {
+    for method in ["background", "cancel", "list", "read"] {
         let declaration = jobs.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
         assert!(declaration.is_some(), "jobs.gen.lua has no {method}");
     }
@@ -1117,11 +1117,11 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
     let all = contracts();
     let jobs = all.get("jobs").expect("jobs contract must exist");
     assert!(jobs.full, "jobs must have a full contract, not name-only");
-    for method in ["start", "track", "get", "write", "list", "read", "background", "kill"] {
+    for method in ["start", "track", "get", "write", "list", "read", "background", "cancel"] {
         assert!(jobs.methods.contains_key(method), "jobs contract missing `{method}`");
     }
     for (method, expected_access) in
-        [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Primary), ("kill", Access::Primary)]
+        [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Primary), ("cancel", Access::Primary)]
     {
         let spec = &jobs.methods[method];
         assert_eq!(spec.expose, Expose::Both, "jobs.{method} must be expose = both");
@@ -1653,17 +1653,13 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
-    const EXEMPT_BOOL_RESULT: &[&str] = &["jobs.kill", "message.append"];
+    const EXEMPT_BOOL_RESULT: &[&str] = &["message.append"];
     const EXEMPT_NEXT_CURSOR: &[&str] = &["mcp.list_resources", "mcp.list_servers", "web.list_providers"];
     const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
         "agent.queue_clear",
         "agent.queue_list",
         "agent.queue_remove",
-        "jobs.background",
-        "jobs.kill",
-        "jobs.list",
-        "jobs.read",
         "llm.get_model",
         "llm.list_models",
         "llm.set_model",
@@ -1681,7 +1677,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.abort_turn",
         "agent.halt",
         "agent.queue_remove",
-        "jobs.kill",
         "pkg.remove",
         "session.open_transcript",
         "theme.override",
@@ -1690,10 +1685,10 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_forget",
         "ui.markdown_snapshot",
     ];
-    const EXEMPT_STATUS_ENUM: &[&str] = &["jobs.list", "message.append", "session.list", "session.update"];
+    const EXEMPT_STATUS_ENUM: &[&str] = &["message.append", "session.list", "session.update"];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
-    const EXEMPT_SESSION_SCOPE: &[&str] = &["jobs.background", "jobs.kill", "jobs.list", "jobs.read"];
+    const EXEMPT_SESSION_SCOPE: &[&str] = &[];
     const EXEMPT_LOCAL_ACCESS: &[&str] = &[
         "agent.abort",
         "agent.abort_turn",

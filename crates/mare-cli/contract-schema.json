@@ -1201,12 +1201,16 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -1216,12 +1220,12 @@
       "type": "object"
     }
   },
-  "jobs.kill": {
+  "jobs.cancel": {
     "description": "Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
           "type": "string"
         },
         "reason": {
@@ -1229,36 +1233,46 @@
         },
         "silent": {
           "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "killed": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "killed"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
   "jobs.list": {
-    "description": "Background jobs in start order, optionally filtered by owner.",
+    "description": "Background jobs in start order, optionally filtered by owner (with optional cursor pagination).",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "owner": {
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -1270,16 +1284,19 @@
               "background": {
                 "type": "boolean"
               },
-              "code": {
-                "type": "integer"
-              },
               "description": {
                 "type": "string"
               },
-              "ended": {
+              "ended_at_ms": {
                 "type": "integer"
               },
-              "id": {
+              "exit_code": {
+                "type": "integer"
+              },
+              "exit_signal": {
+                "type": "integer"
+              },
+              "job_id": {
                 "type": "string"
               },
               "kill_reason": {
@@ -1300,10 +1317,7 @@
               "owner": {
                 "type": "string"
               },
-              "signal": {
-                "type": "integer"
-              },
-              "started": {
+              "started_at_ms": {
                 "type": "integer"
               },
               "status": {
@@ -1311,7 +1325,7 @@
                   "running",
                   "completed",
                   "failed",
-                  "killed",
+                  "cancelled",
                   "interrupted"
                 ],
                 "type": "string"
@@ -1321,15 +1335,18 @@
               }
             },
             "required": [
-              "id",
+              "job_id",
               "kind",
               "owner",
               "status",
-              "started"
+              "started_at_ms"
             ],
             "type": "object"
           },
           "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -1339,19 +1356,28 @@
     }
   },
   "jobs.read": {
-    "description": "Read new output from a job since the last read (consumes it), with a trailing [status: ...] line.",
+    "description": "Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
           "type": "string"
         },
         "max_bytes": {
+          "minimum": 1,
           "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -1362,6 +1388,9 @@
           "type": "boolean"
         },
         "dropped": {
+          "type": "integer"
+        },
+        "next_offset": {
           "type": "integer"
         },
         "text": {

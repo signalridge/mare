@@ -29,7 +29,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         "jobs.list",
         "jobs.read",
         "jobs.background",
-        "jobs.kill",
+        "jobs.cancel",
     ] {
         assert!(methods.iter().any(|v| v.as_str() == Some(m)), "missing {m} in {methods:?}");
     }
@@ -263,27 +263,41 @@ fn rpc_jobs_list_read_background_and_kill() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
     let prompt_res = rpc.call("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
     assert!(prompt_res.get("error").is_none(), "{prompt_res}");
 
-    let listed = rpc.call("jobs.list", json!({}), |_| json!(null));
+    let listed = rpc.call("jobs.list", json!({ "session_id": session_id }), |_| json!(null));
     assert!(listed.get("error").is_none(), "{listed}");
     let jobs = listed["result"]["data"].as_array().unwrap();
     assert_eq!(jobs.len(), 1, "{listed}");
-    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    let job_id = jobs[0]["job_id"].as_str().unwrap().to_string();
     assert_eq!(jobs[0]["status"], "running", "{listed}");
+    assert!(jobs[0]["started_at_ms"].as_i64().is_some(), "{listed}");
 
-    let bg = rpc.call("jobs.background", json!({ "id": job_id }), |_| json!(null));
+    let bg = rpc.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }), |_| json!(null));
     assert!(bg.get("error").is_none(), "{bg}");
     assert_eq!(bg["result"], json!({}), "{bg}");
 
-    let read = rpc.call("jobs.read", json!({ "id": job_id }), |_| json!(null));
-    assert!(read.get("error").is_none(), "{read}");
-    assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
+    // Non-consuming read: reading twice from offset 0 returns the same output without consuming it.
+    let read1 =
+        rpc.call("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "offset": 0 }), |_| json!(null));
+    assert!(read1.get("error").is_none(), "{read1}");
+    assert!(read1["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read1}");
+    let read2 =
+        rpc.call("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "offset": 0 }), |_| json!(null));
+    assert_eq!(read1["result"]["text"], read2["result"]["text"], "jobs.read must be non-consuming: {read2}");
 
-    let killed = rpc.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }), |_| json!(null));
-    assert_eq!(killed["result"]["killed"], true, "{killed}");
+    let cancelled =
+        rpc.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }), |_| {
+            json!(null)
+        });
+    assert_eq!(cancelled["result"], json!({}), "{cancelled}");
+    // Idempotent second cancel returns {}
+    let cancelled_again =
+        rpc.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id }), |_| json!(null));
+    assert_eq!(cancelled_again["result"], json!({}), "{cancelled_again}");
 
     let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
@@ -318,6 +332,7 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         root.path(),
     );
     let init = client.call("initialize", json!({ "capabilities": {} }));
+    let session_id = init["session_id"].as_str().unwrap().to_string();
     client.call("prompt", json!({ "text": "start job", "wait": true }));
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
@@ -330,41 +345,43 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         "peer must not be granted primary-only jobs.background: {peer_methods:?}"
     );
     assert!(
-        !peer_methods.iter().any(|m| m == "jobs.kill"),
-        "peer must not be granted primary-only jobs.kill: {peer_methods:?}"
+        !peer_methods.iter().any(|m| m == "jobs.cancel"),
+        "peer must not be granted primary-only jobs.cancel: {peer_methods:?}"
     );
 
-    let listed = peer.call("jobs.list", json!({}));
+    let listed = peer.call("jobs.list", json!({ "session_id": session_id }));
     assert!(listed.get("error").is_none(), "{listed}");
     let jobs = listed["result"]["data"].as_array().unwrap();
     assert_eq!(jobs.len(), 1, "{listed}");
     assert!(jobs[0].get("handle").is_none(), "jobs.list must strip internal handle: {listed}");
-    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    let job_id = jobs[0]["job_id"].as_str().unwrap().to_string();
 
-    let read = peer.call("jobs.read", json!({ "id": job_id, "max_bytes": 4096 }));
+    let read = peer.call("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "max_bytes": 4096 }));
     assert!(read.get("error").is_none(), "{read}");
     assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
 
-    let missing_read = peer.call("jobs.read", json!({ "id": "job-missing" }));
+    let missing_read = peer.call("jobs.read", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_read["error"]["data"]["code"], "jobs.unknown_job", "{missing_read}");
 
-    let bg_denied = peer.call("jobs.background", json!({ "id": job_id }));
+    let bg_denied = peer.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
     assert_eq!(bg_denied["error"]["data"]["code"], "denied", "{bg_denied}");
 
-    let kill_denied = peer.call("jobs.kill", json!({ "id": job_id, "reason": "peer attempt" }));
+    let kill_denied =
+        peer.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "peer attempt" }));
     assert_eq!(kill_denied["error"]["data"]["code"], "denied", "{kill_denied}");
 
-    let missing_bg = client.call_err("jobs.background", json!({ "id": "job-missing" }));
+    let missing_bg = client.call_err("jobs.background", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_bg["data"]["code"], "jobs.unknown_job", "{missing_bg}");
 
-    let bg = client.call("jobs.background", json!({ "id": job_id }));
+    let bg = client.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
     assert_eq!(bg, json!({}), "jobs.background returns {{}} without ok flag: {bg}");
 
-    let not_killed = client.call("jobs.kill", json!({ "id": "job-missing" }));
-    assert_eq!(not_killed, json!({ "killed": false }), "{not_killed}");
+    let missing_cancel = client.call_err("jobs.cancel", json!({ "session_id": session_id, "job_id": "job-missing" }));
+    assert_eq!(missing_cancel["data"]["code"], "jobs.unknown_job", "{missing_cancel}");
 
-    let killed = client.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }));
-    assert_eq!(killed, json!({ "killed": true }), "{killed}");
+    let cancelled =
+        client.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }));
+    assert_eq!(cancelled, json!({}), "{cancelled}");
 
     drop(peer);
     client.shutdown_and_wait();
