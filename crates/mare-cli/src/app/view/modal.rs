@@ -63,6 +63,18 @@ pub(in crate::app) enum Modal {
 }
 
 impl Modal {
+    /// Whether the active modal displays any animated node (e.g. an item preview).
+    pub(in crate::app) fn has_animation(&self) -> bool {
+        match self {
+            Self::Select { items, filter, selected, .. } => filter_items(items, filter)
+                .get(*selected)
+                .and_then(|&i| items[i].preview.as_ref())
+                .is_some_and(Node::has_animation),
+            Self::Info { node, .. } => node.has_animation(),
+            _ => false,
+        }
+    }
+
     pub(in crate::app) fn modal_id(&self) -> Option<u64> {
         match self {
             Self::Select { modal_id, .. } | Self::Input { modal_id, .. } if *modal_id != 0 => Some(*modal_id),
@@ -228,29 +240,18 @@ impl App {
                 pop_w = w.saturating_sub(4).clamp(24, 60);
                 let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
                 let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
-                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, theme)
+                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, theme, frame)
                     && rows.len() <= max_h
                 {
                     boxed = rows;
                 } else {
-                    let btn = |label: &str, on: bool| {
-                        let st =
-                            if on { theme.style("MareSelection").bold().reverse() } else { theme.style("MareMuted") };
-                        Span::styled(format!(" {label} "), st)
-                    };
                     let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
                     let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
                     let fmt = |s: &str| match s.chars().next() {
                         Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
                         None => String::new(),
                     };
-                    let buttons = Line::new(vec![
-                        btn(&fmt(yes), *selected == 0),
-                        Span::raw("   "),
-                        btn(&fmt(no), *selected == 1),
-                    ]);
                     let inner = pop_w - 4;
-                    let pad = inner.saturating_sub(buttons.width()) / 2;
                     let inner_max = max_h.saturating_sub(2).max(1);
                     let wrapped = wrap_line(&Line::raw(title.clone()), inner);
                     let reserved = if inner_max >= 4 {
@@ -262,25 +263,60 @@ impl App {
                     };
                     let title_budget = inner_max.saturating_sub(reserved);
                     let total_wrapped = wrapped.len();
-                    body_scroll_max = total_wrapped.saturating_sub(title_budget);
-                    let sc = (*body_scroll).min(body_scroll_max);
-                    let shown: Vec<Line> = wrapped.into_iter().skip(sc).take(title_budget).collect();
-                    let mut content = vec![];
-                    if inner_max >= 4 {
-                        content.push(Line::empty());
+                    if inner_max >= 4 && total_wrapped <= title_budget {
+                        let fb = mare_tui::fallback::Fallback::frame(
+                            vec![Span::styled("Confirm", theme.style("MareTitle"))],
+                            "MareBorderActive",
+                            vec![
+                                mare_tui::fallback::Fallback::lines(vec![
+                                    Line::empty(),
+                                    Line::raw(title.clone()),
+                                    Line::empty(),
+                                ]),
+                                mare_tui::fallback::Fallback::choice(vec![fmt(yes), fmt(no)], *selected),
+                            ],
+                        );
+                        boxed = mare_tui::fallback::render(&fb, pop_w, theme);
+                    } else {
+                        let btn = |label: &str, on: bool| {
+                            let prefix = if on {
+                                mare_tui::fallback::Fallback::CHOICE_MARKER
+                            } else {
+                                mare_tui::fallback::Fallback::CHOICE_PAD
+                            };
+                            let st = if on {
+                                theme.style("MareSelection").bold().reverse()
+                            } else {
+                                theme.style("MareMuted")
+                            };
+                            Span::styled(format!("{prefix}{label} "), st)
+                        };
+                        let buttons = Line::new(vec![
+                            btn(&fmt(yes), *selected == 0),
+                            Span::raw(" ".repeat(mare_tui::fallback::Fallback::DEFAULT_GAP)),
+                            btn(&fmt(no), *selected == 1),
+                        ]);
+                        let pad = inner.saturating_sub(buttons.width()) / 2;
+                        body_scroll_max = total_wrapped.saturating_sub(title_budget);
+                        let sc = (*body_scroll).min(body_scroll_max);
+                        let shown: Vec<Line> = wrapped.into_iter().skip(sc).take(title_budget).collect();
+                        let mut content = vec![];
+                        if inner_max >= 4 {
+                            content.push(Line::empty());
+                        }
+                        content.extend(shown);
+                        if inner_max >= 4 {
+                            content.push(Line::empty());
+                        }
+                        content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
+                        let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
+                        o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
+                        if total_wrapped > title_budget {
+                            o.scroll = Some(frame::Scroll { top: sc, visible: title_budget, total: total_wrapped });
+                            o.scrollbar_style = theme.style("MareScrollbar");
+                        }
+                        boxed = frame::boxed(&content, pop_w, &o);
                     }
-                    content.extend(shown);
-                    if inner_max >= 4 {
-                        content.push(Line::empty());
-                    }
-                    content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
-                    let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-                    o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
-                    if total_wrapped > title_budget {
-                        o.scroll = Some(frame::Scroll { top: sc, visible: title_budget, total: total_wrapped });
-                        o.scrollbar_style = theme.style("MareScrollbar");
-                    }
-                    boxed = frame::boxed(&content, pop_w, &o);
                 }
             }
             Some(Modal::Select {

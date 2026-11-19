@@ -61,12 +61,29 @@ impl App {
             f.call(a)
         };
         match call() {
-            Ok(v) if !v.is_nil() => Some(v),
+            Ok(v) if !v.is_nil() => {
+                self.failed_components.borrow_mut().remove(&(comp.to_string(), method.to_string()));
+                Some(v)
+            }
             Ok(_) => None,
             Err(e) => {
-                tracing::warn!("mare.ui.{comp}:{method}: {e}");
+                self.record_component_failure(comp, method, &e.to_string());
                 None
             }
+        }
+    }
+
+    fn record_component_failure(&self, comp: &str, method: &str, err: &str) {
+        tracing::warn!("mare.ui.{comp}:{method}: {err}");
+        if self.failed_components.borrow_mut().insert((comp.to_string(), method.to_string())) {
+            self.component_notices.borrow_mut().push(format!("mare.ui.{comp}:{method} failed: {err}"));
+        }
+    }
+
+    pub(super) fn flush_component_notices(&mut self) {
+        let mut msgs = self.component_notices.borrow_mut();
+        for msg in msgs.drain(..) {
+            self.notices.push((msg, "warning".into(), Instant::now()));
         }
     }
 
@@ -170,6 +187,7 @@ impl App {
     }
 
     /// The confirm dialog's rows (`pop_w` wide) through `mare.ui.Confirm:render`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn confirm_rows(
         &self,
         prompt: &str,
@@ -178,15 +196,28 @@ impl App {
         selected: usize,
         pop_w: usize,
         theme: &Theme,
+        frame: usize,
     ) -> Option<Vec<Line>> {
         let key = format!("{}|{pop_w}|{selected}|{prompt}|{yes}|{no}", mare_shared::style::theme_gen());
-        cached(&self.confirm_cache, key, || {
+        let node = cached(&self.confirm_cache, key, || {
             let c = serde_json::json!({
                 "prompt": prompt, "yes": yes, "no": no, "selected": selected.min(1) + 1, "width": pop_w,
             });
             let v = self.lua_component("Confirm", "render", &[c])?;
-            let node = mare_binding::ui::node_from(theme, v).ok()?;
-            Some(render_node(&node, pop_w, theme, STATIC_FRAME))
-        })
+            let node = match mare_binding::ui::node_from(theme, v) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.record_component_failure("Confirm", "render", &e.to_string());
+                    return None;
+                }
+            };
+            let check = render_node(&node, pop_w, theme, STATIC_FRAME);
+            if check.is_empty() || check.iter().all(|l| l.spans.is_empty()) {
+                self.record_component_failure("Confirm", "render", "returned empty node");
+                return None;
+            }
+            Some(node)
+        })?;
+        Some(render_node(&node, pop_w, theme, frame))
     }
 }

@@ -1,6 +1,5 @@
 //! Per-frame composition: live area, modals, cards, status bar.
 
-use super::block::node_has_spinner;
 use super::notices::icon_for;
 use super::selection::highlight_selection;
 use crate::app::*;
@@ -8,9 +7,17 @@ use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
 
 impl App {
     pub(in crate::app) fn animating(&self) -> bool {
+        if self.transcript.is_open() {
+            return !self.reduce_motion
+                && (self.transcript.src_has_animation() || self.modal.as_ref().is_some_and(Modal::has_animation));
+        }
         self.working.is_some()
             || self.stopping()
-            || self.blocks[self.committed..].iter().any(|b| matches!(&b.node, Some(n) if node_has_spinner(n)))
+            || (!self.reduce_motion
+                && (self.blocks[self.committed..].iter().any(|b| b.has_animation())
+                    || self.widgets.values().any(|w| w.has_anim)
+                    || self.status.values().any(|s| s.has_anim)
+                    || self.modal.as_ref().is_some_and(Modal::has_animation)))
     }
 
     /// SPEC §6.8.1 row 4b (Kimi `shell-run.ts` "ctrl+b to run in background"): under a running
@@ -91,9 +98,9 @@ impl App {
                 }
                 StackRegion::AboveEditor => {
                     if !self.layout.is_hidden(StackRegion::AboveEditor) {
-                        for ((slot, _, _), n) in &self.widgets {
+                        for ((slot, _, _), item) in &self.widgets {
                             if slot == "above-editor" {
-                                lines.extend(render_node(n, w, &theme, frame));
+                                lines.extend(render_node(&item.node, w, &theme, frame));
                             }
                         }
                         if let Some(mh) = self.layout.max_height(StackRegion::AboveEditor) {
@@ -103,9 +110,9 @@ impl App {
                 }
                 StackRegion::BelowEditor => {
                     if !self.layout.is_hidden(StackRegion::BelowEditor) {
-                        for ((slot, _, _), n) in &self.widgets {
+                        for ((slot, _, _), item) in &self.widgets {
                             if slot == "below-editor" {
-                                lines.extend(render_node(n, w, &theme, frame));
+                                lines.extend(render_node(&item.node, w, &theme, frame));
                             }
                         }
                         if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor) {
@@ -182,6 +189,7 @@ impl App {
         }
 
         let layout = NoticeLayout { stream_end, pop_top, working_row, editor_top, max_h };
+        self.flush_component_notices();
         let notice_pad = self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
         editor_top += notice_pad;
 
@@ -566,7 +574,7 @@ impl App {
             }
         }
         if !hints.is_empty() {
-            // the Lua component `mare.ui.KeyHints` (cached per hint set); this as the fallback
+            // the Lua component `mare.ui.KeyHints` (cached per hint set); generic Lines fallback
             if let Some(l) = self.hints_line(&hints, theme) {
                 return truncate_line(&l, w);
             }
@@ -578,15 +586,21 @@ impl App {
                 l.push(Span::styled(k.clone(), theme.style("MareKeyHint")));
                 l.push(Span::styled(format!(" {d}"), theme.fg("MareDim")));
             }
-            return truncate_line(&l, w);
+            let fb = mare_tui::fallback::Fallback::lines(vec![l.clone()]);
+            let rendered = mare_tui::fallback::render(&fb, w, theme);
+            if rendered.len() > 1 {
+                return truncate_line(&l, w);
+            }
+            return truncate_line(&rendered.into_iter().next().unwrap_or_else(Line::empty), w);
         }
         let sep = Span::styled(" · ", theme.fg("subtle"));
         let mut left: Vec<Span> = vec![Span::raw("  ")];
         let mut right: Vec<Span> = vec![];
         // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
-        for ((align, _, _), (n, keep)) in &self.status {
-            if drop_non_keep && !*keep {
+        for ((align, _, _), seg) in &self.status {
+            let (n, keep) = (&seg.node, seg.keep);
+            if drop_non_keep && !keep {
                 continue;
             }
             let spans: Vec<Span> =
@@ -599,7 +613,7 @@ impl App {
                 target.push(sep.clone());
             }
             target.extend(spans);
-            if align != "right" && *keep {
+            if align != "right" && keep {
                 badge_end = left.len();
             }
         }
@@ -693,7 +707,7 @@ fn overlay_popup(
     Some(top)
 }
 
-fn build_notice_card(
+pub(super) fn build_notice_card(
     text: &str,
     level: &str,
     is_first: bool,

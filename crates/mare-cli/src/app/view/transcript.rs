@@ -108,6 +108,10 @@ impl TranscriptView {
         self.src = None;
         std::mem::take(&mut self.cursor)
     }
+
+    pub(super) fn src_has_animation(&self) -> bool {
+        self.src.as_ref().is_some_and(|(_, n)| n.has_animation())
+    }
 }
 
 impl App {
@@ -543,6 +547,30 @@ impl App {
             }
             None
         };
+        self.flush_component_notices();
+        self.notices.expire();
+        if !self.notices.is_empty() && screen.len() > 1 {
+            if self.modal.is_some() {
+                self.notices.defer(Instant::now());
+            } else {
+                let cw = (self.width / 2).clamp(24, 44).min(self.width);
+                let set = frame::BorderSet::named(&theme.border);
+                let budget = screen.len() - 1;
+                let mut row = 1;
+                for (text, level, _) in self.notices.iter().rev() {
+                    let is_first = self.notices.is_first_card(text);
+                    let (x, card) =
+                        super::render::build_notice_card(text, level, is_first, self.width, cw, &theme, set);
+                    if row + card.len() > budget {
+                        break;
+                    }
+                    for line in card {
+                        screen[row] = overlay_line(&screen[row], x, &line);
+                        row += 1;
+                    }
+                }
+            }
+        }
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;
         let mut s = String::new();

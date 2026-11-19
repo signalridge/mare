@@ -38,13 +38,15 @@ impl App {
             UiCmd::Widget { id, slot, order, node } => {
                 self.widgets.retain(|k, _| k.2 != id);
                 if let Some(n) = node {
-                    self.widgets.insert((slot, order, id), n);
+                    let has_anim = n.has_animation();
+                    self.widgets.insert((slot, order, id), Widget { node: n, has_anim });
                 }
             }
             UiCmd::Status { id, align, order, node, keep } => {
                 self.status.retain(|k, _| k.2 != id);
                 if let Some(n) = node {
-                    self.status.insert((align, order, id), (n, keep));
+                    let has_anim = n.has_animation();
+                    self.status.insert((align, order, id), StatusSegment { node: n, keep, has_anim });
                 }
             }
             UiCmd::Working { label, detail, background } => match label {
@@ -83,9 +85,11 @@ impl App {
                     id,
                     kind,
                     node: None,
+                    has_anim: false,
                     title: None,
                     md: None,
                     expanded: None,
+                    expanded_has_anim: false,
                     finished: false,
                     started: Instant::now(),
                     ended: None,
@@ -133,13 +137,16 @@ impl App {
             }
             UiCmd::Print { node } => {
                 let id = self.ui.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let has_anim = node.has_animation();
                 self.blocks.push(Block {
                     id,
                     kind: "print".into(),
                     node: Some(node),
+                    has_anim,
                     title: None,
                     md: None,
                     expanded: None,
+                    expanded_has_anim: false,
                     finished: true,
                     started: Instant::now(),
                     ended: None,

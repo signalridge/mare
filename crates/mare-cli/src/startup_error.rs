@@ -13,7 +13,7 @@ use anyhow::Result;
 use mare_host::{ConfigError, Host};
 use mare_shared::style::{Line, Span, Theme, display_path, wrap_line};
 use mare_shared::ui::UiShared;
-use mare_tui::frame;
+use mare_tui::fallback::{self, Fallback};
 use mare_tui::term::Renderer;
 use mare_tui::tty::{self, Event, KeyCode, KeyEvent, KeyEventKind, Modifiers};
 
@@ -104,9 +104,12 @@ impl Dialog {
         }
         rows.push(Line::empty());
         rows.push(Line::new(vec![Span::styled("↑/↓ choose · Enter confirm · Esc exit", theme.fg("MareDim"))]));
-        let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareError"));
-        o.title = vec![Span::styled("Config error", theme.style("MareTitle"))];
-        frame::boxed(&rows, w, &o)
+        let fb = Fallback::frame(
+            vec![Span::styled("Config error", theme.style("MareTitle"))],
+            "MareError",
+            vec![Fallback::lines(rows)],
+        );
+        fallback::render(&fb, w, theme)
     }
 }
 

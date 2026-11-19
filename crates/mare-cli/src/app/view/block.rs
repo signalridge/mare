@@ -6,9 +6,11 @@ pub(in crate::app) struct Block {
     pub(super) id: u64,
     pub(in crate::app) kind: String,
     pub(super) node: Option<Node>,
+    pub(super) has_anim: bool,
     pub(super) title: Option<String>,
     pub(super) md: Option<StreamingMarkdown>,
     pub(super) expanded: Option<Node>,
+    pub(super) expanded_has_anim: bool,
     pub(in crate::app) finished: bool,
     /// for "Thought for N s" (thinking blocks)
     pub(super) started: Instant,
@@ -25,12 +27,14 @@ impl Block {
             self.kind = k;
         }
         if let Some(n) = p.node {
+            self.has_anim = n.has_animation();
             self.node = Some(n);
         }
         if let Some(t) = p.title {
             self.title = Some(t);
         }
         if let Some(e) = p.expanded {
+            self.expanded_has_anim = e.has_animation();
             self.expanded = Some(e);
         }
         if let Some(m) = p.markdown {
@@ -150,6 +154,9 @@ impl Block {
         }
         self.render(width, theme, frame, false).into_iter().skip(skip).collect()
     }
+    pub(super) fn has_animation(&self) -> bool {
+        self.has_anim || self.expanded_has_anim
+    }
 }
 
 /// `/show-thinking`: render thinking blocks in full instead of folded (set via `mare.ui.flag`).
@@ -166,13 +173,4 @@ fn prefix_lines(lines: Vec<Line>, first: Span, rest: Span) -> Vec<Line> {
             nl
         })
         .collect()
-}
-
-pub(super) fn node_has_spinner(n: &Node) -> bool {
-    match n {
-        Node::Spinner(_) | Node::Frames { .. } => true,
-        Node::Lines(v) | Node::Row(v) => v.iter().any(node_has_spinner),
-        Node::Indent { child, .. } | Node::Clip { child, .. } => node_has_spinner(child),
-        _ => false,
-    }
 }

@@ -90,6 +90,17 @@ pub enum StartupFailure {
     Resume,
 }
 
+pub(in crate::app) struct Widget {
+    pub(super) node: Node,
+    pub(super) has_anim: bool,
+}
+
+pub(in crate::app) struct StatusSegment {
+    pub(super) node: Node,
+    pub(super) keep: bool,
+    pub(super) has_anim: bool,
+}
+
 struct App {
     /// the info overlay's last scroll position with its last line on screen (set when drawn),
     /// so scrolling past the end doesn't pile up key presses to come back
@@ -104,8 +115,8 @@ struct App {
     ui: Arc<UiShared>,
     blocks: Vec<Block>,
     committed: usize,
-    widgets: BTreeMap<(String, i64, String), Node>,
-    status: BTreeMap<(String, i64, String), (Node, bool)>,
+    widgets: BTreeMap<(String, i64, String), Widget>,
+    status: BTreeMap<(String, i64, String), StatusSegment>,
     working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards, auto-dismissed (SPEC §6.3.1)
     notices: Notices,
@@ -176,7 +187,10 @@ struct App {
     /// `mare.ui.Working:render`'s last node, by what it was asked for
     working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
-    confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
+    confirm_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
+    /// components that already emitted a failure notice (notify once per component failure)
+    failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
+    component_notices: std::cell::RefCell<Vec<String>>,
     /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
     select: SelectMode,
     /// validated stacked region layout (`ui.layout`, M9 §1.1 / U10)

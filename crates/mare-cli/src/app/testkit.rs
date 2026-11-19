@@ -170,6 +170,36 @@ impl Vt {
         self.app.working.is_some()
     }
 
+    /// Whether the app currently schedules timed animation redraws.
+    pub fn animating(&self) -> bool {
+        self.app.animating()
+    }
+
+    /// Current animation frame counter.
+    pub fn anim_frame_count(&self) -> usize {
+        self.app.frame
+    }
+
+    /// Drive one iteration of the production animation timer (`sleep_until(anim_at)` gated by
+    /// `app.animating()`). Returns `true` if a timer tick fired (meaning `app` redrew).
+    /// Intended for `tokio::time::pause()` + `tokio::time::advance(...)` tests.
+    pub async fn wait_animation_tick(&mut self, anim_at: &mut Instant, sched: &mare_tui::schedule::Schedule) -> bool {
+        let animating = self.app.animating();
+        if !animating {
+            return false;
+        }
+        tokio::time::sleep_until((*anim_at).into()).await;
+        self.app.frame = self.app.frame.wrapping_add(1);
+        self.app.render();
+        let now = Instant::now();
+        *anim_at = if self.app.reduce_motion {
+            now + Duration::from_secs(1)
+        } else {
+            now + sched.animation_interval(now, self.app.working.is_some())
+        };
+        true
+    }
+
     /// Transcript blocks still in the live area (not yet committed to the scrollback).
     pub fn live_blocks(&self) -> usize {
         self.app.blocks.len() - self.app.committed

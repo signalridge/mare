@@ -3,6 +3,7 @@
 
 pub mod diff;
 pub mod editor;
+pub mod fallback;
 pub mod frame;
 pub mod highlight;
 pub mod image;

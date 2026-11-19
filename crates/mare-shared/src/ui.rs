@@ -169,6 +169,26 @@ impl Node {
             _ => false,
         }
     }
+
+    /// Whether any branch of this node tree contains an active animated node (`Spinner` or non-empty `Frames`).
+    pub fn has_animation(&self) -> bool {
+        match self {
+            Self::Spinner(_) => true,
+            Self::Frames { frames, still, .. } => {
+                if frames.is_empty() {
+                    still.has_animation()
+                } else {
+                    true
+                }
+            }
+            Self::Lines(items) | Self::Row(items) => items.iter().any(Self::has_animation),
+            Self::PresentedMarkdown { blocks, .. } => blocks.values().any(Self::has_animation),
+            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => child.has_animation(),
+            Self::Split { left, right, .. } => left.has_animation() || right.has_animation(),
+            Self::Image { fallback, .. } => fallback.as_deref().is_some_and(Self::has_animation),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

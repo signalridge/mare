@@ -73,6 +73,8 @@ impl App {
             working_cache: Default::default(),
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
+            failed_components: Default::default(),
+            component_notices: Default::default(),
             select: SelectMode::new(),
             layout,
         };

@@ -22,7 +22,6 @@
       "Info"
     ],
     "render_fns": [
-      "crates/mare-cli/src/app/view/block.rs:node_has_spinner",
       "crates/mare-cli/src/app/view/block.rs:prefix_lines",
       "crates/mare-cli/src/app/view/block.rs:render",
       "crates/mare-cli/src/app/view/block.rs:render_from",
