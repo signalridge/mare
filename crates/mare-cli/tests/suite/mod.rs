@@ -17,6 +17,7 @@ mod config;
 mod context;
 mod copy;
 mod custom_messages;
+mod daily_scenarios;
 mod deny_read;
 mod event_registry;
 mod firstrun;
