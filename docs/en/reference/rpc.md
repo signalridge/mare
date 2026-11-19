@@ -379,7 +379,7 @@ Result: `HooksUnsubscribeResult`
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -681,33 +681,33 @@ Result: `mare.McpServerStatus`
 
 #### `message.append`
 
-`message.append`: append a custom message that enters model context.
-
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `type` | `string` | yes |  |
-| `content` | `any` | yes | string or array of `{ type = "text" \| "image", ... }` content blocks |
-| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `content` | `string \| any[]` | yes |  |
+| `delivery` | `object` |  |  |
 | `details` | `any` |  |  |
-| `delivery` | `MessageDeliveryParams \| null` |  |  |
+| `display` | `boolean` |  |  |
+| `request_id` | `string` |  |  |
+| `timestamp` | `number` |  |  |
+| `type` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
-Result: `MessageAppendResult`
+Result: `object`
+
+#### `message.list_types`
+
+No parameters.
+
+Result: `object`
 
 #### `message.register_type`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `type` | `string` | yes |  |
-| `hasValidate` | `boolean` |  | (default `false`) |
-| `hasRender` | `boolean` |  | (default `false`) |
+| `callbacks` | `"render" \| "validate"[]` |  |  |
 
-Result: `OkResult`
-
-#### `message.types`
-
-No parameters.
-
-Result: `MessageTypesResult`
+Result: `object`
 
 ### models
 
@@ -2220,25 +2220,6 @@ Result: `MarkdownTransformResult`
 | `_meta` | `any` |  |  |
 
 Result: `McpElicitationResult`
-
-### `message.render`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `type` | `string` | yes |  |
-| `message` | `any` | yes |  |
-| `expanded` | `boolean` | yes |  |
-
-Result: `RenderCallbackResult`
-
-### `message.validate`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `type` | `string` | yes |  |
-| `message` | `any` | yes |  |
-
-Result: `MessageValidateResult`
 
 ### `provider.stream`
 

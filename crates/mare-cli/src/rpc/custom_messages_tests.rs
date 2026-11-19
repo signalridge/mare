@@ -54,13 +54,24 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                     if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
                         && let Some(cb_id) = msg.get("id")
                     {
-                        seen_callbacks.push(cb_method.to_string());
-                        let result = match cb_method {
-                            "message.validate" => json!({ "valid": true }),
-                            "message.render" => {
-                                let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
-                                json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                        let cb_label = match cb_method {
+                            "callback.call" => {
+                                let cb_name = msg["params"]["callback"].as_str().unwrap_or("");
+                                format!("callback.call:{cb_name}")
                             }
+                            _ => cb_method.to_string(),
+                        };
+                        seen_callbacks.push(cb_label);
+                        let result = match cb_method {
+                            "callback.call" => match msg["params"]["callback"].as_str().unwrap_or("") {
+                                "validate" => json!({ "valid": true }),
+                                "render" => {
+                                    let expanded =
+                                        msg["params"]["arguments"]["opts"]["expanded"].as_bool().unwrap_or(false);
+                                    json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                                }
+                                _ => json!(null),
+                            },
                             "entry.render" => {
                                 let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
                                 json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
@@ -84,7 +95,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 "initialize",
                 json!({
                     "protocolVersion": "2.1",
-                    "capabilities": { "messages": true, "renderers": true }
+                    "capabilities": { "callbacks": true, "renderers": true }
                 }),
                 &mut callbacks,
             )
@@ -94,17 +105,18 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let sess =
                 rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.new", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
+            let sid = sess["result"]["id"].as_str().unwrap().to_string();
 
             let reg_type = rpc_call_handling_callbacks(
                 &mut cr,
                 &mut cw,
                 2,
                 "message.register_type",
-                json!({ "type": "disconnect/card", "hasValidate": true, "hasRender": true }),
+                json!({ "type": "disconnect/card", "callbacks": ["validate", "render"] }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(reg_type["result"]["ok"], true, "{reg_type}");
+            assert!(reg_type["result"]["registration_id"].as_str().is_some(), "{reg_type}");
 
             let reg_entry = rpc_call_handling_callbacks(
                 &mut cr,
@@ -133,7 +145,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut cw,
                 5,
                 "message.append",
-                json!({ "type": "disconnect/card", "content": "hi" }),
+                json!({ "session_id": sid, "type": "disconnect/card", "content": "hi" }),
                 &mut callbacks,
             )
             .await;
@@ -233,8 +245,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             .await;
             assert_eq!(xform["result"]["text"], "CLEAN", "{xform}");
 
-            assert!(callbacks.iter().any(|c| c == "message.validate"), "{callbacks:?}");
-            assert!(callbacks.iter().any(|c| c == "message.render"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "callback.call:validate"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "callback.call:render"), "{callbacks:?}");
             assert!(callbacks.iter().any(|c| c == "entry.render"), "{callbacks:?}");
             assert!(callbacks.iter().any(|c| c == "markdown.transform_call"), "{callbacks:?}");
 
@@ -244,10 +256,14 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
 
             let msg_svc = host.service_table("message").unwrap();
-            let types_fn: Function = msg_svc.get("types").unwrap();
+            let types_fn: Function = msg_svc.get("list_types").unwrap();
             let types: Value = types_fn.call_async(msg_svc).await.unwrap();
             let types_json = mare_shared::lua::lua_to_json(host.lua(), types).unwrap();
-            assert_eq!(types_json, json!([]), "custom message type must be cleaned up on disconnect: {types_json}");
+            assert_eq!(
+                types_json,
+                json!({ "data": [] }),
+                "custom message type must be cleaned up on disconnect: {types_json}"
+            );
 
             let entry_renderer: Value =
                 host.lua().load("return mare.ui.get_entry_renderer('disconnect/entry')").eval().unwrap();

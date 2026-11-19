@@ -322,15 +322,14 @@ Defined in `types/mare/mcp.lua`, `types/mare/services/mcp.gen.lua`.
 
 ## ctx.message
 
-Defined in `types/mare/services/message.lua`.
+Defined in `types/mare/services/message.gen.lua`, `types/mare/services/message.lua`.
 
 | | |
 |---|---|
-| `ctx.message:register_type(custom_type, spec)` |  |
-| `ctx.message:unregister_type(custom_type)` |  |
-| `ctx.message:get_type(custom_type)` |  |
-| `ctx.message:types()` |  |
-| `ctx.message:append(msg, delivery)` |  |
+| `ctx.message:append(opts)` | Append a custom message that enters model context while honoring display, delivery, and optional `request_id` idempotency. |
+| `ctx.message:list_types()` | List currently registered custom message types in sorted name order. |
+| `ctx.message:register_type(type, opts)` | Register a custom message type with optional validation and render callbacks; returns a disposer (`registration_id` over RPC). |
+| `ctx.message:get_type(custom_type)` | Look up the normalized active spec for a registered custom message type. |
 
 ## ctx.permissions
 

@@ -6,13 +6,32 @@ return {
 	inject = { "agent", "task" },
 	provide = { "message" },
 	apply = function(ctx)
+		local lib = require("mare_lib")
 		local stacks = {} -- custom_type -> list of spec entries
 
-		local function normalize_spec(spec)
-			if type(spec) == "function" then
-				return { compact = spec, expanded = spec, render = spec }
+		local function wrap_render(fn)
+			if fn == nil then
+				return nil
 			end
-			assert(type(spec) == "table", "message type spec must be a table or render function")
+			return function(msg, opts)
+				local res = fn(msg, opts)
+				if type(res) == "table" then
+					if res.node ~= nil then
+						return res.node
+					end
+					if next(res) == nil then
+						return nil
+					end
+				end
+				return res
+			end
+		end
+
+		local function normalize_spec(spec)
+			if spec == nil then
+				spec = {}
+			end
+			assert(type(spec) == "table", "message type spec must be a table")
 			local validate = spec.validate
 			if validate ~= nil then
 				assert(type(validate) == "function", "message type validate must be a function")
@@ -27,9 +46,9 @@ return {
 			end
 			return {
 				validate = validate,
-				render = render or compact,
-				compact = compact,
-				expanded = expanded,
+				render = wrap_render(render or compact),
+				compact = wrap_render(compact),
+				expanded = wrap_render(expanded),
 			}
 		end
 
@@ -105,10 +124,9 @@ return {
 		local service = {}
 
 		function service.register_type(_, caller, custom_type, spec)
-			assert(
-				type(custom_type) == "string" and custom_type ~= "",
-				"custom message type must be a non-empty string"
-			)
+			if type(custom_type) ~= "string" or not custom_type:match("%S") then
+				lib.fail("invalid_arguments", "custom message type must be a non-empty string")
+			end
 			local entry = normalize_spec(spec)
 			local st = stacks[custom_type] or {}
 			stacks[custom_type] = st
@@ -128,22 +146,7 @@ return {
 				end
 			end
 			-- withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
-			caller:effect(function()
-				return remove
-			end, "message type " .. custom_type)
-			return remove
-		end
-
-		function service.unregister_type(_, _, custom_type)
-			local st = stacks[custom_type]
-			if not st or #st == 0 then
-				return false
-			end
-			table.remove(st)
-			if #st == 0 then
-				stacks[custom_type] = nil
-			end
-			return true
+			return lib.owned(caller, remove, "message type " .. custom_type)
 		end
 
 		function service.get_type(_, _, custom_type)
@@ -151,7 +154,7 @@ return {
 			return st and st[#st] or nil
 		end
 
-		function service.types(_, _)
+		function service.list_types(_, _)
 			local keys = {}
 			for k in pairs(stacks) do
 				keys[#keys + 1] = k
@@ -159,86 +162,175 @@ return {
 			table.sort(keys)
 			local out = mare.json.array()
 			for _, k in ipairs(keys) do
-				local spec = stacks[k][#stacks[k]]
-				out[#out + 1] = {
-					type = k,
-					has_validate = spec.validate ~= nil,
-					has_render = spec.compact ~= nil or spec.expanded ~= nil,
-				}
+				out[#out + 1] = { type = k }
 			end
-			return out
+			return { data = out }
 		end
 
-		function service.append(_, _, msg, delivery)
-			assert(type(msg) == "table", "custom message must be a table")
-			local custom_type = msg.type or msg.custom_type
-			assert(
-				type(custom_type) == "string" and custom_type ~= "",
-				"custom message type must be a non-empty string"
-			)
-			assert(msg.display == nil or type(msg.display) == "boolean", "custom message display must be a boolean")
-			local d = normalize_delivery(delivery)
+		local function copy_value(v)
+			if type(v) ~= "table" then
+				return v
+			end
+			return mare.json.decode(mare.json.encode(v))
+		end
+
+		local function validate_message(spec, custom_type, msg)
+			if not (spec and spec.validate) then
+				return
+			end
+			local ok, valid, reason = pcall(spec.validate, msg)
+			if not ok then
+				if type(valid) == "table" and type(valid.code) == "string" then
+					error(valid, 0)
+				end
+				error("custom message validation failed: " .. tostring(valid), 0)
+			end
+			if type(valid) == "table" and valid.valid ~= nil then
+				valid, reason = valid.valid, valid.reason
+			end
+			if valid == false or (valid == nil and reason ~= nil) then
+				lib.fail("invalid_arguments", tostring(reason or ("invalid custom message for type " .. custom_type)))
+			end
+		end
+
+		function service.append(_, _, opts)
+			if type(opts) ~= "table" then
+				lib.fail("invalid_arguments", "message.append requires an arguments table")
+			end
+			local custom_type = opts.type or opts.custom_type
+			if type(custom_type) ~= "string" or not custom_type:match("%S") then
+				lib.fail("invalid_arguments", "custom message type must be a non-empty string")
+			end
+			if opts.display ~= nil and type(opts.display) ~= "boolean" then
+				lib.fail("invalid_arguments", "custom message display must be a boolean")
+			end
+			local request_id = opts.request_id
+			if request_id ~= nil then
+				if type(request_id) ~= "string" or request_id == "" or #request_id > 512 then
+					lib.fail("invalid_arguments", "request_id must be a non-empty string up to 512 bytes")
+				end
+			end
+			local d = normalize_delivery(opts.delivery)
+			local blocks = normalize_blocks(opts.content)
+			local display = opts.display ~= false
+
+			local session = ctx:get("session")
+			local claim, identity
+			local committed = false
+			if request_id and session and session.claim_operation then
+				identity = {
+					request_id = request_id,
+					kind = "message/append",
+					fingerprint = mare.crypto.sha256(mare.json.encode({
+						type = custom_type,
+						content = blocks,
+						display = display,
+						details = opts.details,
+						delivery = d,
+					})),
+				}
+				local err
+				claim, err = session:claim_operation(identity, mare.task.token())
+				if not claim then
+					if tostring(err):find("conflict", 1, true) then
+						lib.fail("request_id_conflict", tostring(err))
+					end
+					lib.fail("cancelled", tostring(err))
+				end
+				if claim.status == "replayed" then
+					local replayed = copy_value((claim.receipt and claim.receipt.result) or {})
+					replayed.duplicate = true
+					return replayed
+				end
+			end
+			local release_guard <close> = setmetatable({}, {
+				__close = function()
+					if claim and not committed and session and session.release_operation then
+						pcall(session.release_operation, session, claim, "aborted before commit")
+					end
+				end,
+			})
 
 			local st = stacks[custom_type]
 			local spec = st and st[#st] or nil
-			if spec and spec.validate then
-				local ok, valid, reason = pcall(spec.validate, msg)
-				if not ok then
-					error("custom message validation failed: " .. tostring(valid), 0)
-				end
-				if valid == false or (valid == nil and reason ~= nil) then
-					require("mare_lib").fail(
-						"invalid_arguments",
-						tostring(reason or ("invalid custom message for type " .. custom_type))
-					)
-				end
-			end
+			validate_message(spec, custom_type, {
+				type = custom_type,
+				content = opts.content,
+				display = opts.display,
+				details = opts.details,
+				timestamp = opts.timestamp,
+			})
 
 			local canonical = {
 				role = "custom",
 				custom_type = custom_type,
-				content = normalize_blocks(msg.content),
-				display = msg.display ~= false,
-				details = msg.details,
-				timestamp = msg.timestamp or mare.task.now(),
+				content = blocks,
+				display = display,
+				details = opts.details,
+				timestamp = opts.timestamp or mare.task.now(),
 			}
 
+			local res
 			if d.deliver_as == "next_turn" then
 				ctx.agent:queue_custom(canonical, "next_turn")
-				return { ok = true, status = "queued", message = canonical }
-			end
-
-			if ctx.agent:busy() then
+				res = { ok = true, status = "queued", message = canonical }
+			elseif ctx.agent:busy() then
 				if d.deliver_as == "steer" or (d.deliver_as ~= "follow_up" and d.trigger_turn) then
 					ctx.agent:steer(summary_text(canonical), { custom_message = canonical })
-					return { ok = true, status = "queued", message = canonical }
+					res = { ok = true, status = "queued", message = canonical }
 				elseif d.deliver_as == "follow_up" then
 					ctx.agent:follow_up(summary_text(canonical), { custom_message = canonical })
-					return { ok = true, status = "queued", message = canonical }
+					res = { ok = true, status = "queued", message = canonical }
 				else
 					ctx.agent:queue_custom(canonical, "pending")
-					return { ok = true, status = "deferred", message = canonical }
+					res = { ok = true, status = "deferred", message = canonical }
+				end
+			else
+				local saved, err = ctx.agent:append(canonical)
+				if not saved then
+					error(tostring(err or "failed to append custom message"), 0)
+				end
+				if d.trigger_turn then
+					if d.wait then
+						local run_res = ctx.agent:continue()
+						res = { ok = true, status = "triggered", message = canonical, result = run_res }
+					else
+						ctx:spawn(function()
+							ctx.agent:continue()
+						end)
+						res = { ok = true, status = "triggered", message = canonical }
+					end
+				else
+					res = { ok = true, status = "appended", message = canonical }
 				end
 			end
 
-			local saved, err = ctx.agent:append(canonical)
-			if not saved then
-				error(tostring(err or "failed to append custom message"), 0)
-			end
-			if d.trigger_turn then
-				if d.wait then
-					local res = ctx.agent:continue()
-					return { ok = true, status = "triggered", message = canonical, result = res }
+			if claim and identity and session and session.commit and not (session:info() or {}).readonly then
+				local queued = ctx.agent:queued()
+				local ok_commit, cerr = session:commit({
+					version = 1,
+					messages = {},
+					inbox = {
+						steer = queued.steer or mare.json.array(),
+						follow = queued.follow or mare.json.array(),
+					},
+					operation = {
+						request_id = identity.request_id,
+						kind = identity.kind,
+						fingerprint = identity.fingerprint,
+						claim_id = claim.claim_id,
+						result = res,
+					},
+				}, {})
+				if not ok_commit then
+					error(tostring(cerr or "failed to commit message.append operation receipt"), 0)
 				end
-				ctx:spawn(function()
-					ctx.agent:continue()
-				end)
-				return { ok = true, status = "triggered", message = canonical }
 			end
-			return { ok = true, status = "appended", message = canonical }
+			committed = true
+			return res
 		end
 
 		-- a mare.Service (SPEC 3.2, CK-3): `caller` in a method is the calling plugin's ctx
-		require("mare_lib").service(ctx, "message", service)
+		lib.service(ctx, "message", service)
 	end,
 }

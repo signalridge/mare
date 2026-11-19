@@ -1,68 +1,8 @@
-//! Custom messages (C10): `message.append` / `message.types`, display-only `session.record`
-//! entries and `ui.transform_markdown` wire types.
+//! Display-only `session.record`, entry renderer, and markdown transform wire types.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-/// How a custom message should be delivered relative to the active turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliverAs {
-    Steer,
-    FollowUp,
-    NextTurn,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageDeliveryParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_turn: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deliver_as: Option<DeliverAs>,
-}
-
-/// `message.append`: append a custom message that enters model context.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageAppendParams {
-    #[serde(rename = "type")]
-    pub r#type: String,
-    /// string or array of `{ type = "text" | "image", ... }` content blocks
-    pub content: Value,
-    /// true (default) shows in transcript; false hides from display while still entering context
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<MessageDeliveryParams>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageAppendResult {
-    pub ok: bool,
-    /// `"appended"` | `"queued"` | `"deferred"` | `"triggered"`
-    pub status: String,
-    pub message: Value,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageTypeInfo {
-    #[serde(rename = "type")]
-    pub r#type: String,
-    pub has_validate: bool,
-    pub has_render: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageTypesResult {
-    pub types: Vec<MessageTypeInfo>,
-}
 
 /// `session.record`: append a display/state-only custom entry (never enters model context).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -86,42 +26,6 @@ pub enum MarkdownMessageType {
     Custom,
     Summary,
     Changelog,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageRegisterTypeParams {
-    #[serde(rename = "type")]
-    pub r#type: String,
-    #[serde(default)]
-    pub has_validate: bool,
-    #[serde(default)]
-    pub has_render: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageValidateParams {
-    #[serde(rename = "type")]
-    pub r#type: String,
-    pub message: Value,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageValidateResult {
-    pub valid: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageRenderParams {
-    #[serde(rename = "type")]
-    pub r#type: String,
-    pub message: Value,
-    pub expanded: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

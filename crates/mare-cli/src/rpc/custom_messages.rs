@@ -1,8 +1,6 @@
-//! RPC client-registered custom message types (`message.register_type`), entry renderers
-//! (`entry.renderer`), and Markdown transforms (`markdown.register_transform`), all owned by
-//! the connection ctx so they dispose automatically when the RPC client disconnects.
-
-use mlua::MultiValue;
+//! RPC client-registered entry renderers (`entry.renderer`) and Markdown transforms
+//! (`markdown.register_transform`), owned by the connection ctx so they dispose automatically
+//! when the RPC client disconnects.
 
 use super::tree_hooks::connection_call;
 use super::*;
@@ -11,15 +9,10 @@ fn internal_err(e: mlua::Error) -> (i64, String) {
     (codes::INTERNAL_ERROR, e.to_string())
 }
 
-fn validate_err(lua: &mlua::Lua, reason: impl Into<String>) -> mlua::Result<MultiValue> {
-    Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::String(lua.create_string(reason.into())?)]))
-}
-
 async fn invoke_render_callback(
     lua: mlua::Lua,
     weak: std::rc::Weak<Conn>,
     method: &'static str,
-    cap_messages: bool,
     payload: J,
     label: String,
 ) -> mlua::Result<Value> {
@@ -29,10 +22,10 @@ async fn invoke_render_callback(
     if conn.closed.get() {
         return Ok(Value::Nil);
     }
-    let allowed = if cap_messages { conn.caps.borrow().messages } else { conn.caps.borrow().renderers };
-    if !allowed {
-        let cap_name = if cap_messages { "capabilities.messages" } else { "capabilities.renderers" };
-        return Err(mlua::Error::runtime(format!("the RPC host does not handle {method} callbacks ({cap_name})")));
+    if !conn.caps.borrow().renderers {
+        return Err(mlua::Error::runtime(format!(
+            "the RPC host does not handle {method} callbacks (capabilities.renderers)"
+        )));
     }
     let Some(v) = conn.call(method, payload).await else {
         return Err(mlua::Error::runtime(format!("host {method} callback `{label}` did not respond")));
@@ -43,94 +36,6 @@ async fn invoke_render_callback(
         None | Some(J::Null) => Ok(Value::Nil),
         Some(node) => json_to_lua(&lua, &node),
     }
-}
-
-/// Register a custom message type through the `message` service, owned by the connection's fiber (CK-3).
-pub(super) async fn register_message_type(
-    conn: &Rc<Conn>,
-    p: proto::MessageRegisterTypeParams,
-) -> Result<(), (i64, String)> {
-    if p.r#type.trim().is_empty() {
-        return Err((codes::INVALID_PARAMS, "custom message type must be a non-empty string".into()));
-    }
-    let host = &conn.host;
-    let lua = host.lua();
-    let spec = lua.create_table().map_err(internal_err)?;
-
-    if p.has_validate {
-        let custom_type = p.r#type.clone();
-        let weak = Rc::downgrade(conn);
-        let validate_fn = lua
-            .create_async_function(move |lua, msg: Value| {
-                let weak = weak.clone();
-                let custom_type = custom_type.clone();
-                async move {
-                    let Some(conn) = weak.upgrade() else {
-                        return validate_err(&lua, "the RPC host disconnected");
-                    };
-                    if conn.closed.get() {
-                        return validate_err(&lua, "the RPC host disconnected");
-                    }
-                    if !conn.caps.borrow().messages {
-                        return validate_err(
-                            &lua,
-                            "the RPC host does not handle message callbacks (capabilities.messages)",
-                        );
-                    }
-                    let msg_json = lua_to_json(&lua, msg).unwrap_or(J::Null);
-                    let params = serde_json::to_value(proto::MessageValidateParams {
-                        r#type: custom_type.clone(),
-                        message: msg_json,
-                    })
-                    .unwrap_or(J::Null);
-                    let Some(v) = conn.call(methods::MESSAGE_VALIDATE, params).await else {
-                        return validate_err(&lua, format!("host message validator `{custom_type}` did not respond"));
-                    };
-                    let r: proto::MessageValidateResult = match serde_json::from_value(v) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            return validate_err(
-                                &lua,
-                                format!("RPC host message.validate `{custom_type}` returned an invalid result: {e}"),
-                            );
-                        }
-                    };
-                    let reason = match r.reason {
-                        Some(s) => Value::String(lua.create_string(&s)?),
-                        None => Value::Nil,
-                    };
-                    Ok(MultiValue::from_vec(vec![Value::Boolean(r.valid), reason]))
-                }
-            })
-            .map_err(internal_err)?;
-        spec.set("validate", validate_fn).map_err(internal_err)?;
-    }
-
-    if p.has_render {
-        let custom_type = p.r#type.clone();
-        let weak = Rc::downgrade(conn);
-        let render_fn = lua
-            .create_async_function(move |lua, (msg, opts): (Value, Option<Table>)| {
-                let weak = weak.clone();
-                let custom_type = custom_type.clone();
-                async move {
-                    let expanded = opts.and_then(|t| t.get::<Option<bool>>("expanded").ok().flatten()).unwrap_or(false);
-                    let msg_json = lua_to_json(&lua, msg).unwrap_or(J::Null);
-                    let params = serde_json::to_value(proto::MessageRenderParams {
-                        r#type: custom_type.clone(),
-                        message: msg_json,
-                        expanded,
-                    })
-                    .unwrap_or(J::Null);
-                    invoke_render_callback(lua, weak, methods::MESSAGE_RENDER, true, params, custom_type).await
-                }
-            })
-            .map_err(internal_err)?;
-        spec.set("render", render_fn).map_err(internal_err)?;
-    }
-
-    connection_call::<Value>(conn, "message", "register_type", (p.r#type, spec)).await.map_err(internal_err)?;
-    Ok(())
 }
 
 /// Register a display-only custom entry renderer through the `ui` service, owned by the connection's fiber (CK-3).
@@ -155,7 +60,7 @@ pub(super) async fn register_entry_renderer(
                 let params =
                     serde_json::to_value(proto::EntryRenderParams { kind: kind.clone(), entry: entry_json, expanded })
                         .unwrap_or(J::Null);
-                invoke_render_callback(lua, weak, methods::ENTRY_RENDER, false, params, kind).await
+                invoke_render_callback(lua, weak, methods::ENTRY_RENDER, params, kind).await
             }
         })
         .map_err(internal_err)?;

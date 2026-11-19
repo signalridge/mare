@@ -2,7 +2,7 @@
 //! dedup and session lookup).
 
 use super::access::ALL_METHODS;
-use super::custom_messages::{register_entry_renderer, register_markdown_transform, register_message_type};
+use super::custom_messages::{register_entry_renderer, register_markdown_transform};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_tools, unsubscribe_hooks};
@@ -1528,57 +1528,6 @@ async fn handle(
             let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
             super::web::unregister(conn, p).await.map_err(internal)?;
             Ok(ok())
-        }
-        methods::MESSAGE_REGISTER_TYPE => {
-            let rp: proto::MessageRegisterTypeParams = params_req(p).map_err(invalid)?;
-            register_message_type(conn, rp).await.map_err(|(c, m)| rpc_err(c, m))?;
-            Ok(json!({ "ok": true }))
-        }
-        methods::MESSAGE_APPEND => {
-            let mp: proto::MessageAppendParams = params_req(p).map_err(invalid)?;
-            let mut msg = json!({
-                "type": mp.r#type,
-                "content": mp.content,
-            });
-            if let Some(display) = mp.display {
-                msg["display"] = J::Bool(display);
-            }
-            if let Some(details) = mp.details {
-                msg["details"] = details;
-            }
-            let delivery = mp
-                .delivery
-                .map(|d| {
-                    let mut obj = serde_json::Map::new();
-                    if let Some(trigger) = d.trigger_turn {
-                        obj.insert("trigger_turn".into(), J::Bool(trigger));
-                    }
-                    if let Some(as_kind) = d.deliver_as {
-                        obj.insert("deliver_as".into(), serde_json::to_value(as_kind).unwrap_or(J::Null));
-                    }
-                    J::Object(obj)
-                })
-                .unwrap_or(J::Null);
-            let res = call_service(host, "message", "append", vec![msg, delivery]).await.map_err(internal)?;
-            Ok(res)
-        }
-        methods::MESSAGE_TYPES => {
-            let res = call_service(host, "message", "types", vec![]).await.map_err(internal)?;
-            let types = res
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            Some(proto::MessageTypeInfo {
-                                r#type: item.get("type")?.as_str()?.to_string(),
-                                has_validate: item.get("has_validate").and_then(|v| v.as_bool()).unwrap_or(false),
-                                has_render: item.get("has_render").and_then(|v| v.as_bool()).unwrap_or(false),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(serde_json::to_value(proto::MessageTypesResult { types }).unwrap_or(J::Null))
         }
         methods::ENTRY_RENDERER => {
             let ep: proto::EntryRendererParams = params_req(p).map_err(invalid)?;

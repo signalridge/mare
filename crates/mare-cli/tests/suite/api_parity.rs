@@ -133,9 +133,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "hooks.next",
     "hooks.unsubscribe",
     "markdown.register_transform",
-    "message.append",
-    "message.register_type",
-    "message.types",
     "models.list",
     "peer.client_close",
     "peer.client_connect",
@@ -1468,4 +1465,44 @@ fn web_contract_is_full_and_derived() {
     for removed in ["web.providers", "web.selection", "web.search", "web.fetch"] {
         assert!(!proto_methods.contains_key(removed), "{removed} must leave mare-protocol schema");
     }
+}
+
+#[test]
+fn message_contract_is_full_and_derived() {
+    let all = contracts();
+    let msg = all.get("message").expect("message contract missing");
+    assert!(!msg.methods.is_empty(), "message must have a full contract, not name-only");
+    assert!(!msg.methods.contains_key("types"), "legacy message.types must be renamed to message.list_types");
+    assert!(!msg.methods.contains_key("unregister_type"), "by-name unregister_type must be removed");
+
+    let list_types = msg.methods.get("list_types").expect("message.list_types missing");
+    assert_eq!(list_types.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(list_types.access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(list_types.scope, mare_kernel::contracts::Scope::Host);
+
+    let append = msg.methods.get("append").expect("message.append missing");
+    assert_eq!(append.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(append.access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(append.scope, mare_kernel::contracts::Scope::Session);
+
+    let reg = msg.methods.get("register_type").expect("message.register_type missing");
+    assert_eq!(reg.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(reg.access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(reg.scope, mare_kernel::contracts::Scope::Host);
+    assert!(reg.registration);
+    assert!(reg.remote_callbacks.contains_key("validate"));
+    assert!(reg.remote_callbacks.contains_key("render"));
+
+    let get_type = msg.methods.get("get_type").expect("message.get_type missing");
+    assert_eq!(get_type.expose, mare_kernel::contracts::Expose::Lua);
+
+    let derived_methods = derived();
+    for name in ["message.list_types", "message.append", "message.register_type"] {
+        assert!(derived_methods.contains_key(name), "{name} must be derived from contracts");
+    }
+    assert!(!derived_methods.contains_key("message.types"), "legacy message.types must not exist");
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    assert!(!proto_methods.keys().any(|k| k.starts_with("message.")), "message.* must leave mare-protocol schema");
 }

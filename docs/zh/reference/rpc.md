@@ -379,7 +379,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -681,33 +681,33 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 
 #### `message.append`
 
-`message.append`: append a custom message that enters model context.
-
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `type` | `string` | 是 |  |
-| `content` | `any` | 是 | string or array of `{ type = "text" \| "image", ... }` content blocks |
-| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `content` | `string \| any[]` | 是 |  |
+| `delivery` | `object` |  |  |
 | `details` | `any` |  |  |
-| `delivery` | `MessageDeliveryParams \| null` |  |  |
+| `display` | `boolean` |  |  |
+| `request_id` | `string` |  |  |
+| `timestamp` | `number` |  |  |
+| `type` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `MessageAppendResult`
+结果: `object`
+
+#### `message.list_types`
+
+无参数。
+
+结果: `object`
 
 #### `message.register_type`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `type` | `string` | 是 |  |
-| `hasValidate` | `boolean` |  | (default `false`) |
-| `hasRender` | `boolean` |  | (default `false`) |
+| `callbacks` | `"render" \| "validate"[]` |  |  |
 
-结果: `OkResult`
-
-#### `message.types`
-
-无参数。
-
-结果: `MessageTypesResult`
+结果: `object`
 
 ### models
 
@@ -2220,25 +2220,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 结果: `McpElicitationResult`
-
-### `message.render`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `type` | `string` | 是 |  |
-| `message` | `any` | 是 |  |
-| `expanded` | `boolean` | 是 |  |
-
-结果: `RenderCallbackResult`
-
-### `message.validate`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `type` | `string` | 是 |  |
-| `message` | `any` | 是 |  |
-
-结果: `MessageValidateResult`
 
 ### `provider.stream`
 

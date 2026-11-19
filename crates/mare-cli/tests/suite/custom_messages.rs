@@ -319,7 +319,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             })
 
             -- 1. next_turn waits until the next prompt starts
-            local q = M:append({ type = "ctx/pre", content = "queued-next-turn", display = false }, { deliver_as = "next_turn" })
+            local q = M:append({ type = "ctx/pre", content = "queued-next-turn", display = false, delivery = { deliver_as = "next_turn" } })
             assert(q.status == "queued", q.status)
             assert(#A:messages() == 0, "next_turn must wait until prompt starts")
             "#,
@@ -336,10 +336,10 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
                     GATE_START_RX:recv()
                     -- While busy inside tool execution:
                     -- a) trigger_turn=false defers until after tool_result & run finish
-                    local def = M:append({ type = "ctx/def", content = "deferred-after-run", display = true }, { trigger_turn = false })
+                    local def = M:append({ type = "ctx/def", content = "deferred-after-run", display = true, delivery = { trigger_turn = false } })
                     assert(def.status == "deferred", def.status)
                     -- b) follow_up queues a follow-up turn
-                    local fu = M:append({ type = "ctx/fu", content = "followup-custom" }, { deliver_as = "follow_up" })
+                    local fu = M:append({ type = "ctx/fu", content = "followup-custom", delivery = { deliver_as = "follow_up" } })
                     assert(fu.status == "queued", fu.status)
                     GATE_RELEASE_TX:send(true)
                 end)
@@ -520,12 +520,12 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             });
         assert!(init["error"].is_null(), "{init}");
         let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
-        for name in ["message.append", "message.types", "session.record", "ui.transform_markdown"] {
+        for name in ["message.append", "message.list_types", "session.record", "ui.transform_markdown"] {
             assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
         }
         assert!(
-            !advertised.iter().any(|m| m == "markdown.transform"),
-            "legacy markdown.transform must not be advertised: {advertised:?}"
+            !advertised.iter().any(|m| m == "markdown.transform") && !advertised.iter().any(|m| m == "message.types"),
+            "legacy markdown.transform and message.types must not be advertised: {advertised:?}"
         );
 
         let mut events = vec![];
@@ -534,16 +534,24 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let sess = rpc_call_collecting(&mut rpc, "session.new", json!({}), &mut events);
         assert!(sess["error"].is_null(), "{sess}");
+        let sid = sess["result"]["id"].as_str().unwrap().to_string();
 
-        let types = rpc_call_collecting(&mut rpc, "message.types", json!({}), &mut events);
+        let old_types = rpc_call_collecting(&mut rpc, "message.types", json!({}), &mut events);
+        assert_eq!(old_types["error"]["data"]["code"], "method_not_found", "{old_types}");
+
+        let types = rpc_call_collecting(&mut rpc, "message.list_types", json!({}), &mut events);
         assert!(types["error"].is_null(), "{types}");
-        assert_eq!(types["result"]["types"][0]["type"], "rpc/card");
-        assert_eq!(types["result"]["types"][0]["hasValidate"], true);
+        assert_eq!(types["result"]["data"], json!([{ "type": "rpc/card" }]), "{types}");
+
+        // Session-scoped message.append requires valid session_id.
+        let missing_sid =
+            rpc_call_collecting(&mut rpc, "message.append", json!({ "type": "rpc/card", "content": "x" }), &mut events);
+        assert_eq!(missing_sid["error"]["data"]["code"], "invalid_arguments", "{missing_sid}");
 
         let bad = rpc_call_collecting(
             &mut rpc,
             "message.append",
-            json!({ "type": "rpc/card", "content": "nope", "details": { "valid": false } }),
+            json!({ "session_id": sid, "type": "rpc/card", "content": "nope", "details": { "valid": false } }),
             &mut events,
         );
         assert!(bad["error"]["message"].as_str().unwrap_or("").contains("rpc validation rejected"), "{bad}");
@@ -566,15 +574,52 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             &mut rpc,
             "message.append",
             json!({
+                "session_id": sid,
                 "type": "rpc/card",
                 "content": "from-rpc-custom",
                 "display": false,
-                "details": { "valid": true }
+                "details": { "valid": true },
+                "request_id": "msg-append-1"
             }),
             &mut events,
         );
         assert_eq!(app["result"]["ok"], true, "{app}");
         assert_eq!(app["result"]["status"], "appended", "{app}");
+        assert!(app["result"].get("duplicate").is_none(), "{app}");
+
+        // Retrying the same request_id replays without appending a duplicate message.
+        let replay = rpc_call_collecting(
+            &mut rpc,
+            "message.append",
+            json!({
+                "session_id": sid,
+                "type": "rpc/card",
+                "content": "from-rpc-custom",
+                "display": false,
+                "details": { "valid": true },
+                "request_id": "msg-append-1"
+            }),
+            &mut events,
+        );
+        assert_eq!(replay["result"]["ok"], true, "{replay}");
+        assert_eq!(replay["result"]["status"], "appended", "{replay}");
+        assert_eq!(replay["result"]["duplicate"], true, "{replay}");
+
+        // Reusing request_id with different content returns request_id_conflict.
+        let conflict = rpc_call_collecting(
+            &mut rpc,
+            "message.append",
+            json!({
+                "session_id": sid,
+                "type": "rpc/card",
+                "content": "different-content",
+                "display": false,
+                "details": { "valid": true },
+                "request_id": "msg-append-1"
+            }),
+            &mut events,
+        );
+        assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
 
         let legacy_xform = rpc_call_collecting(
             &mut rpc,
@@ -597,6 +642,27 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         assert_eq!(msg_arr.len(), 1, "only custom message enters session.messages: {msgs}");
         assert_eq!(msg_arr[0]["role"], "custom");
         assert_eq!(msg_arr[0]["custom_type"], "rpc/card");
+
+        // Switch away to a fresh session, then resume the first session so the receipt reloads from disk.
+        let other = rpc_call_collecting(&mut rpc, "session.new", json!({}), &mut events);
+        assert!(other["error"].is_null(), "{other}");
+        let resumed = rpc_call_collecting(&mut rpc, "session.resume", json!({ "session": sid }), &mut events);
+        assert!(resumed["error"].is_null(), "{resumed}");
+        let resumed_sid = resumed["result"]["id"].as_str().unwrap().to_string();
+        let replay_after_resume = rpc_call_collecting(
+            &mut rpc,
+            "message.append",
+            json!({
+                "session_id": resumed_sid,
+                "type": "rpc/card",
+                "content": "from-rpc-custom",
+                "display": false,
+                "details": { "valid": true },
+                "request_id": "msg-append-1"
+            }),
+            &mut events,
+        );
+        assert_eq!(replay_after_resume["result"]["duplicate"], true, "{replay_after_resume}");
 
         let entries = rpc_call_collecting(&mut rpc, "session.entries", json!({}), &mut events);
         let entry_arr = entries["result"]["entries"].as_array().unwrap();
@@ -644,12 +710,29 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
             .unwrap();
         let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
+        // Missing capabilities.callbacks refuses remote callback registration with `unsupported`.
+        let init_no_cb = rpc.call(
+            "initialize",
+            json!({
+                "protocolVersion": "2.1",
+                "client": { "name": "c10-client-parity" },
+                "capabilities": { "renderers": true }
+            }),
+            |_| json!(null),
+        );
+        assert!(init_no_cb["error"].is_null(), "{init_no_cb}");
+        let unsupported =
+            rpc.call("message.register_type", json!({ "type": "client/card", "callbacks": ["validate"] }), |_| {
+                json!(null)
+            });
+        assert_eq!(unsupported["error"]["data"]["code"], "unsupported", "{unsupported}");
+
         let init = rpc.call(
             "initialize",
             json!({
                 "protocolVersion": "2.1",
                 "client": { "name": "c10-client-parity" },
-                "capabilities": { "messages": true, "renderers": true }
+                "capabilities": { "callbacks": true, "renderers": true }
             }),
             |_| json!(null),
         );
@@ -658,44 +741,47 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         for name in ["message.register_type", "entry.renderer", "markdown.register_transform"] {
             assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
         }
-        assert_eq!(init["result"]["capabilities"]["callbacks"]["messages"], true, "{init}");
+        assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true, "{init}");
         assert_eq!(init["result"]["capabilities"]["callbacks"]["renderers"], true, "{init}");
+
+        let sess = rpc.call("session.new", json!({}), |_| json!(null));
+        let sid = sess["result"]["id"].as_str().unwrap().to_string();
 
         let reg_type = rpc.call(
             "message.register_type",
-            json!({ "type": "client/card", "hasValidate": true, "hasRender": true }),
+            json!({ "type": "client/card", "callbacks": ["validate", "render"] }),
             |_| json!(null),
         );
-        assert_eq!(reg_type["result"]["ok"], true, "{reg_type}");
+        let reg_id = reg_type["result"]["registration_id"].as_str().expect("registration_id").to_string();
 
-        let types = rpc.call("message.types", json!({}), |_| json!(null));
-        assert_eq!(types["result"]["types"][0]["type"], "client/card", "{types}");
-        assert_eq!(types["result"]["types"][0]["hasValidate"], true, "{types}");
-        assert_eq!(types["result"]["types"][0]["hasRender"], true, "{types}");
+        let types = rpc.call("message.list_types", json!({}), |_| json!(null));
+        assert_eq!(types["result"]["data"], json!([{ "type": "client/card" }]), "{types}");
 
         let mut validate_calls = vec![];
         let bad = rpc.call(
             "message.append",
-            json!({ "type": "client/card", "content": "nope", "details": { "ok": false } }),
+            json!({ "session_id": sid, "type": "client/card", "content": "nope", "details": { "ok": false } }),
             |cb| {
-                if cb["method"] == "message.validate" {
+                if cb["method"] == "callback.call" && cb["params"]["callback"] == "validate" {
                     validate_calls.push(cb.clone());
-                    let ok = cb["params"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
+                    let ok = cb["params"]["arguments"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
                     return json!({ "valid": ok, "reason": "client rejected" });
                 }
                 json!(null)
             },
         );
+        assert_eq!(bad["error"]["data"]["code"], "invalid_arguments", "{bad}");
         assert!(bad["error"]["message"].as_str().unwrap_or("").contains("client rejected"), "{bad}");
         assert_eq!(validate_calls.len(), 1, "{validate_calls:?}");
+        assert_eq!(validate_calls[0]["params"]["registration_id"], reg_id, "{validate_calls:?}");
 
         let good = rpc.call(
             "message.append",
-            json!({ "type": "client/card", "content": "accepted", "details": { "ok": true } }),
+            json!({ "session_id": sid, "type": "client/card", "content": "accepted", "details": { "ok": true } }),
             |cb| {
-                if cb["method"] == "message.validate" {
+                if cb["method"] == "callback.call" && cb["params"]["callback"] == "validate" {
                     validate_calls.push(cb.clone());
-                    let ok = cb["params"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
+                    let ok = cb["params"]["arguments"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
                     return json!({ "valid": ok });
                 }
                 json!(null)
@@ -703,6 +789,12 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         );
         assert_eq!(good["result"]["ok"], true, "{good}");
         assert_eq!(validate_calls.len(), 2, "{validate_calls:?}");
+
+        // Releasing the registration removes the custom message type cleanly.
+        let rel = rpc.call("registrations.release", json!({ "registration_id": reg_id }), |_| json!(null));
+        assert_eq!(rel["result"]["removed"], true, "{rel}");
+        let after_rel = rpc.call("message.list_types", json!({}), |_| json!(null));
+        assert_eq!(after_rel["result"]["data"], json!([]), "{after_rel}");
 
         let reg_entry = rpc.call("entry.renderer", json!({ "kind": "client/entry" }), |_| json!(null));
         assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
@@ -846,6 +938,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");
+        let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
         let reg = rpc.call(
             "tools.register",
             json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
@@ -863,10 +956,11 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         let steer_id = json!(rpc.request(
             "message.append",
             json!({
+                "session_id": sid,
                 "type": "rpc/steer",
                 "content": "rpc-steer-note",
                 "display": false,
-                "delivery": { "deliverAs": "steer" }
+                "delivery": { "deliver_as": "steer" }
             }),
         ));
         let steer_resp = loop {
@@ -1046,33 +1140,31 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
             .unwrap();
         let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-        // Initialize WITHOUT capabilities.messages or capabilities.renderers.
+        // Initialize WITHOUT capabilities.callbacks or capabilities.renderers.
         let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": {} }), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
+        let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
         let empty_type = rpc.call("message.register_type", json!({ "type": "   " }), |_| json!(null));
         assert_eq!(empty_type["error"]["code"], -32602, "{empty_type}");
         let empty_kind = rpc.call("entry.renderer", json!({ "kind": "" }), |_| json!(null));
         assert_eq!(empty_kind["error"]["code"], -32602, "{empty_kind}");
 
-        let reg = rpc.call("message.register_type", json!({ "type": "nocap/card", "hasValidate": true }), |_| {
+        let reg = rpc.call("message.register_type", json!({ "type": "nocap/card", "callbacks": ["validate"] }), |_| {
             panic!("unexpected callback when capability absent")
         });
-        assert!(reg["error"].is_null(), "{reg}");
-        let bad_append = rpc.call("message.append", json!({ "type": "nocap/card", "content": "hi" }), |_| {
-            panic!("unexpected callback when capability absent")
-        });
+        assert_eq!(reg["error"]["data"]["code"], "unsupported", "{reg}");
         assert!(
-            bad_append["error"]["message"].as_str().unwrap_or("").contains("capabilities.messages"),
-            "missing capabilities.messages must fail explicitly without callback or hang: {bad_append}"
+            reg["error"]["message"].as_str().unwrap_or("").contains("callbacks"),
+            "missing capabilities.callbacks must fail explicitly without callback or hang: {reg}"
         );
 
         let bad_delivery = rpc.call(
             "message.append",
-            json!({ "type": "free/card", "content": "x", "delivery": { "deliverAs": "bogus" } }),
+            json!({ "session_id": sid, "type": "free/card", "content": "x", "delivery": { "deliver_as": "bogus" } }),
             |_| json!(null),
         );
-        assert!(bad_delivery["error"].is_object(), "invalid deliverAs must fail: {bad_delivery}");
+        assert!(bad_delivery["error"].is_object(), "invalid deliver_as must fail: {bad_delivery}");
 
         let msgs = rpc.call("session.messages", json!({}), |_| json!(null));
         assert_eq!(msgs["result"]["messages"], json!([]), "failed appends must not leak into messages: {msgs}");
@@ -1125,7 +1217,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             }
         }
 
-        // 1) Explicit `capabilities.messages = false`: validate rejects without callback or hang.
+        // 1) Explicit `capabilities.callbacks = false`: registering callback type rejects without callback or hang.
         {
             let env1 = TestEnv::new().await;
             let (h1, _rx1, _ui1) = tui_host(&env1, json!([])).await;
@@ -1140,33 +1232,24 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "2.1", "capabilities": { "messages": false, "renderers": false } }),
+                json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": false, "renderers": false } }),
                 &mut |_| json!(null),
             )
             .await;
             assert!(init["error"].is_null(), "{init}");
-            let reg = call_with(
+            let denied = call_with(
                 &mut cr,
                 &mut cw,
                 2,
                 "message.register_type",
-                json!({ "type": "falsecap/card", "hasValidate": true, "hasRender": true }),
-                &mut |_| json!(null),
-            )
-            .await;
-            assert_eq!(reg["result"]["ok"], true, "{reg}");
-            let denied = call_with(
-                &mut cr,
-                &mut cw,
-                3,
-                "message.append",
-                json!({ "type": "falsecap/card", "content": "hi" }),
+                json!({ "type": "falsecap/card", "callbacks": ["validate", "render"] }),
                 &mut |m| panic!("unexpected callback {m} when capability is false"),
             )
             .await;
+            assert_eq!(denied["error"]["data"]["code"], "unsupported", "{denied}");
             assert!(
-                denied["error"]["message"].as_str().unwrap_or("").contains("capabilities.messages"),
-                "capabilities.messages=false must fail explicitly: {denied}"
+                denied["error"]["message"].as_str().unwrap_or("").contains("callbacks"),
+                "capabilities.callbacks=false must fail explicitly: {denied}"
             );
             drop(cw);
             drop(cr);
@@ -1189,7 +1272,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             10,
             "initialize",
-            json!({ "protocolVersion": "2.1", "capabilities": { "messages": true, "renderers": true } }),
+            json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": true, "renderers": true } }),
             &mut |_| json!(null),
         )
         .await;
@@ -1201,12 +1284,17 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
         let generation = sess["result"]["generation"].clone();
 
         for (id, method, params) in [
-            (12, "message.register_type", json!({ "type": "badrender/empty", "hasRender": true })),
-            (13, "message.register_type", json!({ "type": "badrender/malformed", "hasRender": true })),
-            (14, "entry.renderer", json!({ "kind": "badentry/malformed" })),
+            (12, "message.register_type", json!({ "type": "badrender/empty", "callbacks": ["render"] })),
+            (13, "message.register_type", json!({ "type": "badrender/malformed", "callbacks": ["render"] })),
         ] {
-            assert_eq!(call_with(&mut cr, &mut cw, id, method, params, &mut |_| json!(null)).await["result"]["ok"], true);
+            let reg = call_with(&mut cr, &mut cw, id, method, params, &mut |_| json!(null)).await;
+            assert!(reg["result"]["registration_id"].is_string(), "{reg}");
         }
+        assert_eq!(
+            call_with(&mut cr, &mut cw, 14, "entry.renderer", json!({ "kind": "badentry/malformed" }), &mut |_| json!(null))
+                .await["result"]["ok"],
+            true
+        );
 
         drain_cmds(&mut rx);
         let r_empty = call_with(
@@ -1214,7 +1302,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             15,
             "message.append",
-            json!({ "type": "badrender/empty", "content": "FALLBACK_BODY" }),
+            json!({ "session_id": sid, "type": "badrender/empty", "content": "FALLBACK_BODY" }),
             &mut |_| json!({}),
         )
         .await;
@@ -1225,7 +1313,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             16,
             "message.append",
-            json!({ "type": "badrender/malformed", "content": "IGNORED" }),
+            json!({ "session_id": sid, "type": "badrender/malformed", "content": "IGNORED" }),
             &mut |_| json!("not-an-object"),
         )
         .await;
@@ -1244,10 +1332,10 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
 
         let types_after = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            call_with(&mut cr, &mut cw, 18, "message.types", json!({}), &mut |_| json!(null)),
+            call_with(&mut cr, &mut cw, 18, "message.list_types", json!({}), &mut |_| json!(null)),
         )
         .await
-        .expect("subsequent message.types must not hang");
+        .expect("subsequent message.list_types must not hang");
         assert!(types_after["error"].is_null(), "{types_after}");
 
         let blocks = collect_pushed_blocks(&drain_cmds(&mut rx));

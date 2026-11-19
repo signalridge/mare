@@ -379,7 +379,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "callbacks": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -681,33 +681,33 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 
 #### `message.append`
 
-`message.append`: append a custom message that enters model context.
-
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `type` | `string` | はい |  |
-| `content` | `any` | はい | string or array of `{ type = "text" \| "image", ... }` content blocks |
-| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `content` | `string \| any[]` | はい |  |
+| `delivery` | `object` |  |  |
 | `details` | `any` |  |  |
-| `delivery` | `MessageDeliveryParams \| null` |  |  |
+| `display` | `boolean` |  |  |
+| `request_id` | `string` |  |  |
+| `timestamp` | `number` |  |  |
+| `type` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
-結果: `MessageAppendResult`
+結果: `object`
+
+#### `message.list_types`
+
+パラメーターなし。
+
+結果: `object`
 
 #### `message.register_type`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `type` | `string` | はい |  |
-| `hasValidate` | `boolean` |  | (default `false`) |
-| `hasRender` | `boolean` |  | (default `false`) |
+| `callbacks` | `"render" \| "validate"[]` |  |  |
 
-結果: `OkResult`
-
-#### `message.types`
-
-パラメーターなし。
-
-結果: `MessageTypesResult`
+結果: `object`
 
 ### models
 
@@ -2220,25 +2220,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 結果: `McpElicitationResult`
-
-### `message.render`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `type` | `string` | はい |  |
-| `message` | `any` | はい |  |
-| `expanded` | `boolean` | はい |  |
-
-結果: `RenderCallbackResult`
-
-### `message.validate`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `type` | `string` | はい |  |
-| `message` | `any` | はい |  |
-
-結果: `MessageValidateResult`
 
 ### `provider.stream`
 

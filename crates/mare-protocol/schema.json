@@ -702,7 +702,6 @@
               "approvals": false,
               "elicitation": false,
               "web": false,
-              "messages": false,
               "renderers": false
             }
           },
@@ -796,11 +795,6 @@
               },
               "web": {
                 "description": "host answers `web.call` for web search/fetch backends it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "messages": {
-                "description": "host answers `message.validate` and `message.render` for custom message types it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -926,11 +920,6 @@
               },
               "web": {
                 "description": "host answers `web.call` for web search/fetch backends it registers",
-                "type": "boolean",
-                "default": false
-              },
-              "messages": {
-                "description": "host answers `message.validate` and `message.render` for custom message types it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -5422,182 +5411,6 @@
             "type": [
               "string",
               "null"
-            ]
-          }
-        }
-      }
-    },
-    "message.register_type": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageRegisterTypeParams",
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "hasValidate": {
-            "type": "boolean",
-            "default": false
-          },
-          "hasRender": {
-            "type": "boolean",
-            "default": false
-          }
-        },
-        "required": [
-          "type"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok"
-        ]
-      }
-    },
-    "message.append": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageAppendParams",
-        "description": "`message.append`: append a custom message that enters model context.",
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "content": {
-            "description": "string or array of `{ type = \"text\" | \"image\", ... }` content blocks"
-          },
-          "display": {
-            "description": "true (default) shows in transcript; false hides from display while still entering context",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "details": true,
-          "delivery": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/message.append/params/$defs/MessageDeliveryParams"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "type",
-          "content"
-        ],
-        "$defs": {
-          "MessageDeliveryParams": {
-            "type": "object",
-            "properties": {
-              "triggerTurn": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "deliverAs": {
-                "anyOf": [
-                  {
-                    "$ref": "#/methods/message.append/params/$defs/DeliverAs"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            }
-          },
-          "DeliverAs": {
-            "description": "How a custom message should be delivered relative to the active turn.",
-            "type": "string",
-            "enum": [
-              "steer",
-              "follow_up",
-              "next_turn"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageAppendResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "status": {
-            "description": "`\"appended\"` | `\"queued\"` | `\"deferred\"` | `\"triggered\"`",
-            "type": "string"
-          },
-          "message": true
-        },
-        "required": [
-          "ok",
-          "status",
-          "message"
-        ]
-      }
-    },
-    "message.types": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageTypesResult",
-        "type": "object",
-        "properties": {
-          "types": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/message.types/result/$defs/MessageTypeInfo"
-            }
-          }
-        },
-        "required": [
-          "types"
-        ],
-        "$defs": {
-          "MessageTypeInfo": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string"
-              },
-              "hasValidate": {
-                "type": "boolean"
-              },
-              "hasRender": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "type",
-              "hasValidate",
-              "hasRender"
             ]
           }
         }
@@ -10778,71 +10591,6 @@
               }
             }
           }
-        }
-      }
-    },
-    "message.validate": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageValidateParams",
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "message": true
-        },
-        "required": [
-          "type",
-          "message"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageValidateResult",
-        "type": "object",
-        "properties": {
-          "valid": {
-            "type": "boolean"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "valid"
-        ]
-      }
-    },
-    "message.render": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MessageRenderParams",
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "message": true,
-          "expanded": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "type",
-          "message",
-          "expanded"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "RenderCallbackResult",
-        "type": "object",
-        "properties": {
-          "node": true
         }
       }
     },
