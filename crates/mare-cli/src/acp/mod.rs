@@ -518,6 +518,22 @@ async fn start_host(
     Ok(host)
 }
 
+async fn finish_acp_session(
+    manager: &std::rc::Rc<HostManager>,
+    rt: &mare_host::SessionRuntime,
+    conn: &ConnectionTo<Client>,
+    cancels: &TurnCancels,
+) -> std::result::Result<Vec<SessionConfigOption>, AcpErr> {
+    if let Err(e) = approvals::install(&rt.host, &rt.session_id, conn, rt.cancel.clone()) {
+        let err = AcpErr::Internal(e.to_string()).project(&rt.host);
+        let _ = manager.close_session(&rt.session_id).await;
+        return Err(err);
+    }
+    let cfg_opts = config_options(&rt.host).await;
+    cancels.open(&rt.session_id);
+    Ok(cfg_opts)
+}
+
 pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     if strict_config {
         let warnings = mare_config::env_warnings();
@@ -571,15 +587,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                                 continue;
                             }
                         };
-                        if let Err(e) = approvals::install(&rt.host, &rt.session_id, &conn, rt.cancel.clone()) {
-                            let err = AcpErr::Internal(e.to_string()).project(&rt.host);
-                            let _ = manager.close_session(&rt.session_id).await;
-                            let _ = reply.send(Err(err));
-                            continue;
-                        }
-                        let cfg_opts = config_options(&rt.host).await;
-                        cancels.open(&rt.session_id);
-                        let _ = reply.send(Ok((rt.session_id.clone(), cfg_opts)));
+                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
+                            .await
+                            .map(|cfg_opts| (rt.session_id.clone(), cfg_opts));
+                        let _ = reply.send(res);
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -601,11 +612,11 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 match manager.session(&session_id) {
                     Ok(_) => {
                         let _ =
-                            reply.send(Err(AcpErr::InvalidParams(format!("session is already active: {session_id}"))));
+                            reply.send(Err(AcpErr::InvalidParams(SessionError::AlreadyLoaded(session_id).to_string())));
                         continue;
                     }
-                    Err(SessionError::Closing(_)) => {
-                        let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is closing: {session_id}"))));
+                    Err(e @ SessionError::Closing(_)) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e.to_string())));
                         continue;
                     }
                     Err(SessionError::NotLoaded(_)) => {}
@@ -663,15 +674,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                                 proj.project_json(u);
                             }
                         }
-                        if let Err(e) = approvals::install(&rt.host, &rt.session_id, &conn, rt.cancel.clone()) {
-                            let err = AcpErr::Internal(e.to_string()).project(&rt.host);
-                            let _ = manager.close_session(&rt.session_id).await;
-                            let _ = reply.send(Err(err));
-                            continue;
-                        }
-                        let cfg_opts = config_options(&rt.host).await;
-                        cancels.open(&rt.session_id);
-                        let _ = reply.send(Ok(RestoredSession { config_options: cfg_opts, updates }));
+                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
+                            .await
+                            .map(|cfg_opts| RestoredSession { config_options: cfg_opts, updates });
+                        let _ = reply.send(res);
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -684,6 +690,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 let _ = reply.send(res);
             }
             Req::CloseSession { session, reply } => {
+                if manager.is_shutting_down() {
+                    let _ = reply.send(Err(AcpErr::Internal(SessionError::ShuttingDown.to_string())));
+                    continue;
+                }
                 if let Err(err) = manager.session(&session) {
                     let msg = match err {
                         SessionError::Closing(_) => format!("session is already closing: {session}"),
@@ -693,11 +703,12 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
                     continue;
                 }
-                cancels.close(&session);
                 if let Err(err) = manager.begin_close(&session, true, move |res| {
                     let _ = reply.send(res.map_err(AcpErr::Internal));
                 }) {
                     tracing::error!("unexpected begin_close failure for `{session}`: {err}");
+                } else {
+                    cancels.close(&session);
                 }
             }
             Req::SetConfigOption { session, config_id, value, reply } => {

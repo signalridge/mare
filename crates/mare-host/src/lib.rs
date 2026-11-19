@@ -29,7 +29,7 @@ mod startup;
 mod ui_wait;
 pub mod workspace;
 
-pub use manager::{HostManager, SessionError, SessionRuntime};
+pub use manager::{CloseRetryOutcome, HostManager, SessionError, SessionRuntime};
 pub use session_state::{
     AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PendingPrompt, PendingPromptOutcome,
     PromptRequestCache, SessionPromptReceipts, alloc_conn_id,
