@@ -49,8 +49,8 @@ fn render_node_plain(node: &Node, width: usize) -> String {
         .join("\n")
 }
 
-fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
-    let mut blocks: Vec<(u64, String, String)> = vec![];
+fn collect_pushed_blocks(cmds: &[UiCmd]) -> Vec<(u64, String, String, Option<String>)> {
+    let mut blocks: Vec<(u64, String, String, Option<String>)> = vec![];
     for cmd in cmds {
         match cmd {
             UiCmd::BlockPush { id, kind, patch } => {
@@ -60,14 +60,18 @@ fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
                     .map(|n| render_node_plain(n, 80))
                     .or_else(|| patch.markdown.clone())
                     .unwrap_or_default();
-                blocks.push((*id, kind.clone(), txt));
+                let exp = patch.expanded.as_ref().map(|n| render_node_plain(n, 80));
+                blocks.push((*id, kind.clone(), txt, exp));
             }
             UiCmd::BlockUpdate { id, patch } => {
-                if let Some(entry) = blocks.iter_mut().find(|(bid, _, _)| bid == id) {
+                if let Some(entry) = blocks.iter_mut().find(|(bid, _, _, _)| bid == id) {
                     if let Some(n) = &patch.node {
                         entry.2 = render_node_plain(n, 80);
                     } else if let Some(m) = &patch.markdown {
                         entry.2 = m.clone();
+                    }
+                    if let Some(en) = &patch.expanded {
+                        entry.3 = Some(render_node_plain(en, 80));
                     }
                 }
             }
@@ -76,6 +80,10 @@ fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
         }
     }
     blocks
+}
+
+fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
+    collect_pushed_blocks(cmds).into_iter().map(|(id, kind, txt, _)| (id, kind, txt)).collect()
 }
 
 #[tokio::test]
@@ -730,6 +738,536 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let shut = rpc.call("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
         let _ = child.wait();
+    })
+    .await;
+}
+
+/// Ported from Codex `codex-rs/app-server/tests/suite/v2/turn_steer.rs:258`,
+/// dsh `packages/core/agent-loop/tests/inbox.spec.ts:177`, and
+/// Kimi Code `packages/node-sdk/test/session-prompt-input.test.ts:59`.
+#[tokio::test]
+async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_step() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Turn 1 emits a tool call; Turn 2 (right after tool_result + mid-turn steer) echoes last user/custom msg.
+        let script = json!([
+            { "tool_calls": [{ "id": "c_steer", "name": "slow_gate", "arguments": {} }] },
+            {}
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        global(&h, "M", h.service_table("message").unwrap());
+
+        exec(
+            &h,
+            r#"
+            local tx, rx = mare.task.channel()
+            local rtx, rrx = mare.task.channel()
+            GATE_START_RX = rx
+            GATE_RELEASE_TX = rtx
+            T:register("slow_gate", {
+                description = "blocks until released",
+                parameters = { type = "object", properties = {} },
+                readonly = true,
+                execute = function()
+                    tx:send(true)
+                    rrx:recv()
+                    return { content = { { type = "text", text = "gate-ok" } } }
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            STEER_STATUS = nil
+            mare.task.spawn(function()
+                GATE_START_RX:recv()
+                local st = M:append(
+                    { type = "ctx/steer", content = "steer-note", display = false },
+                    { deliver_as = "steer" }
+                )
+                STEER_STATUS = st.status
+                GATE_RELEASE_TX:send(true)
+            end)
+            local r = A:prompt("start-steer")
+            assert(STEER_STATUS == "queued", tostring(STEER_STATUS))
+            assert(not r.error, tostring(r.error))
+            return r
+            "#,
+        )
+        .await;
+        assert_eq!(res["text"], "echo: steer-note", "steer custom message must drive turn 2: {res}");
+
+        let msgs = eval_json(&h, "return A:messages()").await;
+        let arr = msgs.as_array().unwrap();
+        assert_eq!(arr.len(), 5, "expected user, assistant(tool_call), tool_result, custom(steer), assistant: {msgs}");
+        assert_eq!(arr[0]["role"], "user");
+        assert_eq!(arr[1]["role"], "assistant");
+        assert_eq!(arr[2]["role"], "tool_result");
+        assert_eq!(arr[3]["role"], "custom");
+        assert_eq!(arr[3]["custom_type"], "ctx/steer");
+        assert_eq!(arr[4]["role"], "assistant");
+        assert_eq!(arr[4]["content"][0]["text"], "echo: steer-note");
+        h.shutdown().await;
+
+        // Also verify RPC `message.append` with `deliverAs: "steer"` during an in-flight host tool call.
+        let cfg_dir = env.config_dir();
+        std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+        std::fs::write(
+            cfg_dir.join("plugins/c10_steer_rpc.lua"),
+            r#"return { name = "c10_steer_rpc", inject = { "message" }, apply = function() end }"#,
+        )
+        .unwrap();
+        let rpc_script = env.home.path().join("faux_rpc_steer.json");
+        std::fs::write(
+            &rpc_script,
+            json!([
+                { "tool_calls": [{ "id": "rc1", "name": "host_gate", "arguments": {} }] },
+                {}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let mut child = mare_cmd()
+            .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &rpc_script)
+            .current_dir(&env.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": { "tools": true } }), |_| {
+            json!(null)
+        });
+        assert!(init["error"].is_null(), "{init}");
+        let reg = rpc.call(
+            "tools.register",
+            json!({ "tools": [{ "name": "host_gate", "description": "gate", "parameters": { "type": "object", "properties": {} }, "readonly": true }] }),
+            |_| json!(null),
+        );
+        assert!(reg["error"].is_null(), "{reg}");
+
+        let prompt_id = json!(rpc.request("prompt", json!({ "text": "go", "wait": true })));
+        let tool_cb = loop {
+            let m = rpc.read();
+            if m.get("method").and_then(Value::as_str) == Some("tool.call") {
+                break m;
+            }
+        };
+        let steer_id = json!(rpc.request(
+            "message.append",
+            json!({
+                "type": "rpc/steer",
+                "content": "rpc-steer-note",
+                "display": false,
+                "delivery": { "deliverAs": "steer" }
+            }),
+        ));
+        let steer_resp = loop {
+            let m = rpc.read();
+            if m["id"] == steer_id {
+                break m;
+            }
+        };
+        assert_eq!(steer_resp["result"]["status"], "queued", "{steer_resp}");
+        rpc.send(json!({ "jsonrpc": "2.0", "id": tool_cb["id"], "result": { "content": "gate-done" } }));
+        let prompt_resp = loop {
+            let m = rpc.read();
+            if m["id"] == prompt_id {
+                break m;
+            }
+        };
+        assert_eq!(prompt_resp["result"]["result"]["text"], "echo: rpc-steer-note", "{prompt_resp}");
+
+        let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+        let _ = child.wait();
+    })
+    .await;
+}
+
+/// Ported from dsh `packages/core/agent-tool-presentation/tests/agent-tool-presentation.spec.ts:1`
+/// and Codex `codex-rs/tui/tests/suite/vt100_live_commit.rs:6` (compact vs expanded view + Ctrl+T).
+#[tokio::test]
+async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_transcript() {
+    local(async {
+        {
+            let env = TestEnv::new().await;
+            let (h, mut rx, _ui) = tui_host(&env, json!([])).await;
+            expose(&h);
+            global(&h, "M", h.service_table("message").unwrap());
+            global(&h, "U", h.service_table("ui").unwrap());
+
+            exec(
+                &h,
+                r#"
+                M:register_type("audit/exp", {
+                    render = function(msg, opts)
+                        local prefix = opts.expanded and "[AUDIT FULL] " or "[AUDIT] "
+                        return ui.Line({ ui.Span(prefix .. (msg.content[1].text or "")):hl("MareAccent") })
+                    end,
+                })
+                U:entry_renderer("milestone/exp", {
+                    compact = function(entry)
+                        return ui.Line({ ui.Span("★ " .. tostring(entry.data.label)):hl("MareAccent") })
+                    end,
+                    expanded = function(entry)
+                        return ui.Line({ ui.Span("★ FULL " .. tostring(entry.data.label)):hl("MareAccent") })
+                    end,
+                })
+                U:entry_renderer("milestone/exp_err", {
+                    compact = function(entry)
+                        return ui.Line({ ui.Span("COMPACT_SURVIVES " .. tostring(entry.data.label)):hl("MareAccent") })
+                    end,
+                    expanded = function()
+                        error("expanded-boom")
+                    end,
+                })
+                M:append({ type = "audit/exp", content = "vis-item", display = true })
+                assert(S:record("milestone/exp", { label = "phase-x" }, { persist = true }))
+                assert(S:record("milestone/exp_err", { label = "safe" }, { persist = true }))
+                "#,
+            )
+            .await;
+
+            let blocks = collect_pushed_blocks(&drain_cmds(&mut rx));
+            assert!(
+                blocks.iter().any(|(_, k, c, e)| k == "custom"
+                    && c.contains("[AUDIT] vis-item")
+                    && e.as_deref().is_some_and(|s| s.contains("[AUDIT FULL] vis-item"))),
+                "custom message must populate both compact and expanded nodes: {blocks:?}"
+            );
+            assert!(
+                blocks.iter().any(|(_, k, c, e)| k == "entry"
+                    && c.contains("★ phase-x")
+                    && e.as_deref().is_some_and(|s| s.contains("★ FULL phase-x"))),
+                "entry renderer must populate both compact and expanded nodes: {blocks:?}"
+            );
+            assert!(
+                blocks.iter().any(|(_, k, c, _)| k == "entry" && c.contains("COMPACT_SURVIVES safe")),
+                "error in expanded renderer must not drop compact block: {blocks:?}"
+            );
+            h.shutdown().await;
+        }
+
+        // Real TUI Vt: wait for startup, render compact custom message & entry, then press Ctrl+T.
+        let env2 = TestEnv::new().await;
+        let mut b = env2.host().faux(json!([])).config(json!({
+            "logo": false,
+            "plugins": { "permissions": { "enabled": true }, "onboarding": { "extras": false } }
+        }));
+        b.opts.mode = Mode::Tui;
+        let mut vt = mare_cli::testkit::Vt::new(b.opts, 100, 30).await.unwrap();
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut parser = vt100::Parser::new(nz(30), nz(100), 500);
+        let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while vt.starting() {
+            vt.frame().await;
+            parser.process(&vt.output());
+            assert!(std::time::Instant::now() < start_deadline, "startup never settled:\n{}", parser.screen().contents());
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await; // sleep-ok: poll startup completion
+        }
+
+        expose(&vt.host);
+        global(&vt.host, "M", vt.host.service_table("message").unwrap());
+        global(&vt.host, "U", vt.host.service_table("ui").unwrap());
+        exec(
+            &vt.host,
+            r#"
+            M:register_type("tui/exp", {
+                render = function(msg, opts)
+                    local prefix = opts.expanded and "[TUI_FULL] " or "[TUI_COMPACT] "
+                    return ui.Line({ ui.Span(prefix .. (msg.content[1].text or "")):hl("MareAccent") })
+                end,
+            })
+            U:entry_renderer("tui/entry", {
+                compact = function(entry) return ui.Line({ ui.Span("COMPACT_" .. entry.data.v):hl("MareAccent") }) end,
+                expanded = function(entry) return ui.Line({ ui.Span("EXPANDED_" .. entry.data.v):hl("MareAccent") }) end,
+            })
+            M:append({ type = "tui/exp", content = "note1", display = true })
+            assert(S:record("tui/entry", { v = "row1" }, { persist = true }))
+            "#,
+        )
+        .await;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            vt.frame().await;
+            parser.process(&vt.output());
+            let scr = parser.screen().contents();
+            if scr.contains("[TUI_COMPACT] note1") && scr.contains("COMPACT_row1") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "compact blocks never appeared:\n{scr}");
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await; // sleep-ok: poll virtual terminal frame until rendered
+        }
+        vt.key(mare_tui::tty::KeyEvent::new(
+            mare_tui::tty::KeyCode::Char('t'),
+            mare_tui::tty::Modifiers::CONTROL,
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            vt.frame().await;
+            parser.process(&vt.output());
+            let scr = parser.screen().contents();
+            if scr.contains("[TUI_FULL] note1") && scr.contains("EXPANDED_row1") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "expanded blocks never appeared in Ctrl+T:\n{scr}");
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await; // sleep-ok: poll expanded transcript overlay until rendered
+        }
+        vt.shutdown().await;
+    })
+    .await;
+}
+
+/// Ported from dsh `packages/sdk/client/tests/user-questions.spec.ts:34,45` and
+/// `packages/acp/acp/tests/edges.spec.ts:120` (missing capability / invalid payloads fail closed).
+#[tokio::test]
+async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script_path = env.home.path().join("faux_c10_neg.json");
+        std::fs::write(&script_path, json!([]).to_string()).unwrap();
+        let mut child = mare_cmd()
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &script_path)
+            .current_dir(&env.cwd)
+            .args(["--rpc", "--model", "faux/echo", "--no-session"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+        // Initialize WITHOUT capabilities.messages or capabilities.renderers.
+        let init = rpc.call("initialize", json!({ "protocolVersion": "2.1", "capabilities": {} }), |_| json!(null));
+        assert!(init["error"].is_null(), "{init}");
+
+        let empty_type = rpc.call("message.register_type", json!({ "type": "   " }), |_| json!(null));
+        assert_eq!(empty_type["error"]["code"], -32602, "{empty_type}");
+        let empty_kind = rpc.call("entry.renderer", json!({ "kind": "" }), |_| json!(null));
+        assert_eq!(empty_kind["error"]["code"], -32602, "{empty_kind}");
+
+        let reg = rpc.call("message.register_type", json!({ "type": "nocap/card", "hasValidate": true }), |_| {
+            panic!("unexpected callback when capability absent")
+        });
+        assert!(reg["error"].is_null(), "{reg}");
+        let bad_append = rpc.call("message.append", json!({ "type": "nocap/card", "content": "hi" }), |_| {
+            panic!("unexpected callback when capability absent")
+        });
+        assert!(
+            bad_append["error"]["message"].as_str().unwrap_or("").contains("capabilities.messages"),
+            "missing capabilities.messages must fail explicitly without callback or hang: {bad_append}"
+        );
+
+        let bad_delivery = rpc.call(
+            "message.append",
+            json!({ "type": "free/card", "content": "x", "delivery": { "deliverAs": "bogus" } }),
+            |_| json!(null),
+        );
+        assert!(bad_delivery["error"].is_object(), "invalid deliverAs must fail: {bad_delivery}");
+
+        let msgs = rpc.call("session.messages", json!({}), |_| json!(null));
+        assert_eq!(msgs["result"]["messages"], json!([]), "failed appends must not leak into messages: {msgs}");
+
+        let shut = rpc.call("shutdown", json!({}), |_| json!(null));
+        assert!(shut["error"].is_null(), "{shut}");
+        let _ = child.wait();
+    })
+    .await;
+}
+
+/// Ported from dsh `packages/sdk/client/tests/user-questions.spec.ts:34,45` and
+/// `packages/acp/acp/tests/edges.spec.ts:120` (explicit false capabilities & malformed
+/// `message.render`/`entry.render` results must neither silently pass nor hang later requests).
+#[tokio::test]
+async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_without_hanging() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    local(async {
+        async fn rpc_send(w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, msg: Value) {
+            let line = serde_json::to_string(&msg).unwrap();
+            w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+            w.flush().await.unwrap();
+        }
+        async fn rpc_read(r: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> Value {
+            let mut line = String::new();
+            let n = r.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "unexpected EOF waiting for RPC line");
+            serde_json::from_str(&line).unwrap()
+        }
+        async fn call_with(
+            cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+            cw: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+            id: u64,
+            method: &str,
+            params: Value,
+            on_cb: &mut dyn FnMut(&str) -> Value,
+        ) -> Value {
+            rpc_send(cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+            loop {
+                let msg = rpc_read(cr).await;
+                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                    return msg;
+                }
+                if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
+                    && let Some(cb_id) = msg.get("id")
+                {
+                    let res = on_cb(cb_method);
+                    rpc_send(cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": res })).await;
+                }
+            }
+        }
+
+        // 1) Explicit `capabilities.messages = false`: validate rejects without callback or hang.
+        {
+            let env1 = TestEnv::new().await;
+            let (h1, _rx1, _ui1) = tui_host(&env1, json!([])).await;
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let srv = tokio::task::spawn_local(mare_cli::rpc::serve(h1.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let init = call_with(
+                &mut cr,
+                &mut cw,
+                1,
+                "initialize",
+                json!({ "protocolVersion": "2.1", "capabilities": { "messages": false, "renderers": false } }),
+                &mut |_| json!(null),
+            )
+            .await;
+            assert!(init["error"].is_null(), "{init}");
+            let reg = call_with(
+                &mut cr,
+                &mut cw,
+                2,
+                "message.register_type",
+                json!({ "type": "falsecap/card", "hasValidate": true, "hasRender": true }),
+                &mut |_| json!(null),
+            )
+            .await;
+            assert_eq!(reg["result"]["ok"], true, "{reg}");
+            let denied = call_with(
+                &mut cr,
+                &mut cw,
+                3,
+                "message.append",
+                json!({ "type": "falsecap/card", "content": "hi" }),
+                &mut |m| panic!("unexpected callback {m} when capability is false"),
+            )
+            .await;
+            assert!(
+                denied["error"]["message"].as_str().unwrap_or("").contains("capabilities.messages"),
+                "capabilities.messages=false must fail explicitly: {denied}"
+            );
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(std::time::Duration::from_secs(5), srv).await.unwrap().unwrap();
+            h1.shutdown().await;
+        }
+
+        // 2) Malformed `message.render` / `entry.render` results must surface fallback/error blocks
+        //    and leave subsequent RPC calls responsive.
+        let env2 = TestEnv::new().await;
+        let (h, mut rx, _ui) = tui_host(&env2, json!([])).await;
+        let (client, server) = tokio::io::duplex(65536);
+        let (sr, sw) = tokio::io::split(server);
+        let srv = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), sr, sw, true, std::future::pending()));
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = BufReader::new(cr);
+
+        let init = call_with(
+            &mut cr,
+            &mut cw,
+            10,
+            "initialize",
+            json!({ "protocolVersion": "2.1", "capabilities": { "messages": true, "renderers": true } }),
+            &mut |_| json!(null),
+        )
+        .await;
+        assert!(init["error"].is_null(), "{init}");
+
+        let sess = call_with(&mut cr, &mut cw, 11, "session.new", json!({}), &mut |_| json!(null)).await;
+        assert!(sess["error"].is_null(), "{sess}");
+        let sid = sess["result"]["id"].clone();
+        let generation = sess["result"]["generation"].clone();
+
+        for (id, method, params) in [
+            (12, "message.register_type", json!({ "type": "badrender/empty", "hasRender": true })),
+            (13, "message.register_type", json!({ "type": "badrender/malformed", "hasRender": true })),
+            (14, "entry.renderer", json!({ "kind": "badentry/malformed" })),
+        ] {
+            assert_eq!(call_with(&mut cr, &mut cw, id, method, params, &mut |_| json!(null)).await["result"]["ok"], true);
+        }
+
+        drain_cmds(&mut rx);
+        let r_empty = call_with(
+            &mut cr,
+            &mut cw,
+            15,
+            "message.append",
+            json!({ "type": "badrender/empty", "content": "FALLBACK_BODY" }),
+            &mut |_| json!({}),
+        )
+        .await;
+        assert_eq!(r_empty["result"]["ok"], true, "{r_empty}");
+
+        let r_bad_msg = call_with(
+            &mut cr,
+            &mut cw,
+            16,
+            "message.append",
+            json!({ "type": "badrender/malformed", "content": "IGNORED" }),
+            &mut |_| json!("not-an-object"),
+        )
+        .await;
+        assert_eq!(r_bad_msg["result"]["ok"], true, "{r_bad_msg}");
+
+        let r_bad_entry = call_with(
+            &mut cr,
+            &mut cw,
+            17,
+            "session.record",
+            json!({ "kind": "badentry/malformed", "data": { "x": 1 }, "sessionId": sid, "generation": generation, "persist": false }),
+            &mut |_| json!("not-an-object"),
+        )
+        .await;
+        assert_eq!(r_bad_entry["result"]["written"], true, "{r_bad_entry}");
+
+        let types_after = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            call_with(&mut cr, &mut cw, 18, "message.types", json!({}), &mut |_| json!(null)),
+        )
+        .await
+        .expect("subsequent message.types must not hang");
+        assert!(types_after["error"].is_null(), "{types_after}");
+
+        let blocks = collect_pushed_blocks(&drain_cmds(&mut rx));
+        assert!(
+            blocks.iter().any(|(_, k, t, _)| k == "custom" && t.contains("[badrender/empty]") && t.contains("FALLBACK_BODY")),
+            "missing-node message.render must fall back to default custom block: {blocks:?}"
+        );
+        assert!(
+            blocks.iter().any(|(_, k, t, _)| k == "error" && t.contains("message renderer error (badrender/malformed)")),
+            "malformed message.render must emit an error block: {blocks:?}"
+        );
+        assert!(
+            blocks.iter().any(|(_, k, t, _)| k == "error" && t.contains("entry renderer error (badentry/malformed)")),
+            "malformed entry.render must emit an error block: {blocks:?}"
+        );
+
+        drop(cw);
+        drop(cr);
+        tokio::time::timeout(std::time::Duration::from_secs(5), srv).await.unwrap().unwrap();
+        h.shutdown().await;
     })
     .await;
 }
