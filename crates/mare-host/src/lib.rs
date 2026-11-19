@@ -21,6 +21,7 @@ mod child_params;
 mod child_transcript;
 mod config;
 mod frontend;
+pub mod manager;
 mod plugins;
 pub mod reload;
 pub mod session_state;
@@ -28,6 +29,7 @@ mod startup;
 mod ui_wait;
 pub mod workspace;
 
+pub use manager::{HostManager, SessionError, SessionRuntime};
 pub use session_state::{
     AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PendingPrompt, PendingPromptOutcome,
     PromptRequestCache, SessionPromptReceipts, alloc_conn_id,
