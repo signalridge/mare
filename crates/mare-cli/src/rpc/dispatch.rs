@@ -415,7 +415,7 @@ use mare_host::session_state::{PendingPrompt, prompt_content_fingerprint};
 use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
 
 fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("id").and_then(J::as_str) {
+    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
         *conn.session_id.borrow_mut() = Some(id.to_string());
     }
 }
@@ -436,6 +436,21 @@ fn finish_session_switch(
             Ok((_, _, _, activation)) => activations.push(activation),
             Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
         }
+    }
+}
+
+fn maybe_finish_session_switch(
+    conn: &Rc<Conn>,
+    host: &Arc<Host>,
+    service: &str,
+    operation: &str,
+    arguments: Option<&J>,
+    value: &J,
+    activations: &mut Vec<PendingActivation>,
+) {
+    if service == "session" && matches!(operation, "create" | "load" | "fork") {
+        let subscribe = arguments.and_then(|a| a.get("subscribe")).and_then(J::as_bool);
+        finish_session_switch(conn, host, value, subscribe, activations);
     }
 }
 
@@ -511,7 +526,9 @@ async fn handle(
             ));
         }
         let arguments = p.clone().unwrap_or_else(|| json!({}));
-        return super::services::call(conn, service, operation, arguments).await;
+        let value = super::services::call(conn, service, operation, arguments.clone()).await?;
+        maybe_finish_session_switch(conn, host, service, operation, Some(&arguments), &value, activations);
+        return Ok(value);
     }
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
@@ -529,8 +546,17 @@ async fn handle(
         return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
+        methods::SERVICES_CALL => {
+            let value = super::services::handle(conn, method, p).await?;
+            if let Some(obj) = p.as_ref().and_then(J::as_object)
+                && let (Some(svc), Some(op)) =
+                    (obj.get("service").and_then(J::as_str), obj.get("method").and_then(J::as_str))
+            {
+                maybe_finish_session_switch(conn, host, svc, op, obj.get("arguments"), &value, activations);
+            }
+            Ok(value)
+        }
         methods::SERVICES_LIST
-        | methods::SERVICES_CALL
         | methods::SERVICES_REGISTER
         | methods::SERVICES_UNREGISTER
         | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,

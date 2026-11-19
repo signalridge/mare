@@ -187,9 +187,9 @@ fn message_append_volatile_resume_invalid_blocks_and_peer_denial() {
     }
 
     // Switch away and resume `sid`: volatile queues are cleared, so retrying same request_id must re-queue!
-    let other = rpc.call("session.new", json!({}), |_| json!(null));
+    let other = rpc.call("session.create", json!({}), |_| json!(null));
     assert!(other["error"].is_null(), "{other}");
-    let resumed = rpc.call("session.resume", json!({ "session": sid }), |_| json!(null));
+    let resumed = rpc.call("session.load", json!({ "session_id": sid }), |_| json!(null));
     assert!(resumed["error"].is_null(), "{resumed}");
     let nt_after_resume = rpc.call("message.append", nt_req, |_| json!(null));
     assert_eq!(nt_after_resume["result"]["status"], "queued", "{nt_after_resume}");

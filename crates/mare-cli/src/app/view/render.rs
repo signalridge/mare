@@ -543,7 +543,7 @@ impl App {
             border_color.as_deref(),
             shell,
             self.working.is_some(),
-            self.editor.is_empty(),
+            self.ed().is_empty(),
         );
         let content_max = match max_height {
             Some(mh) if mh >= 3 => mh - 2,

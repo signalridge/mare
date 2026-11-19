@@ -9,7 +9,13 @@ use crate::{
     OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams, PeerInfo,
     PeerMessageParams, PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams,
     ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams,
-    ProviderUnregisterResult, QueueInputParams,
+    ProviderUnregisterResult, QueueInputParams, StateCompareExchangeRequest, StateCompareExchangeResult,
+    StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult,
+    ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
+    TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams,
+    UiEditorParams, UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult,
+    UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
+    UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;

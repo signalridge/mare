@@ -12,7 +12,6 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{MultiValue, Value};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -858,9 +857,8 @@ where
 }
 
 async fn host_session_info_field(host: &Host, key: &str) -> Option<String> {
-    let mv = host.call_service("session", "info", MultiValue::new()).await.ok()?;
-    let Value::Table(t) = mv.into_iter().next()? else { return None };
-    t.get::<Option<String>>(key).ok().flatten().filter(|s| !s.is_empty())
+    let info = host.session_info().ok().flatten()?;
+    info.get::<Option<String>>(key).ok().flatten().filter(|s| !s.is_empty())
 }
 
 async fn host_session_id(host: &Host) -> Option<String> {

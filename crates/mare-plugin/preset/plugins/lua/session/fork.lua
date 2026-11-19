@@ -446,6 +446,9 @@ return function(D)
 		if opts.name ~= nil and type(opts.name) ~= "string" then
 			lib.fail("invalid_arguments", "name must be a string")
 		end
+		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
+			lib.fail("invalid_arguments", "subscribe must be a boolean")
+		end
 		local req_id = opts.request_id
 		local req_fp
 		if req_id ~= nil then

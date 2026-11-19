@@ -53,7 +53,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
             });
         assert!(init["error"].is_null(), "{init}");
         let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
-        for name in ["message.append", "message.list_types", "session.record", "ui.transform_markdown"] {
+        for name in ["message.append", "message.list_types", "session.add_record", "ui.transform_markdown"] {
             assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
         }
         assert!(
@@ -65,9 +65,9 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         let sub = rpc_call_collecting(&mut rpc, "events.subscribe", json!({}), &mut events);
         assert!(sub["error"].is_null(), "{sub}");
 
-        let sess = rpc_call_collecting(&mut rpc, "session.new", json!({}), &mut events);
+        let sess = rpc_call_collecting(&mut rpc, "session.create", json!({}), &mut events);
         assert!(sess["error"].is_null(), "{sess}");
-        let sid = sess["result"]["id"].as_str().unwrap().to_string();
+        let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
         let old_types = rpc_call_collecting(&mut rpc, "message.types", json!({}), &mut events);
         assert_eq!(old_types["error"]["data"]["code"], "method_not_found", "{old_types}");
@@ -91,17 +91,16 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let rec = rpc_call_collecting(
             &mut rpc,
-            "session.record",
+            "session.add_record",
             json!({
                 "kind": "rpc/entry",
                 "data": { "k": "display-only" },
-                "sessionId": sess["result"]["id"],
-                "generation": sess["result"]["generation"],
-                "persist": true,
+                "session_id": sid,
+                "sync": true,
             }),
             &mut events,
         );
-        assert_eq!(rec["result"]["written"], true, "{rec}");
+        assert_eq!(rec["result"]["durable"], true, "{rec}");
 
         let app = rpc_call_collecting(
             &mut rpc,
@@ -170,18 +169,18 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         );
         assert_eq!(xform["result"]["text"], "hello TRANSFORMED", "{xform}");
 
-        let msgs = rpc_call_collecting(&mut rpc, "session.messages", json!({}), &mut events);
-        let msg_arr = msgs["result"]["messages"].as_array().unwrap();
-        assert_eq!(msg_arr.len(), 1, "only custom message enters session.messages: {msgs}");
+        let msgs = rpc_call_collecting(&mut rpc, "agent.list_messages", json!({ "session_id": sid }), &mut events);
+        let msg_arr = msgs["result"]["data"].as_array().unwrap();
+        assert_eq!(msg_arr.len(), 1, "only custom message enters agent.list_messages: {msgs}");
         assert_eq!(msg_arr[0]["role"], "custom");
         assert_eq!(msg_arr[0]["custom_type"], "rpc/card");
 
-        // Switch away to a fresh session, then resume the first session so the receipt reloads from disk.
-        let other = rpc_call_collecting(&mut rpc, "session.new", json!({}), &mut events);
+        // Switch away to a fresh session, then load the first session so the receipt reloads from disk.
+        let other = rpc_call_collecting(&mut rpc, "session.create", json!({}), &mut events);
         assert!(other["error"].is_null(), "{other}");
-        let resumed = rpc_call_collecting(&mut rpc, "session.resume", json!({ "session": sid }), &mut events);
+        let resumed = rpc_call_collecting(&mut rpc, "session.load", json!({ "session_id": sid }), &mut events);
         assert!(resumed["error"].is_null(), "{resumed}");
-        let resumed_sid = resumed["result"]["id"].as_str().unwrap().to_string();
+        let resumed_sid = resumed["result"]["session_id"].as_str().unwrap().to_string();
         let replay_after_resume = rpc_call_collecting(
             &mut rpc,
             "message.append",
@@ -197,8 +196,9 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         );
         assert_eq!(replay_after_resume["result"]["duplicate"], true, "{replay_after_resume}");
 
-        let entries = rpc_call_collecting(&mut rpc, "session.entries", json!({}), &mut events);
-        let entry_arr = entries["result"]["entries"].as_array().unwrap();
+        let entries =
+            rpc_call_collecting(&mut rpc, "session.list_items", json!({ "session_id": resumed_sid }), &mut events);
+        let entry_arr = entries["result"]["data"].as_array().unwrap();
         assert!(entry_arr.iter().any(|e| e["type"] == "custom" && e["kind"] == "rpc/entry"), "{entries}");
         assert!(entry_arr.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "custom"), "{entries}");
 
@@ -276,8 +276,8 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         }
         assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true, "{init}");
 
-        let sess = rpc.call("session.new", json!({}), |_| json!(null));
-        let sid = sess["result"]["id"].as_str().unwrap().to_string();
+        let sess = rpc.call("session.create", json!({}), |_| json!(null));
+        let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
         let reg_type = rpc.call(
             "message.register_type",
@@ -440,8 +440,8 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
         );
         assert!(bad_delivery["error"].is_object(), "invalid deliver_as must fail: {bad_delivery}");
 
-        let msgs = rpc.call("session.messages", json!({}), |_| json!(null));
-        assert_eq!(msgs["result"]["messages"], json!([]), "failed appends must not leak into messages: {msgs}");
+        let msgs = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        assert_eq!(msgs["result"]["data"], json!([]), "failed appends must not leak into messages: {msgs}");
 
         let shut = rpc.call("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
@@ -585,10 +585,9 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
         .await;
         assert!(init["error"].is_null(), "{init}");
 
-        let sess = call_with(&mut cr, &mut cw, 11, "session.new", json!({}), &mut |_| json!(null)).await;
+        let sess = call_with(&mut cr, &mut cw, 11, "session.create", json!({}), &mut |_| json!(null)).await;
         assert!(sess["error"].is_null(), "{sess}");
-        let sid = sess["result"]["id"].clone();
-        let generation = sess["result"]["generation"].clone();
+        let sid = sess["result"]["session_id"].clone();
 
         for (id, method, params) in [
             (12, "message.register_type", json!({ "type": "badrender/empty", "callbacks": ["render"] })),
@@ -630,19 +629,23 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cr,
             &mut cw,
             21,
-            "session.record",
-            json!({ "kind": "badentry/malformed", "data": { "x": 1 }, "sessionId": sid, "generation": generation, "persist": false }),
+            "session.add_record",
+            json!({ "kind": "badentry/malformed", "data": { "x": 1 }, "session_id": sid, "sync": false }),
             &mut |_| json!("not-an-object"),
         )
         .await;
-        assert_eq!(r_bad_entry["result"]["written"], true, "{r_bad_entry}");
+        assert_eq!(r_bad_entry["result"]["durable"], false, "{r_bad_entry}");
         let blocks = collect_pushed_blocks(&drain_cmds(&mut rx));
         assert!(
-            blocks.iter().any(|(_, k, t, _)| k == "custom" && t.contains("[badrender/empty]") && t.contains("FALLBACK_BODY")),
+            blocks
+                .iter()
+                .any(|(_, k, t, _)| k == "custom" && t.contains("[badrender/empty]") && t.contains("FALLBACK_BODY")),
             "missing-node message.render must fall back to default custom block: {blocks:?}"
         );
         assert!(
-            blocks.iter().any(|(_, k, t, _)| k == "error" && t.contains("message renderer error (badrender/malformed)")),
+            blocks
+                .iter()
+                .any(|(_, k, t, _)| k == "error" && t.contains("message renderer error (badrender/malformed)")),
             "malformed message.render must emit an error block: {blocks:?}"
         );
         assert!(
@@ -656,18 +659,21 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cr,
             &mut cw,
             22,
-            "session.record",
-            json!({ "kind": "entry/hide", "data": { "hidden": true }, "sessionId": sid, "generation": generation, "persist": true }),
+            "session.add_record",
+            json!({ "kind": "entry/hide", "data": { "hidden": true }, "session_id": sid, "sync": true }),
             &mut |cb| {
                 if cb["params"]["callback"] == "render" {
                     hide_calls += 1;
-                    assert_eq!(cb["params"]["arguments"]["expanded"], false, "hidden entry must not call expanded: {cb}");
+                    assert_eq!(
+                        cb["params"]["arguments"]["expanded"], false,
+                        "hidden entry must not call expanded: {cb}"
+                    );
                 }
                 json!({ "node": null })
             },
         )
         .await;
-        assert_eq!(r_hide["result"]["written"], true, "{r_hide}");
+        assert_eq!(r_hide["result"]["durable"], true, "{r_hide}");
         assert_eq!(hide_calls, 1, "entry returning {{\"node\": null}} must be called once, got {hide_calls}");
         let hide_cmds = collect_pushed_blocks(&drain_cmds(&mut rx));
         assert!(hide_cmds.is_empty(), "entry returning {{\"node\": null}} must push zero blocks: {hide_cmds:?}");
@@ -677,35 +683,35 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cr,
             &mut cw,
             23,
-            "session.record",
-            json!({ "kind": "entry/null_opt", "data": { "n": 1 }, "sessionId": sid, "generation": generation, "persist": true }),
+            "session.add_record",
+            json!({ "kind": "entry/null_opt", "data": { "n": 1 }, "session_id": sid, "sync": true }),
             &mut |_| json!({ "node": { "type": "code", "code": "NULL_OPT_NODE_OK", "lang": null } }),
         )
         .await;
-        assert_eq!(r_null_opt["result"]["written"], true, "{r_null_opt}");
+        assert_eq!(r_null_opt["result"]["durable"], true, "{r_null_opt}");
 
         // Malformed res.node passes JSON Schema but must be caught inside pcall and NOT abort session/loaded replay.
         let r_bad_shape = call_with(
             &mut cr,
             &mut cw,
             24,
-            "session.record",
-            json!({ "kind": "entry/bad_shape", "data": { "bad": true }, "sessionId": sid, "generation": generation, "persist": true }),
+            "session.add_record",
+            json!({ "kind": "entry/bad_shape", "data": { "bad": true }, "session_id": sid, "sync": true }),
             &mut |_| json!({ "node": { "type": "image", "image_id": 0 } }),
         )
         .await;
-        assert_eq!(r_bad_shape["result"]["written"], true, "{r_bad_shape}");
+        assert_eq!(r_bad_shape["result"]["durable"], true, "{r_bad_shape}");
 
         let r_after_bad = call_with(
             &mut cr,
             &mut cw,
             25,
-            "session.record",
-            json!({ "kind": "entry/after_bad", "data": { "ok": 1 }, "sessionId": sid, "generation": generation, "persist": true }),
+            "session.add_record",
+            json!({ "kind": "entry/after_bad", "data": { "ok": 1 }, "session_id": sid, "sync": true }),
             &mut |_| json!({ "node": { "type": "markdown", "text": "AFTER_BAD_LIVE_OK" } }),
         )
         .await;
-        assert_eq!(r_after_bad["result"]["written"], true, "{r_after_bad}");
+        assert_eq!(r_after_bad["result"]["durable"], true, "{r_after_bad}");
 
         let live_blocks = collect_pushed_blocks(&drain_cmds(&mut rx));
         assert!(
@@ -729,34 +735,30 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
         .expect("subsequent message.list_types must not hang");
         assert!(types_after["error"].is_null(), "{types_after}");
 
-        // Replay persisted session via session.new + session.resume to verify session/loaded survives malformed res.node.
-        let s2 = call_with(&mut cr, &mut cw, 27, "session.new", json!({}), &mut |_| json!(null)).await;
+        // Replay persisted session via session.create + session.load to verify session/loaded survives malformed res.node.
+        let s2 = call_with(&mut cr, &mut cw, 27, "session.create", json!({}), &mut |_| json!(null)).await;
         assert!(s2["error"].is_null(), "{s2}");
         drain_cmds(&mut rx);
         let mut replay_hide_calls = 0usize;
-        let resumed = call_with_msg(
-            &mut cr,
-            &mut cw,
-            28,
-            "session.resume",
-            json!({ "session": sid }),
-            &mut |cb| {
-                let kind = cb["params"]["arguments"]["kind"].as_str().unwrap_or("");
-                match kind {
-                    "entry/hide" => {
-                        replay_hide_calls += 1;
-                        json!({ "node": null })
-                    }
-                    "entry/null_opt" => json!({ "node": { "type": "code", "code": "NULL_OPT_NODE_OK", "lang": null } }),
-                    "entry/bad_shape" => json!({ "node": { "type": "image", "image_id": 0 } }),
-                    "entry/after_bad" => json!({ "node": { "type": "markdown", "text": "AFTER_BAD_REPLAY_OK" } }),
-                    _ => json!({}),
+        let resumed = call_with_msg(&mut cr, &mut cw, 28, "session.load", json!({ "session_id": sid }), &mut |cb| {
+            let kind = cb["params"]["arguments"]["kind"].as_str().unwrap_or("");
+            match kind {
+                "entry/hide" => {
+                    replay_hide_calls += 1;
+                    json!({ "node": null })
                 }
-            },
-        )
+                "entry/null_opt" => json!({ "node": { "type": "code", "code": "NULL_OPT_NODE_OK", "lang": null } }),
+                "entry/bad_shape" => json!({ "node": { "type": "image", "image_id": 0 } }),
+                "entry/after_bad" => json!({ "node": { "type": "markdown", "text": "AFTER_BAD_REPLAY_OK" } }),
+                _ => json!({}),
+            }
+        })
         .await;
         assert!(resumed["error"].is_null(), "{resumed}");
-        assert_eq!(replay_hide_calls, 1, "replayed {{\"node\": null}} entry must call render once, got {replay_hide_calls}");
+        assert_eq!(
+            replay_hide_calls, 1,
+            "replayed {{\"node\": null}} entry must call render once, got {replay_hide_calls}"
+        );
 
         let replay_blocks = collect_pushed_blocks(&drain_cmds(&mut rx));
         assert!(
@@ -764,7 +766,9 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             "replay must keep null-optional-field Node: {replay_blocks:?}"
         );
         assert!(
-            replay_blocks.iter().any(|(_, k, t, _)| k == "error" && t.contains("entry renderer error (entry/bad_shape)")),
+            replay_blocks
+                .iter()
+                .any(|(_, k, t, _)| k == "error" && t.contains("entry renderer error (entry/bad_shape)")),
             "replay must isolate malformed res.node as error block: {replay_blocks:?}"
         );
         assert!(

@@ -957,6 +957,7 @@ function ui.image_id() end
 ---@field background? boolean Include OSC 11 background query in the terminal probe (default `true`).
 
 ---@class mare.TerminalOpts
+---@field ambiwidth? "single"|"double" Width of East Asian ambiguous characters (`"single"` | `"double"`).
 ---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).
 ---@field probe? mare.TerminalProbeOpts Startup terminal probe controls.
 

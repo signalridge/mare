@@ -491,6 +491,7 @@ return function(D)
 				},
 			},
 		}
+	end
 
 	local function run_history(store_fn, args)
 		if not (ctx.host_internal and ctx.host_internal.run_query) then

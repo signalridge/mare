@@ -219,10 +219,10 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     assert_eq!(resumed_lag.mode, mare_protocol::SubscribeMode::Baseline);
     assert_eq!(resumed_lag.session_epoch, epoch);
     assert_eq!(resumed_lag.seq, 6);
-    let Some(CursorRecord::Lagged { from_seq, to_seq }) = resumed_lag.cursor.try_recv().unwrap() else {
-        panic!("expected lagged record for evicted opaque epoch");
-    };
-    assert_eq!((from_seq, to_seq), (2, 5));
+    assert!(
+        resumed_lag.cursor.try_recv().unwrap().is_none(),
+        "baseline mode starts cleanly at tail without interim lagged"
+    );
 
     let resumed_live = log.subscribe_cursor(
         SessionTarget::Exact("s1".into()),

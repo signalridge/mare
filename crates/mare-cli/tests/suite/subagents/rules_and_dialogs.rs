@@ -87,7 +87,7 @@ async fn a_shared_allow_escalates_a_second_child() {
             &h,
             r#"local a = mare.subagent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
                local v = P:check({ name = "bash", arguments = { command = "touch made.txt",
-                   sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
+                   sandbox_permissions = "all", justification = "x" } }, { side_effect = "external", command_tool = true, command = { shell = "bash", arg = "command" } })
                return N, mare.json.encode(a:wait().messages), v.decision"#,
         )
         .await;

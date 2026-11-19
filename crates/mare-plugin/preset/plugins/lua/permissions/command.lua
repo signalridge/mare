@@ -213,6 +213,7 @@ return function(D)
 		end,
 		--- check(call, info) -> the vote this plugin would cast (for UIs / tests)
 		check = function(_, _, call, info)
+			shared.refresh()
 			return vote(call, info or {})
 		end,
 		--- rule_verdict(call, info) -> {decision = "allow", sandbox} | {decision = "deny", reason}

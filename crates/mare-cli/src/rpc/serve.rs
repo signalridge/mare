@@ -1768,10 +1768,10 @@ pub(super) mod tests {
                 );
 
                 // Starting a new session on the same Host yields a fresh session scope so r-dup is free.
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.new","params":{}})).await;
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
                 let sn = rpc_read_reply(&mut cr, 5).await;
-                assert!(sn["error"].is_null(), "session.new failed: {sn}");
-                let sid_b = sn["result"]["id"].as_str().unwrap_or_default().to_string();
+                assert!(sn["error"].is_null(), "session.create failed: {sn}");
+                let sid_b = sn["result"]["session_id"].as_str().unwrap_or_default().to_string();
                 assert!(!sid_b.is_empty() && sid_b != sid_a, "expected distinct session id, got {sid_b} vs {sid_a}");
 
                 rpc_send(

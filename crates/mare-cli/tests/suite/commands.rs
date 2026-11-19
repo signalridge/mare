@@ -1044,20 +1044,24 @@ async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
         assert_eq!(alias_comp[0]["label"], "hi-via-alias");
 
         // Unavailable completion detail for `/resume` under `--no-session`.
-        let cmd_menu = h
-            .bail_json("input/complete", json!({ "token": "/res", "start": 0, "line_index": 0, "text": "/res" }))
-            .await
-            .expect("command menu");
+        let cmd_menu_raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/res", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let cmd_menu: Value = serde_json::from_str(&cmd_menu_raw).unwrap();
         let resume = cmd_menu.as_array().unwrap().iter().find(|i| i["label"] == "/resume").expect("/resume item");
         assert_eq!(resume["style"], "MareDim", "{resume}");
         assert!(resume["detail"].as_str().unwrap_or("").contains("(unavailable here)"), "{resume}");
 
         // `/compact` while busy shows `(after this turn)`.
         exec(&h, r#"A.busy = function() return true end"#).await;
-        let busy_menu = h
-            .bail_json("input/complete", json!({ "token": "/com", "start": 0, "line_index": 0, "text": "/com" }))
-            .await
-            .expect("busy menu");
+        let busy_menu_raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/com", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let busy_menu: Value = serde_json::from_str(&busy_menu_raw).unwrap();
         let compact = busy_menu.as_array().unwrap().iter().find(|i| i["label"] == "/compact").expect("/compact item");
         assert_eq!(compact["style"], "MareDim", "{compact}");
         assert!(compact["detail"].as_str().unwrap_or("").contains("(after this turn)"), "{compact}");

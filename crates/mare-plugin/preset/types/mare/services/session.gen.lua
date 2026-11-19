@@ -33,7 +33,7 @@ function M:create(opts) end
 function M:delete(session_id) end
 
 --- Create a new session forked from an active or saved session (optionally before an item).
----@param opts {before_item_id?: string, name?: string, request_id?: string, session_id: string}
+---@param opts {before_item_id?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean}
 ---@return mare.Session
 function M:fork(opts) end
 

@@ -167,8 +167,11 @@ fn rpc_has_no_domain_methods_outside_contracts() {
             "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
         );
     }
+    for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
             if *method == "ui.select.highlight" || B8B_FS_WATCH_METHODS.contains(method) {
+                continue;
+            }
             assert!(
                 method.split('.').next() != Some(service.as_str()),
                 "`{method}` is hand-written RPC of `{service}`, which has a contract"

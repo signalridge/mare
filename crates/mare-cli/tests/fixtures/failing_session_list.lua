@@ -146,6 +146,7 @@ return {
 			end,
 			baseline_cut = function()
 				return { parts = {} }
+			end,
 			search = function()
 				return { hits = {}, generation = "g0", incomplete = false }
 			end,

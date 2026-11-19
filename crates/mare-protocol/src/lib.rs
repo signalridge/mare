@@ -73,7 +73,6 @@ pub mod services;
 
 pub use peer_client::*;
 
-
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
 pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult};

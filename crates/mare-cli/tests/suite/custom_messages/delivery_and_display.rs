@@ -189,7 +189,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
 
         // Reload the session in the same TUI host and verify entry_renderer replays milestone/v1!
         let _ = drain_cmds(&mut rx);
-        exec(&h, &format!(r#"assert(S:load({session_path:?}))"#)).await;
+        exec(&h, &format!(r#"assert(S:load({{ path = {session_path:?} }}))"#)).await;
         let replay_cmds = drain_cmds(&mut rx);
         let replay_blocks = collect_pushed_text(&replay_cmds);
         assert!(

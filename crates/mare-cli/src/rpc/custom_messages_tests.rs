@@ -21,7 +21,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                     }),
                     load_init: false,
                     project_trusted: false,
-                    args: json!({ "no_session": true }),
+                    args: json!({}),
                     no_user_plugins: true,
                 },
                 ui,
@@ -107,7 +107,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let sess =
                 rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.create", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
-            let sid = sess["result"]["id"].as_str().unwrap().to_string();
+            let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
             let reg_type = rpc_call_handling_callbacks(
                 &mut cr,
@@ -167,9 +167,10 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut callbacks,
             )
             .await;
-            assert_eq!(peer_rec["error"]["code"], -32601, "{peer_rec}");
+            assert_eq!(peer_rec["error"]["code"], -32000, "{peer_rec}");
+            assert_eq!(peer_rec["error"]["data"]["code"], "denied", "{peer_rec}");
             assert!(
-                peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on the peer socket"),
+                peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on this connection"),
                 "expected peer rejection on session.add_record: {peer_rec}"
             );
 
@@ -504,11 +505,11 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
             .await;
             assert!(after_bad["error"].is_null(), "{after_bad}");
             while ui_rx.try_recv().is_ok() {}
-            let s2 = call(&mut cr, &mut cw, 9, "session.new", json!({})).await;
+            let s2 = call(&mut cr, &mut cw, 9, "session.create", json!({})).await;
             assert!(s2["error"].is_null(), "{s2}");
             rpc_send(
                 &mut cw,
-                json!({ "jsonrpc": "2.0", "id": 10, "method": "session.resume", "params": { "session": sid } }),
+                json!({ "jsonrpc": "2.0", "id": 10, "method": "session.load", "params": { "session_id": sid } }),
             )
             .await;
             loop {

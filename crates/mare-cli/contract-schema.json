@@ -3368,6 +3368,9 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "subscribe": {
+          "type": "boolean"
         }
       },
       "required": [

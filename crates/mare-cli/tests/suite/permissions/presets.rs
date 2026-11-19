@@ -314,7 +314,7 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
         let (ok, err, preset, level): (bool, String, String, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             local c = mare.proc.sandbox.current()
             return ok, tostring(err), P:preset(), c and c.level or 'none'
             "#,

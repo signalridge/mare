@@ -288,8 +288,8 @@ fn c3_session_epoch_resets_seq_on_process_restart_and_rejects_old_epoch_replay()
     let mut rpc2 =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--model", "faux/echo"], &env, home.path());
     let _ = rpc2.call("initialize", json!({}));
-    let res = rpc2.call("session.resume", json!({ "session": sid }));
-    assert_eq!(res["id"].as_str(), Some(sid.as_str()), "{res}");
+    let res = rpc2.call("session.load", json!({ "session_id": sid }));
+    assert_eq!(res["session_id"].as_str(), Some(sid.as_str()), "{res}");
     rpc2.events.clear();
     assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
     while !rpc2.events.iter().any(|e| e["type"] == "agent/end") {
@@ -346,8 +346,8 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
 
     let mut rpc1 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
     let _ = rpc1.call("initialize", json!({}));
-    let s1 = rpc1.call("session.new", json!({}));
-    let sid = s1["id"].as_str().unwrap().to_string();
+    let s1 = rpc1.call("session.create", json!({}));
+    let sid = s1["session_id"].as_str().unwrap().to_string();
     rpc1.events.clear();
     assert!(rpc1.call("prompt", json!({ "text": "proc1", "wait": true })).get("error").is_none());
     while !rpc1.events.iter().any(|e| e["type"] == "agent/end") {
@@ -360,7 +360,7 @@ fn c3_cross_process_restart_equal_call_sequence_epoch_collision_bug() {
 
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
     let _ = rpc2.call("initialize", json!({}));
-    let _ = rpc2.call("session.resume", json!({ "session": sid }));
+    let _ = rpc2.call("session.load", json!({ "session_id": sid }));
     rpc2.events.clear();
     assert!(rpc2.call("prompt", json!({ "text": "proc2", "wait": true })).get("error").is_none());
     while !rpc2.events.iter().any(|e| e["type"] == "agent/end") {
@@ -391,8 +391,8 @@ fn c3_out_of_process_boundary_rejects_cross_session_and_forged_envelope_fields()
     assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
 
     // Create & delete a second session, then verify subscribing to deleted/foreign session fails.
-    let s2 = rpc.call("session.new", json!({}));
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let s2 = rpc.call("session.create", json!({}));
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
     let del = rpc.call("session.delete", json!({ "session_id": s1_id }));
     assert_eq!(del, json!({}), "{del}");

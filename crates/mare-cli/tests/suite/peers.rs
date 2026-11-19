@@ -2186,7 +2186,7 @@ return {
     assert!(rec_res.get("error").is_none(), "{rec_res}");
 
     // Trip the session barrier outside tool execution context via /poison-for-test.
-    let trip = s.primary.call("command.run", json!({ "text": "/poison-for-test" }), |_| json!(null));
+    let trip = s.primary.call("commands.run", json!({ "line": "/poison-for-test" }), |_| json!(null));
     assert!(trip.get("error").is_none(), "{trip}");
 
     // Mutating operations must now be refused by the poison barrier.

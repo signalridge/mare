@@ -373,6 +373,7 @@ mod tests {
                 "get",
                 "children",
                 "file_changes",
+                "hold",
                 "short_id",
                 "live_snapshot",
                 "release_operation",

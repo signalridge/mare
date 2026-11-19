@@ -231,6 +231,7 @@ return {
 					before_item_id = string,
 					name = string,
 					request_id = string,
+					subscribe = boolean,
 				}, { "session_id" }),
 				order = { "..." },
 				result = session_snapshot,

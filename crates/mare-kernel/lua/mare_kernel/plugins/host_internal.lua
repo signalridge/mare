@@ -50,7 +50,6 @@ return function(prims)
 	function HostInternalService:set_session_identity(id)
 		return call_internal(self, "set_session_identity", "session", id)
 	end
-	end
 
 	function HostInternalService:request_lease()
 		return call_internal(self, "request_lease", "agent")

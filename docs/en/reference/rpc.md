@@ -20,6 +20,19 @@ Result: `AbortResult`
 
 ### agent
 
+#### `agent.list_messages`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+
 #### `agent.queue_clear`
 
 | Field | Type | Required | Description |
@@ -234,16 +247,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 Result: `ConfigDescribeResult`
 
-### entry
-
-#### `entry.renderer`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string` | yes |  |
-
-Result: `OkResult`
-
 ### events
 
 #### `events.list`
@@ -394,7 +397,7 @@ Result:
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -580,16 +583,6 @@ Result:
 | `route_error` | `string` |  |  |
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
-
-### markdown
-
-#### `markdown.register_transform`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
-
-Result: `MarkdownRegisterTransformResult`
 
 ### mcp
 
@@ -1079,6 +1072,23 @@ Result: `UnregisterResult`
 
 ### session
 
+#### `session.add_record`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `any` |  |  |
+| `kind` | `string` | yes |  |
+| `persist` | `boolean` |  |  |
+| `sync` | `boolean` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `durable` | `boolean` | yes |  |
+| `item_id` | `string` | yes |  |
+
 #### `session.archive`
 
 | Field | Type | Required | Description |
@@ -1086,6 +1096,25 @@ Result: `UnregisterResult`
 | `session_id` | `string` | yes |  |
 
 Result: `object`
+
+#### `session.close`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `session.create`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cwd` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
+
+Result: `mare.Session`
 
 #### `session.delete`
 
@@ -1095,20 +1124,50 @@ Result: `object`
 
 Result: `object`
 
-#### `session.entries`
-
-No parameters.
-
-Result: `SessionEntriesResult`
-
 #### `session.fork`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
+| `before_item_id` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+| `subscribe` | `boolean` |  |  |
 
-Result: `SessionInfo`
+Result: `mare.Session`
+
+#### `session.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `mare.Session`
+
+#### `session.get_item`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `after` | `integer` |  |  |
+| `before` | `integer` |  |  |
+| `item_id` | `string` | yes |  |
+| `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `chunk` | `string` |  |  |
+| `chunk_offset` | `integer` |  |  |
+| `event` | `any` |  |  |
+| `generation` | `string` | yes |  |
+| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | yes |  |
+| `next_offset` | `integer` |  |  |
+| `seq` | `integer` | yes |  |
+| `session_id` | `string` | yes |  |
+| `total_bytes` | `integer` |  |  |
+| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1143,137 +1202,151 @@ Result:
 | `data` | `mare.Session[]` | yes |  |
 | `next_cursor` | `string` |  |  |
 
-#### `session.messages`
-
-No parameters.
-
-Result: `SessionMessagesResult`
-
-#### `session.new`
+#### `session.list_items`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the created session's events (default: true; pass false to opt out) |
+| `branch` | `"current" \| "all"` |  |  |
+| `direction` | `"asc" \| "desc"` |  |  |
+| `limit` | `integer` |  |  |
+| `types` | `string[]` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionInfo`
-
-#### `session.read_event`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `eventId` | `string` | yes |  |
-| `before` | `integer \| null` |  |  |
-| `after` | `integer \| null` |  |  |
-| `offset` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
-
-Result: `HistoryEvent`
-
-#### `session.record`
-
-Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `leaf_id` | `string` |  |  |
+
+#### `session.list_records`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `branch` | `"current" \| "all"` |  |  |
 | `kind` | `string` | yes |  |
-| `data` | `RecordData` | yes |  |
-| `sessionId` | `string` | yes |  |
-| `generation` | `string` | yes |  |
-| `sync` | `boolean` |  | (default `false`) |
-| `persist` | `boolean` |  | (default `false`) |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionRecordResult`
-
-#### `session.records`
-
-Read custom records of `kind` for the expected session owner.
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `kind` | `string` | yes |  |
-| `sessionId` | `string` | yes |  |
-| `generation` | `string` | yes |  |
+| `data` | `any[]` | yes |  |
 
-Result: `Array_of_RecordData`
-
-#### `session.resume`
+#### `session.load`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session` | `string` | yes | session file path, or a session id (prefix) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out) |
+| `path` | `string` |  |  |
+| `session_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
 
-Result: `SessionInfo`
+Result: `mare.Session`
 
 #### `session.rewind`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `beforeEntry` | `string \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `summarize` | `boolean` |  | (default `false`) |
+| `before_item_id` | `string` |  |  |
+| `restore_files` | `boolean` |  |  |
+| `session_id` | `string` |  |  |
+| `summarize` | `boolean` |  |  |
 
-Result: `SessionInfo`
+Result: `mare.Session`
 
-#### `session.search_events`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
-
-Result: `HistoryPage`
-
-#### `session.search_sessions`
+#### `session.search`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-Result: `HistoryPage`
-
-#### `session.trace_event`
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `eventId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `generation` | `string` | yes |  |
+| `hits` | `object[]` | yes |  |
+| `incomplete` | `boolean` | yes |  |
 
-Result: `HistoryEventTrace`
-
-#### `session.trace_session`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `sessionId` | `string` | yes |  |
-
-Result: `HistorySessionTrace`
-
-#### `session.transition`
+#### `session.search_items`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `spec` | `any` | yes |  |
-| `expected` | `TransitionSource` | yes |  |
-| `defer` | `boolean` |  | (default `false`) |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-Result: `TransitionReceipt`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `generation` | `string` | yes |  |
+| `hits` | `object[]` | yes |  |
+| `incomplete` | `boolean` | yes |  |
+
+#### `session.trace`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ancestors` | `{ created?: any, session_id: string, title_available: boolean }[]` | yes |  |
+| `complete` | `boolean` | yes |  |
+| `descendants` | `object[]` | yes |  |
+| `incomplete` | `boolean` | yes |  |
+| `metadata_only` | `boolean` | yes |  |
+| `parent_boundary` | `boolean` | yes |  |
+| `root` | `{ created?: any, session_id: string, title_available: boolean }` |  |  |
+| `scope` | `string` | yes |  |
+| `target` | `{ created?: any, session_id: string, title_available: boolean }` | yes |  |
+
+#### `session.trace_item`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `event_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `availability` | `string` | yes |  |
+| `derived_event_seqs` | `integer[]` | yes |  |
+| `entry_id` | `string` |  |  |
+| `event_id` | `string` | yes |  |
+| `incomplete` | `boolean` | yes |  |
+| `replaced_by` | `integer` |  |  |
+| `replaced_event_seqs` | `integer[]` | yes |  |
+| `replacement_chain` | `integer[]` | yes |  |
+| `role` | `string` |  |  |
+| `seq` | `integer` | yes |  |
+| `session_id` | `string` | yes |  |
+| `source_event_seqs` | `integer[]` | yes |  |
+| `summary` | `string` | yes |  |
+| `surface` | `string` | yes |  |
+| `timestamp` | `any` |  |  |
+| `type` | `string` | yes |  |
 
 #### `session.unarchive`
 
@@ -1785,6 +1858,32 @@ Result: `object`
 
 Result: `mare.MarkdownSnapshot`
 
+#### `ui.register_entry_renderer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes |  |
+| `callbacks` | `"render"[]` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+#### `ui.register_markdown_transform`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
+| `callbacks` | `"transform"[]` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 #### `ui.select.highlight`
 
 | Field | Type | Required | Description |
@@ -1853,14 +1952,33 @@ Result:
 | `next_cursor` | `string` |  |  |
 | `reason` | `string` |  |  |
 
-#### `web.register`
+#### `web.register_fetch`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `kind` | `WebKind` | yes |  |
 | `id` | `string` | yes |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"fetch"[]` | yes |  |
 
-Result: `OkResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+#### `web.register_search`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"search"[]` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `web.search`
 
@@ -1870,15 +1988,6 @@ Result: `OkResult`
 | `timeout_ms` | `integer` |  |  |
 
 Result: `mare.WebSearchResult`
-
-#### `web.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `WebKind` | yes |  |
-| `id` | `string` | yes |  |
-
-Result: `OkResult`
 
 ## Notifications (mare → client)
 
@@ -2130,30 +2239,6 @@ checked against its result schema.
 
 Result: `any`
 
-### `entry.render`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string` | yes |  |
-| `entry` | `any` | yes |  |
-| `expanded` | `boolean` | yes |  |
-
-Result: `RenderCallbackResult`
-
-### `markdown.transform_call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `text` | `string` | yes |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-Result: `MarkdownTransformResult`
-
 ### `mcp.elicitation`
 
 `mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
@@ -2266,16 +2351,6 @@ Result: `UiQuestionsResult`
 | `hasHighlight` | `boolean \| null` |  |  |
 
 Result: `UiSelectResult`
-
-### `web.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `WebKind` | yes |  |
-| `id` | `string` | yes |  |
-| `request` | `any` | yes |  |
-
-Result: `WebCallbackResult`
 
 ## Error codes
 

@@ -167,7 +167,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         return Err(unknown());
     }
     let session_cancel = conn.host.session_cancel_token();
-    let call = invoke_export(conn, service, method, arguments, spec.confined);
+    let call = invoke_export(conn, service, method, arguments, spec.confined, request_cancel());
     let value =
         match mare_shared::cancel::OrCancelExt::or_cancel(CALL_SESSION.scope(named.clone(), call), &session_cancel)
             .await

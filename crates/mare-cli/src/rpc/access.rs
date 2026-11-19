@@ -100,7 +100,6 @@ mod tests {
             let op = format!("session.{name}");
             assert!(!PEER_DEFAULT_OPERATIONS.contains(&op.as_str()), "{op} must not be PEER_DEFAULT_OPERATIONS");
         }
-        }
     }
 
     #[test]
