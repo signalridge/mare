@@ -837,9 +837,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [

@@ -196,10 +196,10 @@
 | `ctx.jobs:track(spec)` | Track anything with the mare.Job interface (sub-agents, terminals) as a job. |
 | `ctx.jobs:get(id, owner)` |  |
 | `ctx.jobs:write(id, data, opts)` |  |
-| `ctx.jobs:background(id)` | Mark a job as backgrounded so completion emits a notification. |
-| `ctx.jobs:kill(id, reason, opts)` | Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms). |
-| `ctx.jobs:list(owner)` | Background jobs in start order, optionally filtered by owner. |
-| `ctx.jobs:read(id, opts)` | Read new output from a job since the last read (consumes it), with a trailing [status: ...] line. |
+| `ctx.jobs:background(job_id)` | Mark a job as backgrounded so completion emits a notification. |
+| `ctx.jobs:cancel(job_id, reason, opts)` | Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms). |
+| `ctx.jobs:list(opts)` | Background jobs in start order, optionally filtered by owner (with optional cursor pagination). |
+| `ctx.jobs:read(job_id, opts)` | Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line. |
 
 ## ctx.kernel
 
@@ -480,16 +480,16 @@
 
 | | |
 |---|---|
+| `ctx.spill:delete(spill_id)` | Invalidate and delete a session-owned spill object. |
 | `ctx.spill:list_backends()` | Registered spill storage backends, with which one is currently selected. |
-| `ctx.spill:read(handle, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill handle. |
+| `ctx.spill:read(spill_id, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object. |
 | `ctx.spill:register(name, backend)` | Register a named spill backend; removed automatically on disposal. |
-| `ctx.spill:remove(handle)` | Invalidate and remove a session-owned spill handle. |
 | `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
 | `ctx.spill:save_owned(session_id, content, opts)` | Save UTF-8 recovery text under an explicit owning `session_id`. |
 | `ctx.spill:save_bytes(session_id, bytes, opts)` | Save raw binary bytes under an explicit owning `session_id`. |
-| `ctx.spill:read_owned(session_id, handle, opts)` | Read a page of UTF-8 text from `handle` owned by `session_id`. |
-| `ctx.spill:read_bytes(session_id, handle, opts)` | Read raw bytes from `handle` owned by `session_id`. |
-| `ctx.spill:remove_owned(session_id, handle)` | Remove a stored spill handle owned by `session_id`. |
+| `ctx.spill:read_owned(session_id, spill_id, opts)` | Read a page of UTF-8 text from `spill_id` owned by `session_id`. |
+| `ctx.spill:read_bytes(session_id, spill_id, opts)` | Read raw bytes from `spill_id` owned by `session_id`. |
+| `ctx.spill:delete_owned(session_id, spill_id)` | Delete a stored spill object owned by `session_id`. |
 
 ## ctx.status
 
@@ -505,12 +505,12 @@
 
 | | |
 |---|---|
-| `ctx.subagent:cancel(session_id)` | Request cancellation of a subagent and its descendants. |
-| `ctx.subagent:get(session_id)` | Get a subagent by its child session_id (or unique name). |
-| `ctx.subagent:list(opts)` | List subagents spawned in this host (optionally paginated by cursor and limit). |
-| `ctx.subagent:spawn(opts)` | Spawn an isolated child subagent and return its subagent info. |
-| `ctx.subagent:steer(session_id, text)` | Deliver steering input to a running subagent. |
-| `ctx.subagent:wait(session_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
+| `ctx.subagent:cancel(subagent_id)` | Request cancellation of a subagent and its descendants. |
+| `ctx.subagent:get(subagent_id)` | Get a subagent by its subagent_id (or unique name). |
+| `ctx.subagent:list(opts)` | List subagents started in this host (optionally paginated by cursor and limit). |
+| `ctx.subagent:start(opts)` | Start an isolated child subagent and return its subagent info. |
+| `ctx.subagent:steer(subagent_id, text)` | Deliver steering input to a running subagent. |
+| `ctx.subagent:wait(subagent_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
 
 ## ctx.terminal
 
@@ -519,9 +519,9 @@
 | | |
 |---|---|
 | `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly. |
+| `ctx.terminal:create(opts)` | Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
 | `ctx.terminal:list()` | List PTY sessions owned by the caller connection or plugin. |
-| `ctx.terminal:open(opts)` | Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
-| `ctx.terminal:read(opts)` | Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
+| `ctx.terminal:read(opts)` | Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
 | `ctx.terminal:resize(opts)` | Resize an owned PTY window. |
 | `ctx.terminal:send(opts)` | Send input bytes/text to an owned PTY and optionally wait for output/exit, capped at `max_bytes` bytes. |
 | `ctx.terminal:signal(opts)` | Deliver a signal to the foreground process group of an owned PTY. |

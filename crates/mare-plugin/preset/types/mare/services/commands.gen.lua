@@ -11,7 +11,7 @@ local M = {}
 function M:get(name) end
 
 --- Registered non-alias slash commands, sorted by name (data only, no callbacks).
----@return {data: ({alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string})[], next_cursor?: string}
+---@return {data: ({alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string})[]}
 function M:list() end
 
 --- Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.

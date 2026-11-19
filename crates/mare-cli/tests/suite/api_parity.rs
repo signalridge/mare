@@ -1677,6 +1677,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.abort_turn",
         "agent.halt",
         "agent.queue_remove",
+        "commands.run",
         "pkg.remove",
         "session.open_transcript",
         "theme.override",
@@ -1684,8 +1685,9 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_document",
         "ui.markdown_forget",
         "ui.markdown_snapshot",
+        "ui.override",
     ];
-    const EXEMPT_STATUS_ENUM: &[&str] = &["message.append", "session.list", "session.update"];
+    const EXEMPT_STATUS_ENUM: &[&str] = &["baseline.read", "message.append", "session.list", "session.update"];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[];
@@ -1695,6 +1697,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.activity",
         "agent.adopt_session",
         "agent.append",
+        "agent.baseline_cut",
         "agent.busy",
         "agent.check_session_revision",
         "agent.continue",
@@ -1784,6 +1787,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.leaf",
         "session.live_snapshot",
         "session.load",
+        "session.baseline_cut",
         "session.new",
         "session.open_transcript",
         "session.path_to",
