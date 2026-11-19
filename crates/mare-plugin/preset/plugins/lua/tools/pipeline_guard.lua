@@ -2,7 +2,8 @@
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
 return function(D, projection)
 	local ctx = D.ctx
-	local policy_binding = require("mare_lib").policy_binding
+	local mare_lib = require("mare_lib")
+	local policy_binding = mare_lib.policy_binding
 	local clone = D.results.clone
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
@@ -214,7 +215,7 @@ return function(D, projection)
 						arguments = snap.arguments,
 						snapshot = snap.hash,
 						approval_key = approval_key,
-					}, require("mare_lib").tool_policy_info(def))
+					}, mare_lib.tool_policy_info(def))
 				end
 				local before_info = table.copy(info)
 				before_info.model = admit_model

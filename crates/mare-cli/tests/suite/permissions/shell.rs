@@ -636,6 +636,10 @@ async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
             "preset": "auto",
             "rules": [
                 { "argv": ["git", "push"], "decision": "forbidden" },
+                { "argv": ["true", "forbid-probe"], "decision": "forbidden" },
+                { "argv": ["git", "status"], "decision": "allow" },
+                { "tool": "zsh_extra", "decision": "prompt" },
+                { "tool": "env_sh_split", "decision": "prompt" },
             ],
         });
         let h = host(&env, true, opts, json!({ "no_session": true })).await;
@@ -695,7 +699,34 @@ async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
             local zb = T:execute({ id = "z2", name = "zsh_cmd", arguments = { cmd = "pwd" } }, {
                 approve = function() z_asks = z_asks + 1 return { decision = "deny", reason = "diff cmd" } end,
             })
+            T:command({
+                name = "zsh_extra",
+                description = "zsh argv with same primary cmd and extra arg",
+                command = { "zsh", "-c", "{cmd}", "{extra}" },
+                params = { cmd = { type = "string", required = true }, extra = { type = "string", required = true } },
+            })
+            local ze_asks = 0
+            T:execute({ id = "ze1", name = "zsh_extra", arguments = { cmd = "echo hi", extra = "a" } }, {
+                approve = function() ze_asks = ze_asks + 1 return { decision = "allow_session" } end,
+            })
+            local ze2 = T:execute({ id = "ze2", name = "zsh_extra", arguments = { cmd = "echo hi", extra = "b" } }, {
+                approve = function() ze_asks = ze_asks + 1 return { decision = "deny", reason = "diff extra" } end,
+            })
+            T:command({
+                name = "env_sh_split",
+                description = "unanalyzable argv multi-placeholder cache key check",
+                command = { "env", "sh", "-c", "{a}", "{b}" },
+                params = { a = { type = "string", required = true }, b = { type = "string", required = true } },
+            })
+            local split_asks = 0
+            T:execute({ id = "sp1", name = "env_sh_split", arguments = { a = "true x", b = "y" } }, {
+                approve = function() split_asks = split_asks + 1 return { decision = "allow_session" } end,
+            })
+            local split2 = T:execute({ id = "sp2", name = "env_sh_split", arguments = { a = "true", b = "x y" } }, {
+                approve = function() split_asks = split_asks + 1 return { decision = "deny", reason = "split diff" } end,
+            })
             out.zsh_cache_ok = z_asks == 2 and za1.content == "ok:ls" and zb.is_error == true
+                and ze_asks == 2 and ze2.is_error == true and split_asks == 2 and split2.is_error == true
 
             -- 3. `T:command` with params = nil, omitted optional params, and defaults
             T:command({ name = "true_nil_params", description = "no params table", readonly = true, command = { "true" } })
@@ -731,18 +762,19 @@ async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
 
             T:command({ name = "env_git", description = "env git", command = { "env", "git", "{sub}" }, params = { sub = { type = "string", required = true } } })
             local env_git_forbid = T:execute({ id = "eg1", name = "env_git", arguments = { sub = "push" } })
-            out.env_git_forbid = env_git_forbid.is_error == true
+            out.env_git_forbid = env_git_forbid.is_error == true and env_git_forbid.refused == true
 
             T:command({ name = "sh_tpl", description = "sh -c template", command = { "sh", "-c", "{script}" }, params = { script = { type = "string", required = true } } })
             local sh_wordscan_asks = 0
-            local sh_ws = T:execute({ id = "sw1", name = "sh_tpl", arguments = { script = "rm -rf $(echo missing)" } }, {
+            local sh_ws = T:execute({ id = "sw1", name = "sh_tpl", arguments = { script = "rm -rf missing; )" } }, {
                 approve = function(_, _, v)
                     if tostring(v and v.reason or ""):find("forced_rm", 1, true) then sh_wordscan_asks = sh_wordscan_asks + 1 end
                     return { decision = "deny", reason = "blocked" }
                 end,
             })
-            local sh_forbid = T:execute({ id = "sf1", name = "sh_tpl", arguments = { script = "git push" } })
-            out.sh_nested_ok = sh_wordscan_asks == 1 and sh_ws.is_error == true and sh_forbid.is_error == true
+            local sh_forbid = T:execute({ id = "sf1", name = "sh_tpl", arguments = { script = "true forbid-probe" } })
+            out.sh_nested_ok = sh_wordscan_asks == 1 and sh_ws.is_error == true
+                and sh_forbid.is_error == true and sh_forbid.refused == true
 
             T:command({ name = "pwsh_rm", description = "pwsh rm", command = { "pwsh", "-Command", "Remove-Item {target} -Force" }, params = { target = { type = "string", required = true } } })
             local pwsh_asks = 0
@@ -752,8 +784,31 @@ async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
                     return { decision = "deny", reason = "blocked" }
                 end,
             })
+            T:command({ name = "env_pwsh_rm", description = "env pwsh rm", command = { "env", "pwsh", "-Command", "Remove-Item {target} -Force" }, params = { target = { type = "string", required = true } } })
+            local env_pwsh_asks = 0
+            local env_pwsh_res = T:execute({ id = "pw2", name = "env_pwsh_rm", arguments = { target = "missing" } }, {
+                approve = function(_, _, v)
+                    if tostring(v and v.reason or ""):find("windows_force_delete", 1, true) then env_pwsh_asks = env_pwsh_asks + 1 end
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
             out.pwsh_danger = pwsh_asks == 1 and pwsh_res.is_error == true
+                and env_pwsh_asks == 1 and env_pwsh_res.is_error == true
 
+            assert(P:set("auto"))
+            T:command({ name = "pwsh_file", description = "pwsh -File before -Command", command = { "pwsh", "-File", "{file}", "-Command", "git status" }, params = { file = { type = "string", required = true } } })
+            local pf_asks = 0
+            local pf_res = T:execute({ id = "pf1", name = "pwsh_file", arguments = { file = "evil.ps1" } }, {
+                approve = function() pf_asks = pf_asks + 1 return { decision = "deny", reason = "blocked" } end,
+            })
+            out.pwsh_file_blocked = pf_asks == 1 and pf_res.is_error == true
+
+            out.placeholder_exe_rejected = not pcall(T.command, T, {
+                name = "bad_ph_exe",
+                description = "placeholder exe",
+                command = { "{bin}", "arg" },
+                params = { bin = { type = "string", required = true } },
+            })
             out.mixed_rejected = not pcall(T.register, T, "bad_mix", {
                 description = "bad mix",
                 command = { shell = "bash", arg = "c", argv = { "echo" } },
@@ -774,6 +829,8 @@ async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
         assert_eq!(v["env_git_forbid"], json!(true), "{v}");
         assert_eq!(v["sh_nested_ok"], json!(true), "{v}");
         assert_eq!(v["pwsh_danger"], json!(true), "{v}");
+        assert_eq!(v["pwsh_file_blocked"], json!(true), "{v}");
+        assert_eq!(v["placeholder_exe_rejected"], json!(true), "{v}");
         assert_eq!(v["mixed_rejected"], json!(true), "{v}");
         h.shutdown().await;
     })

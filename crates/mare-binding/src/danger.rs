@@ -244,18 +244,31 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
             let action = rest.get(i).filter(|a| !a.starts_with('-'))?;
             return script_match(action, depth, windows);
         }
-        // bash -c / -lc '<script>' (and sh, zsh, …)
-        "bash" | "sh" | "zsh" | "dash" | "ksh" => {
-            if let Some(pos) = rest.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
-                && let Some(script) = rest.get(pos + 1)
-            {
-                return script_match(script, depth, windows);
+        // bash -c / -lc / -c -- / -c -l '<script>' (and sh, zsh, …)
+        "bash" | "sh" | "zsh" | "dash" | "ksh" | "ash" => {
+            let mut saw_c = false;
+            let mut script = None;
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--" {
+                    script = it.next();
+                    break;
+                }
+                if a.starts_with('-') && a.len() > 1 {
+                    if !a.starts_with("--") && a.contains('c') {
+                        saw_c = true;
+                    }
+                    continue;
+                }
+                script = Some(a);
+                break;
+            }
+            if saw_c && let Some(s) = script {
+                return script_match(s, depth, windows);
             }
         }
-        _ => {}
-    }
-    if windows {
-        if matches!(cmd.as_str(), "pwsh" | "powershell") {
+        // pwsh / powershell run cross-platform (Linux/macOS/Windows) and support `-Force` deletes
+        "pwsh" | "powershell" => {
             let script = rest
                 .iter()
                 .position(|a| matches!(a.to_ascii_lowercase().as_str(), "-command" | "-c"))
@@ -267,6 +280,9 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
                 return Some(Match::WindowsForceDelete);
             }
         }
+        _ => {}
+    }
+    if windows {
         if cmd == "cmd" && cmd_force_delete(rest) {
             return Some(Match::WindowsForceDelete);
         }
@@ -436,9 +452,11 @@ fn force_delete_cmdlet(tokens: &[String]) -> bool {
         let atoms: Vec<&str> =
             seg.iter().flat_map(|t| t.split(|c| SOFT.contains(&c))).map(str::trim).filter(|s| !s.is_empty()).collect();
         let del = atoms.iter().any(|a| DELETE.iter().any(|d| a.trim_matches(['\'', '"']).eq_ignore_ascii_case(d)));
-        let force = atoms
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("-force") || a.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("-force:")));
+        let force = atoms.iter().any(|a| {
+            let trimmed = a.trim_matches(['\'', '"']);
+            trimmed.eq_ignore_ascii_case("-force")
+                || trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("-force:"))
+        });
         del && force
     })
 }
@@ -466,7 +484,11 @@ mod tests {
             "echo \"$(rm -rf /tmp/x)\"",
             "bash -c 'rm -rf /tmp/x'",
             "bash -lc 'sudo env A=1 rm -fr /tmp/x'",
+            "bash -c -- 'rm -rf /tmp/x'",
+            "bash -c -l 'rm -rf /tmp/x'",
+            "bash -c 'rm -rf /tmp/x; )'",
             "trap 'rm -rf /tmp/x' EXIT",
+            "trap 'rm -rf /tmp/x; )' EXIT",
             // option values and wrappers (peer batch five, item 10)
             "sudo -u root rm -rf /tmp/x",
             "env -u HOME rm -rf /tmp/x",
@@ -572,9 +594,19 @@ mod tests {
     #[test]
     fn windows_force_deletes() {
         assert_eq!(dangerous("Remove-Item build -Recurse -Force", true, true), Some(Match::WindowsForceDelete));
+        assert_eq!(dangerous("Remove-Item \"C:\\dir\\\" \"-Force\"", true, true), Some(Match::WindowsForceDelete));
         assert_eq!(dangerous("Get-ChildItem; Remove-Item x", true, true), None);
         assert_eq!(dangerous("cmd /c \"del /f x.txt\"", false, true), Some(Match::WindowsForceDelete));
         assert_eq!(dangerous("rd /s /q build", false, true), Some(Match::WindowsForceDelete));
         assert_eq!(dangerous("rd /s /q build", false, false), None, "Windows rules only on Windows");
+        // Cross-platform pwsh invocations (Linux/macOS included) still catch Remove-Item -Force
+        assert_eq!(
+            dangerous("env pwsh -Command \"Remove-Item target -Force\"", false, false),
+            Some(Match::WindowsForceDelete)
+        );
+        assert_eq!(
+            dangerous_argv(&["env", "pwsh", "-Command", "Remove-Item target -Force"].map(str::to_string), false,),
+            Some(Match::WindowsForceDelete)
+        );
     }
 }

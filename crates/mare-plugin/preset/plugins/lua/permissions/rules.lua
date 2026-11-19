@@ -80,6 +80,93 @@ return function(D)
 		end
 		return out
 	end
+	local function bin_name(w)
+		return type(w) == "string" and w:match("[^/\\]+$") or nil
+	end
+	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true }
+	local PS_BINS = { pwsh = true, powershell = true, cmd = true }
+	local WRAPPER_VAL_OPTS = {
+		sudo = {
+			["-u"] = 1,
+			["-g"] = 1,
+			["-U"] = 1,
+			["-C"] = 1,
+			["-D"] = 1,
+			["-h"] = 1,
+			["-p"] = 1,
+			["-r"] = 1,
+			["-t"] = 1,
+			["-T"] = 1,
+			["--user"] = 1,
+			["--group"] = 1,
+		},
+		doas = { ["-u"] = 1, ["-C"] = 1 },
+		env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1, ["-S"] = 1, ["--split-string"] = 1 },
+		nice = { ["-n"] = 1, ["--adjustment"] = 1 },
+		timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
+		xargs = {
+			["-I"] = 1,
+			["-L"] = 1,
+			["-n"] = 1,
+			["-P"] = 1,
+			["-s"] = 1,
+			["-d"] = 1,
+			["-E"] = 1,
+			["-a"] = 1,
+			["--delimiter"] = 1,
+			["--max-args"] = 1,
+		},
+		exec = { ["-a"] = 1 },
+		stdbuf = { ["-i"] = 1, ["-o"] = 1, ["-e"] = 1 },
+	}
+	local WRAPPER_BINS = {
+		sudo = true,
+		doas = true,
+		env = true,
+		command = true,
+		exec = true,
+		nohup = true,
+		nice = true,
+		timeout = true,
+		xargs = true,
+		time = true,
+		stdbuf = true,
+		chronic = true,
+		busybox = true,
+	}
+	local function argv_shell(argv)
+		local i = 1
+		while i <= #argv do
+			local b = bin_name(argv[i])
+			local exe = b and b:lower():gsub("%.exe$", "") or ""
+			if PS_BINS[exe] then
+				return "powershell"
+			elseif BASH_BINS[exe] then
+				return "bash"
+			elseif not WRAPPER_BINS[exe] then
+				break
+			end
+			i = i + 1
+			local takes = WRAPPER_VAL_OPTS[exe]
+			while i <= #argv do
+				local tok = argv[i]
+				if tok == "--" then
+					i = i + 1
+					break
+				elseif takes and takes[tok] then
+					i = i + 2
+				elseif tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+=")) then
+					i = i + 1
+				elseif exe == "timeout" and tok:match("^%d") then
+					i = i + 1
+					break
+				else
+					break
+				end
+			end
+		end
+		return mare.os == "windows" and "powershell" or "bash"
+	end
 	local function resolve_command(call, info)
 		if not (info and info.command_tool == true) then
 			return nil
@@ -117,12 +204,9 @@ return function(D)
 			if not argv then
 				return { kind = "unanalyzable", reason = err }
 			end
-			local exe = argv[1] and argv[1]:match("[^/\\]+$")
-			exe = exe and exe:lower():gsub("%.exe$", "") or ""
-			local ps_bin = exe == "pwsh" or exe == "powershell"
 			return {
 				kind = "argv",
-				shell = (ps_bin or mare.os == "windows") and "powershell" or "bash",
+				shell = argv_shell(argv),
 				argv = argv,
 				text = table.concat(argv, " "),
 			}
@@ -164,7 +248,7 @@ return function(D)
 				deny[w] = true
 			end
 			for _, seg in ipairs(parsed.segments) do
-				local w = seg.argv[1] and seg.argv[1]:match("[^/\\]+$")
+				local w = bin_name(seg.argv[1])
 				if w and deny[w] then
 					parsed = {
 						analyzable = false,

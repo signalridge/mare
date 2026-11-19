@@ -120,6 +120,10 @@ return function(D)
 					argv[index], count = item, count + 1
 				end
 				assert(count == #argv, "command.argv must be a dense string list")
+				assert(
+					argv[1] ~= "" and not argv[1]:find("{", 1, true),
+					"command template executable must be a literal string"
+				)
 				local defaults
 				if def.command.defaults ~= nil then
 					assert(type(def.command.defaults) == "table", "command.defaults must be a table")

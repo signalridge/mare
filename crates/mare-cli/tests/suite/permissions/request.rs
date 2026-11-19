@@ -932,7 +932,7 @@ async fn command_tool_additional_permissions_survives_policy_binding_through_too
         assert_eq!(v["r2_refused"], json!(false), "{v}");
         assert_eq!(v["r2_content"], json!("ran:echo two"), "{v}");
         assert_eq!(v["ran"], json!(2), "{v}");
-        assert!(v["answered"].as_u64().unwrap_or(0) >= 1, "{v}");
+        assert_eq!(v["answered"], json!(1), "{v}");
         h.shutdown().await;
     })
     .await
