@@ -6,16 +6,18 @@ local function count_json_nodes(v, seen, limit)
 		return 1
 	end
 	if seen[v] then
-		return 1
+		return limit + 1
 	end
 	seen[v] = true
 	local n = 1
 	for _, elem in pairs(v) do
 		n = n + count_json_nodes(elem, seen, limit)
 		if n > limit then
+			seen[v] = nil
 			return n
 		end
 	end
+	seen[v] = nil
 	return n
 end
 

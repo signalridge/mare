@@ -7,19 +7,8 @@ use std::time::Duration;
 use tokio::io::{BufReader, ReadHalf, WriteHalf};
 use tokio::sync::Notify;
 
-use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::tests::{HOST_LOCK, rpc_read, rpc_read_reply_with_pre as read_reply_and_pre, rpc_send};
 use super::*;
-
-async fn read_reply_and_pre(cr: &mut BufReader<ReadHalf<tokio::io::DuplexStream>>, id: u64) -> (J, Vec<J>) {
-    let mut pre = Vec::new();
-    loop {
-        let m = rpc_read(cr).await;
-        if m.get("id").and_then(J::as_u64) == Some(id) {
-            return (m, pre);
-        }
-        pre.push(m);
-    }
-}
 
 async fn open_test_conn(
     host: &Arc<Host>,
@@ -621,13 +610,21 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 }),
                 load_init: false,
                 project_trusted: false,
-                args: json!({ "no_session": true }),
+                args: json!({}),
                 no_user_plugins: true,
             })
             .await
             .unwrap();
 
             let (mut cr1, mut cw1, st1, s1_id) = open_test_conn(&host, true, 1 << 20).await;
+            {
+                let lua = host.kernel.lua();
+                let fn_seed: mlua::Function = lua
+                    .load(r#"local s = ...; s:persist_message({ message = { role = "user", content = { { type = "text", text = "seed-s1" } } } })"#)
+                    .into_function()
+                    .unwrap();
+                fn_seed.call::<()>(host.kernel.service("session").unwrap()).unwrap();
+            }
             let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
 
             // Peer 2 subscribes explicitly to Exact(s1).
@@ -672,6 +669,32 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 assert_ne!(msg["method"], "snapshot", "inactive Exact(s1) cursor must not cut new snapshot: {msg}");
                 assert_ne!(msg["method"], "lagged", "inactive Exact(s1) cursor must not emit orphan lagged: {msg}");
             }
+
+            // Switch host back to `s1` via `session.resume { subscribe: false }`: the kept `Exact(s1)`
+            // cursor (moved to tail on inactive lag) must still receive newly emitted `s1` events!
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.resume","params":{"session":s1_id,"subscribe":false}}),
+            )
+            .await;
+            let (res_s1, _) = read_reply_and_pre(&mut cr1, 3).await;
+            assert!(res_s1.get("error").is_none(), "session.resume back to s1 failed: {res_s1}");
+            host.kernel
+                .event_log()
+                .admit_json("agent/notice", json!({"level":"info","text":"s1-resumed-after-lag"}))
+                .await
+                .unwrap();
+            let mut saw_resumed_s1_event = false;
+            while let Ok(msg) = tokio::time::timeout(Duration::from_millis(500), rpc_read(&mut cr2)).await {
+                if msg["method"] == "event"
+                    && msg["params"]["session_id"] == s1_id
+                    && msg["params"]["data"]["text"] == "s1-resumed-after-lag"
+                {
+                    saw_resumed_s1_event = true;
+                    break;
+                }
+            }
+            assert!(saw_resumed_s1_event, "retained Exact(s1) cursor must receive new s1 events after switching back");
 
             drop((cw2, cr2));
             st2.await.unwrap();

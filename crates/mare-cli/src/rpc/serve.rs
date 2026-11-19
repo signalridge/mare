@@ -403,11 +403,7 @@ pub(super) async fn serve_inner<R, W>(
                             ev_conn.notify(methods::SNAPSHOT, json!(snap));
                             need_rewake = true;
                         }
-                        Ok(None) => {
-                            if ev_conn.subscriptions.borrow_mut().remove(&item.target).is_some() {
-                                ev_conn.host.kernel.taps_changed();
-                            }
-                        }
+                        Ok(None) => {}
                         Err(e) => {
                             tracing::warn!("rpc: baseline re-cut after lag failed: {e}");
                             ev_conn.fail_stream();
@@ -1478,13 +1474,22 @@ pub(super) mod tests {
             .await;
     }
 
-    async fn rpc_read_reply(cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>, id: i64) -> J {
+    pub(in crate::rpc) async fn rpc_read_reply_with_pre(
+        cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        id: u64,
+    ) -> (J, Vec<J>) {
+        let mut pre = Vec::new();
         loop {
             let msg = rpc_read(cr).await;
-            if msg.get("id").and_then(J::as_i64) == Some(id) {
-                return msg;
+            if msg.get("id").and_then(J::as_u64) == Some(id) {
+                return (msg, pre);
             }
+            pre.push(msg);
         }
+    }
+
+    async fn rpc_read_reply(cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>, id: i64) -> J {
+        rpc_read_reply_with_pre(cr, id as u64).await.0
     }
 
     async fn rpc_read_framed<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> J {
