@@ -797,6 +797,7 @@
 | `mare.image.load(path, opts)` | Load, downscale (longest side ≤ max_dim) and encode an image file. |
 | `mare.image.clipboard(opts)` |  |
 | `mare.image.is_image(path)` |  |
+| `mare.image.to_png(data)` | Decode base64-encoded image bytes within safety limits, downscale if oversized, and re-encode as PNG (or JPEG when large). |
 
 ## mare.json
 

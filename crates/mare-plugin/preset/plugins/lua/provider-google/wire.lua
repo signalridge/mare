@@ -57,13 +57,16 @@ return function(M)
 		local raw_mime = type(b.mime) == "string" and b.mime or "image/png"
 		local mt = raw_mime:lower():match("^%s*(.-)%s*$")
 		mt = (mt:match("^([^;]+)") or mt):match("^%s*(.-)%s*$")
+		if mt == "image/jpg" then
+			mt = "image/jpeg"
+		end
 		if GEMINI_IMAGE_MIMES[mt] then
 			return { inlineData = { mimeType = mt, data = b.data } }
 		end
 		if type(b.data) == "string" then
 			local png = mare.image.to_png(b.data)
 			if png then
-				return { inlineData = { mimeType = "image/png", data = png.data } }
+				return { inlineData = { mimeType = png.mime or "image/png", data = png.data } }
 			end
 		end
 		local label = mt ~= "" and mt or "unknown"

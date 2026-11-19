@@ -181,3 +181,161 @@ async fn fallback_emits_reset_after_partial_stream_before_5xx() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn fallback_handles_model_unserved_and_rejects_plain_401_403() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                // model_unserved -> must trigger fallback
+                Resp::status(400, r#"{"error":{"message":"model_unserved for this region"}}"#),
+                // plain 401 -> must NOT fallback
+                Resp::status(401, r#"{"error":{"message":"invalid api key"}}"#),
+                // plain 403 -> must NOT fallback
+                Resp::status(403, r#"{"error":{"message":"permission denied"}}"#),
+            ],
+        );
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "fallback_models": ["anthropic/claude-sonnet-5-5"],
+                "plugins": { "llm": { "retries": 0 } }
+            }),
+        )
+        .await;
+
+        let probe = r#"
+local m = assert(LLM:resolve("deepseek/deepseek-chat"))
+return LLM:stream({
+    model = m,
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+}, function() end)
+"#;
+
+        let v1: mlua::Value = h.lua().load(probe).eval_async().await.unwrap();
+        let m1 = mare_shared::lua::lua_to_json(h.lua(), v1).unwrap();
+        assert_eq!(m1["fallback_from"], json!("deepseek/deepseek-chat"), "{m1}");
+
+        for status_label in ["plain_401", "plain_403"] {
+            let v: mlua::Value = h.lua().load(probe).eval_async().await.unwrap();
+            let msg = mare_shared::lua::lua_to_json(h.lua(), v).unwrap();
+            assert_eq!(msg["stop_reason"], json!("error"), "{status_label}: {msg}");
+            assert!(msg.get("fallback_from").is_none_or(Value::is_null), "{status_label}: {msg}");
+        }
+        assert_eq!(server.count("/anthropic"), 1);
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn host_prompt_emits_reset_and_replaces_partial_stream_on_fallback() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let partial_then_err = format!(
+            "data: {}\n\ndata: {}\n\n",
+            compat_text("PARTIAL-DISCARD-"),
+            json!({"error":{"message":"upstream server error","type":"server_error","code":"internal_error"}}),
+        );
+        server.route("/compat", vec![Resp::sse(partial_then_err)]);
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "deepseek/deepseek-chat",
+                "fallback_models": ["anthropic/claude-sonnet-5-5"],
+                "plugins": { "llm": { "retries": 0 } }
+            }),
+        )
+        .await;
+
+        let res = h.prompt("hi", json!({})).await.unwrap();
+        assert_eq!(res["text"], json!("All done."), "{res}");
+        assert_eq!(server.count("/anthropic"), 1);
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn google_tool_result_images_normalize_jpg_nest_in_gemini3_and_degrade_oversized() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/google", vec![Resp::sse(fixture("google.sse")), Resp::sse(fixture("google.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        const GIF_1X1: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        const PNG_1X1: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        const BAD_IMG_B64: &str = "bm90LWEtcmVhbC1pbWFnZQ==";
+
+        // 1. gemini-3-flash nests transcoded GIF + normalized image/jpg inside functionResponse.parts,
+        // propagates non-PNG mime from mare.image.to_png (JPEG fallback), and degrades undecodable images.
+        let script = format!(
+            r#"
+local orig_to_png = mare.image.to_png
+local forced_jpeg_once = false
+mare.image.to_png = function(data)
+    if not forced_jpeg_once and data == "{GIF_1X1}" then
+        -- First let the real binding transcode GIF -> PNG, wait for second call (synthetic JPEG fallback).
+        return orig_to_png(data)
+    elseif data == "synthetic-large-tiff" then
+        forced_jpeg_once = true
+        return {{ mime = "image/jpeg", data = "jpeg-fallback-data" }}
+    end
+    return orig_to_png(data)
+end
+
+local m = assert(LLM:resolve("google/gemini-3-flash-preview"))
+local msg = LLM:stream({{
+    model = m,
+    messages = {{
+        {{ role = "user", content = {{ {{ type = "text", text = "go" }} }} }},
+        {{ role = "assistant", content = {{ {{ type = "tool_call", id = "c1", name = "snap", arguments = {{}} }} }} }},
+        {{ role = "tool_result", tool_call_id = "c1", tool_name = "snap", content = {{
+            {{ type = "image", mime = "image/gif", data = "{GIF_1X1}" }},
+            {{ type = "image", mime = "image/jpg", data = "raw-jpg-bytes" }},
+            {{ type = "image", mime = "image/tiff", data = "synthetic-large-tiff" }},
+            {{ type = "image", mime = "image/bmp", data = "{BAD_IMG_B64}" }},
+        }} }},
+        {{ role = "user", content = {{
+            {{ type = "image", mime = "image/png", data = "{PNG_1X1}" }},
+        }} }},
+    }},
+}}, function() end)
+mare.image.to_png = orig_to_png
+assert(msg and not msg.error, tostring(msg and msg.error))
+"#
+        );
+        h.lua().load(&script).exec_async().await.unwrap();
+
+        let body = server.requests().pop().unwrap().json();
+        let fn_resp = &body["contents"][2]["parts"][0]["functionResponse"];
+        let nested = fn_resp["parts"].as_array().unwrap();
+        assert_eq!(nested.len(), 3, "{fn_resp}");
+        assert_eq!(nested[0]["inlineData"]["mimeType"], json!("image/png"));
+        assert_eq!(nested[1]["inlineData"]["mimeType"], json!("image/jpeg"));
+        assert_eq!(nested[1]["inlineData"]["data"], json!("raw-jpg-bytes"));
+        assert_eq!(nested[2]["inlineData"]["mimeType"], json!("image/jpeg"));
+        assert_eq!(nested[2]["inlineData"]["data"], json!("jpeg-fallback-data"));
+        let fn_out = fn_resp["response"]["output"].as_str().unwrap();
+        assert!(fn_out.contains("image/bmp"), "expected undecodable tool_result image note: {fn_out}");
+        // Consecutive user turns merge in Gemini wire: user image sits at contents[2].parts[1].
+        let merged_user_image = &body["contents"][2]["parts"][1];
+        assert_eq!(merged_user_image["inlineData"]["mimeType"], json!("image/png"));
+
+        h.shutdown().await;
+    })
+    .await;
+}
