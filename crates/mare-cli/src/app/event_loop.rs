@@ -232,7 +232,6 @@ pub(crate) struct LoopState {
 }
 
 impl LoopState {
-    #[cfg(feature = "faux")]
     pub(crate) fn for_test() -> Self {
         let now = loop_now();
         Self {

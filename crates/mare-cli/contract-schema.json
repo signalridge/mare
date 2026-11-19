@@ -2232,6 +2232,169 @@
       "type": "object"
     }
   },
+  "spill.list_backends": {
+    "description": "Registered spill storage backends, with which one is currently selected.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "selected": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "selected"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "spill.read": {
+    "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill handle.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "integer"
+        },
+        "encoding": {
+          "enum": [
+            "text",
+            "base64"
+          ],
+          "type": "string"
+        },
+        "handle": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "data_base64": {
+          "type": "string"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "next_byte": {
+          "type": "integer"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "more",
+        "next_byte"
+      ],
+      "type": "object"
+    }
+  },
+  "spill.remove": {
+    "description": "Invalidate and remove a session-owned spill handle.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "spill.save": {
+    "description": "Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "data_base64": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "handle",
+        "size"
+      ],
+      "type": "object"
+    }
+  },
   "status.get": {
     "description": "The current unified agent status.",
     "params": {

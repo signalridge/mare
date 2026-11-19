@@ -649,61 +649,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 结果: `OkResult`
 
-### output
-
-#### `output.backends`
-
-无参数。
-
-结果: `Array_of_OutputBackendInfo`
-
-#### `output.read`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `offset` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-| `cursor` | `integer \| null` |  |  |
-
-结果: `OutputReadResult`
-
-#### `output.readBytes`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `cursor` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-
-结果: `OutputReadBytesResult`
-
-#### `output.release`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-
-结果: `OkResult`
-
-#### `output.spill`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `content` | `string` | 是 |  |
-| `backend` | `string \| null` |  |  |
-
-结果: `OutputSpillResult`
-
-#### `output.spillBytes`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `backend` | `string \| null` |  |  |
-| `data` | `string` | 是 | Strict padded standard base64, without whitespace. |
-
-结果: `OutputSpillResult`
-
 ### peer
 
 #### `peer.client_close`
@@ -1335,6 +1280,65 @@ Read custom records of `kind` for the expected session owner.
 
 结果: `OkResult`
 
+### spill
+
+#### `spill.list_backends`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ name: string, selected: boolean }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+
+#### `spill.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `integer` |  |  |
+| `encoding` | `"text" \| "base64"` |  |  |
+| `handle` | `string` | 是 |  |
+| `limit` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `more` | `boolean` | 是 |  |
+| `next_byte` | `integer` | 是 |  |
+| `size` | `integer` |  |  |
+
+#### `spill.remove`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `spill.save`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `backend` | `string` |  |  |
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `size` | `integer` | 是 |  |
+
 ### state
 
 #### `state.compare_exchange`
@@ -1822,7 +1826,13 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `"search" \| "fetch"` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+| `reason` | `string` |  |  |
 
 #### `web.register`
 

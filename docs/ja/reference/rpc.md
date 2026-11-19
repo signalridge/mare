@@ -649,61 +649,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 結果: `OkResult`
 
-### output
-
-#### `output.backends`
-
-パラメーターなし。
-
-結果: `Array_of_OutputBackendInfo`
-
-#### `output.read`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `offset` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-| `cursor` | `integer \| null` |  |  |
-
-結果: `OutputReadResult`
-
-#### `output.readBytes`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `cursor` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-
-結果: `OutputReadBytesResult`
-
-#### `output.release`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-
-結果: `OkResult`
-
-#### `output.spill`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `content` | `string` | はい |  |
-| `backend` | `string \| null` |  |  |
-
-結果: `OutputSpillResult`
-
-#### `output.spillBytes`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `backend` | `string \| null` |  |  |
-| `data` | `string` | はい | Strict padded standard base64, without whitespace. |
-
-結果: `OutputSpillResult`
-
 ### peer
 
 #### `peer.client_close`
@@ -1335,6 +1280,65 @@ Read custom records of `kind` for the expected session owner.
 
 結果: `OkResult`
 
+### spill
+
+#### `spill.list_backends`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ name: string, selected: boolean }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+
+#### `spill.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `integer` |  |  |
+| `encoding` | `"text" \| "base64"` |  |  |
+| `handle` | `string` | はい |  |
+| `limit` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `more` | `boolean` | はい |  |
+| `next_byte` | `integer` | はい |  |
+| `size` | `integer` |  |  |
+
+#### `spill.remove`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `spill.save`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `backend` | `string` |  |  |
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `size` | `integer` | はい |  |
+
 ### state
 
 #### `state.compare_exchange`
@@ -1822,7 +1826,13 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `"search" \| "fetch"` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+| `reason` | `string` |  |  |
 
 #### `web.register`
 

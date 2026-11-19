@@ -655,7 +655,7 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                 .and_then(|projector| projector.project_json_checked(&mut arguments))
                 .map_err(|error| mare_kernel::ServiceCallError::Arguments(error.to_string()))?;
             let session_id = CALL_SESSION.try_with(Clone::clone).ok().or_else(|| conn.session_id.borrow().clone());
-            let turn_id = conn.turn_id.borrow().clone();
+            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id,
                 callback,

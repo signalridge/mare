@@ -39,12 +39,7 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
 async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({"plugins": {"web": {"search_max_results": 3}}}))
-            .build()
-            .await;
+        let h = env.host().no_session().config(json!({"plugins": {"web": {"search_max_results": 3}}})).build().await;
         expose(&h);
         let ok: bool = eval(
             &h,

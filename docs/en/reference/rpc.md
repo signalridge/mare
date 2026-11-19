@@ -649,61 +649,6 @@ Result: `object`
 
 Result: `OkResult`
 
-### output
-
-#### `output.backends`
-
-No parameters.
-
-Result: `Array_of_OutputBackendInfo`
-
-#### `output.read`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `offset` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-| `cursor` | `integer \| null` |  |  |
-
-Result: `OutputReadResult`
-
-#### `output.readBytes`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `cursor` | `integer \| null` |  |  |
-| `limit` | `integer \| null` |  |  |
-
-Result: `OutputReadBytesResult`
-
-#### `output.release`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-
-Result: `OkResult`
-
-#### `output.spill`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `content` | `string` | yes |  |
-| `backend` | `string \| null` |  |  |
-
-Result: `OutputSpillResult`
-
-#### `output.spillBytes`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `backend` | `string \| null` |  |  |
-| `data` | `string` | yes | Strict padded standard base64, without whitespace. |
-
-Result: `OutputSpillResult`
-
 ### peer
 
 #### `peer.client_close`
@@ -1335,6 +1280,65 @@ No parameters.
 
 Result: `OkResult`
 
+### spill
+
+#### `spill.list_backends`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ name: string, selected: boolean }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+
+#### `spill.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `integer` |  |  |
+| `encoding` | `"text" \| "base64"` |  |  |
+| `handle` | `string` | yes |  |
+| `limit` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `more` | `boolean` | yes |  |
+| `next_byte` | `integer` | yes |  |
+| `size` | `integer` |  |  |
+
+#### `spill.remove`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `spill.save`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `backend` | `string` |  |  |
+| `content` | `string` |  |  |
+| `data_base64` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `size` | `integer` | yes |  |
+
 ### state
 
 #### `state.compare_exchange`
@@ -1822,7 +1826,13 @@ Result: `mare.WebFetchResult`
 |---|---|---|---|
 | `kind` | `"search" \| "fetch"` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+| `reason` | `string` |  |  |
 
 #### `web.register`
 

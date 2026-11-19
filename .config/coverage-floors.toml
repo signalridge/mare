@@ -856,6 +856,7 @@ version = 2
 "crates/mare-tui/src/editor/tokens.rs" = 97.43
 "crates/mare-tui/src/editor/words.rs" = 84.84
 "crates/mare-tui/src/editor/wrap.rs" = 100.00
+"crates/mare-tui/src/fallback.rs" = 0.00
 "crates/mare-tui/src/frame.rs" = 97.48
 "crates/mare-tui/src/highlight.rs" = 85.13
 "crates/mare-tui/src/image.rs" = 91.23

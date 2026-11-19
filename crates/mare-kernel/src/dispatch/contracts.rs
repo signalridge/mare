@@ -82,6 +82,18 @@ pub struct MethodSpec {
     pub confined: bool,
 }
 
+/// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
+/// from the provider's positional arguments via `order`), result schema, and optionality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallbackSpec {
+    pub luals: String,
+    pub params: Json,
+    pub order: Vec<String>,
+    pub result: Json,
+    /// a JSON caller may leave it out (the provider then sees nil)
+    pub optional: bool,
+}
+
 /// One of a service's own errors (`errors = { name = { doc, data? } }`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorSpec {
