@@ -118,19 +118,19 @@ return function(ctx)
 			lines[#lines + 1] = row(i == 1 and "rate limits" or "", l.text, l.warning and "MareWarning" or nil)
 		end
 	end
-	-- MCP servers: the mcp plugin's status() snapshot (never connects a server, unlike a
+	-- MCP servers: the mcp plugin's list_servers() snapshot (never connects a server, unlike a
 	-- full `doctor` round over every plugin)
 	local mcp = {}
 	local mcp_svc = svc(ctx, "mcp")
 	local mok, mst = false, nil
-	if mcp_svc then
-		mok, mst = pcall(mcp_svc.status, mcp_svc)
+	if mcp_svc and mcp_svc.list_servers then
+		mok, mst = pcall(mcp_svc.list_servers, mcp_svc)
 	end
 	if mok and type(mst) == "table" then
 		for _, err in ipairs(mst.errors or {}) do
 			mcp[#mcp + 1] = { name = "config", ok = false, detail = err }
 		end
-		for _, sv in ipairs(mst.servers or {}) do
+		for _, sv in ipairs(mst.data or {}) do
 			mcp[#mcp + 1] = {
 				name = sv.name,
 				ok = sv.error == nil,

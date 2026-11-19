@@ -421,6 +421,36 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
 }
 
 #[tokio::test]
+async fn status_includes_mcp_section_when_servers_configured() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "mcp": {
+                    "servers": {
+                        "alpha": {
+                            "command": "true",
+                            "tier": "deferred"
+                        }
+                    }
+                }
+            }
+        });
+        let h = env.host().config(cfg).faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run("/status")"#).await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("MCP"), "expected MCP section in /status output:\n{ov}");
+        assert!(ov.contains("alpha"), "expected configured server in /status MCP section:\n{ov}");
+        assert!(ov.contains("deferred, idle, 0 tools"), "expected status detail in /status:\n{ov}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn debug_shows_the_newest_crash_report_from_the_crashes_dir() {
     local(async {
         let env = TestEnv::new().await;

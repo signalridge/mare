@@ -218,6 +218,27 @@ return function(D)
 		end
 	end
 
+	local function fail_connect(e, name, verb, err)
+		local _, why = blocked(e)
+		require("mare_lib").fail(
+			"mcp.connect_failed",
+			err or e.error or why or ("failed to " .. verb .. " MCP server " .. tostring(name))
+		)
+	end
+
+	local function call_client(server, method, ...)
+		local e = find(server)
+		local client = client_of(e.name)
+		local n = select("#", ...)
+		local args = { ... }
+		args[n + 1] = { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
+		local ok, r = pcall(client[method], client, table.unpack(args, 1, n + 1))
+		if not ok then
+			require("mare_lib").fail("mcp.request_failed", tostring(r))
+		end
+		return r
+	end
+
 	local service = {}
 	function service.list_servers()
 		local list = {}
@@ -251,11 +272,7 @@ return function(D)
 		e.error = nil
 		local ok = connect(name, true)
 		if not ok then
-			local _, why = blocked(e)
-			require("mare_lib").fail(
-				"mcp.connect_failed",
-				e.error or why or ("failed to connect MCP server " .. tostring(name))
-			)
+			fail_connect(e, name, "connect")
 		end
 		return status_entry(e)
 	end
@@ -263,11 +280,7 @@ return function(D)
 		local e = find(name)
 		local ok, err = actions.reconnect(name)
 		if not ok then
-			local _, why = blocked(e)
-			require("mare_lib").fail(
-				"mcp.connect_failed",
-				err or e.error or why or ("failed to reconnect MCP server " .. tostring(name))
-			)
+			fail_connect(e, name, "reconnect", err)
 		end
 		return status_entry(e)
 	end
@@ -291,17 +304,7 @@ return function(D)
 		}
 	end
 	function service.read_resource(server, uri)
-		local e = find(server)
-		local client = client_of(e.name)
-		local ok, r = pcall(
-			client.read_resource,
-			client,
-			tostring(uri),
-			{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
-		)
-		if not ok then
-			require("mare_lib").fail("mcp.request_failed", tostring(r))
-		end
+		local r = call_client(server, "read_resource", tostring(uri))
 		return { contents = mare.json.array(type(r) == "table" and type(r.contents) == "table" and r.contents or {}) }
 	end
 	function service.list_prompts(opts)
@@ -321,19 +324,8 @@ return function(D)
 		return { data = mare.json.array(prompts) }
 	end
 	function service.get_prompt(server, name, arguments)
-		local e = find(server)
-		local client = client_of(e.name)
 		local args = type(arguments) == "table" and arguments or nil
-		local ok, r = pcall(
-			client.get_prompt,
-			client,
-			tostring(name),
-			args,
-			{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
-		)
-		if not ok then
-			require("mare_lib").fail("mcp.request_failed", tostring(r))
-		end
+		local r = call_client(server, "get_prompt", tostring(name), args)
 		return {
 			description = type(r) == "table" and r.description or nil,
 			messages = mare.json.array(type(r) == "table" and type(r.messages) == "table" and r.messages or {}),
