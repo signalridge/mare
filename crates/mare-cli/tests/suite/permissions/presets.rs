@@ -281,6 +281,86 @@ async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and
     .await
 }
 
+/// M6-7: resuming a session with a saved `full-access` (or `auto`) preset in an untrusted project
+/// must cap the restored preset to the current trust ceiling (`read-only` / `untrusted_preset`).
+#[tokio::test]
+async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "resumed-trusted-full-access.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "danger-full-access"}}),
+                json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "full-access", "source": "user"}}),
+            ],
+        );
+        // 1. Startup resume in an untrusted project (default untrusted_preset = "read-only").
+        let h = host(&env, false, json!({}), json!({ "resume": path.to_string_lossy() })).await;
+        let (preset, level): (String, String) =
+            eval(&h, "local c = mare.proc.sandbox.current(); return P:preset(), c and c.level or 'none'").await;
+        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        h.shutdown().await;
+
+        // 2. `session/loaded` in an untrusted project with `untrusted_preset = "auto"` caps `full-access` -> `auto`.
+        let h = host(&env, false, json!({ "untrusted_preset": "auto" }), json!({})).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, preset, level): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, TARGET)
+            local c = mare.proc.sandbox.current()
+            return ok, tostring(err), P:preset(), c and c.level or 'none'
+            "#,
+        )
+        .await;
+        assert!(ok, "session load failed: {err}");
+        assert_eq!((preset.as_str(), level.as_str()), ("auto", "workspace-write"));
+        h.shutdown().await;
+
+        // 3. Narrower saved preset (`read-only`) remains narrower under `untrusted_preset = "auto"`.
+        let narrow_path = env.write_session(
+            "resumed-trusted-readonly.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "read-only", "roots": [], "network": false}}),
+                json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "read-only", "source": "user"}}),
+            ],
+        );
+        let h = host(&env, false, json!({ "untrusted_preset": "auto" }), json!({ "resume": narrow_path.to_string_lossy() })).await;
+        let (preset, level): (String, String) =
+            eval(&h, "local c = mare.proc.sandbox.current(); return P:preset(), c and c.level or 'none'").await;
+        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        h.shutdown().await;
+
+        // 4. Saved `sandbox/mode` (`danger-full-access`) without `permission/preset` is also capped on untrusted load.
+        let mode_only = env.write_session(
+            "resumed-trusted-mode-only.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "danger-full-access"}}),
+            ],
+        );
+        let h = host(&env, false, json!({}), json!({})).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "TARGET", mode_only.to_string_lossy().to_string());
+        let (ok, err, preset, level): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, TARGET)
+            local c = mare.proc.sandbox.current()
+            return ok, tostring(err), P:preset(), c and c.level or 'none'
+            "#,
+        )
+        .await;
+        assert!(ok, "session load failed: {err}");
+        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
     local(async {

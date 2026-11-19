@@ -106,7 +106,11 @@ return function(D)
 				mare.log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end
-			local ok, err = set_preset(last.preset, { source = "resume" })
+			local target = last.preset
+			if not mare.trusted and RANK[target] > RANK[valid] then
+				target = valid
+			end
+			local ok, err = set_preset(target, { source = "resume" })
 			if not ok then
 				return nil, err
 			end
@@ -232,7 +236,7 @@ return function(D)
 			end)
 			if not modes_ok then
 				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
-			elseif #modes == 0 then
+			elseif #modes == 0 or not mare.trusted then
 				local name, src = initial_preset()
 				if not name then
 					permission_failure(src)
