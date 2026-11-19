@@ -190,7 +190,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("commit evidence selftest", result.stdout)
                         self.assertIn("commit evidence", result.stdout)
                         self.assertIn("ui ratchet selftest", result.stdout)
-                        self.assertIn("ui ratchet lint", result.stdout)
+                        self.assertIn("| ui ratchet lint | n/a (no .git (--allow-no-git)) |", result.stdout)
                         self.assertIn("m8 concurrency selftest", result.stdout)
                         self.assertIn("m8 concurrency", result.stdout)
                         self.assertIn("pending snapshots", result.stdout)
@@ -211,7 +211,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn(
                             "scripts/check_ui_ratchet.py --self-test", invocations
                         )
-                        self.assertIn("scripts/check_ui_ratchet.py", invocations)
+                        self.assertNotIn("scripts/check_ui_ratchet.py", invocations)
                         self.assertIn(
                             "scripts/check_m8_concurrency.py --self-test", invocations
                         )
@@ -1424,7 +1424,13 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "test_gen_docs.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "gen_docs.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
-                (scripts / "check_ui_ratchet.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "check_ui_ratchet.py").write_text(
+                    "import sys\n"
+                    "if '--self-test' in sys.argv:\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write('ERROR: git merge-base unavailable\\n')\n"
+                    "sys.exit(1)\n"
+                )
                 (scripts / "gen_options.py").write_text("import sys; sys.exit(0)\n")
                 (scripts / "check_coverage_floors.py").write_text("import sys; sys.exit(0)\n")
                 # baseline triage is not under test here (test_release_mode… runs the real one)
@@ -1497,6 +1503,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertNotEqual(disallowed.returncode, 0, out_disallowed)
                 self.assertIn(": FAIL", out_disallowed)
                 self.assertNotIn(": PASS", out_disallowed)
+                expected_tag = "no-git" if with_git_dir else "no .git"
+                self.assertIn(f"| ui ratchet lint | FAIL ({expected_tag}) |", out_disallowed)
 
                 allowed = subprocess.run(
                     base_args + ["--allow-no-git"],
@@ -1511,6 +1519,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertEqual(allowed.returncode, 0, out_allowed)
                 self.assertIn(": PARTIAL", out_allowed)
                 self.assertNotIn(": PASS", out_allowed)
+                self.assertIn("| ui ratchet lint | n/a (", out_allowed)
 
     def _prepare_release_mode_repo(self, root: Path) -> tuple[Path, dict[str, str]]:
         repo_root = Path(__file__).resolve().parent.parent
@@ -1703,6 +1712,7 @@ if "--rpc" in sys.argv:
             MBX_DISABLE="1",
             MARE_ACCEPT_MIN_FREE_GB="0",
             MARE_SLEEP_BASE="HEAD",
+            MARE_UI_RATCHET_BASE="HEAD",
             COMMAND_LOG=shell_path(root / "commands"),
         )
         return scripts, env
@@ -2855,6 +2865,86 @@ class M8AndSnapshotGateTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("| m8 concurrency | FAIL |", result.stdout)
+
+    def test_ui_ratchet_no_git_and_missing_main_preserve_partial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._setup_minimal_repo(root)
+            py_cmd = root / "bin" / "python3"
+            py_cmd.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  scripts/check_ui_ratchet.py)\n'
+                '    case " $* " in *" --self-test "*) exit 0;; esac\n'
+                f'    exec "{sys.executable}" "$@"\n'
+                "    ;;\n"
+                "esac\n"
+                "exit 0\n"
+            )
+            py_cmd.chmod(0o755)
+            shutil.copyfile(
+                Path(__file__).with_name("check_ui_ratchet.py"),
+                root / "scripts" / "check_ui_ratchet.py",
+            )
+            (root / ".config").mkdir()
+            (root / ".config" / "ui_ratchet.json").write_text('{"hardcoded_keys":{"max_keycode_by_file":{}}}\n')
+            cargo = root / "bin" / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in build*) b="$CARGO_TARGET_DIR/debug/mare"; mkdir -p "${b%/*}"; '
+                'printf "#!/bin/sh\\nexit 0\\n" >"$b"; chmod +x "$b"; '
+                'printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$b";; esac\n'
+                "exit 0\n"
+            )
+            cargo.chmod(0o755)
+            (root / "scripts" / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
+            (root / "scripts" / "check_test_flags.sh").write_text("exit 0\n")
+            (root / "scripts" / "check_no_js_in_tests.sh").write_text("exit 0\n")
+            env.pop("MARE_UI_RATCHET_BASE", None)
+            env.pop("MARE_SLEEP_BASE", None)
+
+            # 1) Without .git and without --allow-no-git fails on ui ratchet lint
+            fail_no_git = subprocess.run(
+                ["sh", "scripts/accept.sh", "--steps", "ui ratchet lint"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(fail_no_git.returncode, 0, fail_no_git.stdout + fail_no_git.stderr)
+            self.assertIn("| ui ratchet lint | FAIL (no .git) |", fail_no_git.stdout)
+
+            # 2) Full accept (no --steps) on a single-commit feature branch without main/origin/main:
+            #    new sleeps resolves empty tree on root commit and passes, so ui ratchet lint alone sets partial=1.
+            subprocess.run(["git", "init", "-q", "-b", "feature", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "commit.gpgsign", "false"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True)
+
+            (root / "legacy-tmp").mkdir()
+            full_missing_main = subprocess.run(
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            out_missing = full_missing_main.stdout + full_missing_main.stderr
+            self.assertEqual(full_missing_main.returncode, 0, out_missing)
+            self.assertIn("| ui ratchet lint | n/a (unable to resolve main or origin/main; set MARE_UI_RATCHET_BASE) |", out_missing)
+            self.assertIn(": PARTIAL", out_missing)
+            self.assertNotIn(": PASS", out_missing)
 
 
 if __name__ == "__main__":

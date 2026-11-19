@@ -263,6 +263,8 @@ check_required_tools() {
 	return "$missing"
 }
 
+partial=$sandbox_degraded
+
 # run_step BLOCKING NAME CMD...: stream output, record status and duration in the table
 run_step() {
 	blocking=$1
@@ -444,10 +446,35 @@ step "exec ctx ratchet" python3 scripts/check_exec_ctx_ratchet.py
 step "persist lint selftest" python3 scripts/check_persist.py --self-test
 step "persist lint" python3 scripts/check_persist.py
 step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
-if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
-	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
-else
-	step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+if should_run "ui ratchet lint"; then
+	if [ "$no_git" -eq 0 ] && [ -e .git ]; then
+		if [ -n "${MARE_UI_RATCHET_BASE:-}" ]; then
+			step "ui ratchet lint" python3 scripts/check_ui_ratchet.py --base "$MARE_UI_RATCHET_BASE"
+		elif have git && {
+			git rev-parse --verify "main^{commit}" >/dev/null 2>&1 ||
+			git rev-parse --verify "origin/main^{commit}" >/dev/null 2>&1
+		}; then
+			step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
+		else
+			partial=1
+			na "ui ratchet lint" "unable to resolve main or origin/main; set MARE_UI_RATCHET_BASE"
+		fi
+	elif [ "$allow_no_git" -eq 1 ]; then
+		partial=1
+		if [ "$no_git" -eq 1 ]; then
+			na "ui ratchet lint" "no-git mode (--allow-no-git)"
+		else
+			na "ui ratchet lint" "no .git (--allow-no-git)"
+		fi
+	else
+		echo "accept: ui ratchet lint gate requires .git (pass --allow-no-git to mark PARTIAL)" >&2
+		failed=1
+		if [ "$no_git" -eq 1 ]; then
+			printf '| %s | FAIL (no-git) | 0s |\n' "ui ratchet lint" >>"$table"
+		else
+			printf '| %s | FAIL (no .git) | 0s |\n' "ui ratchet lint" >>"$table"
+		fi
+	fi
 fi
 step "m8 concurrency selftest" python3 scripts/check_m8_concurrency.py --self-test
 step "m8 concurrency" python3 scripts/check_m8_concurrency.py
@@ -574,7 +601,6 @@ resolve_sleep_base() {
 	return 1
 }
 
-partial=$sandbox_degraded
 step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
 if should_run "new sleeps"; then
 	if [ "$no_git" -eq 0 ] && [ -e .git ]; then
