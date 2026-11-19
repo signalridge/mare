@@ -60,20 +60,35 @@ impl ColorMode {
         if let Some(tc) = probed_truecolor {
             return if tc { Self::TrueColor } else { Self::Ansi256 };
         }
+        let non_empty = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+        if non_empty("WT_SESSION")
+            || non_empty("KITTY_WINDOW_ID")
+            || non_empty("GHOSTTY_RESOURCES_DIR")
+            || non_empty("WEZTERM_PANE")
+            || non_empty("WEZTERM_EXECUTABLE")
+            || non_empty("ITERM_SESSION_ID")
+        {
+            return Self::TrueColor;
+        }
         let term = var("TERM").unwrap_or_default();
+        match var("TERM_PROGRAM").as_deref() {
+            Some("Apple_Terminal") => return Self::Ansi256,
+            Some(p) if !p.is_empty() => return Self::TrueColor,
+            _ => {}
+        }
+        if matches!(term.as_str(), "xterm-kitty" | "alacritty" | "wezterm")
+            || term.starts_with("foot")
+            || term.contains("direct")
+        {
+            return Self::TrueColor;
+        }
         if term.contains("256") {
             return Self::Ansi256;
         }
-        match var("TERM_PROGRAM").as_deref() {
-            Some("Apple_Terminal") => Self::Ansi256,
-            Some(p) if !p.is_empty() => Self::TrueColor,
-            _ => {
-                if matches!(term.as_str(), "" | "dumb" | "linux" | "vt100" | "ansi" | "xterm") {
-                    Self::Ansi16
-                } else {
-                    Self::Ansi256
-                }
-            }
+        if matches!(term.as_str(), "" | "dumb" | "linux" | "vt100" | "ansi" | "xterm") {
+            Self::Ansi16
+        } else {
+            Self::Ansi256
         }
     }
 

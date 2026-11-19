@@ -556,3 +556,176 @@ fn unresponsive_terminal_probe_times_out_and_starts_normally() {
     assert_eq!(caps["kitty_keyboard"], false);
     assert_eq!(caps["color_depth"], "256");
 }
+
+/// Regression test (`b-m9-u2u9` Must-Fix #1):
+/// - A `TERM=linux` terminal answering `CSI 6 n` + DA1 (`probed=true`, `probed_truecolor=nil`)
+///   keeps `color_depth == "16"` in BOTH `mare.ui.caps()` and `mare.ui.color_depth()`, including
+///   after runtime option updates (`mare.o.border = "rounded"`) trigger `set_color_mode(nil)`.
+/// - `terminal_caps = { { match = ..., caps = { truecolor = false } } }` drops truecolor to `"256"`
+///   instead of being overwritten back to `"truecolor"` in `apply_caps`.
+#[test]
+fn linux_probed_keeps_16_colors_and_terminal_caps_truecolor_false_applies() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    // Part A: TERM=linux probed (cursor report + DA1) stays "16" across ui.color_depth() & option changes.
+    let home_a = tempfile::tempdir().unwrap();
+    let res_a = home_a.path().join("caps-a.json");
+    let answered_a = Arc::new(AtomicBool::new(false));
+    let mut p_a = MareCmd::new()
+        .home_dir(home_a.path())
+        .arg("--no-session")
+        .env("TERM", "linux")
+        .env_remove("COLORTERM")
+        .env_remove("MARE_COLOR")
+        .env_remove("MARE_NO_OSC11")
+        .env_remove("MARE_NO_TERM_PROBE")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("WT_SESSION")
+        .env_remove("KITTY_WINDOW_ID")
+        .env_remove("GHOSTTY_RESOURCES_DIR")
+        .env_remove("WEZTERM_PANE")
+        .env_remove("WEZTERM_EXECUTABLE")
+        .env_remove("ITERM_SESSION_ID")
+        .env_remove("TMUX")
+        .env("CAPS_RESULT", &res_a)
+        .init_tail(
+            "local stage = 0\n\
+             local function record(tag)\n\
+               local c = mare.ui.caps()\n\
+               c.lua_depth = mare.ui.color_depth()\n\
+               c.tag = tag\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+             end\n\
+             mare.on(\"app/ready\", function()\n\
+               if stage == 0 then\n\
+                 stage = 1\n\
+                 record(\"ready\")\n\
+               end\n\
+             end)\n\
+             mare.on(\"ui/caps-changed\", function()\n\
+               if stage == 1 then\n\
+                 local before_lua = mare.ui.color_depth()\n\
+                 mare.o.border = \"rounded\"\n\
+                 local c = mare.ui.caps()\n\
+                 c.before_lua = before_lua\n\
+                 c.after_lua = mare.ui.color_depth()\n\
+                 c.tag = \"after_border\"\n\
+                 mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+               end\n\
+             end)\n",
+        )
+        .respond(move |buf| {
+            if !answered_a.load(Ordering::Relaxed) && buf.windows(4).any(|w| w == b"\x1b[6n") {
+                answered_a.store(true, Ordering::Relaxed);
+                Some(b"\x1b[3;1R\x1b[?6c".to_vec())
+            } else {
+                None
+            }
+        })
+        .pty(100, 30);
+
+    p_a.wait_raw("probed TERM=linux caps + border option change", |_| {
+        std::fs::read_to_string(&res_a)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .is_some_and(|v| v["tag"] == "after_border" && v["probed"] == true)
+    });
+    p_a.send(b"\x03\x03");
+    assert!(p_a.wait_exit(10), "timed out waiting for TERM=linux PTY child");
+    let caps_a: Value = serde_json::from_str(&std::fs::read_to_string(&res_a).unwrap()).unwrap();
+    assert_eq!(caps_a["before_lua"], "16", "probed TERM=linux ui.color_depth() must stay 16: {caps_a}");
+    assert_eq!(caps_a["after_lua"], "16", "after border option change ui.color_depth() must stay 16: {caps_a}");
+    assert_eq!(caps_a["color_depth"], "16", "after border option change caps().color_depth must stay 16: {caps_a}");
+
+    // Part B: terminal_caps = { { match = ..., caps = { truecolor = false } } } disables truecolor.
+    let home_b = tempfile::tempdir().unwrap();
+    let res_b = home_b.path().join("caps-b.json");
+    let mut p_b = MareCmd::new()
+        .home_dir(home_b.path())
+        .arg("--no-session")
+        .env("TERM", "xterm-256color")
+        .env("MARE_NO_TERM_PROBE", "1")
+        .env("TERM_PROGRAM", "WezTerm")
+        .env_remove("COLORTERM")
+        .env_remove("MARE_COLOR")
+        .env_remove("NO_COLOR")
+        .env("CAPS_RESULT", &res_b)
+        .init_tail(
+            "mare.setup { terminal_caps = { { match = { TERM_PROGRAM = \"WezTerm\" }, caps = { truecolor = false } } } }\n\
+             mare.on(\"ui/caps-changed\", function()\n\
+               local c = mare.ui.caps()\n\
+               c.lua_depth = mare.ui.color_depth()\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+             end)\n",
+        )
+        .pty(100, 30);
+
+    p_b.wait_raw("terminal_caps truecolor=false override", |_| {
+        std::fs::read_to_string(&res_b)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .is_some_and(|v| v.get("color_depth").is_some())
+    });
+    p_b.send(b"\x03\x03");
+    assert!(p_b.wait_exit(10), "timed out waiting for terminal_caps PTY child");
+    let caps_b: Value = serde_json::from_str(&std::fs::read_to_string(&res_b).unwrap()).unwrap();
+    assert_eq!(caps_b["truecolor"], false, "terminal_caps truecolor=false must take effect: {caps_b}");
+    assert_eq!(caps_b["color_depth"], "256", "terminal_caps truecolor=false must drop to 256: {caps_b}");
+    assert_eq!(caps_b["lua_depth"], "256", "ui.color_depth() must agree after terminal_caps truecolor=false: {caps_b}");
+}
+
+/// Regression test (`b-m9-u2u9` Must-Fix #2):
+/// WT_SESSION (even with empty TERM) and TERM_PROGRAM + TERM=xterm-256color without COLORTERM keep
+/// default TrueColor ("truecolor") when probe is skipped/unanswered.
+#[test]
+fn wt_session_and_term_program_with_256_term_keep_truecolor_by_default() {
+    for (label, extra_env) in [
+        ("WT_SESSION", vec![("WT_SESSION", "wt-guid"), ("TERM", "")]),
+        ("TERM_PROGRAM+xterm-256color", vec![("TERM_PROGRAM", "WezTerm"), ("TERM", "xterm-256color")]),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let res = home.path().join("caps.json");
+        let mut cmd = MareCmd::new()
+            .home_dir(home.path())
+            .arg("--no-session")
+            .env("MARE_NO_TERM_PROBE", "1")
+            .env_remove("COLORTERM")
+            .env_remove("MARE_COLOR")
+            .env_remove("NO_COLOR")
+            .env_remove("TERM_PROGRAM")
+            .env_remove("WT_SESSION")
+            .env_remove("KITTY_WINDOW_ID")
+            .env_remove("GHOSTTY_RESOURCES_DIR")
+            .env_remove("WEZTERM_PANE")
+            .env_remove("WEZTERM_EXECUTABLE")
+            .env_remove("ITERM_SESSION_ID")
+            .env("CAPS_RESULT", &res);
+        for (k, v) in extra_env {
+            cmd = cmd.env(k, v);
+        }
+        let mut p = cmd
+            .init_tail(
+                "mare.on(\"ui/caps-changed\", function()\n\
+                   local c = mare.ui.caps()\n\
+                   c.lua_depth = mare.ui.color_depth()\n\
+                   mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+                 end)\n",
+            )
+            .pty(100, 30);
+
+        p.wait_raw(&format!("truecolor caps under {label}"), |_| {
+            std::fs::read_to_string(&res)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|v| v.get("color_depth").is_some())
+        });
+        p.send(b"\x03\x03");
+        assert!(p.wait_exit(10), "timed out waiting for {label} PTY child");
+        let caps: Value = serde_json::from_str(&std::fs::read_to_string(&res).unwrap()).unwrap();
+        assert_eq!(caps["color_depth"], "truecolor", "{label}: {caps}");
+        assert_eq!(caps["lua_depth"], "truecolor", "{label}: {caps}");
+    }
+}

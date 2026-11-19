@@ -190,6 +190,58 @@ fn color_mode_resolve_hierarchy_and_ansi16_encoding() {
 }
 
 #[test]
+fn color_mode_resolve_preserves_windows_terminal_and_term_program_truecolor() {
+    // Windows Terminal sets WT_SESSION even when TERM/COLORTERM/TERM_PROGRAM are empty.
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("WT_SESSION", "wt-1")]), None), ColorMode::TrueColor);
+    assert_eq!(
+        ColorMode::resolve(None, &env_lookup(&[("WT_SESSION", "wt-1"), ("TERM", "")]), None),
+        ColorMode::TrueColor
+    );
+
+    // Modern terminals over SSH/tmux with TERM=xterm-256color (no COLORTERM) keep TrueColor.
+    for term_prog in ["iTerm.app", "WezTerm", "ghostty", "vscode"] {
+        assert_eq!(
+            ColorMode::resolve(None, &env_lookup(&[("TERM_PROGRAM", term_prog), ("TERM", "xterm-256color")]), None),
+            ColorMode::TrueColor,
+            "TERM_PROGRAM={term_prog} with TERM=xterm-256color must resolve to TrueColor"
+        );
+    }
+    for env_key in
+        ["KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "WEZTERM_PANE", "WEZTERM_EXECUTABLE", "ITERM_SESSION_ID"]
+    {
+        assert_eq!(
+            ColorMode::resolve(None, &env_lookup(&[(env_key, "1"), ("TERM", "xterm-256color")]), None),
+            ColorMode::TrueColor,
+            "{env_key} with TERM=xterm-256color must resolve to TrueColor"
+        );
+    }
+    for truecolor_term in ["xterm-kitty", "alacritty"] {
+        assert_eq!(
+            ColorMode::resolve(None, &env_lookup(&[("TERM", truecolor_term)]), None),
+            ColorMode::TrueColor,
+            "TERM={truecolor_term} must resolve to TrueColor"
+        );
+    }
+    assert_eq!(
+        ColorMode::resolve(None, &env_lookup(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]), None),
+        ColorMode::Ansi256
+    );
+    assert_eq!(ColorMode::resolve(None, &env_lookup(&[("TERM", "xterm-256color")]), None), ColorMode::Ansi256);
+    for ansi16_term in ["", "dumb", "linux", "vt100", "ansi", "xterm"] {
+        assert_eq!(
+            ColorMode::resolve(None, &env_lookup(&[("TERM", ansi16_term)]), None),
+            ColorMode::Ansi16,
+            "TERM={ansi16_term:?} must resolve to Ansi16"
+        );
+    }
+    assert_eq!(
+        ColorMode::resolve(None, &env_lookup(&[("WT_SESSION", "wt-1"), ("NO_COLOR", "1")]), None),
+        ColorMode::NoColor
+    );
+    assert_eq!(ColorMode::resolve(Some("16"), &env_lookup(&[("WT_SESSION", "wt-1")]), Some(true)), ColorMode::Ansi16);
+}
+
+#[test]
 fn resolve_icons_follows_canonical_hierarchy() {
     assert_eq!(resolve_icons(Some("ascii"), &env_lookup(&[("MARE_NERD_FONT", "1")]), Some(true)), "ascii");
     assert_eq!(resolve_icons(Some("auto"), &env_lookup(&[("NERD_FONT", "1")]), Some(false)), "nerd");

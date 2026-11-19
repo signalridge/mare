@@ -6,7 +6,7 @@ use std::sync::Arc;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
 use mare_shared::bindings::{CORE_ACTIONS, Entry, When};
-use mare_shared::style::Color;
+use mare_shared::style::{Color, ColorMode, no_color_env};
 use mare_shared::ui::{EditorStateSnapshot, EditorSyncOp};
 
 use super::{UiCmd, UiShared, non_neg_int, style_from};
@@ -66,6 +66,22 @@ fn read_mare_option(lua: &Lua, path: &[&str]) -> Option<String> {
         cur = cur.get(seg).ok()?;
     }
     path.last().and_then(|k| cur.get::<Option<String>>(*k).ok().flatten())
+}
+
+fn resolve_color_mode(lua: &Lua, shared: &UiShared, option: Option<&str>) -> ColorMode {
+    let opt = option.map(str::to_owned).or_else(|| read_mare_option(lua, &["terminal", "color"]));
+    let env = |k: &str| std::env::var(k).ok();
+    let caps = shared.caps.read().unwrap();
+    let probed_tc = caps.get("probed_truecolor").and_then(|v| v.as_bool());
+    if option.and_then(ColorMode::parse).is_none()
+        && opt.as_deref().and_then(ColorMode::parse).is_none()
+        && !no_color_env(&env)
+        && let Some(override_mode) =
+            caps.get("color_depth_override").and_then(|v| v.as_str()).and_then(ColorMode::parse)
+    {
+        return override_mode;
+    }
+    ColorMode::resolve(opt.as_deref(), &env, probed_tc)
 }
 
 pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Result<()> {
@@ -148,15 +164,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     let s_caps = sh!();
     ui.set(
         "color_depth",
-        lua.create_function(move |lua, ()| {
-            let opt = read_mare_option(lua, &["terminal", "color"]);
-            let caps = s_caps.caps.read().unwrap();
-            let probed = (caps.get("probed").and_then(|v| v.as_bool()) == Some(true))
-                .then(|| caps.get("truecolor").and_then(|v| v.as_bool()))
-                .flatten();
-            let env = |k: &str| std::env::var(k).ok();
-            Ok(mare_shared::style::ColorMode::resolve(opt.as_deref(), &env, probed).as_str().to_string())
-        })?,
+        lua.create_function(move |lua, ()| Ok(resolve_color_mode(lua, &s_caps, None).as_str().to_string()))?,
     )?;
     let s_caps = sh!();
     ui.set(
@@ -174,19 +182,16 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     ui.set(
         "set_color_mode",
         lua.create_function(move |lua, option: Option<String>| {
-            let opt = option.or_else(|| read_mare_option(lua, &["terminal", "color"]));
-            let probed = {
-                let caps = s.caps.read().unwrap();
-                (caps.get("probed").and_then(|v| v.as_bool()) == Some(true))
-                    .then(|| caps.get("truecolor").and_then(|v| v.as_bool()))
-                    .flatten()
-            };
-            let env = |k: &str| std::env::var(k).ok();
-            let mode = mare_shared::style::ColorMode::resolve(opt.as_deref(), &env, probed);
+            let mode = resolve_color_mode(lua, &s, option.as_deref());
             if let Ok(mut caps) = s.caps.write() {
                 caps["color_depth"] = serde_json::json!(mode.as_str());
                 caps["truecolor"] = serde_json::json!(mode == mare_shared::style::ColorMode::TrueColor);
                 caps["no_color"] = serde_json::json!(mode == mare_shared::style::ColorMode::NoColor);
+                if option.as_deref().and_then(mare_shared::style::ColorMode::parse).is_some()
+                    && let Some(obj) = caps.as_object_mut()
+                {
+                    obj.remove("color_depth_override");
+                }
             }
             s.send(UiCmd::ColorMode(mode));
             Ok(mode.as_str().to_string())

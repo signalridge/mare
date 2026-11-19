@@ -33,6 +33,7 @@ impl App {
             "grapheme": probe.grapheme.unwrap_or(false),
             "kitty_keyboard": probe.kitty.is_some(),
             "probed": probe.cursor_row.is_some() || probe.sync.is_some(),
+            "probed_truecolor": probe.truecolor,
             "term": env("TERM").unwrap_or_default(),
             "term_program": env("TERM_PROGRAM").unwrap_or_default(),
             "multiplexer": mux,
@@ -92,20 +93,34 @@ impl App {
             self.renderer.caps.scroll_region = b;
         }
         let explicit_opt = term_color_opt.as_deref().and_then(ColorMode::parse);
+        let cap_probed_tc = caps.get("probed_truecolor").and_then(|v| v.as_bool());
+        let base_color = ColorMode::resolve(term_color_opt.as_deref(), &env, cap_probed_tc);
         let resolved_color = if let Some(m) = explicit_opt {
             m
         } else if mare_shared::style::no_color_env(&env) {
             ColorMode::NoColor
-        } else if let Some(m) = caps.get("color_depth").and_then(|v| v.as_str()).and_then(ColorMode::parse) {
-            m
         } else {
-            let cap_tc = caps.get("truecolor").and_then(|v| v.as_bool());
-            ColorMode::resolve(term_color_opt.as_deref(), &env, cap_tc)
+            let cd = caps.get("color_depth").and_then(|v| v.as_str()).and_then(ColorMode::parse);
+            let tc = caps.get("truecolor").and_then(|v| v.as_bool());
+            if cd.is_some_and(|m| m != base_color) {
+                cd.unwrap()
+            } else if tc == Some(false) && base_color == ColorMode::TrueColor {
+                ColorMode::Ansi256
+            } else if tc == Some(true) && base_color != ColorMode::TrueColor {
+                ColorMode::TrueColor
+            } else {
+                cd.unwrap_or(base_color)
+            }
         };
         self.renderer.color = resolved_color;
         caps["color_depth"] = serde_json::json!(resolved_color.as_str());
         caps["truecolor"] = serde_json::json!(resolved_color == ColorMode::TrueColor);
         caps["no_color"] = serde_json::json!(resolved_color == ColorMode::NoColor);
+        if resolved_color != base_color && explicit_opt.is_none() && !mare_shared::style::no_color_env(&env) {
+            caps["color_depth_override"] = serde_json::json!(resolved_color.as_str());
+        } else if let Some(obj) = caps.as_object_mut() {
+            obj.remove("color_depth_override");
+        }
 
         let emoji_wide = caps.get("emoji_wide").and_then(|v| v.as_bool());
         caps["icons"] = serde_json::json!(mare_shared::style::resolve_icons(icons_opt.as_deref(), &env, emoji_wide));
