@@ -464,6 +464,7 @@ version = 2
 "crates/mare-plugin/preset/plugins/context.lua" = 96.25
 "crates/mare-plugin/preset/plugins/copy.lua" = 88.23
 "crates/mare-plugin/preset/plugins/file-ref.lua" = 85.59
+"crates/mare-plugin/preset/plugins/fs.lua" = 96.34
 "crates/mare-plugin/preset/plugins/images.lua" = 95.34
 "crates/mare-plugin/preset/plugins/jobs.lua" = 96.66
 "crates/mare-plugin/preset/plugins/keymap-default.lua" = 90.16

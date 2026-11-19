@@ -33,6 +33,7 @@ macro_rules! builtins {
             "tools-apply-patch",
             "terminal",
             "jobs",
+            "fs",
             "web",
             "web-fetch-http",
             "mcp",

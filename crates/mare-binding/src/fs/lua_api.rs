@@ -24,6 +24,28 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     Ok(())
 }
 
+fn policy_cwd_opt(opts: Option<&Table>, fallback: &Path) -> PathBuf {
+    opts.and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
+fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
+    res.ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+fn check_exec_read_with_symlink(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
+    crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+    let physical = crate::ossandbox::resolve(path);
+    if physical != path {
+        crate::exec_ctx::check(lua, "read", &physical.to_string_lossy())?;
+    }
+    Ok(physical)
+}
+
 fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set("resolve", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?)?;
@@ -84,14 +106,34 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // stat(path) -> {kind, size, mtime} | nil
+    // stat(path, {policies?, cwd?, strict?, session_policy?}?) -> {kind, size, mtime, ctime, ...} | nil[, err]
     let c = cwd.to_path_buf();
     t.set(
         "stat",
-        lua.create_function(move |lua, p: String| {
+        lua.create_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
-            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
-            let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
+            let strict = opts.as_ref().and_then(|o| o.get::<Option<bool>>("strict").ok().flatten()).unwrap_or(false);
+            let physical = match check_exec_read_with_symlink(lua, &path) {
+                Ok(p) => p,
+                Err(e) if strict => return nil_err(lua, e),
+                Err(e) => return Err(e),
+            };
+            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+            let policies = super::read::resolve_policies(lua, opts.as_ref(), &policy_cwd)?;
+            let target = if !policies.is_empty() {
+                match super::read::check_read_with_symlink(&policies, &path, &policy_cwd) {
+                    Ok(phys) => phys,
+                    Err(e) if strict => return nil_err(lua, e),
+                    Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
+                }
+            } else {
+                physical
+            };
+            let m = match std::fs::metadata(&target) {
+                Ok(m) => m,
+                Err(e) if strict => return nil_err(lua, e),
+                Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
+            };
             let t = lua.create_table()?;
             t.set(
                 "kind",
@@ -105,6 +147,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             )?;
             t.set("size", m.len())?;
             t.set("mtime", mtime(&m))?;
+            t.set("ctime", timestamp_ms(m.created()))?;
             // Unix permission bits (e.g. credential files must not be group/other-readable)
             #[cfg(unix)]
             {
@@ -113,7 +156,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 // hard links to this file (edits of a linked file write in place to keep them)
                 t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
             }
-            Ok(Some(t))
+            Ok(MultiValue::from_vec(vec![Value::Table(t)]))
         })?,
     )?;
     // identity(path) -> "dev:ino" (Windows "volume:index") | nil: one key per file however the path
@@ -141,16 +184,12 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "read",
         lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
-            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            let denied = check_exec_read_with_symlink(&lua, &path);
             let max = opts.as_ref().and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
             let no_follow =
                 opts.as_ref().and_then(|o| o.get::<Option<bool>>("no_follow").ok().flatten()).unwrap_or(false);
-            let policy_cwd = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| c.clone());
-            let policies = super::read::parse_policies_opt(&lua, opts.as_ref(), &policy_cwd);
+            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+            let policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
             async move {
                 denied?;
                 let policies = policies?;
@@ -163,8 +202,8 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         super::read::check_policies_read(&policies, &opened, &policy_cwd)?;
                         super::read::read_file_capped(file, max, &shown)?
                     } else {
-                        super::read::check_policies_read(&policies, &path, &policy_cwd)?;
-                        read_capped(&path, max, &shown)?
+                        let physical = super::read::check_read_with_symlink(&policies, &path, &policy_cwd)?;
+                        read_capped(&physical, max, &shown)?
                     };
                     b.reserve_exact(1);
                     Ok::<_, std::io::Error>(b)
@@ -271,7 +310,8 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let denied = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
             let data = data.as_bytes().to_vec();
             let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
-            let (append, atomic, create_new) = (flag("append"), flag("atomic"), flag("create_new"));
+            let (append, atomic, create_new, capture_snapshot) =
+                (flag("append"), flag("atomic"), flag("create_new"), flag("capture_snapshot"));
             let mode = opts.as_ref().and_then(|o| o.get::<Option<u32>>("mode").ok().flatten());
             let sync_boundary = opts
                 .as_ref()
@@ -292,14 +332,24 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 .map(|o| o.get::<Option<String>>("root"))
                 .transpose()
                 .map(|r| r.flatten().map(|p| resolve(&c, &p)));
-            let active_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
-            // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
-            let snap = crate::snapshot::in_tool(&lua);
+            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+            let extra_policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
+            let exec_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
+            // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal);
+            // explicit `capture_snapshot` also covers host/RPC writes outside tool calls
+            let tool_snap = crate::snapshot::in_tool(&lua);
+            let host_snap = (capture_snapshot && tool_snap.is_none()).then(|| crate::snapshot::handle(&lua));
             async move {
                 denied?;
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
                 let explicit_root = explicit_root?;
+                let extra_policies = extra_policies?;
+                let extra_check = super::read::check_policies_op(&extra_policies, "write", &path, &policy_cwd);
+                let active_policy = match exec_policy {
+                    Some(pol) => Some(extra_policies.into_iter().fold(pol, |a, b| a.intersect(&b))),
+                    None => extra_policies.into_iter().reduce(|a, b| a.intersect(&b)),
+                };
                 #[cfg(test)]
                 if let Some(hook) = lua.app_data_ref::<BeforeControlledWrite>() {
                     (hook.0)(&path).map_err(rt_err)?;
@@ -310,8 +360,11 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     (None, None) => (None, None),
                 };
                 let r = tokio::task::spawn_blocking(move || {
-                    if let Some(s) = &snap {
+                    extra_check?;
+                    if let Some(s) = &tool_snap {
                         s.capture(&path);
+                    } else if let Some(s) = &host_snap {
+                        s.capture(&path, Some("rpc.fs.write"));
                     }
                     let r = write_file(
                         &path,
@@ -327,10 +380,12 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         },
                         &beneath,
                     );
-                    if r.is_ok()
-                        && let Some(s) = &snap
-                    {
-                        s.after(&path);
+                    if r.is_ok() {
+                        if let Some(s) = &tool_snap {
+                            s.after(&path);
+                        } else if let Some(s) = &host_snap {
+                            s.after(&path);
+                        }
                     }
                     r
                 })
@@ -416,37 +471,38 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         "list",
         lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let dir = resolve(&c, &p);
-            let denied = crate::exec_ctx::check(&lua, "read", &dir.to_string_lossy());
+            let denied = check_exec_read_with_symlink(&lua, &dir);
             let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|a| a.policy));
-            let strict = opts
-                .as_ref()
-                .map(|o| o.get::<Option<bool>>("strict"))
-                .transpose()
-                .map(|v| v.flatten().unwrap_or(false));
-            let no_follow = opts
-                .as_ref()
-                .map(|o| o.get::<Option<bool>>("no_follow"))
-                .transpose()
-                .map(|v| v.flatten().unwrap_or(false));
+            let bool_opt = |key: &str| {
+                opts.as_ref().map(|o| o.get::<Option<bool>>(key)).transpose().map(|v| v.flatten().unwrap_or(false))
+            };
+            let strict = bool_opt("strict");
+            let no_follow = bool_opt("no_follow");
+            let filter_denied = bool_opt("filter_denied");
             let max_entries =
                 opts.as_ref().map(|o| o.get::<Option<usize>>("max_entries")).transpose().map(|v| v.flatten());
-            let policy_cwd = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| c.clone());
-            let extra_policies = super::read::parse_policies_opt(&lua, opts.as_ref(), &policy_cwd);
+            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+            let extra_policies = super::read::resolve_policies(&lua, opts.as_ref(), &policy_cwd);
             async move {
-                denied?;
+                let _ = denied?;
                 let mut policies = extra_policies?;
                 if let Some(p) = policy? {
                     policies.push(p);
                 }
                 let strict = strict?;
                 let no_follow = no_follow?;
+                let filter_denied = filter_denied?;
                 let max_entries = max_entries?;
                 let r = tokio::task::spawn_blocking(move || {
-                    super::dir::list_dir_entries_checked(&dir, &policies, &policy_cwd, strict, no_follow, max_entries)
+                    super::dir::list_dir_entries_checked(
+                        &dir,
+                        &policies,
+                        &policy_cwd,
+                        strict,
+                        no_follow,
+                        filter_denied,
+                        max_entries,
+                    )
                 })
                 .await
                 .map_err(rt_err)?;

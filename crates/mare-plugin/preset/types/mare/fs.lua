@@ -18,7 +18,7 @@ function mare.fs.resolve(p) end
 ---@return string
 function mare.fs.relative(p) end
 ---@param p string
----@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string} Reject oversized files before reading and bound concurrent growth
+---@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string, session_policy?:boolean} Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err
 function mare.fs.read(p, opts) end
 --- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`.
@@ -31,7 +31,7 @@ function mare.fs.read_window(p, opts) end
 --- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
 --- fail if the path exists (with atomic: hard-linked into place, never clobbers).
----@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string}
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, session_policy?: boolean, capture_snapshot?: boolean}
 ---@return boolean|nil ok, string|nil err
 function mare.fs.write(p, data, opts) end
 --- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
@@ -50,9 +50,11 @@ function mare.fs.exists(p) end
 ---@return string|nil gitdir
 ---@return "invalid gitfile"|nil stop
 function mare.fs.git_dir(p) end
+---@overload fun(p: string): {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil
 ---@param p string
----@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer, nlink?: integer}|nil `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
-function mare.fs.stat(p) end
+---@param opts? {policies?: any[], cwd?: string, strict?: boolean, session_policy?: boolean}
+---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil info, string|nil err `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
+function mare.fs.stat(p, opts) end
 --- Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists.
 ---@param p string
 ---@return string|nil
@@ -77,7 +79,7 @@ function mare.fs.rename(a, b) end
 
 ---@overload fun(p: string): {name: string, kind: "file"|"dir"}[]
 ---@param p string
----@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
+---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, session_policy?: boolean, filter_denied?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
 ---@return mare.FsListEntries|nil entries, string|nil err
 function mare.fs.list(p, opts) end
 ---@async

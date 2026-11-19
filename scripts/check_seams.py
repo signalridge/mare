@@ -759,7 +759,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
                     "method": "fs.write",
                     "params": {
                         "path": "fault.txt",
-                        "dataBase64": base64.b64encode(content).decode("ascii"),
+                        "data_base64": base64.b64encode(content).decode("ascii"),
                         "atomic": False,
                     },
                 },
@@ -1361,7 +1361,7 @@ if "--rpc" in sys.argv:
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
-            p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
+            p.write_bytes(base64.b64decode(req["params"]["data_base64"]))
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "session.resume":
             pass  # drop reply!
@@ -1386,7 +1386,7 @@ if "--rpc" in sys.argv:
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
-            p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
+            p.write_bytes(base64.b64decode(req["params"]["data_base64"]))
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "session.resume":
             print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "bad params"}}), flush=True)
@@ -1409,7 +1409,7 @@ if "--rpc" in sys.argv:
         m = req.get("method")
         if m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
-            p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
+            p.write_bytes(base64.b64decode(req["params"]["data_base64"]))
         print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """,
             )
@@ -1503,7 +1503,7 @@ if "--rpc" in sys.argv:
         req = json.loads(line)
         m = req.get("method")
         if m == "fs.write":
-            raw = base64.b64decode(req["params"]["dataBase64"])
+            raw = base64.b64decode(req["params"]["data_base64"])
             p = pathlib.Path(req["params"]["path"])
             if mode == "debug" and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{p.name}":
                 p.write_bytes(raw[: len(raw) // 2])
@@ -1582,7 +1582,7 @@ if "--rpc" in sys.argv:
         req = json.loads(line)
         m = req.get("method")
         if m == "fs.write":
-            raw = base64.b64decode(req["params"]["dataBase64"])
+            raw = base64.b64decode(req["params"]["data_base64"])
             p = pathlib.Path(req["params"]["path"])
             if mode.startswith("debug") and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{p.name}":
                 p.write_bytes(raw[: len(raw) // 2])

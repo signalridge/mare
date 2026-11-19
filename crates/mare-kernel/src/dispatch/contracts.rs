@@ -174,7 +174,6 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "events",
     "flags",
     "follow_up",
-    "fs",
     "hook",
     "hooks",
     "initialize",

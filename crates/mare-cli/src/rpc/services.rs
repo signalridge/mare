@@ -96,7 +96,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     if spec.scope != mare_kernel::contracts::Scope::Session {
-        return conn
+        let value = conn
             .host
             .kernel
             .call_service_export(
@@ -108,7 +108,11 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 request_cancel(),
             )
             .await
-            .map_err(error);
+            .map_err(error)?;
+        if service == "fs" && method == "write" {
+            conn.watch_wake.notify_waiters();
+        }
+        return Ok(value);
     }
     // There is no current session on the wire: the caller names it. The call is bound to that
     // session instance (id and generation) and holds it: no switch starts until the call ends,

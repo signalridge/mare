@@ -1,14 +1,12 @@
-//! Policy-constrained `fs.*` RPC handlers (`fs.read/write/list/stat/watch/unwatch`) and
-//! connection-scoped `fs/changed` notifications.
+//! Connection-scoped `fs.watch` / `fs.unwatch` RPC handlers and `fs/changed` notifications
+//! (awaiting B8b migration).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use mare_binding::fs::{WriteOptions, read_capped, resolve_path, write_file};
-use mare_binding::{ossandbox, snapshot};
+use mare_binding::fs::resolve_path;
+use mare_binding::ossandbox;
 use mare_protocol as proto;
 
 use super::*;
@@ -34,13 +32,6 @@ pub(super) fn check_policy(
         let detail = d.path.as_deref().unwrap_or("");
         ("invalid_arguments", if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
     })
-}
-
-fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
-    res.ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -157,118 +148,6 @@ fn diff_snapshots(prev: &BTreeMap<PathBuf, EntryMeta>, next: &BTreeMap<PathBuf, 
     }
     changed.sort();
     changed
-}
-
-pub(super) async fn handle_read(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsReadParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let path = resolve_path(&conn.host.cwd, &req.path);
-    let policy = active_policy(&conn.host);
-    check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
-    let physical = ossandbox::resolve(&path);
-    check_policy(policy.as_ref(), "read", &physical, &conn.host.cwd)?;
-    let shown = req.path.clone();
-    let max = req.max_bytes;
-    let bytes = tokio::task::spawn_blocking(move || read_capped(&physical, max, &shown))
-        .await
-        .map_err(|e| ("internal", e.to_string()))?
-        .map_err(|e| ("invalid_arguments", format!("fs.read `{}`: {e}", req.path)))?;
-    let res = proto::FsReadResult { data_base64: STANDARD.encode(&bytes) };
-    Ok(serde_json::to_value(res).unwrap_or(J::Null))
-}
-
-pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsWriteParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let bytes =
-        STANDARD.decode(&req.data_base64).map_err(|e| ("invalid_arguments", format!("invalid dataBase64: {e}")))?;
-    let path = resolve_path(&conn.host.cwd, &req.path);
-    let policy = active_policy(&conn.host);
-    check_policy(policy.as_ref(), "write", &path, &conn.host.cwd)?;
-    let beneath = policy.as_ref().map(|pol| pol.writable.clone());
-    let atomic = req.atomic;
-    let create_new = req.create_new;
-    let written_path = path.clone();
-    let snap = snapshot::handle(conn.host.lua());
-    tokio::task::spawn_blocking(move || {
-        snap.capture(&written_path, Some("rpc.fs.write"));
-        write_file(
-            &written_path,
-            &bytes,
-            WriteOptions { atomic, create_new, policy: policy.as_ref(), ..Default::default() },
-            &beneath,
-        )?;
-        snap.after(&written_path);
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .map_err(|e| ("internal", e.to_string()))?
-    .map_err(|e| ("invalid_arguments", format!("fs.write `{}`: {e}", req.path)))?;
-    conn.watch_wake.notify_waiters();
-    Ok(serde_json::to_value(proto::FsWriteResult {}).unwrap_or(J::Null))
-}
-
-pub(super) async fn handle_list(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsListParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let dir = resolve_path(&conn.host.cwd, &req.path);
-    let policy = active_policy(&conn.host);
-    check_policy(policy.as_ref(), "read", &dir, &conn.host.cwd)?;
-    let physical = ossandbox::resolve(&dir);
-    check_policy(policy.as_ref(), "read", &physical, &conn.host.cwd)?;
-    let entries = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<proto::FsListEntry>> {
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(&physical)? {
-            let entry = entry?;
-            let entry_path = entry.path();
-            if policy.as_ref().is_some_and(|pol| !pol.can_read(&entry_path)) {
-                continue;
-            }
-            let meta = std::fs::metadata(&entry_path).ok();
-            let is_directory = meta.as_ref().is_some_and(|m| m.is_dir());
-            let is_file = meta.as_ref().is_some_and(|m| m.is_file());
-            out.push(proto::FsListEntry {
-                file_name: entry.file_name().to_string_lossy().into_owned(),
-                is_file,
-                is_directory,
-            });
-        }
-        out.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        Ok(out)
-    })
-    .await
-    .map_err(|e| ("internal", e.to_string()))?
-    .map_err(|e| ("invalid_arguments", format!("fs.list `{}`: {e}", req.path)))?;
-    Ok(serde_json::to_value(proto::FsListResult { entries }).unwrap_or(J::Null))
-}
-
-pub(super) async fn handle_stat(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
-    let req: proto::FsStatParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
-    let path = resolve_path(&conn.host.cwd, &req.path);
-    let policy = active_policy(&conn.host);
-    check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
-    let physical = ossandbox::resolve(&path);
-    check_policy(policy.as_ref(), "read", &physical, &conn.host.cwd)?;
-    let res = tokio::task::spawn_blocking(move || -> std::io::Result<proto::FsStatResult> {
-        let m = std::fs::metadata(&physical)?;
-        #[cfg(unix)]
-        let (mode, nlink) = {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            (Some(m.permissions().mode() & 0o7777), Some(m.nlink()))
-        };
-        #[cfg(not(unix))]
-        let (mode, nlink) = (None, None);
-        Ok(proto::FsStatResult {
-            is_file: m.is_file(),
-            is_directory: m.is_dir(),
-            size: m.len(),
-            created_at_ms: timestamp_ms(m.created()),
-            modified_at_ms: timestamp_ms(m.modified()),
-            mode,
-            nlink,
-        })
-    })
-    .await
-    .map_err(|e| ("internal", e.to_string()))?
-    .map_err(|e| ("invalid_arguments", format!("fs.stat `{}`: {e}", req.path)))?;
-    Ok(serde_json::to_value(res).unwrap_or(J::Null))
 }
 
 pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {

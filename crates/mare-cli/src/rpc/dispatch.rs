@@ -1727,10 +1727,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             conn.idle_waiters.set(conn.idle_waiters.get() + 1);
             Ok(ok())
         }
-        methods::FS_READ => fs_rpc::handle_read(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::FS_WRITE => fs_rpc::handle_write(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::FS_LIST => fs_rpc::handle_list(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
-        methods::FS_STAT => fs_rpc::handle_stat(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::PROCESS_SPAWN => proc_rpc::handle_spawn(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),

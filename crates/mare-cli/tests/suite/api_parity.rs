@@ -126,12 +126,8 @@ const AWAITING_CONTRACT: &[&str] = &[
     "compact",
     "entry.renderer",
     "follow_up",
-    "fs.list",
-    "fs.read",
-    "fs.stat",
     "fs.unwatch",
     "fs.watch",
-    "fs.write",
     "hooks.subscribe",
     // the inner value of a remote waterfall step (a continuation of a reverse request, CK-E)
     "hooks.next",
@@ -225,10 +221,18 @@ fn rpc_has_no_domain_methods_outside_contracts() {
         assert!(methods.contains(*listed), "`{listed}` is listed but no longer an RPC method: drop it from the list");
     }
     // a migrated domain has no hand-written RPC left beside its contract.
+    // `fs.{watch,unwatch}` stay hand-written until API6 B8b migrates watch + releases.
+    const B8B_FS_WATCH_METHODS: &[&str] = &["fs.unwatch", "fs.watch"];
+    for method in B8B_FS_WATCH_METHODS {
+        assert!(
+            AWAITING_CONTRACT.contains(method),
+            "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
+        );
+    }
     for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
         for method in &protocol {
-            // B12b (ui.select.highlight) waits for C9-4.
-            if *method == "ui.select.highlight" {
+            // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases.
+            if *method == "ui.select.highlight" || B8B_FS_WATCH_METHODS.contains(method) {
                 continue;
             }
             assert!(
@@ -1298,4 +1302,36 @@ fn terminal_contract_declares_terminal_id_access_and_max_bytes() {
             .unwrap_or("");
         assert!(!desc.is_empty(), "terminal.{method} max_bytes must have contract description");
     }
+}
+
+#[test]
+fn fs_contract_is_full_and_derived() {
+    use mare_kernel::contracts::{Access, Expose};
+    let contracts = contracts();
+    let fs = contracts.get("fs").expect("fs contract missing");
+    assert!(fs.full, "fs must have a full contract, not name-only");
+    for method in ["read", "write", "list", "stat"] {
+        let spec = fs.methods.get(method).unwrap_or_else(|| panic!("fs.{method} missing from contracts/fs.lua"));
+        assert!(matches!(spec.expose, Expose::Both | Expose::Remote), "fs.{method} must be remotely exposed");
+        assert_eq!(spec.access, Access::Peer, "fs.{method} must allow peer grant only via peer.allow");
+        assert!(
+            !AWAITING_CONTRACT.contains(&format!("fs.{method}").as_str()),
+            "fs.{method} still in AWAITING_CONTRACT"
+        );
+    }
+    assert!(!mare_kernel::contracts::PROTOCOL_ROOTS.contains(&"fs"), "`fs` must be removed from PROTOCOL_ROOTS");
+    let derived = derived();
+    for (method, expected_schema_key) in
+        [("fs.read", "data_base64"), ("fs.write", "data_base64"), ("fs.list", "data"), ("fs.stat", "is_file")]
+    {
+        let entry = derived.get(method).unwrap_or_else(|| panic!("{method} missing from derived contract schema"));
+        let serialized = entry.to_string();
+        assert!(
+            serialized.contains(expected_schema_key),
+            "{method} schema missing `{expected_schema_key}`: {serialized}"
+        );
+    }
+    let generated =
+        std::fs::read_to_string(preset().join("types/mare/services/fs.gen.lua")).expect("fs.gen.lua missing");
+    assert!(generated.contains("---@class mare.FsService"), "{generated}");
 }

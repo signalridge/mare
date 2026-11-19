@@ -86,21 +86,28 @@ pub fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Resul
     read_file_capped(std::fs::File::open(path)?, max, shown)
 }
 
-pub(super) fn parse_policies_opt(
+pub(super) fn resolve_policies(
     lua: &mlua::Lua,
     opts: Option<&mlua::Table>,
     cwd: &Path,
 ) -> mlua::Result<Vec<crate::ossandbox::Policy>> {
+    let mut out = Vec::new();
+    let use_session = opts.and_then(|o| o.get::<Option<bool>>("session_policy").ok().flatten()).unwrap_or(false);
+    if use_session
+        && mare_shared::exec_ctx::current(lua).is_none()
+        && let Some(pol) = crate::ossandbox::enforce_ceiling(lua, crate::ossandbox::current(lua))
+    {
+        out.push(pol);
+    }
     let Some(opts) = opts else {
-        return Ok(Vec::new());
+        return Ok(out);
     };
     let Some(val) = opts.get::<Option<mlua::Value>>("policies")? else {
-        return Ok(Vec::new());
+        return Ok(out);
     };
     let mlua::Value::Table(t) = val else {
         return Err(mlua::Error::RuntimeError("policies must be a table".into()));
     };
-    let mut out = Vec::new();
     for item in t.sequence_values::<mlua::Value>() {
         if let Some(pol) = crate::ossandbox::Policy::from_lua(lua, &item?, cwd)? {
             out.push(pol);
@@ -109,18 +116,40 @@ pub(super) fn parse_policies_opt(
     Ok(out)
 }
 
-pub(super) fn check_policies_read(
+pub(super) fn check_policies_op(
     policies: &[crate::ossandbox::Policy],
+    op: &str,
     path: &Path,
     cwd: &Path,
 ) -> std::io::Result<()> {
     let target = path.to_string_lossy();
     for pol in policies {
-        if let Err(err) = pol.check("read", &target, cwd) {
+        if let Err(err) = pol.check(op, &target, cwd) {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, pol.denial_marker(&err)));
         }
     }
     Ok(())
+}
+
+pub(super) fn check_policies_read(
+    policies: &[crate::ossandbox::Policy],
+    path: &Path,
+    cwd: &Path,
+) -> std::io::Result<()> {
+    check_policies_op(policies, "read", path, cwd)
+}
+
+pub(super) fn check_read_with_symlink(
+    policies: &[crate::ossandbox::Policy],
+    path: &Path,
+    cwd: &Path,
+) -> std::io::Result<std::path::PathBuf> {
+    check_policies_read(policies, path, cwd)?;
+    let physical = crate::ossandbox::resolve(path);
+    if physical != path {
+        check_policies_read(policies, &physical, cwd)?;
+    }
+    Ok(physical)
 }
 
 /// Stream `path` line by line, keeping lines `offset..offset+limit` (1-based, without their line

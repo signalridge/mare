@@ -186,7 +186,7 @@ Policy-constrained directory listing (filtered by `can_read`).
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `FsListResult`
+结果: `object`
 
 #### `fs.read`
 
@@ -194,10 +194,10 @@ Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `max_bytes` | `integer` |  |  |
 | `path` | `string` | 是 |  |
-| `maxBytes` | `integer \| null` |  | Optional cap rejecting oversized files before reading and bounding concurrent growth. |
 
-结果: `FsReadResult`
+结果: `object`
 
 #### `fs.stat`
 
@@ -207,7 +207,7 @@ Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `FsStatResult`
+结果: `object`
 
 #### `fs.unwatch`
 
@@ -234,12 +234,12 @@ Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and a
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `atomic` | `boolean` |  |  |
+| `create_new` | `boolean` |  |  |
+| `data_base64` | `string` | 是 |  |
 | `path` | `string` | 是 |  |
-| `dataBase64` | `string` | 是 |  |
-| `atomic` | `boolean` |  | (default `false`) |
-| `createNew` | `boolean` |  | (default `false`) |
 
-结果: `FsWriteResult`
+结果: `object`
 
 ### hooks
 

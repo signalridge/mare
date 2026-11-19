@@ -1627,7 +1627,7 @@ if "--rpc" in sys.argv:
         req = json.loads(line)
         m = req.get("method")
         if m == "fs.write":
-            raw = base64.b64decode(req["params"]["dataBase64"])
+            raw = base64.b64decode(req["params"]["data_base64"])
             p = pathlib.Path(req["params"]["path"])
             if debug_enabled and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{{p.name}}":
                 p.write_bytes(raw[: len(raw) // 2])

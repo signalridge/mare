@@ -186,7 +186,7 @@ Policy-constrained directory listing (filtered by `can_read`).
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `FsListResult`
+Result: `object`
 
 #### `fs.read`
 
@@ -194,10 +194,10 @@ Policy-constrained file read (enforces active sandbox, `deny_read`, and `RESOLVE
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `max_bytes` | `integer` |  |  |
 | `path` | `string` | yes |  |
-| `maxBytes` | `integer \| null` |  | Optional cap rejecting oversized files before reading and bounding concurrent growth. |
 
-Result: `FsReadResult`
+Result: `object`
 
 #### `fs.stat`
 
@@ -207,7 +207,7 @@ Policy-constrained file metadata (`isFile`, `isDirectory`, `size`, timestamps, `
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `FsStatResult`
+Result: `object`
 
 #### `fs.unwatch`
 
@@ -234,12 +234,12 @@ Policy-constrained file write (enforces active sandbox, `RESOLVE_BENEATH`, and a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `atomic` | `boolean` |  |  |
+| `create_new` | `boolean` |  |  |
+| `data_base64` | `string` | yes |  |
 | `path` | `string` | yes |  |
-| `dataBase64` | `string` | yes |  |
-| `atomic` | `boolean` |  | (default `false`) |
-| `createNew` | `boolean` |  | (default `false`) |
 
-Result: `FsWriteResult`
+Result: `object`
 
 ### hooks
 

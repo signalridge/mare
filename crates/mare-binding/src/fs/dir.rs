@@ -64,6 +64,7 @@ pub(super) fn list_dir_entries_checked(
     policy_cwd: &Path,
     strict: bool,
     no_follow: bool,
+    filter_denied: bool,
     max_entries: Option<usize>,
 ) -> std::io::Result<(Vec<(String, bool)>, bool)> {
     let cap = max_entries.unwrap_or(usize::MAX);
@@ -76,7 +77,7 @@ pub(super) fn list_dir_entries_checked(
         super::read::check_policies_read(policies, &opened_dir, policy_cwd)?;
         #[cfg(unix)]
         {
-            return list_dir_entries_from_fd(dir_file, &opened_dir, policies, policy_cwd, strict, cap);
+            return list_dir_entries_from_fd(dir_file, &opened_dir, policies, policy_cwd, strict, filter_denied, cap);
         }
         #[cfg(not(unix))]
         {
@@ -96,8 +97,8 @@ pub(super) fn list_dir_entries_checked(
                 if host_protected(policies, &child_path) {
                     continue;
                 }
-                if super::read::check_policies_read(policies, &child_path, policy_cwd).is_err() {
-                    if strict {
+                if super::read::check_read_with_symlink(policies, &child_path, policy_cwd).is_err() {
+                    if strict && !filter_denied {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             format!("read_dir blocked by policy for {}", child_path.display()),
@@ -116,11 +117,12 @@ pub(super) fn list_dir_entries_checked(
         }
     }
 
-    // The directory itself must be readable, as on the no-follow path.
-    if let Err(e) = super::read::check_policies_read(policies, dir, policy_cwd) {
-        return if strict { Err(e) } else { Ok((Vec::new(), false)) };
-    }
-    let rd = match std::fs::read_dir(dir) {
+    // The directory itself must be readable, as on the no-follow path (including symlink target).
+    let physical_dir = match super::read::check_read_with_symlink(policies, dir, policy_cwd) {
+        Ok(p) => p,
+        Err(e) => return if strict { Err(e) } else { Ok((Vec::new(), false)) },
+    };
+    let rd = match std::fs::read_dir(&physical_dir) {
         Ok(rd) => rd,
         Err(e) if strict => return Err(e),
         Err(_) => return Ok((Vec::new(), false)),
@@ -135,8 +137,8 @@ pub(super) fn list_dir_entries_checked(
         if host_protected(policies, &path) {
             continue;
         }
-        if super::read::check_policies_read(policies, &path, policy_cwd).is_err() {
-            if strict {
+        if super::read::check_read_with_symlink(policies, &path, policy_cwd).is_err() {
+            if strict && !filter_denied {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("read_dir blocked by policy for {}", path.display()),
@@ -160,6 +162,7 @@ fn list_dir_entries_from_fd(
     policies: &[crate::ossandbox::Policy],
     policy_cwd: &Path,
     strict: bool,
+    filter_denied: bool,
     cap: usize,
 ) -> std::io::Result<(Vec<(String, bool)>, bool)> {
     use std::ffi::CStr;
@@ -205,8 +208,8 @@ fn list_dir_entries_from_fd(
         if host_protected(policies, &child_path) {
             continue;
         }
-        if super::read::check_policies_read(policies, &child_path, policy_cwd).is_err() {
-            if strict {
+        if super::read::check_read_with_symlink(policies, &child_path, policy_cwd).is_err() {
+            if strict && !filter_denied {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("read_dir blocked by policy for {}", child_path.display()),
@@ -243,5 +246,5 @@ pub(crate) fn list_dir_entries(
     strict: bool,
 ) -> std::io::Result<Vec<(String, bool)>> {
     let policies: Vec<crate::ossandbox::Policy> = policy.cloned().into_iter().collect();
-    list_dir_entries_checked(dir, &policies, Path::new("/"), strict, false, None).map(|(v, _)| v)
+    list_dir_entries_checked(dir, &policies, Path::new("/"), strict, false, false, None).map(|(v, _)| v)
 }

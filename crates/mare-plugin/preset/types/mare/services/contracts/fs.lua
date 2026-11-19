@@ -1,0 +1,74 @@
+---@meta _
+-- The `fs` service contract. Part of the built-in contracts (see contracts/schema.lua).
+local S = ...
+local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
+local list_entry = object({
+	file_name = string,
+	is_file = boolean,
+	is_directory = boolean,
+}, { "file_name", "is_file", "is_directory" })
+local stat_result = object({
+	is_file = boolean,
+	is_directory = boolean,
+	size = integer,
+	created_at_ms = integer,
+	modified_at_ms = integer,
+	mode = integer,
+	nlink = integer,
+}, { "is_file", "is_directory", "size", "created_at_ms", "modified_at_ms" })
+return {
+	["fs"] = {
+		doc = "Policy-constrained filesystem read, write, directory list and stat.",
+		errors = {
+			io_failed = {
+				doc = "the filesystem operation could not be completed (missing, denied by policy, size limit or I/O error)",
+			},
+		},
+		methods = {
+			read = {
+				doc = "Read a file as base64, bounded by active sandbox policy and optional max_bytes.",
+				expose = "both",
+				access = "peer",
+				params = object({
+					path = string,
+					max_bytes = integer,
+				}, { "path" }),
+				order = { "path", "..." },
+				result = object({ data_base64 = string }, { "data_base64" }),
+				errors = { "io_failed" },
+			},
+			write = {
+				doc = "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
+				expose = "both",
+				access = "peer",
+				params = object({
+					path = string,
+					data_base64 = string,
+					atomic = boolean,
+					create_new = boolean,
+				}, { "path", "data_base64" }),
+				order = { "path", "data_base64", "..." },
+				result = object({}),
+				errors = { "io_failed" },
+			},
+			list = {
+				doc = "List directory entries filtered by the active sandbox read policy.",
+				expose = "both",
+				access = "peer",
+				params = object({ path = string }, { "path" }),
+				order = { "path" },
+				result = list_of(list_entry),
+				errors = { "io_failed" },
+			},
+			stat = {
+				doc = "Inspect file metadata within the active sandbox read policy.",
+				expose = "both",
+				access = "peer",
+				params = object({ path = string }, { "path" }),
+				order = { "path" },
+				result = stat_result,
+				errors = { "io_failed" },
+			},
+		},
+	},
+}

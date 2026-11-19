@@ -38,8 +38,9 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
             let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
             let (pcr, mut pcw) = tokio::io::split(p_client);
             let mut pcr = BufReader::new(pcr);
+            let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
             let peer_deny = call_rpc(&mut pcw, &mut pcr, 1, "fs.read", json!({"path": "secret.txt"})).await;
-            assert_eq!(peer_deny["error"]["code"], codes::METHOD_NOT_FOUND, "{peer_deny}");
+            assert_eq!(peer_deny["error"]["data"]["code"], "denied", "{peer_deny}");
             drop(pcr);
             drop(pcw);
             peer_task.await.unwrap();
@@ -58,22 +59,22 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
                 assert!(methods.contains(&m), "missing {m} in {methods:?}");
             }
 
-            // Allowed write + read + stat + maxBytes enforcement.
+            // Allowed write + read + stat + max_bytes enforcement.
             let payload = STANDARD.encode(b"hello-c18");
             let wr =
-                call_rpc(&mut cw, &mut cr, 2, "fs.write", json!({"path": "sub/a.txt", "dataBase64": payload, "atomic": true}))
+                call_rpc(&mut cw, &mut cr, 2, "fs.write", json!({"path": "sub/a.txt", "data_base64": payload, "atomic": true}))
                     .await;
             assert!(wr.get("error").is_none(), "{wr}");
 
             let rd = call_rpc(&mut cw, &mut cr, 3, "fs.read", json!({"path": "sub/a.txt"})).await;
-            assert_eq!(STANDARD.decode(rd["result"]["dataBase64"].as_str().unwrap()).unwrap(), b"hello-c18");
+            assert_eq!(STANDARD.decode(rd["result"]["data_base64"].as_str().unwrap()).unwrap(), b"hello-c18");
 
             let capped =
-                call_rpc(&mut cw, &mut cr, 4, "fs.read", json!({"path": "sub/a.txt", "maxBytes": 4})).await;
+                call_rpc(&mut cw, &mut cr, 4, "fs.read", json!({"path": "sub/a.txt", "max_bytes": 4})).await;
             assert!(capped.get("error").is_some(), "oversized read must fail: {capped}");
 
             let st = call_rpc(&mut cw, &mut cr, 5, "fs.stat", json!({"path": "sub/a.txt"})).await;
-            assert_eq!(st["result"]["isFile"], true);
+            assert_eq!(st["result"]["is_file"], true);
             assert_eq!(st["result"]["size"], 9);
 
             // Denied writes: outside workspace, protected .git, and symlink escape.
@@ -82,7 +83,7 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
                 &mut cr,
                 6,
                 "fs.write",
-                json!({"path": outside.path().join("bad.txt"), "dataBase64": payload}),
+                json!({"path": outside.path().join("bad.txt"), "data_base64": payload}),
             )
             .await;
             assert!(bad_out.get("error").is_some(), "{bad_out}");
@@ -93,7 +94,7 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
                 &mut cr,
                 7,
                 "fs.write",
-                json!({"path": ".git/HEAD", "dataBase64": payload}),
+                json!({"path": ".git/HEAD", "data_base64": payload}),
             )
             .await;
             assert!(bad_git.get("error").is_some(), "{bad_git}");
@@ -106,7 +107,7 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
                     &mut cr,
                     8,
                     "fs.write",
-                    json!({"path": "escape_link/sym.txt", "dataBase64": payload}),
+                    json!({"path": "escape_link/sym.txt", "data_base64": payload}),
                 )
                 .await;
                 assert!(bad_link.get("error").is_some(), "{bad_link}");
@@ -121,11 +122,11 @@ async fn rpc_fs_enforces_sandbox_deny_read_and_symlink_protection() {
             assert!(deny_outside.get("error").is_some(), "{deny_outside}");
 
             let listed = call_rpc(&mut cw, &mut cr, 11, "fs.list", json!({"path": "."})).await;
-            let names: Vec<&str> = listed["result"]["entries"]
+            let names: Vec<&str> = listed["result"]["data"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|e| e["fileName"].as_str())
+                .filter_map(|e| e["file_name"].as_str())
                 .collect();
             assert!(names.contains(&"sub"), "{names:?}");
             assert!(!names.contains(&"secret.txt"), "deny_read leaked in fs.list: {names:?}");
@@ -186,7 +187,7 @@ async fn rpc_fs_write_preserves_snapshot_journal() {
                 &mut cr,
                 2,
                 "fs.write",
-                json!({"path": "tracked.txt", "dataBase64": STANDARD.encode(b"after-v2"), "atomic": true}),
+                json!({"path": "tracked.txt", "data_base64": STANDARD.encode(b"after-v2"), "atomic": true}),
             )
             .await;
             assert!(wr.get("error").is_none(), "{wr}");
@@ -253,7 +254,7 @@ async fn rpc_fs_watch_emits_filtered_changes_and_unwatch_stops_them() {
                 &mut cr,
                 3,
                 "fs.write",
-                json!({"path": "visible.txt", "dataBase64": STANDARD.encode(b"updated")}),
+                json!({"path": "visible.txt", "data_base64": STANDARD.encode(b"updated")}),
                 &mut buf,
             )
             .await;
@@ -340,7 +341,7 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
                 &mut cr,
                 3,
                 "fs.write",
-                json!({"path": "guarded.txt", "dataBase64": STANDARD.encode(b"after-deny")}),
+                json!({"path": "guarded.txt", "data_base64": STANDARD.encode(b"after-deny")}),
                 &mut buf,
             )
             .await;

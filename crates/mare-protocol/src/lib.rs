@@ -89,11 +89,10 @@ pub use history::*;
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
 pub use fs_proc::{
-    FsChangedNotification, FsListEntry, FsListParams, FsListResult, FsReadParams, FsReadResult, FsStatParams,
-    FsStatResult, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, FsWriteParams, FsWriteResult,
-    ProcessExitedNotification, ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification,
-    ProcessOutputStream, ProcessResizeParams, ProcessResizeResult, ProcessSpawnParams, ProcessSpawnResult,
-    ProcessTerminalSize, ProcessWriteParams, ProcessWriteResult,
+    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, ProcessExitedNotification,
+    ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification, ProcessOutputStream, ProcessResizeParams,
+    ProcessResizeResult, ProcessSpawnParams, ProcessSpawnResult, ProcessTerminalSize, ProcessWriteParams,
+    ProcessWriteResult,
 };
 
 /// Structured agent run outcomes.
@@ -453,11 +452,7 @@ pub mod methods {
     pub const PEER_IDLE_SUBSCRIBE: &str = "peer.idle_subscribe";
     pub const PEER_IDLE_UNSUBSCRIBE: &str = "peer.idle_unsubscribe";
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
-    /// policy-constrained filesystem operations
-    pub const FS_READ: &str = "fs.read";
-    pub const FS_WRITE: &str = "fs.write";
-    pub const FS_LIST: &str = "fs.list";
-    pub const FS_STAT: &str = "fs.stat";
+    /// policy-constrained filesystem watch operations
     pub const FS_WATCH: &str = "fs.watch";
     pub const FS_UNWATCH: &str = "fs.unwatch";
     /// policy-constrained process operations

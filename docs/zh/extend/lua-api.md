@@ -146,6 +146,17 @@
 | `ctx.copy:blocks(md)` | Fenced code blocks of a Markdown text, in order. |
 | `ctx.copy:align_tables(md)` | Re-pad every GFM table so its columns line up (keeps alignment markers). |
 
+## ctx.fs
+
+定义于 `types/mare/services/fs.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.fs:list(path)` | List directory entries filtered by the active sandbox read policy. |
+| `ctx.fs:read(path, opts)` | Read a file as base64, bounded by active sandbox policy and optional max_bytes. |
+| `ctx.fs:stat(path)` | Inspect file metadata within the active sandbox read policy. |
+| `ctx.fs:write(path, data_base64, opts)` | Write base64 bytes to a file within writable sandbox roots and protected-path exclusions. |
+
 ## ctx.images
 
 定义于 `types/mare/services/extras.lua`.
@@ -733,7 +744,7 @@
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.exists(p)` |  |
 | `mare.fs.git_dir(p)` | Return the validated Git directory of the worktree at `p` (Git's rules: a `.git` directory or gitfile naming one with a valid HEAD, objects and refs). nil when there is none or the `.git` directory is not valid (discovery goes on upward); nil, "invalid gitfile" for a `.git` file that names no valid Git directory (Git's discovery stops there: not a repository). Inside a tool call, an unreadable metadata path raises like the other fs functions. |
-| `mare.fs.stat(p)` |  |
+| `mare.fs.stat(p, opts)` |  |
 | `mare.fs.identity(p)` | Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists. |
 | `mare.fs.sniff(p)` | Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`). |
 | `mare.fs.mkdir(p)` |  |
