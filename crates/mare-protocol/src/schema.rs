@@ -5,7 +5,8 @@ use crate::{
     CommandCallParams, CommandInfo, CommandRegisterParams, CommandRegistration, CommandRunParams, CommandRunResult,
     CommandUnregisterParams, CommandUnregisterResult, CompactParams, ConfigDescribeParams, ConfigDescribeResult,
     EmptyParams, EntryRenderParams, EntryRendererParams, EventParams, EventsListResult, EventsSubscribeParams,
-    FlagsGetParams, FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams, FsUnwatchResult,
+    EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams,
+    FsUnwatchResult,
     FsWatchParams, FsWatchResult, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
     HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, HookCallParams, HookCallResult,
     HooksNextParams, HooksNextResult, HooksSubscribeParams, HooksSubscribeResult, HooksUnsubscribeParams,
@@ -31,6 +32,7 @@ use crate::{
     UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
     UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, mutation,
     services,
+||||||| parent of 1b88213a (feat(protocol,kernel,cli): resumptive events.subscribe replay and multi-session RPC cursors (api-m4-2))
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -174,7 +176,7 @@ pub fn schema() -> Value {
             COMPACT: m(s::<CompactParams>(), s::<OkResult>()),
             SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>()),
             EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>()),
-            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<OkResult>()),
+            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>()),
             SANDBOX_START: m(s::<SandboxRunParams>(), s::<SandboxCellResult>()),
             SANDBOX_WAIT: m(s::<SandboxWaitParams>(), s::<SandboxCellResult>()),
             SANDBOX_RESET: m(s::<EmptyParams>(), s::<OkResult>()),

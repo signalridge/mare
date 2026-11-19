@@ -948,7 +948,16 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionNewParams",
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "subscribe": {
+            "description": "subscribe this RPC connection to the created session's events (default: true; pass false to opt out)",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1001,6 +1010,13 @@
           "session": {
             "description": "session file path, or a session id (prefix)",
             "type": "string"
+          },
+          "subscribe": {
+            "description": "subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out)",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1062,6 +1078,13 @@
               "null"
             ],
             "default": null
+          },
+          "subscribe": {
+            "description": "subscribe this RPC connection to the forked session's events (default: true; pass false to opt out)",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
@@ -4660,9 +4683,32 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "EventsSubscribeParams",
-        "description": "`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.",
+        "description": "`events.subscribe`: subscribe to (or filter) a session's event stream (`SPEC §5.8.3`).",
         "type": "object",
         "properties": {
+          "session_id": {
+            "description": "session id to subscribe to (when omitted, updates the filter on the connection's current session)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_epoch": {
+            "description": "last observed `session_epoch`; mismatches fall back to `mode = \"baseline\"`",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seq": {
+            "description": "last delivered `seq` within `session_epoch` for resumptive replay",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
           "include": {
             "type": [
               "array",
@@ -4670,8 +4716,7 @@
             ],
             "items": {
               "type": "string"
-            },
-            "default": null
+            }
           },
           "exclude": {
             "type": [
@@ -4680,29 +4725,45 @@
             ],
             "items": {
               "type": "string"
-            },
-            "default": null
+            }
           }
         }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
+        "title": "EventsSubscribeResult",
+        "description": "Result of `events.subscribe` (`SPEC §5.8.3`).",
         "type": "object",
         "properties": {
-          "ok": {
-            "type": "boolean"
+          "mode": {
+            "$ref": "#/methods/events.subscribe/result/$defs/SubscribeMode"
           },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "session_epoch": {
+            "type": "string"
+          },
+          "seq": {
+            "description": "sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`)",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
           }
         },
         "required": [
-          "ok"
-        ]
+          "mode",
+          "session_epoch",
+          "seq"
+        ],
+        "$defs": {
+          "SubscribeMode": {
+            "description": "How an `events.subscribe` cursor starts streaming (`SPEC §5.8.3`).",
+            "type": "string",
+            "enum": [
+              "live",
+              "replay",
+              "baseline"
+            ]
+          }
+        }
       }
     },
     "sandbox.start": {

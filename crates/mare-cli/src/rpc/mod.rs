@@ -158,8 +158,14 @@ struct Conn {
     timeout: Cell<Duration>,
     /// Human approvals wait indefinitely unless the host explicitly sets a limit.
     approval_timeout: Cell<Option<Duration>>,
-    /// event filter (`events.subscribe`)
-    event_filter: Arc<std::sync::RwLock<EventFilter>>,
+    /// default event filter applied to unscoped `events.subscribe` & newly created/resumed/forked sessions
+    default_filter: RefCell<EventFilter>,
+    /// per-session event stream cursors (`SessionTarget` -> cursor + filter + failure watch)
+    subscriptions: RefCell<HashMap<mare_kernel::SessionTarget, SubscriptionSlot>>,
+    /// failure watch for the internal `status/changed` + `app/shutdown` tracking cursor
+    tracking_failure: RefCell<Option<tokio::sync::watch::Receiver<Option<String>>>>,
+    /// shared notification across all `EventCursor`s on this connection
+    sub_wake: Arc<tokio::sync::Notify>,
     /// the connection's owner record (Kernel::open_owner): what it provides, registers and holds
     /// is attributed to it; disposed on disconnect (CK-3 step 3: no Ctx userdata)
     ctx_id: u64,
@@ -183,7 +189,6 @@ struct Conn {
     /// the outgoing queue filled up (the host stopped reading): the connection is dropped
     overflowed: Cell<bool>,
     overflow_notify: tokio::sync::Notify,
-    tap_failure: RefCell<Option<tokio::sync::watch::Receiver<Option<String>>>>,
     event_barrier: mpsc::Sender<oneshot::Sender<()>>,
     /// The output failed; newly scheduled turns must not start.
     output_lost: Cell<bool>,
@@ -220,10 +225,49 @@ struct Conn {
     lingering_reaper_active: Cell<bool>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct EventFilter {
     include: Option<Vec<String>>,
     exclude: Vec<String>,
+}
+
+struct SubscriptionSlot {
+    cursor: mare_kernel::EventCursor,
+    filter: Arc<std::sync::RwLock<EventFilter>>,
+    failure: tokio::sync::watch::Receiver<Option<String>>,
+}
+
+/// Queued cursor replacement/addition activated strictly *after* the JSON-RPC response line
+/// is sent so replay/lagged records never precede the reply frame.
+struct PendingActivation {
+    target: mare_kernel::SessionTarget,
+    slot: SubscriptionSlot,
+}
+
+fn build_rpc_filter(
+    host: &Arc<Host>,
+    primary: bool,
+    filter: Arc<std::sync::RwLock<EventFilter>>,
+) -> mare_kernel::ReliableFilter {
+    let tap_config = Arc::downgrade(&host.kernel.shared_config());
+    Arc::new(move |name| {
+        let tap_config = tap_config.upgrade()?;
+        let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
+        let allowed = primary
+            || access::peer_allow_in(&cfg).iter().any(|pat| {
+                ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
+                    Some(prefix) => method.starts_with(prefix),
+                    None => pat == *method,
+                })
+            });
+        let extra = proto::headless::extract_public_extra(&cfg);
+        drop(cfg);
+        // A peer's `include` narrows, never widens: it only ever selects public events.
+        let selected = allowed
+            && (primary || proto::headless::is_public_with(name, &extra))
+            && filter.read().expect("event filter poisoned").wants(name, &extra);
+        selected.then_some(true)
+    })
 }
 impl EventFilter {
     fn wants(&self, event: &str, extra: &[String]) -> bool {
@@ -268,9 +312,26 @@ impl Conn {
         }
     }
 
+    fn has_tap_failure(&self) -> bool {
+        self.tracking_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some())
+            || self.subscriptions.borrow().values().any(|s| s.failure.borrow().is_some())
+    }
+
+    fn activate_subscriptions(&self, activations: Vec<PendingActivation>) {
+        if activations.is_empty() {
+            return;
+        }
+        {
+            let mut subs = self.subscriptions.borrow_mut();
+            for act in activations {
+                subs.insert(act.target, act.slot);
+            }
+        }
+        self.sub_wake.notify_one();
+    }
+
     fn send(&self, m: &Message) {
-        let tap_failed = self.tap_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some());
-        if tap_failed {
+        if self.has_tap_failure() {
             self.fail_stream();
         }
         if self.overflowed.get() {
@@ -306,8 +367,7 @@ impl Conn {
     }
 
     fn send_raw_event(&self, params_json: &str) {
-        let tap_failed = self.tap_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some());
-        if tap_failed {
+        if self.has_tap_failure() {
             self.fail_stream();
         }
         if self.overflowed.get() {

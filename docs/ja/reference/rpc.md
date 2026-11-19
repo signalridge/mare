@@ -139,14 +139,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 #### `events.subscribe`
 
-`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+`events.subscribe`: subscribe to (or filter) a session's event stream (`SPEC §5.8.3`).
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
+| `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
+| `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
-結果: `OkResult`
+結果: `EventsSubscribeResult`
 
 ### flags
 
@@ -1106,6 +1109,7 @@ Controlled script request; capabilities are existing tool names, never executabl
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
+| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
 
 結果: `SessionInfo`
 
@@ -1136,7 +1140,9 @@ Controlled script request; capabilities are existing tool names, never executabl
 
 #### `session.new`
 
-パラメーターなし。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the created session's events (default: true; pass false to opt out) |
 
 結果: `SessionInfo`
 
@@ -1193,6 +1199,7 @@ Read custom records of `kind` for the expected session owner.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `session` | `string` | はい | session file path, or a session id (prefix) |
+| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out) |
 
 結果: `SessionInfo`
 

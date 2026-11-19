@@ -603,13 +603,20 @@ pub struct ServerCapabilities {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionNewParams {}
+pub struct SessionNewParams {
+    /// subscribe this RPC connection to the created session's events (default: true; pass false to opt out)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribe: Option<bool>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionResumeParams {
     /// session file path, or a session id (prefix)
     pub session: String,
+    /// subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribe: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -618,6 +625,9 @@ pub struct SessionForkParams {
     /// fork the path before this entry id (default: copy the whole current path)
     #[serde(default)]
     pub before_entry: Option<String>,
+    /// subscribe this RPC connection to the forked session's events (default: true; pass false to opt out)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribe: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -982,14 +992,40 @@ pub struct PeerIdleParams {
 // events
 // ---------------------------------------------------------------------------
 
-/// `events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+/// `events.subscribe`: subscribe to (or filter) a session's event stream (`SPEC §5.8.3`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct EventsSubscribeParams {
-    #[serde(default)]
+    /// session id to subscribe to (when omitted, updates the filter on the connection's current session)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// last observed `session_epoch`; mismatches fall back to `mode = "baseline"`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
+    /// last delivered `seq` within `session_epoch` for resumptive replay
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
+}
+
+/// How an `events.subscribe` cursor starts streaming (`SPEC §5.8.3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscribeMode {
+    Live,
+    Replay,
+    Baseline,
+}
+
+/// Result of `events.subscribe` (`SPEC §5.8.3`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct EventsSubscribeResult {
+    pub mode: SubscribeMode,
+    pub session_epoch: String,
+    /// sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`)
+    pub seq: u64,
 }
 
 /// `event` notification params — exactly one `mare -p --json` line.

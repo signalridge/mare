@@ -691,8 +691,91 @@ fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>
     }
 }
 
+fn subscribe_session_default(conn: &Rc<Conn>, host: &Arc<Host>, activations: &mut Vec<PendingActivation>) {
+    let target = match conn.session_id.borrow().clone() {
+        Some(sid) => mare_kernel::SessionTarget::Exact(sid),
+        None => mare_kernel::SessionTarget::NoSession,
+    };
+    let (_, cur_epoch) = host.kernel.event_log().session_identity();
+    let filter = Arc::new(std::sync::RwLock::new(conn.default_filter.borrow().clone()));
+    let outcome = host.kernel.event_log().subscribe_cursor(
+        target.clone(),
+        Some(&cur_epoch),
+        Some(0),
+        false,
+        build_rpc_filter(host, conn.primary, Arc::clone(&filter)),
+        Some(conn.sub_wake.clone()),
+    );
+    activations.push(PendingActivation {
+        target,
+        slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+    });
+}
+
+fn handle_events_subscribe(
+    conn: &Rc<Conn>,
+    host: &Arc<Host>,
+    ep: proto::EventsSubscribeParams,
+    activations: &mut Vec<PendingActivation>,
+) -> proto::EventsSubscribeResult {
+    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
+    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
+    let target = match ep
+        .session_id
+        .or_else(|| conn.session_id.borrow().clone())
+        .or_else(|| host.kernel.event_log().session_identity().0)
+    {
+        Some(sid) => mare_kernel::SessionTarget::Exact(sid),
+        None => mare_kernel::SessionTarget::NoSession,
+    };
+
+    if filter_only {
+        *conn.default_filter.borrow_mut() = new_filter.clone();
+        if let Some(existing) = conn.subscriptions.borrow().get(&target) {
+            *existing.filter.write().expect("event filter poisoned") = new_filter;
+            let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
+            return proto::EventsSubscribeResult {
+                mode: proto::SubscribeMode::Live,
+                session_epoch: cur_epoch,
+                seq: cur_tail + 1,
+            };
+        }
+    }
+
+    let filter = Arc::new(std::sync::RwLock::new(new_filter));
+    let outcome = host.kernel.event_log().subscribe_cursor(
+        target.clone(),
+        ep.session_epoch.as_deref(),
+        ep.last_seq,
+        filter_only,
+        build_rpc_filter(host, conn.primary, Arc::clone(&filter)),
+        Some(conn.sub_wake.clone()),
+    );
+    activations.push(PendingActivation {
+        target,
+        slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+    });
+    proto::EventsSubscribeResult { mode: outcome.mode, session_epoch: outcome.session_epoch, seq: outcome.seq }
+}
+
+/// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
+pub(super) async fn handle_with_activations(
+    conn: &Rc<Conn>,
+    method: &str,
+    p: &Option<J>,
+) -> (Result<J, proto::RpcError>, Vec<PendingActivation>) {
+    let mut activations = Vec::new();
+    let res = handle(conn, method, p, &mut activations).await;
+    (res, activations)
+}
+
 /// Handle one host → mare request. Errors become JSON-RPC errors.
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, proto::RpcError> {
+async fn handle(
+    conn: &Rc<Conn>,
+    method: &str,
+    p: &Option<J>,
+    activations: &mut Vec<PendingActivation>,
+) -> Result<J, proto::RpcError> {
     let host = &conn.host;
     let internal = super::failure;
     let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
@@ -821,9 +904,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
         methods::SESSION_NEW => {
+            let sp: proto::SessionNewParams = params(p).map_err(invalid)?;
             super::call_service_committing(host, "session", "new", vec![]).await?;
             let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
+            if sp.subscribe != Some(false) {
+                subscribe_session_default(conn, host, activations);
+            }
             Ok(info)
         }
         methods::SESSION_RESUME => {
@@ -842,6 +929,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
             let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
+            if sp.subscribe != Some(false) {
+                subscribe_session_default(conn, host, activations);
+            }
             Ok(info)
         }
         methods::SESSION_FORK => {
@@ -853,6 +943,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             super::call_service_committing(host, "session", "fork", args).await?;
             let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
+            if fp.subscribe != Some(false) {
+                subscribe_session_default(conn, host, activations);
+            }
             Ok(info)
         }
         methods::SESSION_LIST => {
@@ -1594,9 +1687,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
-            *conn.event_filter.write().expect("event filter poisoned") =
-                EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-            Ok(ok())
+            let res = handle_events_subscribe(conn, host, ep, activations);
+            Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::SANDBOX_START => {
             let params: proto::SandboxRunParams = params_req(p).map_err(invalid)?;

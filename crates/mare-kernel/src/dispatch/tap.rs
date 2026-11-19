@@ -186,13 +186,44 @@ struct PendingRetained {
     encoded_bytes: usize,
 }
 
+/// Which sessions a stream cursor receives events from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SessionTarget {
+    /// Unscoped internal/legacy cursor receiving events from all sessions.
+    Any,
+    /// Only events belonging to this specific `session_id`.
+    Exact(String),
+    /// Only events emitted while no session is active (`session_id == None`).
+    NoSession,
+}
+
+impl SessionTarget {
+    pub fn matches(&self, event_session_id: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(sid) => event_session_id == Some(sid.as_str()),
+            Self::NoSession => event_session_id.is_none(),
+        }
+    }
+}
+
+/// Result of opening a session-scoped / resumptive event cursor (`SPEC §5.8.3`).
+pub struct SubscribeCursorOutcome {
+    pub mode: mare_protocol::SubscribeMode,
+    pub session_epoch: String,
+    pub seq: u64,
+    pub cursor: EventCursor,
+}
+
 struct ConsumerSlot {
     id: u64,
     fixed: bool,
+    target: SessionTarget,
     next_offset: u64,
     last_epoch: String,
     last_seq: u64,
     decisions: VecDeque<(u64, Option<bool>)>,
+    pending_lag: Option<(u64, u64)>,
     dropped: u64,
     dropped_at_offset: u64,
     alive: bool,
@@ -407,6 +438,11 @@ impl EventLog {
         (st.session_id.clone(), st.session_epoch.clone())
     }
 
+    pub fn session_tail(&self, target: &SessionTarget) -> (String, u64) {
+        let st = self.lock();
+        latest_session_epoch_and_tail(&st, target)
+    }
+
     pub(crate) fn tapped_status(&self, event: &str) -> (bool, bool) {
         if headless::is_process_only(event) {
             return (false, false);
@@ -416,7 +452,11 @@ impl EventLog {
         if is_public {
             return (true, true);
         }
-        (st.consumers.iter().any(|c| c.alive && c.filter.select(event).is_some()), false)
+        let current_sid = st.session_id.as_deref();
+        (
+            st.consumers.iter().any(|c| c.alive && c.target.matches(current_sid) && c.filter.select(event).is_some()),
+            false,
+        )
     }
 
     pub fn tapped(&self, event: &str) -> bool {
@@ -430,35 +470,133 @@ impl EventLog {
 
     /// Open an ordinary (`fixed = false`) cursor starting at the current log tail.
     pub fn open_cursor(&self, wants: ReliableFilter) -> EventCursor {
-        let (cursor, _) = self.register_cursor(false, ConsumerFilter::Reliable(wants));
+        let (cursor, _) = self.register_cursor(false, SessionTarget::Any, ConsumerFilter::Reliable(wants), None);
         cursor
+    }
+
+    /// Open a cursor with a caller-supplied [`Notify`] (shared across a connection's cursors)
+    /// and explicit [`SessionTarget`].
+    pub fn open_scoped_cursor(
+        &self,
+        target: SessionTarget,
+        wants: ReliableFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> EventCursor {
+        let (cursor, _) = self.register_cursor(false, target, ConsumerFilter::Reliable(wants), wake);
+        cursor
+    }
+
+    /// Subscribe to `target` from `requested_epoch` / `last_seq` per `SPEC §5.8.3`.
+    /// When `live_only` is true, starts at the current tail in `Live` mode without `lagged`.
+    pub fn subscribe_cursor(
+        &self,
+        target: SessionTarget,
+        requested_epoch: Option<&str>,
+        last_seq: Option<u64>,
+        live_only: bool,
+        wants: ReliableFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> SubscribeCursorOutcome {
+        let mut st = self.lock();
+        let id = st.next_consumer_id;
+        st.next_consumer_id += 1;
+        let (failure_tx, failure_rx) = watch::channel(None);
+        let wake = wake.unwrap_or_else(|| Arc::new(Notify::new()));
+
+        let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, &target);
+        let (mode, seq, next_offset, pending_lag, start_last_seq) = if live_only {
+            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, None, tail_seq)
+        } else if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
+            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, None, tail_seq)
+        } else if requested_epoch == Some(session_epoch.as_str())
+            && let Some(ls) = last_seq
+            && ls < tail_seq
+        {
+            let first_for_epoch =
+                st.entries.iter().find(|e| target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch);
+            if let Some(first) = first_for_epoch
+                && first.seq <= ls + 1
+                && let Some(replay_entry) = st.entries.iter().find(|e| {
+                    target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch && e.seq == ls + 1
+                })
+            {
+                (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, None, ls)
+            } else {
+                // Interim until api-m4-3 replaces this with a baseline snapshot.
+                let from_seq = ls.saturating_add(1).min(tail_seq);
+                (
+                    mare_protocol::SubscribeMode::Baseline,
+                    tail_seq + 1,
+                    st.tail_offset,
+                    (tail_seq > 0 && from_seq <= tail_seq).then_some((from_seq, tail_seq)),
+                    tail_seq,
+                )
+            }
+        } else {
+            // Missing `last_seq`, mismatched `session_epoch`, or `last_seq > tail` -> baseline.
+            (
+                mare_protocol::SubscribeMode::Baseline,
+                tail_seq + 1,
+                st.tail_offset,
+                (tail_seq > 0).then_some((1, tail_seq)),
+                tail_seq,
+            )
+        };
+
+        st.consumers.push(ConsumerSlot {
+            id,
+            fixed: false,
+            target,
+            next_offset,
+            last_epoch: session_epoch.clone(),
+            last_seq: start_last_seq,
+            decisions: VecDeque::new(),
+            pending_lag,
+            dropped: 0,
+            dropped_at_offset: next_offset,
+            alive: true,
+            error: None,
+            failure_tx,
+            filter: ConsumerFilter::Reliable(wants),
+            wake: wake.clone(),
+        });
+        drop(st);
+        let cursor = EventCursor { log: self.clone(), id, wake, failure: failure_rx, active: true };
+        SubscribeCursorOutcome { mode, session_epoch, seq, cursor }
     }
 
     /// Open a fixed-cursor (`fixed = true`) headless stream starting at the current log tail.
     pub fn open_headless_cursor(&self, wants: HeadlessFilter) -> (HeadlessTapHandle, HeadlessCursor) {
-        let (cursor, failure) = self.register_cursor(true, ConsumerFilter::Headless(wants));
+        let (cursor, failure) = self.register_cursor(true, SessionTarget::Any, ConsumerFilter::Headless(wants), None);
         let id = cursor.id;
         let handle = HeadlessTapHandle { failure, log: self.clone(), consumer_id: id };
         let hcursor = HeadlessCursor { inner: cursor };
         (handle, hcursor)
     }
 
-    fn register_cursor(&self, fixed: bool, filter: ConsumerFilter) -> (EventCursor, watch::Receiver<Option<String>>) {
+    fn register_cursor(
+        &self,
+        fixed: bool,
+        target: SessionTarget,
+        filter: ConsumerFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> (EventCursor, watch::Receiver<Option<String>>) {
         let mut st = self.lock();
         let id = st.next_consumer_id;
         st.next_consumer_id += 1;
         let (failure_tx, failure_rx) = watch::channel(None);
-        let wake = Arc::new(Notify::new());
+        let wake = wake.unwrap_or_else(|| Arc::new(Notify::new()));
         let next_offset = st.tail_offset;
-        let last_epoch = st.session_epoch.clone();
-        let last_seq = st.next_seq.saturating_sub(1);
+        let (last_epoch, last_seq) = latest_session_epoch_and_tail(&st, &target);
         st.consumers.push(ConsumerSlot {
             id,
             fixed,
+            target,
             next_offset,
             last_epoch,
             last_seq,
             decisions: VecDeque::new(),
+            pending_lag: None,
             dropped: 0,
             dropped_at_offset: next_offset,
             alive: true,
@@ -679,7 +817,6 @@ impl EventLog {
         let mut st = self.lock();
         flush_retained_locked(&mut st, None);
         let head_offset = st.entries.front().map_or(st.tail_offset, |e| e.offset);
-        let head_epoch_seq = st.entries.front().map(|e| (e.session_epoch.clone(), e.seq));
 
         let idx = match st.consumers.iter().position(|c| c.id == consumer_id) {
             Some(i) => i,
@@ -690,6 +827,12 @@ impl EventLog {
             let err = st.consumers[idx].error.clone().unwrap_or_else(|| "consumer closed".to_string());
             return Err(err);
         }
+
+        let head_epoch_seq = match &st.consumers[idx].target {
+            SessionTarget::Any => st.entries.front(),
+            other => st.entries.iter().find(|e| other.matches(e.session_id.as_deref())),
+        }
+        .map(|e| (e.session_epoch.clone(), e.seq));
 
         // Ordinary cursor fell behind the evicted ring head -> emit `Lagged { from_seq, to_seq }`.
         if !st.consumers[idx].fixed && st.consumers[idx].next_offset < head_offset {
@@ -711,6 +854,12 @@ impl EventLog {
             }
         }
 
+        if let Some((from_seq, to_seq)) = st.consumers[idx].pending_lag.take()
+            && from_seq <= to_seq
+        {
+            return Ok(Some(CursorRecord::Lagged { from_seq, to_seq }));
+        }
+
         if let Some(dropped) = st.consumers[idx].take_pending_drop() {
             return Ok(Some(dropped));
         }
@@ -724,15 +873,24 @@ impl EventLog {
         while scan < st.entries.len() {
             let entry_offset = st.entries[scan].offset;
             let entry_name = st.entries[scan].name.clone();
+            let entry_session_id = st.entries[scan].session_id.clone();
             let entry_epoch = st.entries[scan].session_epoch.clone();
             let entry_seq = st.entries[scan].seq;
 
             let decision = {
                 let c = &mut st.consumers[idx];
-                let d = pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_name).map(|(s, _)| s));
+                let matches_session = c.target.matches(entry_session_id.as_deref());
+                let d = if matches_session {
+                    pop_decision(c, entry_offset).or_else(|| c.filter.select(&entry_name).map(|(s, _)| s))
+                } else {
+                    let _ = pop_decision(c, entry_offset);
+                    None
+                };
                 c.next_offset = entry_offset + 1;
-                c.last_epoch = entry_epoch;
-                c.last_seq = entry_seq;
+                if matches_session {
+                    c.last_epoch = entry_epoch;
+                    c.last_seq = entry_seq;
+                }
                 if c.fixed {
                     advanced_fixed = true;
                 }
@@ -780,10 +938,38 @@ impl EventLog {
 
 fn record_drop_for_matching_locked(st: &mut EventLogState, event: &str) {
     let tail = st.tail_offset;
+    let sid = st.session_id.as_deref();
     for c in &mut st.consumers {
-        if c.alive && c.filter.select(event).is_some_and(|(selected, _)| selected) {
+        if c.alive && c.target.matches(sid) && c.filter.select(event).is_some_and(|(selected, _)| selected) {
             c.record_drop(tail);
         }
+    }
+}
+
+fn latest_session_epoch_and_tail(st: &EventLogState, target: &SessionTarget) -> (String, u64) {
+    if target.matches(st.session_id.as_deref()) {
+        return (st.session_epoch.clone(), st.next_seq.saturating_sub(1));
+    }
+    if let Some(last) = st.entries.iter().rev().find(|e| target.matches(e.session_id.as_deref())) {
+        return (last.session_epoch.clone(), last.seq);
+    }
+    match target {
+        SessionTarget::Exact(sid) => {
+            let prefix = format!("{sid}#");
+            if let Some((epoch, seq)) = st
+                .last_evicted_seq_by_epoch
+                .iter()
+                .filter_map(|(k, v)| k.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok()).map(|n| (n, k, *v)))
+                .max_by_key(|(n, _, _)| *n)
+                .map(|(_, k, v)| (k.clone(), v))
+            {
+                (epoch, seq)
+            } else {
+                (format!("{sid}#0"), 0)
+            }
+        }
+        SessionTarget::NoSession => ("#0".to_string(), 0),
+        SessionTarget::Any => (st.session_epoch.clone(), st.next_seq.saturating_sub(1)),
     }
 }
 
@@ -825,7 +1011,11 @@ fn compute_lag_range(
         None => {
             let max_old = st.last_evicted_seq_by_epoch.get(&c.last_epoch).copied().unwrap_or(c.last_seq);
             let from = c.last_seq.saturating_add(1);
-            (from, max_old, st.session_epoch.clone(), max_old)
+            let next_epoch = match c.target {
+                SessionTarget::Any => st.session_epoch.clone(),
+                _ => c.last_epoch.clone(),
+            };
+            (from, max_old, next_epoch, max_old)
         }
     }
 }
@@ -970,11 +1160,12 @@ fn commit_entry_locked(
         wire_json,
     });
 
+    let current_sid = st.session_id.as_deref();
     for c in &mut st.consumers {
         if !c.alive {
             continue;
         }
-        let decision = c.filter.select(event).map(|(sel, _)| sel);
+        let decision = c.target.matches(current_sid).then(|| c.filter.select(event).map(|(sel, _)| sel)).flatten();
         if c.decisions.len() < st.limits.capacity + 64 {
             c.decisions.push_back((offset, decision));
         }
@@ -1399,5 +1590,56 @@ mod event_log_tests {
         let HeadlessRecord::Event(ev2) = direct.record else { panic!("expected direct event") };
         assert!(!ev2.wire_json.contains("PURE_RUST_SEC"), "direct wire leaked: {}", ev2.wire_json);
         assert!(ev2.wire_json.contains("[[mare-value:rust]]"), "direct wire not projected: {}", ev2.wire_json);
+    }
+
+    #[tokio::test]
+    async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
+        let log = EventLog::with_limits(EventLogLimits {
+            capacity: 3,
+            max_bytes: 1024 * 1024,
+            max_event_bytes: 1024 * 1024,
+            block_limit: Duration::from_secs(5),
+        });
+        log.switch_session(Some("s1".into()));
+        let (_, epoch) = log.session_identity();
+        for n in 1..=5 {
+            log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+        }
+        // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline + lagged.
+        let mut at_boundary = log.subscribe_cursor(
+            SessionTarget::Exact("s1".into()),
+            Some(&epoch),
+            Some(2),
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+        );
+        assert_eq!(at_boundary.mode, mare_protocol::SubscribeMode::Replay);
+        assert_eq!(at_boundary.seq, 3);
+        let Some(CursorRecord::Event { event: first, .. }) = at_boundary.cursor.try_recv().unwrap() else { panic!() };
+        assert_eq!(first.seq, 3);
+
+        let mut evicted = log.subscribe_cursor(
+            SessionTarget::Exact("s1".into()),
+            Some(&epoch),
+            Some(1),
+            false,
+            Arc::new(|_| Some(true)),
+            None,
+        );
+        assert_eq!(evicted.mode, mare_protocol::SubscribeMode::Baseline);
+        assert_eq!(evicted.seq, 6);
+        let Some(CursorRecord::Lagged { from_seq, to_seq }) = evicted.cursor.try_recv().unwrap() else { panic!() };
+        assert_eq!((from_seq, to_seq), (2, 5));
+
+        // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
+        // and does not get s2 events.
+        log.switch_session(Some("s2".into()));
+        log.admit_json("agent/turn-end", serde_json::json!({"n": 6})).await.unwrap();
+        while let Ok(Some(rec)) = at_boundary.cursor.try_recv() {
+            if let CursorRecord::Event { event, .. } = rec {
+                assert_eq!(event.session_id.as_deref(), Some("s1"));
+            }
+        }
     }
 }

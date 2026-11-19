@@ -1,7 +1,7 @@
 //! The connection loop: stdio and peer entry points, bounded line reads, the request / response
 //! select loop.
 
-use super::dispatch::handle;
+use super::dispatch::handle_with_activations;
 use super::forward_ui::restore_ui;
 use super::inbound::fire_idle;
 use super::*;
@@ -164,7 +164,10 @@ async fn serve_inner<R, W>(
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
         approval_timeout: Cell::new(None),
-        event_filter: Arc::new(std::sync::RwLock::new(EventFilter::default())),
+        default_filter: RefCell::new(EventFilter::default()),
+        subscriptions: RefCell::new(HashMap::new()),
+        tracking_failure: RefCell::new(None),
+        sub_wake: Arc::new(tokio::sync::Notify::new()),
         ctx_id,
         fiber_uid: Cell::new(None),
         saved_ui: RefCell::new(vec![]),
@@ -178,7 +181,6 @@ async fn serve_inner<R, W>(
         closed: Cell::new(false),
         overflowed: Cell::new(false),
         overflow_notify: tokio::sync::Notify::new(),
-        tap_failure: RefCell::new(None),
         event_barrier,
         output_lost: Cell::new(false),
         inflight: Cell::new(0),
@@ -229,30 +231,34 @@ async fn serve_inner<R, W>(
         }
     }
 
-    // event stream → `event` / `lagged` / `dropped` notifications over shared session event log
-    let filter = conn.event_filter.clone();
-    let tap_config = Arc::downgrade(&host.kernel.shared_config());
-    let mut cursor = host.kernel.open_cursor(Arc::new(move |name| {
-        let tap_config = tap_config.upgrade()?;
-        let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-        let allowed = primary
-            || super::access::peer_allow_in(&cfg).iter().any(|pat| {
-                ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
-                    Some(prefix) => method.starts_with(prefix),
-                    None => pat == *method,
-                })
-            });
-        let extra = proto::headless::extract_public_extra(&cfg);
-        drop(cfg);
-        // A peer's `include` narrows, never widens: it only ever selects public events.
-        let selected = allowed
-            && (primary || proto::headless::is_public_with(name, &extra))
-            && filter.read().expect("event filter poisoned").wants(name, &extra);
-        let tracking = matches!(name, "status/changed" | "app/shutdown");
-        (selected || tracking).then_some(selected)
-    }));
-    let mut tap_failure = cursor.failure();
-    *conn.tap_failure.borrow_mut() = Some(tap_failure.clone());
+    // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
+    // sessions (never emits `event` lines on its own).
+    let mut tracking_cursor = host.kernel.event_log().open_scoped_cursor(
+        mare_kernel::SessionTarget::Any,
+        Arc::new(|name| matches!(name, "status/changed" | "app/shutdown").then_some(false)),
+        Some(conn.sub_wake.clone()),
+    );
+    *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
+    if primary {
+        let initial_target = match host.kernel.event_log().session_identity().0 {
+            Some(sid) => mare_kernel::SessionTarget::Exact(sid),
+            None => mare_kernel::SessionTarget::NoSession,
+        };
+        let filter = Arc::new(std::sync::RwLock::new(EventFilter::default()));
+        let outcome = host.kernel.event_log().subscribe_cursor(
+            initial_target.clone(),
+            None,
+            None,
+            true,
+            build_rpc_filter(&host, primary, Arc::clone(&filter)),
+            Some(conn.sub_wake.clone()),
+        );
+        conn.subscriptions.borrow_mut().insert(
+            initial_target,
+            SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+        );
+    }
+
     let ev_conn = conn.clone();
     let forward_record = |ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord| -> bool {
         match rec {
@@ -278,13 +284,13 @@ async fn serve_inner<R, W>(
                     ev_conn.fail_stream();
                     return false;
                 }
-                if ev.name == methods::STATUS_CHANGED {
+                if ev.name == methods::STATUS_CHANGED && !selected {
                     ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
                     if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
                         fire_idle(ev_conn, "idle");
                     }
                 }
-                if ev.name == "app/shutdown" {
+                if ev.name == "app/shutdown" && !selected {
                     fire_idle(ev_conn, "exited");
                 }
                 if selected {
@@ -294,33 +300,85 @@ async fn serve_inner<R, W>(
             }
         }
     };
-    let events = tokio::task::spawn_local(async move {
+    let mut drain_all = move |ev_conn: &Rc<Conn>| -> bool {
+        if ev_conn.has_tap_failure() {
+            ev_conn.fail_stream();
+            return false;
+        }
         loop {
-            let record = tokio::select! {
-                biased;
-                _ = tap_failure.changed() => {
-                    if tap_failure.borrow().is_some() {
-                        ev_conn.fail_stream();
+            match tracking_cursor.try_recv() {
+                Ok(Some(rec)) => {
+                    if !forward_record(ev_conn, rec) {
+                        return false;
                     }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    ev_conn.fail_stream();
+                    return false;
+                }
+            }
+        }
+        // Snapshot the buffered records out of each subscription without holding `RefCell` across `send`.
+        let drained = {
+            let mut subs = ev_conn.subscriptions.borrow_mut();
+            let mut batch = Vec::new();
+            let mut failed = false;
+            for slot in subs.values_mut() {
+                if slot.failure.borrow().is_some() {
+                    failed = true;
                     break;
                 }
-                rec = cursor.recv() => match rec { Some(r) => r, None => break },
-                barrier = event_barriers.recv() => {
-                    while let Ok(Some(rec)) = cursor.try_recv() {
-                        if !forward_record(&ev_conn, rec) {
-                            return;
+                loop {
+                    match slot.cursor.try_recv() {
+                        Ok(Some(rec)) => batch.push(rec),
+                        Ok(None) => break,
+                        Err(_) => {
+                            failed = true;
+                            break;
                         }
                     }
-                    if let Some(barrier) = barrier { let _ = barrier.send(()); }
-                    continue;
-                },
-            };
-            if tap_failure.borrow().is_some() {
-                ev_conn.fail_stream();
+                }
+                if failed {
+                    break;
+                }
+            }
+            (batch, failed)
+        };
+        if drained.1 {
+            ev_conn.fail_stream();
+            return false;
+        }
+        for rec in drained.0 {
+            if !forward_record(ev_conn, rec) {
+                return false;
+            }
+        }
+        true
+    };
+    let sub_wake = conn.sub_wake.clone();
+    let events = tokio::task::spawn_local(async move {
+        loop {
+            let notified = sub_wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !drain_all(&ev_conn) {
                 break;
             }
-            if !forward_record(&ev_conn, record) {
-                break;
+            tokio::select! {
+                biased;
+                _ = &mut notified => {}
+                barrier = event_barriers.recv() => {
+                    if !drain_all(&ev_conn) {
+                        return;
+                    }
+                    match barrier {
+                        Some(tx) => {
+                            let _ = tx.send(());
+                        }
+                        None => return,
+                    }
+                }
             }
         }
     });
@@ -472,12 +530,18 @@ async fn serve_inner<R, W>(
                     let settled = reload_settled(&c, &method, cancel.clone());
                     let request = REQUEST_CANCEL.scope(cancel, async {
                         settled.await?;
-                        handle(&c, &method, &params).await
+                        Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let outcome = if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
-                        request.await
+                    let (outcome, activations) = if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
+                        match request.await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
                     } else {
-                        mare_shared::authority::scope(super::services::grant(&c), request).await
+                        match mare_shared::authority::scope(super::services::grant(&c), request).await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
                     };
                     let reply = match outcome {
                         Ok(v) => Message::response(id.clone(), v),
@@ -485,6 +549,7 @@ async fn serve_inner<R, W>(
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.send(&reply);
+                        c.activate_subscriptions(activations);
                     }
                     if is_shutdown {
                         c.shutdown.set(true);
@@ -605,6 +670,7 @@ async fn serve_inner<R, W>(
     super::tree_hooks::disconnect(&conn).await;
     host.kernel.dispose_ctx(conn.ctx_id).await;
     conn.owned_disposers.borrow_mut().clear();
+    conn.subscriptions.borrow_mut().clear();
     events.abort();
     if primary {
         host.shutdown().await;
