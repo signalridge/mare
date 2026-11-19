@@ -71,7 +71,6 @@ async fn baseline_spi_contract_rules_and_replacement_refusal() {
                                 cut = {
                                     doc = "bad",
                                     expose = "spi",
-                                    access = "primary",
                                     scope = "host",
                                     baseline = true,
                                     optional = true,
@@ -99,7 +98,6 @@ async fn baseline_spi_contract_rules_and_replacement_refusal() {
                                 baseline_cut = {
                                     doc = "Snapshot cut",
                                     expose = "spi",
-                                    access = "primary",
                                     scope = "host",
                                     baseline = true,
                                 },

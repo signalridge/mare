@@ -32,18 +32,9 @@ return r"#,
 struct ConnRemote(std::rc::Weak<Conn>);
 
 impl mare_kernel::RemoteChannel for ConnRemote {
-    fn revoked(&self, event: &str) -> Option<String> {
+    fn revoked(&self, _event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
-        if conn.is_owner() {
-            return None;
-        }
-        if !super::services::permits(&conn, "hooks", "subscribe") {
-            return Some("hooks.subscribe is no longer granted to this peer".into());
-        }
-        if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
-            return Some("the event is no longer public".into());
-        }
-        None
+        (!conn.is_owner()).then(|| "hooks.subscribe is primary-only".into())
     }
 
     fn callbacks_active(&self) -> bool {

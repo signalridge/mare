@@ -14,7 +14,7 @@
 -- is boot's mare.Service.
 local cordis = require("cordis")
 
-local function method(doc, properties, order, access)
+local function method(doc, properties, order)
 	local props = {}
 	for k, v in pairs(properties or {}) do
 		props[k] = v
@@ -24,7 +24,6 @@ local function method(doc, properties, order, access)
 		expose = "lua",
 		params = { type = "object", properties = props, additionalProperties = false },
 		order = order or {},
-		access = access,
 	}
 end
 
@@ -32,25 +31,15 @@ local CONTRACT = {
 	methods = {
 		plugins = method("the plugin rows: name, origin, active, overrides"),
 		problems = method("the current problem lines"),
-		-- about the caller itself or a static fact: allowed while working for a peer (the old
-		-- ctx:provides / ctx:is_builtin were not access-checked)
-		is_builtin = method("whether plugin `name` is a built-in", { name = { type = "string" } }, { "name" }, "peer"),
-		-- the position alone, not the rows' origin / active / overrides: the tools registry orders
-		-- a registration by it, also when it registers for a peer (an RPC tools.register)
+		is_builtin = method("whether plugin `name` is a built-in", { name = { type = "string" } }, { "name" }),
 		plugin_row = method(
 			"plugin `name`'s row in the plugin list, 0 if it has none",
 			{ name = { type = "string" } },
-			{ "name" },
-			"peer"
+			{ "name" }
 		),
-		provides = method(
-			"whether the caller's fiber provides `name`",
-			{ name = { type = "string" } },
-			{ "name" },
-			"peer"
-		),
+		provides = method("whether the caller's fiber provides `name`", { name = { type = "string" } }, { "name" }),
 		reload = method("reload plugin `name`, or all plugins", { name = { type = "string" } }, { "name" }),
-		reload_barrier = method("wait until no reload is running", {}, {}, "peer"),
+		reload_barrier = method("wait until no reload is running", {}, {}),
 		reload_generation = method(
 			"the running (or latest) reload's generation: one more per plugin reload and per config row update"
 		),

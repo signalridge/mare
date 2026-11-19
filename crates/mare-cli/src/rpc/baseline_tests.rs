@@ -200,7 +200,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                 config: json!({
                     "model": "gated/stream",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read"] }
+                    "peer": { "allow": ["events.subscribe", "events.list", "baseline.read"] }
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -606,7 +606,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 config: json!({
                     "model": "faux/echo",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read"] }
+                    "peer": { "allow": ["events.subscribe", "events.list", "baseline.read"] }
                 }),
                 load_init: false,
                 project_trusted: false,

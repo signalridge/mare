@@ -23,7 +23,6 @@ return {
 				doc = "Register capability operations owned by this caller; removed automatically on disposal. "
 					.. "Paginated results return next_cursor; subsequent requests receive cursor.",
 				expose = "lua",
-				access = "primary",
 				registration = true,
 				lua = {
 					name = "string",
@@ -42,7 +41,6 @@ return {
 			supports = {
 				doc = "Whether a registered in-process provider serves this operation.",
 				expose = "lua",
-				access = "peer",
 				params = object({ operation = string }, { "operation" }),
 				order = { "operation" },
 				result = boolean,

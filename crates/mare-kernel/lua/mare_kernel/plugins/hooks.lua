@@ -32,7 +32,7 @@ return function(prims, Service)
 			subscribe = {
 				doc = "Subscribe `handle(event, mode, args)` to an event or decision point.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				params = {
 					type = "object",
 					properties = {

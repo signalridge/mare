@@ -292,7 +292,7 @@
           "name"
         ]
       },
-      "access": "peer"
+      "access": "primary"
     },
     "services.unregister": {
       "params": {
@@ -510,7 +510,7 @@
           "name"
         ]
       },
-      "access": "peer"
+      "access": "primary"
     },
     "providers.unregister": {
       "params": {
@@ -2030,7 +2030,7 @@
           "ok"
         ]
       },
-      "access": "peer"
+      "access": "primary"
     },
     "config.describe": {
       "params": {
@@ -2412,7 +2412,7 @@
           }
         }
       },
-      "access": "peer"
+      "access": "primary"
     },
     "compact": {
       "params": {

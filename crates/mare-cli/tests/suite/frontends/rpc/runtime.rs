@@ -335,6 +335,19 @@ fn rpc_jobs_peer_access_and_error_contracts() {
     let session_id = init["session_id"].as_str().unwrap().to_string();
     client.call("prompt", json!({ "text": "start job", "wait": true }));
 
+    // Prefix wildcard `"jobs.*"` grants nothing under exact-name authorization.
+    {
+        let mut wildcard_peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+        let w_init = wildcard_peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+        let w_methods = w_init["result"]["capabilities"]["methods"].as_array().unwrap();
+        for op in ["jobs.list", "jobs.read", "jobs.background", "jobs.cancel"] {
+            assert!(!w_methods.iter().any(|m| m == op), "`jobs.*` must not grant `{op}`: {w_methods:?}");
+        }
+    }
+
+    // Grant exact read methods first (`jobs.list`, `jobs.read`); `jobs.background` and `jobs.cancel` stay denied.
+    client.call("options.set", json!({ "values": { "peer": { "allow": ["jobs.list", "jobs.read"] } } }));
+
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     let peer_init = peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
     let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
@@ -342,11 +355,11 @@ fn rpc_jobs_peer_access_and_error_contracts() {
     assert!(peer_methods.iter().any(|m| m == "jobs.read"), "peer should see jobs.read: {peer_methods:?}");
     assert!(
         !peer_methods.iter().any(|m| m == "jobs.background"),
-        "peer must not be granted primary-only jobs.background: {peer_methods:?}"
+        "peer must not see ungranted jobs.background: {peer_methods:?}"
     );
     assert!(
         !peer_methods.iter().any(|m| m == "jobs.cancel"),
-        "peer must not be granted primary-only jobs.cancel: {peer_methods:?}"
+        "peer must not see ungranted jobs.cancel: {peer_methods:?}"
     );
 
     let listed = peer.call("jobs.list", json!({ "session_id": session_id }));
@@ -370,18 +383,23 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         peer.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "peer attempt" }));
     assert_eq!(kill_denied["error"]["data"]["code"], "denied", "{kill_denied}");
 
+    // Exact grants for `jobs.background` and `jobs.cancel` allow a peer to invoke them (Decision 6).
+    client.call(
+        "options.set",
+        json!({ "values": { "peer": { "allow": ["jobs.list", "jobs.read", "jobs.background", "jobs.cancel"] } } }),
+    );
+    let peer_bg = peer.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
+    assert_eq!(peer_bg["result"], json!({}), "peer jobs.background: {peer_bg}");
+
     let missing_bg = client.call_err("jobs.background", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_bg["data"]["code"], "jobs.unknown_job", "{missing_bg}");
-
-    let bg = client.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
-    assert_eq!(bg, json!({}), "jobs.background returns {{}} without ok flag: {bg}");
 
     let missing_cancel = client.call_err("jobs.cancel", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_cancel["data"]["code"], "jobs.unknown_job", "{missing_cancel}");
 
     let cancelled =
-        client.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }));
-    assert_eq!(cancelled, json!({}), "{cancelled}");
+        peer.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }));
+    assert_eq!(cancelled["result"], json!({}), "peer jobs.cancel: {cancelled}");
 
     drop(peer);
     client.shutdown_and_wait();

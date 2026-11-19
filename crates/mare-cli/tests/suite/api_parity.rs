@@ -1110,7 +1110,7 @@ fn jobs_contract_declares_derived_rpc_and_access_levels() {
         assert!(jobs.methods.contains_key(method), "jobs contract missing `{method}`");
     }
     for (method, expected_access) in
-        [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Primary), ("cancel", Access::Primary)]
+        [("list", Access::Peer), ("read", Access::Peer), ("background", Access::Peer), ("cancel", Access::Peer)]
     {
         let spec = &jobs.methods[method];
         assert_eq!(spec.expose, Expose::Both, "jobs.{method} must be expose = both");
@@ -1129,7 +1129,7 @@ fn status_contract_is_full_and_derived() {
     assert!(!status.methods.is_empty(), "status must have a full contract, not name-only");
     let get = status.methods.get("get").expect("status.get missing from contract");
     assert_eq!(get.expose, mare_kernel::contracts::Expose::Both);
-    assert_eq!(get.access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(get.access, mare_kernel::contracts::Access::PeerDefault);
     assert_eq!(get.scope, mare_kernel::contracts::Scope::Host);
     assert_eq!(get.result.get("title").and_then(Value::as_str), Some("mare.Status"));
 
@@ -1157,7 +1157,6 @@ fn query_contract_is_full_and_derived() {
 
     let supports = query.methods.get("supports").expect("query.supports missing from contract");
     assert_eq!(supports.expose, mare_kernel::contracts::Expose::Lua);
-    assert_eq!(supports.access, mare_kernel::contracts::Access::Peer);
 
     let register = query.methods.get("register").expect("query.register missing from contract");
     assert_eq!(register.expose, mare_kernel::contracts::Expose::Lua);
@@ -1270,10 +1269,12 @@ fn fs_contract_is_full_and_derived() {
     let contracts = contracts();
     let fs = contracts.get("fs").expect("fs contract missing");
     assert!(fs.full, "fs must have a full contract, not name-only");
-    for method in ["read", "write", "list", "stat"] {
+    for (method, expected_access) in
+        [("read", Access::Peer), ("write", Access::Primary), ("list", Access::Peer), ("stat", Access::Peer)]
+    {
         let spec = fs.methods.get(method).unwrap_or_else(|| panic!("fs.{method} missing from contracts/fs.lua"));
         assert!(matches!(spec.expose, Expose::Both | Expose::Remote), "fs.{method} must be remotely exposed");
-        assert_eq!(spec.access, Access::Peer, "fs.{method} must allow peer grant only via peer.allow");
+        assert_eq!(spec.access, expected_access, "fs.{method} access mismatch");
         assert!(
             !AWAITING_CONTRACT.contains(&format!("fs.{method}").as_str()),
             "fs.{method} still in AWAITING_CONTRACT"
@@ -1337,13 +1338,17 @@ fn spill_contract_is_full_and_derived() {
 
     let list_backends = spill.methods.get("list_backends").expect("spill.list_backends missing");
     assert_eq!(list_backends.expose, mare_kernel::contracts::Expose::Both);
-    assert_eq!(list_backends.access, mare_kernel::contracts::Access::Primary);
+    assert_eq!(list_backends.access, mare_kernel::contracts::Access::Peer);
     assert_eq!(list_backends.scope, mare_kernel::contracts::Scope::Host);
 
-    for name in ["save", "read", "delete"] {
+    for (name, expected_access) in [
+        ("save", mare_kernel::contracts::Access::Primary),
+        ("read", mare_kernel::contracts::Access::Peer),
+        ("delete", mare_kernel::contracts::Access::Primary),
+    ] {
         let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
         assert_eq!(method.expose, mare_kernel::contracts::Expose::Both, "{name}");
-        assert_eq!(method.access, mare_kernel::contracts::Access::Primary, "{name}");
+        assert_eq!(method.access, expected_access, "{name}");
         assert_eq!(method.scope, mare_kernel::contracts::Scope::Session, "{name}");
     }
 
@@ -1680,131 +1685,7 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[];
-    const EXEMPT_LOCAL_ACCESS: &[&str] = &[
-        "agent.abort",
-        "agent.abort_turn",
-        "agent.activity",
-        "agent.adopt_session",
-        "agent.append",
-        "agent.baseline_cut",
-        "agent.busy",
-        "agent.check_session_revision",
-        "agent.continue",
-        "agent.edit_queued",
-        "agent.follow_up",
-        "agent.halt",
-        "agent.interrupted",
-        "agent.messages",
-        "agent.move_queued",
-        "agent.notify",
-        "agent.pending_request",
-        "agent.persist_error",
-        "agent.prepare_commit",
-        "agent.prompt",
-        "agent.queue_custom",
-        "agent.queued",
-        "agent.register_activity",
-        "agent.session_revision",
-        "agent.set_messages",
-        "agent.set_pending_request",
-        "agent.set_queued",
-        "agent.set_session_id",
-        "agent.set_tool_states",
-        "agent.state",
-        "agent.step_participant",
-        "agent.step_preview",
-        "agent.step_state",
-        "agent.steer",
-        "agent.try_prompt",
-        "conversations.info",
-        "llm.active_scope",
-        "llm.alias_target",
-        "llm.auth_status",
-        "llm.base_url",
-        "llm.capabilities",
-        "llm.clamp_effort",
-        "llm.classify",
-        "llm.current",
-        "llm.describe_wire",
-        "llm.effort",
-        "llm.effort_options",
-        "llm.efforts",
-        "llm.explain_lines",
-        "llm.explain_params",
-        "llm.fingerprint",
-        "llm.global_effort",
-        "llm.has_api_key",
-        "llm.has_auth",
-        "llm.has_credentials",
-        "llm.logged_in",
-        "llm.model_default",
-        "llm.model_sources",
-        "llm.models",
-        "llm.no_browser",
-        "llm.param_list",
-        "llm.params_log",
-        "llm.providers",
-        "llm.raw_effort",
-        "llm.ready",
-        "llm.recent",
-        "llm.resolve",
-        "llm.restore_snapshot",
-        "llm.route_of",
-        "llm.scoped_effort",
-        "llm.side_requests_pending",
-        "llm.status_lines",
-        "llm.supports_remote_compact",
-        "llm.text_of",
-        "llm.wire_owner",
-        "mcp.catalog",
-        "message.get_type",
-        "query.register",
-        "query.supports",
-        "session.append_compaction",
-        "session.append_prune",
-        "session.available",
-        "session.child",
-        "session.children",
-        "session.claim_operation",
-        "session.commit",
-        "session.commit_step",
-        "session.entries",
-        "session.entry_id",
-        "session.file_changes",
-        "session.hold",
-        "session.id_of",
-        "session.info",
-        "session.leaf",
-        "session.live_snapshot",
-        "session.baseline_cut",
-        "session.open_transcript",
-        "session.path_to",
-        "session.persist_message",
-        "session.prepare_children",
-        "session.record_request",
-        "session.record_request_aborted",
-        "session.record_request_end",
-        "session.record_tool_state",
-        "session.records",
-        "session.release_operation",
-        "session.rewind_conversation",
-        "session.set_default_sandbox_mode",
-        "session.set_leaf",
-        "session.set_name",
-        "session.set_sandbox_mode",
-        "session.short_id",
-        "session.snapshot_context",
-        "session.switching",
-        "session.tool_state",
-        "theme.inspect",
-        "ui.keymap",
-        "ui.render_text",
-        "ui.transcript_title",
-        "ui.width",
-        "usage.cost_text",
-        "usage.quota_lines",
-        "usage.rate_limits",
-    ];
+    const EXEMPT_LOCAL_ACCESS: &[&str] = &[];
 
     let mut obs_bool_result = BTreeSet::new();
     let mut obs_next_cursor = BTreeSet::new();
@@ -1956,4 +1837,36 @@ fn contract_vocabulary_and_shape_invariants() {
     check_exempt_set("confined-snapshot", obs_confined, EXPECTED_CONFINED, &mut problems);
 
     assert!(problems.is_empty(), "API vocabulary/shape assertion failures:\n{}", problems.join("\n"));
+}
+
+#[test]
+fn a1_access_unification_invariants() {
+    use mare_kernel::contracts::Access;
+    let all = contracts();
+
+    let cells = all.get("cells").expect("cells contract missing");
+    for (m, expected) in [
+        ("start", Access::Primary),
+        ("wait", Access::Primary),
+        ("cancel", Access::Primary),
+        ("reset", Access::Primary),
+        ("list", Access::Peer),
+        ("status", Access::Peer),
+        ("catalog", Access::Peer),
+    ] {
+        assert_eq!(cells.methods[m].access, expected, "cells.{m} access mismatch");
+    }
+
+    let hooks = all.get("hooks").expect("hooks contract missing");
+    assert_eq!(hooks.methods["subscribe"].access, Access::Primary, "hooks.subscribe must be primary");
+
+    let proto = mare_protocol::schema();
+    let proto_methods = proto["methods"].as_object().unwrap();
+    for primary_method in ["services.register", "providers.register", "options.set", "state.compare_exchange"] {
+        assert_eq!(
+            proto_methods[primary_method]["access"].as_str(),
+            Some("primary"),
+            "{primary_method} must be primary"
+        );
+    }
 }

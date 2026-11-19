@@ -76,7 +76,6 @@ return {
 			get_type = {
 				doc = "Look up the normalized active spec for a registered custom message type (Lua-only).",
 				expose = "lua",
-				access = "peer",
 				lua = { custom_type = "string" },
 				order = { "custom_type" },
 			},

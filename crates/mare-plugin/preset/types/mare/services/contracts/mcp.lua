@@ -115,7 +115,7 @@ return {
 				}, { "messages" }),
 				errors = { "unknown_server", "connect_failed", "request_failed" },
 			},
-			catalog = { access = "peer" },
+			catalog = {},
 		},
 	},
 }

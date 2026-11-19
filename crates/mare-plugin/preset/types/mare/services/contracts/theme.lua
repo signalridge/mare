@@ -15,7 +15,7 @@ return {
 				result = list_of(theme_descriptor),
 			},
 			get = { doc = "The active theme snapshot.", expose = "both", access = "peer", result = theme_snapshot },
-			inspect = { doc = "Builtin, dynamic, inactive and override-only style tokens.", access = "peer" },
+			inspect = { doc = "Builtin, dynamic, inactive and override-only style tokens." },
 			register = {
 				doc = "Register a theme owned by the caller. Duplicate or invalid definitions fail without "
 					.. "changing state; releasing the registration removes only it, and releasing the "

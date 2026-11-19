@@ -37,29 +37,18 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
     }
 }
 
-/// A contract method is callable by the primary connection. A peer may call it only when the
-/// contract says `access = "peer"` and the session grants the operation name; `primary`
-/// methods are never grantable by pattern.
+/// A contract method is callable by the primary connection. A peer may call it when the
+/// contract says `access = "peer_default"`, or when the contract says `access = "peer"` and the
+/// session grants the exact operation name; `primary` methods are never grantable to peers.
 fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
     if conn.is_owner() {
         return true;
     }
-    if access != "peer" {
-        return false;
+    match access {
+        "peer_default" => true,
+        "peer" => conn.granted(&format!("{service}.{method}")),
+        _ => false,
     }
-    let op = format!("{service}.{method}");
-    super::access::PEER_DEFAULT_OPERATIONS.contains(&op.as_str()) || conn.granted(&op)
-}
-
-/// May this connection perform contract operation `service.method` (directly or through an
-/// entry point that performs it, such as `options.set`)?
-pub(super) fn permits(conn: &Conn, service: &str, method: &str) -> bool {
-    conn.is_owner()
-        || conn
-            .host
-            .kernel
-            .service_method(service, method)
-            .is_some_and(|spec| allowed(conn, service, method, spec.access_name()))
 }
 
 /// This connection's grant, for work it starts indirectly.
@@ -502,9 +491,6 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         || definition.methods.len() > 64
     {
         return Err(invalid("invalid service name or method count"));
-    }
-    if !conn.granted(&format!("service-register:{}", definition.name)) {
-        return Err(invalid("service registration is not allowed on this connection"));
     }
     if conn.service_registrations.borrow().len() >= 64 {
         return Err(invalid("service registration limit exceeded"));

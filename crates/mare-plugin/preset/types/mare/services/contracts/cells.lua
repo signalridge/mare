@@ -49,7 +49,7 @@ return {
 			start = {
 				doc = "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				scope = "session",
 				params = object({
 					code = string,
@@ -68,7 +68,7 @@ return {
 			wait = {
 				doc = "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				scope = "session",
 				params = object({
 					cell_id = string,
@@ -84,7 +84,7 @@ return {
 			cancel = {
 				doc = "Cancel an active cell owned by this caller.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				scope = "session",
 				params = object({ cell_id = string }, { "cell_id" }),
 				order = { "cell_id" },
@@ -110,7 +110,7 @@ return {
 			reset = {
 				doc = "Cancel active cells owned by this caller and release caller-owned retained VM state.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				scope = "session",
 				result = object({}),
 				errors = { "stop_unconfirmed" },

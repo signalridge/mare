@@ -118,46 +118,6 @@ pub(super) async fn options_set(
 ) -> std::result::Result<(), proto::RpcError> {
     let refuse = |code: proto::ErrorCode, message: String| proto::RpcError::core(code, message);
     let host = &conn.host;
-    // An option backed by a contract operation is that operation: the same authorization. By
-    // design (协调 2026-11-16, b12 #1) `model` and `effort` are not gated by `peer = true`: a peer
-    // may set them exactly when it holds `llm.set_model` / `llm.set_effort`.
-    for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
-        if values.contains_key(key) && !super::services::permits(conn, "llm", operation) {
-            return Err(refuse(
-                proto::ErrorCode::InvalidArguments,
-                format!("option `{key}` needs `llm.{operation}` on this connection"),
-            ));
-        }
-    }
-    if !conn.is_owner() {
-        // SPEC 5.9 第零部分第 8 条: a peer may write only what the option declares grantable
-        // (`peer = true`); model and effort are their `llm` operations, authorized above.
-        let grantable: Function = host
-            .lua()
-            .load(
-                r#"local key = ...
-                local plugin, option = key:match("^plugins%.([^.]+)%.([^.]+)")
-                local def
-                if plugin then
-                    def = mare._plugin_schemas and mare._plugin_schemas[plugin] and mare._plugin_schemas[plugin][option]
-                else
-                    def = mare.options and mare.options[key:match("^[^.]+")]
-                end
-                return def ~= nil and def.peer == true"#,
-            )
-            .set_name("=rpc/options.set peer")
-            .into_function()
-            .map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
-        for k in values.keys().filter(|k| !matches!(k.as_str(), "model" | "effort")) {
-            let ok: bool = grantable.call(k.as_str()).map_err(|e| refuse(proto::ErrorCode::Internal, e.to_string()))?;
-            if !ok {
-                return Err(refuse(
-                    proto::ErrorCode::InvalidArguments,
-                    format!("option `{k}` is not granted to peers; only the primary connection may modify it"),
-                ));
-            }
-        }
-    }
     let internal = super::failure;
     // validation problems and an owner's refusal may quote values: redacted before they leave
     // (batch 7 §1.7)

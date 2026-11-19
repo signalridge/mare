@@ -45,7 +45,7 @@ return {
 				doc = "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
 				expose = "both",
 				confined = true,
-				access = "peer",
+				access = "primary",
 				params = object({
 					path = string,
 					data_base64 = string,

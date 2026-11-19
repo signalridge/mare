@@ -17,7 +17,14 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                     config: json!({
                         "model": "faux/echo",
                         "plugins": { "permissions": { "enabled": false } },
-                        "peer": { "allow": ["*"] }
+                        "peer": { "allow": [
+                            "session.create",
+                            "message.register_type",
+                            "ui.register_entry_renderer",
+                            "ui.register_markdown_transform",
+                            "ui.transform_markdown",
+                            "message.append"
+                        ] }
                     }),
                     load_init: false,
                     project_trusted: false,
@@ -306,7 +313,14 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
                     config: json!({
                         "model": "faux/echo",
                         "plugins": { "permissions": { "enabled": false } },
-                        "peer": { "allow": ["*"] }
+                        "peer": { "allow": [
+                            "session.create",
+                            "message.register_type",
+                            "ui.register_entry_renderer",
+                            "ui.register_markdown_transform",
+                            "ui.transform_markdown",
+                            "message.append"
+                        ] }
                     }),
                     load_init: false,
                     project_trusted: false,

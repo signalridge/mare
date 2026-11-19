@@ -16,7 +16,7 @@ return {
 					.. "`prepend = false` keeps append order (`priority > 0` prepends when `prepend` is omitted); "
 					.. "`timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
 				expose = "both",
-				access = "peer",
+				access = "primary",
 				params = object({
 					event = string,
 					priority = integer,

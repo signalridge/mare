@@ -25,12 +25,13 @@ pub enum Expose {
     Both,
     Remote,
 }
-/// `primary`: only the primary connection, never grantable to a peer. `peer`: a peer may call it
-/// when the session grants the method name (`peer.allow`).
+/// `primary`: only the primary connection (default), never grantable to a peer. `peer`: a peer
+/// may call it when `peer.allow` lists the exact operation name. `peer_default`: open to any peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Primary,
     Peer,
+    PeerDefault,
 }
 /// The resource a method addresses. RPC callers name the session of a `session` method with
 /// a required `session_id`; Lua callers address their own session implicitly.
@@ -64,9 +65,6 @@ pub struct MethodSpec {
     /// The method declares its wire form (params/result, or it is remote): Lua callers are
     /// checked against it too. Doc-only Lua methods are not.
     pub typed: bool,
-    /// A lua/spi method that performs a public operation of the same service (`select_model`
-    /// performs `set_model`): calling it needs that operation's authorization.
-    pub authorizes: Option<String>,
     /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`), each
     /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
     /// proxy does not encode them.
@@ -107,25 +105,15 @@ pub struct ErrorSpec {
     pub data: Option<Json>,
 }
 
-/// May work done for a restricted caller (a peer's request) call `method`? Default deny: a
-/// remote method needs its own grant, a method that `authorizes` a public operation needs that
-/// operation's grant, and any other method only runs when its contract marks it
-/// `access = "peer"` (a read that is safe for any caller). Unrestricted work is not limited.
+/// May work done for a restricted caller (a peer's request) call `method`? In-process Lua/SPI
+/// operations are trusted once past the RPC bridge (SPEC §5.13.1); remote-exposed operations called
+/// indirectly still check the peer's grant. Unrestricted work is not limited.
 pub fn admits(service: &str, contract: &ServiceContract, method: &str) -> bool {
     if !mare_shared::authority::restricted() {
         return true;
     }
     let Some(spec) = contract.methods.get(method) else { return false };
-    if spec.remote() {
-        return mare_shared::authority::permits(service, method, spec.access_name());
-    }
-    if let Some(target) = spec.authorizes.as_deref() {
-        return contract
-            .methods
-            .get(target)
-            .is_some_and(|public| mare_shared::authority::permits(service, target, public.access_name()));
-    }
-    spec.access == Access::Peer
+    !spec.remote() || mare_shared::authority::permits(service, method, spec.access_name())
 }
 
 impl MethodSpec {
@@ -144,6 +132,7 @@ impl MethodSpec {
         match self.access {
             Access::Primary => "primary",
             Access::Peer => "peer",
+            Access::PeerDefault => "peer_default",
         }
     }
     pub fn scope_name(&self) -> &'static str {
@@ -367,7 +356,6 @@ struct MethodAttrs {
     result: Json,
     registration: Option<bool>,
     optional: Option<bool>,
-    authorizes: Json,
     callbacks: Json,
     lua: Json,
     errors: Json,
@@ -416,6 +404,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         |v| match v {
             "primary" => Some(Access::Primary),
             "peer" => Some(Access::Peer),
+            "peer_default" => Some(Access::PeerDefault),
             _ => None,
         },
         Access::Primary,
@@ -459,6 +448,9 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         order.pop();
     }
     let remote = matches!(expose, Expose::Both | Expose::Remote);
+    if !remote && table.contains_key("access")? {
+        return Err(error(service, format!("non-remote method `{method}` cannot declare `access`")));
+    }
     if remote && doc.is_empty() {
         return Err(error(service, format!("remote method `{method}` needs a doc")));
     }
@@ -482,10 +474,6 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     // a result may be any JSON value; validation wraps it the way calls do
     compile(service, &format!("`{method}` result"), &result_wrapper(&result))?;
     let typed = typed || remote;
-    let authorizes = table.get::<Option<String>>("authorizes")?;
-    if remote && authorizes.is_some() {
-        return Err(error(service, format!("remote method `{method}` is its own operation; drop authorizes")));
-    }
     // a callback is its LuaLS function type (Lua callers only), or a table declaring its wire
     // schemas so JSON callers can implement it via `callback.call`: { type, params?, order?,
     // result?, optional? }
@@ -585,7 +573,6 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         registration,
         optional,
         typed,
-        authorizes,
         callbacks,
         remote_callbacks,
         errors,
@@ -716,13 +703,6 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
                     name,
                     format!("`{method}` lists error `{unknown}`, which `errors` does not declare"),
                 ));
-            }
-        }
-        for (method, spec) in &methods {
-            if let Some(target) = &spec.authorizes
-                && !methods.get(target).is_some_and(MethodSpec::remote)
-            {
-                return Err(error(name, format!("`{method}` authorizes `{target}`, which is not a remote method")));
             }
         }
         let poisoned_allow = if methods.values().any(|spec| spec.poisoned.is_some()) {

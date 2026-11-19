@@ -17,8 +17,7 @@ function Contracts.base(class) end
 --- Contract selection and admission for the running owner (`prims.owner.current()`): the declared
 --- contract, or the runtime one in `options.contract`, never replaced by a different one; the value
 --- implements every required method, optional ones are functions or absent, a full contract
---- declares every function the value has, and an `authorizes` performer is overridden with its
---- public method. Nothing is registered. Raises when refused (the provide fails).
+--- declares every function the value has. Nothing is registered. Raises when refused (the provide fails).
 ---@param name string
 ---@param value any
 ---@param options? {contract?: table, unconfined?: boolean}

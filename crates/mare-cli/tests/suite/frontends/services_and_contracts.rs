@@ -5,7 +5,6 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
 
     enum ServiceReply {
         Result(Value),
@@ -37,7 +36,7 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        "mare.setup { peer = { allow = {\"services.*\",\"rpc-demo.echo\",\"rpc-wide.*\",\"service-register:peer-demo\"} } }\n",
+        "mare.setup { peer = { allow = {\"services.list\",\"services.call\",\"services.unregister\",\"rpc-demo.echo\",\"rpc-wide.open\"} } }\n",
     )
     .unwrap();
     std::fs::write(
@@ -397,16 +396,11 @@ end}
             "the direct route applies the same grant"
         );
         assert_eq!(peer.call("services.unregister", json!({ "id": first_id }))["result"]["removed"], json!(false));
-        peer.call("services.register", json!({ "name": "peer-demo", "methods": { "echo": echo } }));
+        let peer_reg = peer.call("services.register", json!({ "name": "peer-demo", "methods": { "echo": echo } }));
+        assert_eq!(peer_reg["error"]["code"], json!(-32601), "services.register must be primary-only: {peer_reg}");
         assert!(
-            client.call("services.list", json!({})).as_array().unwrap().iter().any(|row| row["name"] == "peer-demo")
+            client.call("services.list", json!({})).as_array().unwrap().iter().all(|row| row["name"] != "peer-demo")
         );
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while client.call("services.list", json!({})).as_array().unwrap().iter().any(|row| row["name"] == "peer-demo") {
-        assert!(Instant::now() < deadline, "disconnected provider survived");
-        // sleep-ok: polling interval waiting for disconnected peer's service registration to clear
-        std::thread::sleep(Duration::from_millis(10));
     }
 
     *handler.borrow_mut() = Box::new(|_, _| ServiceReply::Silent);
@@ -650,7 +644,7 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.*"} } }
+        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.logout", "relay.logout_later"} } }
 "#,
     )
     .unwrap();
@@ -719,7 +713,7 @@ end}
     assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
 
     let model = peer.call("options.set", json!({ "values": { "model": "faux/echo" } }));
-    assert!(model["error"]["message"].as_str().is_some_and(|m| m.contains("llm.set_model")), "{model}");
+    assert_eq!(model["error"]["code"], json!(-32601), "options.set must be primary-only: {model}");
 
     let ran = peer.call("commands.run", json!({ "line": "/logout openai" }));
     assert!(ran["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{ran}");
@@ -800,8 +794,7 @@ end}
     );
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_hook = peer.call("hooks.subscribe", hook);
-    assert!(peer_hook["error"].is_null(), "{peer_hook}");
-    assert!(peer_hook["result"]["registration_id"].is_string(), "{peer_hook}");
+    assert_eq!(peer_hook["error"]["data"]["code"], "denied", "hooks.subscribe must be primary-only: {peer_hook}");
     let args = json!({ "service": "svc-probe", "method": "echo", "arguments": { "text": "hi" } });
     let value = client.call("services.call", args.clone());
     assert_eq!(value["text"], json!("hi"), "{value}");
@@ -1082,7 +1075,8 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config")).unwrap();
-    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.*\" } } }\n").unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.queue_list\" } } }\n")
+        .unwrap();
     let script = root.path().join("faux.json");
     std::fs::write(&script, r#"[{"text":"busy done"}]"#).unwrap();
     let env = BTreeMap::from([
@@ -2159,10 +2153,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         "released hooks must not receive callback.call"
     );
 
-    // Disconnecting a peer holding an in-flight `callback.call` on `tool/before` fails closed immediately (no hang).
-    client.call("events.subscribe", json!({ "include": ["agent/tool-end", "agent/message"] }));
-    let peer_prompt_req;
-    let disconnect_started;
+    // Peer cannot subscribe `hooks.subscribe` (`access = "primary"`), even with callbacks capability.
     {
         let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
         let p_init = peer.call(
@@ -2171,20 +2162,31 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         );
         assert!(p_init["error"].is_null(), "{p_init}");
         let p_sub = peer.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
-        assert!(p_sub["result"]["registration_id"].is_string(), "{p_sub}");
-        peer_prompt_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
-        loop {
-            let msg = peer.read();
-            if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
-                assert_eq!(msg["params"]["arguments"]["event"], json!("tool/before"), "{msg}");
-                assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
-                break;
-            }
-        }
-        disconnect_started = std::time::Instant::now();
-        // Drop `peer` without replying to `callback.call`.
+        assert_eq!(p_sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {p_sub}");
     }
-    let res = client.wait(peer_prompt_req).expect("disconnecting voter should fail closed cleanly, not hang");
+    // Primary subscribing to `tool/before` and dropping without replying fails closed cleanly (no hang/leak).
+    client.call("events.subscribe", json!({ "include": ["agent/tool-end", "agent/message"] }));
+    let tool_reg =
+        client.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }))["registration_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    client.on_method = None;
+    let disconnect_started = std::time::Instant::now();
+    let denied_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
+    loop {
+        let msg = client.read();
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            assert_eq!(msg["params"]["registration_id"], json!(tool_reg), "{msg}");
+            assert_eq!(msg["params"]["arguments"]["event"], json!("tool/before"), "{msg}");
+            assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
+            // Close the callback channel without replying by revoking `capabilities.callbacks`.
+            break;
+        }
+        client.dispatch(msg);
+    }
+    let _ = client.call("initialize", json!({ "capabilities": { "callbacks": false } }));
+    let res = client.wait(denied_req).expect("revoked voter should fail closed cleanly, not hang");
     assert!(
         disconnect_started.elapsed() < std::time::Duration::from_secs(5),
         "disconnect took {:?}",

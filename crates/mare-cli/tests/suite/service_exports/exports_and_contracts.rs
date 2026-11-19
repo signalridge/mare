@@ -512,7 +512,7 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
                 read = function() return 1 end}, {contract = {methods = {
                 op = {doc = 'o', expose = 'both', access = 'primary', result = {type = 'object'}},
                 internal = {doc = 'i'},
-                read = {doc = 'r', access = 'peer'}}}})
+                read = {doc = 'r', expose = 'both', access = 'peer', result = {type = 'number'}}}}})
             PROBE = C.cordis:get('scope-probe')
         "#,
         )
@@ -540,8 +540,8 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
         let (direct, spawned, timer, branch, internal, read): (bool, bool, bool, bool, bool, bool) =
             mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
         assert!(!direct && !spawned && !timer && !branch, "a primary-only operation ran for a peer");
-        assert!(!internal, "default deny: an internal method not marked for peers is refused");
-        assert!(read, "an internal read marked access = peer runs");
+        assert!(internal, "in-process Lua methods are trusted once past the RPC bridge (SPEC §5.13.1)");
+        assert!(read, "a remote method marked access = peer runs");
         exec(&host, "assert(CALLS == 0); PROBE:op(); assert(CALLS == 1, 'host code is not restricted')").await;
         host.shutdown().await;
     })
@@ -571,14 +571,15 @@ async fn spi_setters_need_the_public_operation_and_share_its_constraints() {
             local spi = P --[[@as mare.LlmSpi]]
             local a, ea = pcall(spi.select_model, spi, 'faux/echo2', {save = false, checked = true})
             local b, eb = pcall(P.set_model, P, 'faux/echo2', {save = false})
-            return a, b, ea.code, eb.code
+            return a, b, type(ea) == 'table' and ea.code or '', type(eb) == 'table' and eb.code or ''
         "#,
             )
             .into_function()
             .unwrap();
         let (spi_ok, public_ok, spi_code, public_code): (bool, bool, String, String) =
             mare_shared::authority::scope(only_reads, run.call_async(())).await.unwrap();
-        assert!(!spi_ok && !public_ok && spi_code == "denied" && public_code == "denied");
+        assert!(spi_ok && spi_code.is_empty(), "in-process SPI select_model is trusted");
+        assert!(!public_ok && public_code == "denied", "remote set_model remains gated for peers");
         // one provider constraint, seen by both the public setter and restoration
         exec(
             &host,

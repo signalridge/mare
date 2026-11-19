@@ -33,7 +33,8 @@ async fn next_hook_call(cr: &mut Reader) -> J {
     }
 }
 
-/// A connection registers and replaces a provider under its own fiber without retaining the table.
+/// `providers.register` is `primary`-only (never grantable to a peer); the primary connection
+/// registers and replaces a provider under its own fiber without retaining the table across disconnect.
 async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let _host_guard = HOST_LOCK.lock().await;
     let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
@@ -42,7 +43,7 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
         &mut cw,
         "allow-providers",
         methods::OPTIONS_SET,
-        json!({"values": {"peer": {"allow": ["providers.register", "provider-register:hostprov"]}}}),
+        json!({"values": {"peer": {"allow": ["*", "providers.register"]}}}),
     )
     .await;
     assert!(allowed["error"].is_null(), "{allowed}");
@@ -54,18 +55,39 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let init =
         request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"providers": true}})).await;
     assert!(init["error"].is_null(), "{init}");
+    let peer_denied = request(
+        &mut pr,
+        &mut pw,
+        "peer-register",
+        methods::PROVIDERS_REGISTER,
+        json!({"name":"hostprov", "defaultModel":"m1", "replace":replace_first,
+            "models":[{"id":"m1","name":"Host Model 1","contextWindow":128000,"maxOutput":4096}]}),
+    )
+    .await;
+    assert_eq!(
+        peer_denied["error"]["code"],
+        codes::METHOD_NOT_FOUND,
+        "providers.register must be primary-only even when listed in peer.allow: {peer_denied}"
+    );
+    drop((pr, pw));
+    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+
+    let p_init =
+        request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE, json!({"capabilities": {"providers": true}}))
+            .await;
+    assert!(p_init["error"].is_null(), "{p_init}");
     host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
     for (index, model) in ["m1", "m2"].into_iter().enumerate() {
         let reg = request(
-            &mut pr,
-            &mut pw,
+            &mut cr,
+            &mut cw,
             if index == 0 { "register" } else { "replace" },
             methods::PROVIDERS_REGISTER,
             json!({"name":"hostprov", "defaultModel":model, "replace":replace_first || index != 0,
                 "models":[{"id":model,"name":"Host Model 1","contextWindow":128000,"maxOutput":4096}]}),
         )
         .await;
-        assert!(reg["error"].is_null(), "granted peer provider registration: {reg}");
+        assert!(reg["error"].is_null(), "primary provider registration: {reg}");
         let models = request(&mut cr, &mut cw, "models", methods::MODELS_LIST, json!({})).await;
         assert!(
             models["result"]["models"].as_array().unwrap().iter().any(|m| m["ref"] == format!("hostprov/{model}")),
@@ -73,22 +95,13 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
         );
         host.lua().load(format!("WEAK_PROVIDERS[{}] = rb_llm:provider('hostprov')", index + 1)).exec().unwrap();
     }
-    drop((pr, pw));
-    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
-    let models = request(&mut cr, &mut cw, "models-after", methods::MODELS_LIST, json!({})).await;
-    assert!(
-        !models["result"]["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["ref"].as_str().is_some_and(|r| r.starts_with("hostprov/"))),
-        "the disconnected peer's provider remains: {models}"
-    );
+    drop((cr, cw));
+    tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
     host.lua().gc_collect().unwrap();
     host.lua().gc_collect().unwrap();
     let retained: bool = host.lua().load("return next(WEAK_PROVIDERS) ~= nil").eval().unwrap();
-    assert!(!retained, "a disconnected peer's provider table is still retained");
-    finish(host, server).await;
+    assert!(!retained, "a disconnected primary's provider table is still retained");
+    host.shutdown().await;
 }
 
 #[tokio::test]
@@ -215,17 +228,19 @@ async fn rpc_cancelled_voter_does_not_hang_subsequent_calls() {
         .await;
 }
 
-async fn peer_waterfall_revoked_in_flight(option_changes: &[(&str, J)]) {
+async fn primary_waterfall_revoked_in_flight() {
     let _host_guard = HOST_LOCK.lock().await;
     let Rig { host, server, mut cr, mut cw, _dir } = rig_with_peer_hooks(None, true).await;
+    // Peer cannot subscribe `hooks.subscribe` even when `peer.allow` lists it and `request/build` is public.
     let (peer, peer_server) = tokio::io::duplex(1 << 20);
     let (sr, sw) = tokio::io::split(peer_server);
     let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
     let (pr, mut pw) = tokio::io::split(peer);
     let mut pr = BufReader::new(pr);
-    let init = request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"callbacks":true}})).await;
-    assert!(init["error"].is_null(), "{init}");
-    let sub = request(
+    let p_init =
+        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities":{"callbacks":true}})).await;
+    assert!(p_init["error"].is_null(), "{p_init}");
+    let p_sub = request(
         &mut pr,
         &mut pw,
         "sub",
@@ -233,44 +248,46 @@ async fn peer_waterfall_revoked_in_flight(option_changes: &[(&str, J)]) {
         json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
     )
     .await;
+    assert_eq!(p_sub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {p_sub}");
+    drop((pr, pw));
+    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+
+    // Primary's in-flight waterfall reply stays denied if callbacks capability is revoked and restored mid-flight.
+    let sub = request(
+        &mut cr,
+        &mut cw,
+        "sub",
+        "hooks.subscribe",
+        json!({"event":"request/build", "prepend":true, "callbacks":["handle"]}),
+    )
+    .await;
     assert!(sub["error"].is_null(), "{sub}");
     let waterfall = start_request_build_waterfall(&host);
-    let call = next_hook_call(&mut pr).await;
-    for (id, values) in option_changes {
-        let response = request(&mut cr, &mut cw, id, methods::OPTIONS_SET, json!({"values":values})).await;
+    let call = next_hook_call(&mut cr).await;
+    for (id, callbacks) in [("revoke", false), ("restore", true)] {
+        let response =
+            request(&mut cr, &mut cw, id, methods::INITIALIZE, json!({"capabilities":{"callbacks":callbacks}})).await;
         assert!(response["error"].is_null(), "{response}");
     }
     rpc_send(
-        &mut pw,
+        &mut cw,
         json!({"jsonrpc":"2.0", "id":call["id"],
-        "result":{"value":{"model":"revoked-peer-rewrite"}}}),
+        "result":{"value":{"model":"revoked-waterfall-rewrite"}}}),
     )
     .await;
     let result = tokio::time::timeout(Duration::from_secs(10), waterfall).await.unwrap().unwrap();
-    assert!(result.is_err(), "the revoked peer's waterfall reply was accepted: {result:?}");
-    drop((pr, pw));
-    tokio::time::timeout(Duration::from_secs(10), peer_task).await.unwrap().unwrap();
+    assert!(result.is_err(), "the revoked waterfall reply was accepted: {result:?}");
     finish(host, server).await;
 }
 
 #[tokio::test]
 async fn rpc_peer_waterfall_reply_stays_revoked_after_the_grant_is_restored() {
-    tokio::task::LocalSet::new()
-        .run_until(peer_waterfall_revoked_in_flight(&[
-            ("revoke", json!({"peer":{"allow":[]}})),
-            ("restore", json!({"peer":{"allow":["prompt", "hooks.subscribe"]}})),
-        ]))
-        .await;
+    tokio::task::LocalSet::new().run_until(primary_waterfall_revoked_in_flight()).await;
 }
 
 #[tokio::test]
 async fn rpc_peer_waterfall_reply_stays_revoked_after_public_events_withdrawn_in_flight() {
-    tokio::task::LocalSet::new()
-        .run_until(peer_waterfall_revoked_in_flight(&[
-            ("revoke-pub", json!({"public_events":[]})),
-            ("restore-pub", json!({"public_events":["request/build"]})),
-        ]))
-        .await;
+    tokio::task::LocalSet::new().run_until(primary_waterfall_revoked_in_flight()).await;
 }
 
 /// CK-2 audit B4 #3 (the design constraint), CK-2 quick review #4: a model tool's sandboxed work

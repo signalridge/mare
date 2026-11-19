@@ -45,7 +45,7 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
     for point in ["fs/write-intent", "fs/edit-intent"] {
         let hooks = json!({ "event": point, "callbacks": ["handle"] });
         let refused = peer.call("hooks.subscribe", hooks.clone(), |_| json!(null));
-        assert_eq!(err_code(&refused), -32602, "a peer voting on {point}: {refused}");
+        assert_eq!(refused["error"]["data"]["code"], "denied", "a peer voting on {point}: {refused}");
         let sub = s.primary.call("hooks.subscribe", hooks, |_| json!(null));
         assert!(sub["error"].is_null(), "{point}: {sub}");
     }

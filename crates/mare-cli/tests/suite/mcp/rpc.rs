@@ -310,7 +310,7 @@ fn rpc_mcp_peer_access_and_error_contracts() {
         home.join("config/init.lua"),
         format!(
             r#"
-mare.setup {{ model = "faux/echo", peer = {{ allow = {{ "mcp.*" }} }} }}
+mare.setup {{ model = "faux/echo", peer = {{ allow = {{ "mcp.list_servers", "mcp.list_tools", "mcp.list_resources", "mcp.read_resource", "mcp.list_prompts", "mcp.get_prompt", "mcp.connect", "mcp.reconnect" }} }} }}
 mare.plugin("mcp", {{ servers = {{
   rich = {{ command = {bin}, args = {{ "scripted", {} }}, tier = "direct", required = true }},
   lazy = {{ command = {bin}, args = {{ "scripted", {} }}, tier = "deferred" }},

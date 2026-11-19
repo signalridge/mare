@@ -302,7 +302,7 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("init.lua"),
-        "mare.setup { peer = { allow = {\"services.list\",\"theme.*\",\"registrations.release\",\"llm.*\"} } }\n",
+        "mare.setup { peer = { allow = {\"services.list\",\"theme.register\",\"theme.preview\",\"registrations.release\",\"llm.list_models\",\"llm.logout\"} } }\n",
     )
     .unwrap();
     let script = root.path().join("faux.json");
