@@ -1704,15 +1704,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             Ok(serde_json::to_value(info).unwrap_or(J::Null))
         }
-        methods::OUTPUT_BACKENDS
-        | methods::OUTPUT_SPILL
-        | methods::OUTPUT_READ
-        | methods::OUTPUT_RELEASE
-        | methods::OUTPUT_SPILL_BYTES
-        | methods::OUTPUT_READ_BYTES => {
-            let request = super::output::parse(method, p).map_err(invalid)?;
-            super::output::output(conn, request).await.map_err(internal)
-        }
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
             let notify_when_idle = mp.notify_when_idle;

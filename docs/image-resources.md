@@ -1,14 +1,14 @@
 # Output-backed image resources
 
 A historical image node can retain a resource description instead of PNG bytes.
-`ctx.ui:artifact_image(artifact, opts)` binds a saved output locator and digest to
+`ctx.ui:artifact_image(artifact, opts)` binds a saved spill locator and digest to
 its current session generation. The default loader reads through the same
-`output` service and validates owner before and after the read, byte size and
+`spill` service and validates owner before and after the read, byte size and
 SHA-256. It does not parse a locator, open an arbitrary path, execute a helper or
 create another persistent store.
 
 ```lua
-local saved = ctx.output:save_bytes(owner.id, png)
+local saved = ctx.spill:save_bytes(owner.id, png)
 local node = ctx.ui:artifact_image({
   session_id = owner.id, handle = saved.handle,
   sha256 = mare.crypto.sha256(png), width = width, height = height,
@@ -76,7 +76,7 @@ is omitted on encode and rejected on decode. A Lua frontend can decode only by
 rebinding to a resolver namespace already registered in that host.
 
 For namespace `output`, the JSON key fields are `session_id`, `generation`,
-`handle` and `sha256`. Keep `handle` opaque. Read it with `output.readBytes` on
+`handle` and `sha256`. Keep `handle` opaque. Read it with `spill.read` (`encoding: "base64"`) on
 the originating RPC connection, apply the same size limit and verify SHA-256.
 That existing method enforces the connection's actual session owner and output
 backend namespace; resource metadata grants no additional access. A remote

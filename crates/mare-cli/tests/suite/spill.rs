@@ -10,40 +10,40 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
         let valid: bool = eval(
             &h,
             r#"
-            local output = C.cordis:get("output")
+            local spill = C.cordis:get("spill")
             local changes = {}
-            C.cordis:on("output/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
+            C.cordis:on("spill/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
             local backend = mare.spill.new_local({root="registered-recovery",cleanup_period_days=0})
-            local unregister = output:register("archive", backend)
-            assert(not pcall(output.register, output, "archive", backend))
-            local saved = output:save("producer", "registered text", {backend="archive"})
+            local unregister = spill:register("archive", backend)
+            assert(not pcall(spill.register, spill, "archive", backend))
+            local saved = spill:save_owned("producer", "registered text", {backend="archive"})
             assert(saved.backend == "archive")
             local old_custom = backend.save("producer", "unwrapped native handle")
-            assert(not pcall(output.read, output, "producer", old_custom.handle))
-            assert(not pcall(output.read_bytes, output, "producer", old_custom.handle))
-            assert(not pcall(output.remove, output, "producer", old_custom.handle))
+            assert(not pcall(spill.read_owned, spill, "producer", old_custom.handle))
+            assert(not pcall(spill.read_bytes, spill, "producer", old_custom.handle))
+            assert(not pcall(spill.remove_owned, spill, "producer", old_custom.handle))
             backend.remove("producer", old_custom.handle)
-            local listing = output:list()
+            local listing = spill:list_backends().data
             listing[1].name = "changed copy"
-            assert(output:list()[1].name == "archive")
-            assert(output:read("producer", saved.handle).content == "registered text")
-            assert(not pcall(output.read, output, "other-session", saved.handle))
-            local image = output:save_bytes("producer", string.char(0,255), {backend="archive"})
-            assert(output:read_bytes("producer", image.handle).bytes == string.char(0,255))
-            output:remove("producer", saved.handle)
-            output:remove("producer", image.handle)
+            assert(spill:list_backends().data[1].name == "archive")
+            assert(spill:read_owned("producer", saved.handle).content == "registered text")
+            assert(not pcall(spill.read_owned, spill, "other-session", saved.handle))
+            local image = spill:save_bytes("producer", string.char(0,255), {backend="archive"})
+            assert(spill:read_bytes("producer", image.handle).bytes == string.char(0,255))
+            spill:remove_owned("producer", saved.handle)
+            spill:remove_owned("producer", image.handle)
             unregister()
             unregister()
-            assert(not pcall(output.read, output, "producer", saved.handle))
+            assert(not pcall(spill.read_owned, spill, "producer", saved.handle))
             local replacement = mare.spill.new_local({root="different-archive",cleanup_period_days=0})
             local invoked = false
             local underlying_read = replacement.read
             replacement.read = function(...) invoked=true; return underlying_read(...) end
-            local unmount = output:register("archive", replacement)
-            local ok, mismatch = pcall(output.read, output, "producer", saved.handle)
+            local unmount = spill:register("archive", replacement)
+            local ok, mismatch = pcall(spill.read_owned, spill, "producer", saved.handle)
             assert(not ok and tostring(mismatch):find("namespace changed",1,true) and not invoked)
             unmount()
-            assert(not pcall(output.save, output, "producer", "x", {backend="missing"}))
+            assert(not pcall(spill.save_owned, spill, "producer", "x", {backend="missing"}))
             local broken = mare.spill.new_local({root="broken-recovery",cleanup_period_days=0})
             local invalid_ref
             local implementation = {}
@@ -53,18 +53,18 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
                 invalid_ref.size = -1
                 return invalid_ref
             end
-            local withdraw = output:register("broken", implementation)
-            assert(not pcall(output.save, output, "producer", "unadvertised", {backend="broken"}))
+            local withdraw = spill:register("broken", implementation)
+            assert(not pcall(spill.save_owned, spill, "producer", "unadvertised", {backend="broken"}))
             assert(not pcall(broken.read, "producer", invalid_ref.handle))
             withdraw()
             assert(table.concat(changes, "|") == "archive:registered|archive:removed|archive:registered|archive:removed|broken:registered|broken:removed")
-            -- a raw handle of the default spill store reads through output (flip batch: plugin
+            -- a raw handle of the default spill store reads through spill (flip batch: plugin
             -- producers return raw handles); removing stays with its producer
             local bare = mare.spill.save("producer", "bare text")
-            assert(output:read("producer", bare.handle).content == "bare text")
-            assert(output:read_bytes("producer", bare.handle).bytes == "bare text")
-            assert(not pcall(output.read, output, "other", bare.handle))
-            assert(not pcall(output.remove, output, "producer", bare.handle))
+            assert(spill:read_owned("producer", bare.handle).content == "bare text")
+            assert(spill:read_bytes("producer", bare.handle).bytes == "bare text")
+            assert(not pcall(spill.read_owned, spill, "other", bare.handle))
+            assert(not pcall(spill.remove_owned, spill, "producer", bare.handle))
             mare.spill.remove("producer", bare.handle)
             return true
         "#,
@@ -453,7 +453,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     std::fs::write(
         config.join("init.lua"),
         format!(
-            "mare.plugin(\"output\", {{root={},cleanup_period_days=0}})\n",
+            "mare.plugin(\"spill\", {{root={},cleanup_period_days=0}})\n",
             json!(output_root.display().to_string())
         ),
     )
@@ -465,21 +465,27 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
     client.call("initialize", json!({ "protocolVersion": "2.0" }));
     client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
-    assert_eq!(client.call("output.backends", json!({})), json!([{ "name": "local", "selected": true }]));
-    client.call_err("output.spill", json!({ "content": "x", "backend": "missing" }));
-
+    assert_eq!(
+        client.call("spill.list_backends", json!({})),
+        json!({ "data": [{ "name": "local", "selected": true }] })
+    );
     let original = client.call("session.fork", json!({}));
     assert!(
         original["id"].as_str().is_some_and(|s| !s.is_empty())
             && original["path"].as_str().is_some_and(|s| !s.is_empty()),
         "{original}"
     );
+    client.call_err("spill.save", json!({ "session_id": original["id"], "content": "x", "backend": "missing" }));
 
     let mut data: Vec<u8> = (0u8..=255).cycle().take(256 * 511).collect();
     data.extend_from_slice(b"\x00\xff\x89PNG\r\n\x1a\n");
     let saved = client.call(
-        "output.spillBytes",
-        json!({ "data": base64::engine::general_purpose::STANDARD.encode(&data), "backend": "local" }),
+        "spill.save",
+        json!({
+            "session_id": original["id"],
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(&data),
+            "backend": "local"
+        }),
     );
     assert!(saved["size"] == data.len() as u64 && saved.get("path").is_none(), "{saved}");
 
@@ -494,17 +500,25 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     let mut home_files = Vec::new();
     walk_files(&home, &mut home_files);
     let types: Vec<PathBuf> =
-        home_files.into_iter().filter(|p| p.ends_with("types/mare/services/output.lua")).collect();
-    assert!(!types.is_empty() && std::fs::read_to_string(&types[0]).unwrap().contains("mare.OutputService"));
+        home_files.into_iter().filter(|p| p.ends_with("types/mare/services/spill.gen.lua")).collect();
+    assert!(!types.is_empty() && std::fs::read_to_string(&types[0]).unwrap().contains("mare.SpillService"));
 
     let mut recovered = Vec::new();
     let mut cursor = 0u64;
     loop {
-        let page =
-            client.call("output.readBytes", json!({ "handle": saved["handle"], "cursor": cursor, "limit": 999 }));
-        let chunk = base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap();
+        let page = client.call(
+            "spill.read",
+            json!({
+                "session_id": original["id"],
+                "handle": saved["handle"],
+                "encoding": "base64",
+                "cursor": cursor,
+                "limit": 999
+            }),
+        );
+        let chunk = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();
         recovered.extend_from_slice(&chunk);
-        let next_byte = page["nextByte"].as_u64().unwrap();
+        let next_byte = page["next_byte"].as_u64().unwrap();
         assert!(page["size"] == data.len() as u64 && next_byte > cursor, "{page}");
         cursor = next_byte;
         if !page["more"].as_bool().unwrap() {
@@ -514,20 +528,33 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     assert_eq!(recovered, data);
 
     for encoded in ["!", "AA", "AA==\n", "AB=="] {
-        client.call_err("output.spillBytes", json!({ "data": encoded }));
+        client.call_err("spill.save", json!({ "session_id": original["id"], "data_base64": encoded }));
     }
-    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "limit": 0 }));
-    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "cursor": data.len() + 1 }));
-    client.call_err("output.readBytes", json!({ "handle": saved["handle"], "path": "/secret" }));
+    client.call_err(
+        "spill.read",
+        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "limit": 0 }),
+    );
+    client.call_err(
+        "spill.read",
+        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "cursor": data.len() + 1 }),
+    );
+    client.call_err(
+        "spill.read",
+        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64", "path": "/secret" }),
+    );
 
     let fork = client.call("session.fork", json!({}));
     assert_ne!(fork["id"], original["id"]);
-    client.call_err("output.readBytes", json!({ "handle": saved["handle"] }));
+    client.call_err("spill.read", json!({ "session_id": fork["id"], "handle": saved["handle"], "encoding": "base64" }));
     client.call("session.resume", json!({ "session": original["path"] }));
-    let page = client.call("output.readBytes", json!({ "handle": saved["handle"] }));
-    assert_eq!(base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap(), data);
-    client.call("output.release", json!({ "handle": saved["handle"] }));
-    client.call_err("output.readBytes", json!({ "handle": saved["handle"] }));
+    let page = client
+        .call("spill.read", json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64" }));
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap(), data);
+    client.call("spill.remove", json!({ "session_id": original["id"], "handle": saved["handle"] }));
+    client.call_err(
+        "spill.read",
+        json!({ "session_id": original["id"], "handle": saved["handle"], "encoding": "base64" }),
+    );
     client.shutdown_and_wait();
 }
 
@@ -540,12 +567,12 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
         let passed: bool = eval(
             &h,
             r#"
-            local output = C.cordis:get("output")
-            local a = output:save("sess-a", "line1\nneedle line\n", {
+            local spill = C.cordis:get("spill")
+            local a = spill:save_owned("sess-a", "line1\nneedle line\n", {
                 suggested_name = "../tool/grep_me.txt",
                 source = { kind = "tool", tool_name = "probe", call_id = "call-1", label = "result" },
             })
-            local b = output:save("sess-a", "second", {
+            local b = spill:save_owned("sess-a", "second", {
                 suggested_name = "../tool/grep_me.txt",
                 source = { kind = "session-reference", session_id = "sess-0", label = "transcript" },
             })
@@ -554,14 +581,14 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
             assert(type(a.retrieval_hint) == "string" and a.retrieval_hint:find(a.path, 1, true))
             assert(a.source.kind == "tool" and a.source.tool_name == "probe" and a.source.call_id == "call-1" and a.source.label == "result")
             assert(b.source.kind == "session-reference" and b.source.session_id == "sess-0" and b.source.label == "transcript")
-            assert(output:read("sess-a", a.handle).content:find("needle", 1, true))
+            assert(spill:read_owned("sess-a", a.handle).content:find("needle", 1, true))
             -- Descriptive source metadata never grants cross-session access.
-            assert(not pcall(output.read, output, "sess-0", b.handle))
-            assert(not pcall(output.save, output, "sess-a", "x", { unknown_opt = true }))
-            assert(not pcall(output.save, output, "sess-a", "x", { source = { kind = "invalid" } }))
-            assert(not pcall(output.save, output, "sess-a", "x", { source = { kind = "tool", tool_name = "p" } }))
-            output:remove("sess-a", a.handle)
-            output:remove("sess-a", b.handle)
+            assert(not pcall(spill.read_owned, spill, "sess-0", b.handle))
+            assert(not pcall(spill.save_owned, spill, "sess-a", "x", { unknown_opt = true }))
+            assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "invalid" } }))
+            assert(not pcall(spill.save_owned, spill, "sess-a", "x", { source = { kind = "tool", tool_name = "p" } }))
+            spill:remove_owned("sess-a", a.handle)
+            spill:remove_owned("sess-a", b.handle)
             return true
         "#,
         )
@@ -589,12 +616,12 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
             BYTES = "\0\255\137PNG raw spill bytes"
             local text = mare.spill.save(info.id, "raw spill text")
             local bin = mare.spill.save_bytes(info.id, BYTES)
-            local output = C.cordis:get("output")
-            assert(output:read(info.id, text.handle).content == "raw spill text")
-            local page = output:read_bytes(info.id, bin.handle)
+            local spill = C.cordis:get("spill")
+            assert(spill:read_owned(info.id, text.handle).content == "raw spill text")
+            local page = spill:read_bytes(info.id, bin.handle)
             assert(page.bytes == BYTES and not page.more, "bytes differ")
             -- the session owner is still enforced (by mare.spill)
-            assert(not pcall(output.read, output, "other-session", text.handle))
+            assert(not pcall(spill.read_owned, spill, "other-session", text.handle))
             IMAGE = C.cordis:get("ui"):artifact_image({ session_id = info.id, handle = bin.handle,
                 sha256 = mare.crypto.sha256(BYTES), width = 4, height = 2 }).resource
             "#,
@@ -653,15 +680,136 @@ end}
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
     client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
     client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+    let session_id = client.call("session.fork", json!({}))["id"].as_str().expect("id").to_owned();
     let handle = client.call(
         "services.call",
         json!({ "service": "raw-producer", "method": "save", "arguments": { "data": "raw text" } }),
     );
     let handle = handle.as_str().expect("handle").to_owned();
-    let page = client.call("output.readBytes", json!({ "handle": handle }));
-    let bytes = base64::engine::general_purpose::STANDARD.decode(page["data"].as_str().unwrap()).unwrap();
+    let page = client.call("spill.read", json!({ "session_id": session_id, "handle": handle, "encoding": "base64" }));
+    let bytes = base64::engine::general_purpose::STANDARD.decode(page["data_base64"].as_str().unwrap()).unwrap();
     assert_eq!(bytes, b"raw text", "{page}");
-    let text = client.call("output.read", json!({ "handle": handle }));
+    let text = client.call("spill.read", json!({ "session_id": session_id, "handle": handle }));
     assert_eq!(text["content"], json!("raw text"), "{text}");
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
+    use base64::Engine as _;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = tmp.path().join("faux.json");
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "spill session" }])).unwrap()).unwrap();
+    let home = tmp.path().join("home");
+    let config = home.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let spill_root = tmp.path().join("configured-spill");
+    std::fs::write(
+        config.join("init.lua"),
+        format!("mare.plugin(\"spill\", {{root={},cleanup_period_days=0}})\n", json!(spill_root.display().to_string())),
+    )
+    .unwrap();
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
+    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+
+    assert_eq!(
+        client.call("spill.list_backends", json!({})),
+        json!({ "data": [{ "name": "local", "selected": true }] })
+    );
+
+    let missing_sid = client.call_err("spill.save", json!({ "content": "missing sid" }));
+    assert_eq!(missing_sid["code"], json!(-32602), "{missing_sid}");
+
+    let original = client.call("session.fork", json!({}));
+    let text_saved = client.call("spill.save", json!({ "session_id": original["id"], "content": "hello spill" }));
+    assert_eq!(text_saved["size"], json!(11));
+    assert!(text_saved.get("path").is_none(), "{text_saved}");
+    let text_read = client.call("spill.read", json!({ "session_id": original["id"], "handle": text_saved["handle"] }));
+    assert_eq!(text_read["content"], json!("hello spill"));
+    assert_eq!(text_read["more"], json!(false));
+    assert_eq!(text_read["next_byte"], json!(11));
+
+    let payload = b"\x00\xffPNG\n";
+    let bin_saved = client.call(
+        "spill.save",
+        json!({
+            "session_id": original["id"],
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(payload),
+            "backend": "local"
+        }),
+    );
+    assert_eq!(bin_saved["size"], json!(payload.len()));
+    let bin_head = client.call(
+        "spill.read",
+        json!({
+            "session_id": original["id"],
+            "handle": bin_saved["handle"],
+            "encoding": "base64",
+            "cursor": 0,
+            "limit": 2
+        }),
+    );
+    assert_eq!(bin_head["more"], json!(true));
+    assert_eq!(bin_head["size"], json!(payload.len()));
+    let head_bytes =
+        base64::engine::general_purpose::STANDARD.decode(bin_head["data_base64"].as_str().unwrap()).unwrap();
+    let bin_tail = client.call(
+        "spill.read",
+        json!({
+            "session_id": original["id"],
+            "handle": bin_saved["handle"],
+            "encoding": "base64",
+            "cursor": bin_head["next_byte"]
+        }),
+    );
+    assert_eq!(bin_tail["more"], json!(false));
+    let mut recovered = head_bytes;
+    recovered.extend_from_slice(
+        &base64::engine::general_purpose::STANDARD.decode(bin_tail["data_base64"].as_str().unwrap()).unwrap(),
+    );
+    assert_eq!(recovered, payload);
+
+    client.call_err("spill.save", json!({ "session_id": original["id"] }));
+    client.call_err("spill.save", json!({ "session_id": original["id"], "content": "a", "data_base64": "YQ==" }));
+    for encoded in ["!", "AA", "AA==\n", "AB=="] {
+        client.call_err("spill.save", json!({ "session_id": original["id"], "data_base64": encoded }));
+    }
+
+    let fork = client.call("session.fork", json!({}));
+    assert_ne!(fork["id"], original["id"]);
+    client.call_err(
+        "spill.read",
+        json!({ "session_id": fork["id"], "handle": bin_saved["handle"], "encoding": "base64" }),
+    );
+    client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": "foreign" }));
+    client.call("session.resume", json!({ "session": original["path"] }));
+    client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": fork["id"] }));
+    let resumed_page = client.call(
+        "spill.read",
+        json!({ "session_id": original["id"], "handle": bin_saved["handle"], "encoding": "base64" }),
+    );
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(resumed_page["data_base64"].as_str().unwrap()).unwrap(),
+        payload
+    );
+
+    assert_eq!(
+        client.call("spill.remove", json!({ "session_id": original["id"], "handle": text_saved["handle"] })),
+        json!({})
+    );
+    client.call_err("spill.read", json!({ "session_id": original["id"], "handle": text_saved["handle"] }));
+
+    let old_err = client.call_err("output.backends", json!({}));
+    assert_eq!(old_err["code"], json!(-32601), "legacy output.backends must return METHOD_NOT_FOUND: {old_err}");
     client.shutdown_and_wait();
 }

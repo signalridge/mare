@@ -34,8 +34,6 @@ pub mod events;
 pub mod fs_proc;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
-mod output;
-pub use output::*;
 /// Pure time query types shared by `mare.time.query` (RPC exposure is a contract for API6).
 mod time;
 pub use time::{TimePattern, TimeQuery, TimeQueryResult};
@@ -431,13 +429,6 @@ pub mod methods {
     pub const PEER_CLIENT_WAIT_IDLE: &str = "peer.client_wait_idle";
     pub const PEER_CLIENT_CLOSE: &str = "peer.client_close";
     pub const PEER_INFO: &str = "peer.info";
-    /// peer socket: the unified status (SPEC §5.10), read-only
-    pub const OUTPUT_BACKENDS: &str = "output.backends";
-    pub const OUTPUT_SPILL: &str = "output.spill";
-    pub const OUTPUT_SPILL_BYTES: &str = "output.spillBytes";
-    pub const OUTPUT_READ_BYTES: &str = "output.readBytes";
-    pub const OUTPUT_READ: &str = "output.read";
-    pub const OUTPUT_RELEASE: &str = "output.release";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)

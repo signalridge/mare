@@ -32,12 +32,6 @@ const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN, methods::SESSION_TRANSITIO
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
-    methods::OUTPUT_BACKENDS,
-    methods::OUTPUT_SPILL,
-    methods::OUTPUT_SPILL_BYTES,
-    methods::OUTPUT_READ_BYTES,
-    methods::OUTPUT_READ,
-    methods::OUTPUT_RELEASE,
     methods::PEER_CLIENT_LIST,
     methods::PEER_CLIENT_CONNECT,
     methods::PEER_CLIENT_INFO,

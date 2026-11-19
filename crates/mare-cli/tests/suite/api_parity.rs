@@ -137,12 +137,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "message.register_type",
     "message.types",
     "models.list",
-    "output.backends",
-    "output.read",
-    "output.readBytes",
-    "output.release",
-    "output.spill",
-    "output.spillBytes",
     "peer.client_close",
     "peer.client_connect",
     "peer.client_info",
@@ -1378,4 +1372,43 @@ fn pkg_contract_is_full_and_derived() {
     for added in ["pkg.list", "pkg.install", "pkg.update", "pkg.remove"] {
         assert!(methods.contains_key(added), "{added} missing from mare rpc schema");
     }
+}
+
+#[test]
+fn spill_contract_is_full_and_derived() {
+    let all = contracts();
+    assert!(!all.contains_key("output"), "output contract must be removed when renamed to spill");
+    let spill = all.get("spill").expect("spill contract missing");
+    assert!(!spill.methods.is_empty(), "spill must have a full contract, not name-only");
+
+    let list_backends = spill.methods.get("list_backends").expect("spill.list_backends missing");
+    assert_eq!(list_backends.expose, mare_kernel::contracts::Expose::Both);
+    assert_eq!(list_backends.access, mare_kernel::contracts::Access::Primary);
+    assert_eq!(list_backends.scope, mare_kernel::contracts::Scope::Host);
+
+    for name in ["save", "read", "remove"] {
+        let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
+        assert_eq!(method.expose, mare_kernel::contracts::Expose::Both, "{name}");
+        assert_eq!(method.access, mare_kernel::contracts::Access::Primary, "{name}");
+        assert_eq!(method.scope, mare_kernel::contracts::Scope::Session, "{name}");
+    }
+
+    for name in ["register", "save_owned", "save_bytes", "read_owned", "read_bytes", "remove_owned"] {
+        let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
+        assert_eq!(method.expose, mare_kernel::contracts::Expose::Lua, "{name}");
+        assert_eq!(method.access, mare_kernel::contracts::Access::Primary, "{name}");
+        if name == "register" {
+            assert!(method.registration);
+        }
+    }
+
+    let derived_methods = derived();
+    for name in ["spill.list_backends", "spill.save", "spill.read", "spill.remove"] {
+        assert!(derived_methods.contains_key(name), "{name} must be derived from contracts");
+    }
+    assert!(!derived_methods.keys().any(|k| k.starts_with("output.")), "derived methods must not contain output.*");
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    assert!(!proto_methods.keys().any(|k| k.starts_with("output.")), "output.* must leave mare-protocol schema");
 }

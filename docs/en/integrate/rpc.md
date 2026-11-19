@@ -121,7 +121,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
 | Extension | `events.list`, `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
 | Services | `services.list`, `services.call`, `services.register`, `services.unregister`, `registrations.release`; every remote contract method as `service.method` (`theme.*`, `llm.*`, `usage.get`; see `mare rpc schema`) |
-| Output recovery | `output.backends`, `output.spill`, `output.spillBytes`, `output.read`, `output.readBytes`, `output.release` |
+| Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.remove` |
 | Lifecycle | `initialize`, `shutdown` |
 | Peer | `peer.info`, `peer.message`, `peer.notify_when_idle` (see [Peer sockets](#peer-sockets)) |
 

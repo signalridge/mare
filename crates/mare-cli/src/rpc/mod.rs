@@ -48,7 +48,6 @@ mod host_tools;
 mod inbound;
 mod mcp;
 mod options;
-mod output;
 mod packages;
 mod peer_client;
 mod proc_rpc;

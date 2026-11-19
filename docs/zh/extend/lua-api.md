@@ -429,6 +429,23 @@
 | `ctx.session:hold()` | Optional. Bind a call to the current session: switches are refused (retry) until every hold is released, so the call never acts on or reports another session. |
 | `ctx.session:transition(spec, opts)` | Portable clean-context ("new") or workspace transition orchestration. Inside tools with `defer = true`, pass `cancel = tctx.run_cancel` (turn-scoped), NOT `tctx.cancel` (which expires on tool return); omitted `cancel` during an active turn also binds to turn abort. When `spec.initial` is present, its owner-bound `"pending"` record is persisted durably in the target commit before emitting `session/transition-committed`, then settled (reporting prompt/continue errors via `session/transition-failed` and retrying unsettled work safely on crash recovery) before `session/transition-finished` is emitted. |
 
+## ctx.spill
+
+定义于 `types/mare/services/spill.gen.lua`, `types/mare/services/spill.lua`.
+
+| | |
+|---|---|
+| `ctx.spill:list_backends()` | Registered spill storage backends, with which one is currently selected. |
+| `ctx.spill:read(handle, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill handle. |
+| `ctx.spill:register(name, backend)` | Register a named spill backend; removed automatically on disposal. |
+| `ctx.spill:remove(handle)` | Invalidate and remove a session-owned spill handle. |
+| `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
+| `ctx.spill:save_owned(session_id, content, opts)` |  |
+| `ctx.spill:save_bytes(session_id, bytes, opts)` |  |
+| `ctx.spill:read_owned(session_id, handle, opts)` |  |
+| `ctx.spill:read_bytes(session_id, handle, opts)` |  |
+| `ctx.spill:remove_owned(session_id, handle)` |  |
+
 ## ctx.status
 
 定义于 `types/mare/services/status.gen.lua`.

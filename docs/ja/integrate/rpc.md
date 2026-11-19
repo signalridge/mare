@@ -121,7 +121,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |
-| 出力の復元 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
+| 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.remove` |
 | ライフサイクル | `initialize`、`shutdown` |
 | ピア | `peer.info`、`peer.message`、`peer.notify_when_idle` ([ピアソケット](#ピアソケット) を参照) |
 

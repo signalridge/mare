@@ -91,14 +91,17 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("test-output.lua"),
-            r#"return { name = "test-output", provide = { "output" }, apply = function(ctx)
-  -- a lightweight output reader so artifact_image exercises its output resolver
-  require("mare_lib").service(ctx, "output", {
+            r#"return { name = "test-output", provide = { "spill" }, apply = function(ctx)
+  -- a lightweight spill reader so artifact_image exercises its spill resolver
+  require("mare_lib").service(ctx, "spill", {
     register = function() return function() end end,
-    list = function() return {} end,
+    list_backends = function() return { data = {} } end,
     save = function() error("unused") end,
     read = function() error("unused") end,
-    remove = function() return false end,
+    remove = function() return {} end,
+    save_owned = function() error("unused") end,
+    read_owned = function() error("unused") end,
+    remove_owned = function() return false end,
     save_bytes = function() error("unused") end,
     read_bytes = function(_, _, session_id, handle, opts)
       local bytes = assert((mare._backing or {})[handle])
@@ -108,7 +111,7 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
 end }"#,
         )
         .unwrap();
-        let h=env.host().user_plugins().config(serde_json::json!({ "plugins": { "output": { "enabled": false } } })).no_session().build().await;
+        let h=env.host().user_plugins().config(serde_json::json!({ "plugins": { "spill": { "enabled": false } } })).no_session().build().await;
         expose(&h);
         exec(&h,r#"
             local owner=C.cordis:get("session"):info()

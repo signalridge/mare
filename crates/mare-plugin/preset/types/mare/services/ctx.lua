@@ -38,6 +38,7 @@
 ---@field mcp mare.McpService
 ---@field web mare.WebService
 ---@field terminal mare.TerminalService
+---@field spill mare.SpillService
 local Ctx = {}
 --- Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI.
 ---@param ms number
@@ -69,7 +70,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
 ---@overload fun(self: mare.Ctx, name: "mcp"): mare.McpService|nil
 ---@overload fun(self: mare.Ctx, name: "message"): mare.MessageService|nil
----@overload fun(self: mare.Ctx, name: "output"): mare.OutputService|nil
+---@overload fun(self: mare.Ctx, name: "spill"): mare.SpillService|nil
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
 ---@overload fun(self: mare.Ctx, name: "pkg"): mare.PkgService|nil
 ---@overload fun(self: mare.Ctx, name: "policy"): mare.PolicyService|nil

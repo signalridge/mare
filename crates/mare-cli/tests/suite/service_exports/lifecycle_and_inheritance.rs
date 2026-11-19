@@ -711,10 +711,10 @@ async fn a_plugin_checking_public_service_methods_sees_functions() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("native-contract-probe.lua"),
-            r#"return { name = "native-contract-probe", inject = { "agent", "output", "session", "llm" },
+            r#"return { name = "native-contract-probe", inject = { "agent", "spill", "session", "llm" },
               apply = function(ctx)
                 assert(type(ctx.agent.activity) == "function", "agent.activity is not a function")
-                assert(type(ctx.output.save) == "function", "output.save is not a function")
+                assert(type(ctx.spill.save) == "function", "spill.save is not a function")
                 assert(type(ctx.session.info) == "function", "session.info is not a function")
                 assert(type(ctx.llm.current) == "function", "llm.current is not a function")
                 assert(rawequal(ctx.agent.activity, ctx.agent.activity), "a method read twice is not the same")

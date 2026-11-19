@@ -219,24 +219,24 @@ for every other code: `overloaded`, `busy`, `unsupported_version`, `request_id_c
 state namespace codes, and a service's own `<service>.<name>` codes. `mare rpc schema` lists them
 under `errors`.
 
-### Recoverable output
+### Recoverable spill output
 
-`output.backends {}` lists registered output backends as `{name, selected}`.
-`output.spill {content, backend?}` returns `{handle,size}` for private UTF-8 recovery text owned by the active session. `output.read {handle,offset?,limit?,cursor?}` returns `{content,more,nextByte}` with at most 2000 lines / 50 KiB. `offset` is one-based; `cursor` is a byte position returned as `nextByte`, allowing exact recovery of a very long UTF-8 line. `output.release {handle}` invalidates the saved result. Resume and disconnect retain output until release; there is no automatic expiry.
+`spill.list_backends {}` lists registered spill backends as `{data: [{name, selected}]}`.
+`spill.save {content, backend?}` returns `{handle,size}` for private UTF-8 recovery text owned by the active session. `spill.read {handle,offset?,limit?,cursor?}` returns `{content,more,next_byte}` with at most 2000 lines / 50 KiB. `offset` is one-based; `cursor` is a byte position returned as `next_byte`, allowing exact recovery of a very long UTF-8 line. `spill.remove {handle}` invalidates the saved result. Resume and disconnect retain spill output until removed; there is no automatic expiry.
 
-Handles from another session, released handles and arbitrary paths are refused. These methods honor the current session's explicit denied reads and read restrictions; save fails when its recovery directory cannot be read. The server supplies the owner, and RPC never accepts or returns a host filesystem path. These methods are not part of the default peer method set. The local Lua equivalents are `mare.spill.save/read/remove` and `ctx.output:save/read/remove`; Lua's save result also includes a path for local filesystem interoperability.
+Handles from another session, removed handles and arbitrary paths are refused. These methods honor the current session's explicit denied reads and read restrictions; save fails when its recovery directory cannot be read. The server supplies the owner, and RPC never accepts or returns a host filesystem path. These methods are not part of the default peer method set. The local Lua equivalents are `mare.spill.save/read/remove` and `ctx.spill:save_owned/read_owned/remove_owned`; Lua's save result also includes a path for local filesystem interoperability.
 
-`output.spillBytes {data, backend?}` stores raw output using strict padded standard base64, at most
+`spill.save {data_base64, backend?}` stores raw bytes using strict padded standard base64, at most
 8 MiB decoded (11,184,812 encoded characters); malformed/noncanonical base64 is refused.
 It returns the same `{handle,size}` as text storage, with the same active-session ownership,
-private files, deny-read enforcement and explicit `output.release` lifecycle.
-`output.readBytes {handle,cursor?,limit?}` returns `{data,more,nextByte,size}`; data is base64,
+private files, deny-read enforcement and explicit `spill.remove` lifecycle.
+`spill.read {handle, encoding: "base64", cursor?, limit?}` returns `{data_base64,more,next_byte,size}`;
 `cursor` is a zero-based byte position, and `limit` defaults to 1 MiB (maximum 8 MiB).
-At EOF data is empty and more is false; beyond EOF is an error. These methods never expose
+At EOF `data_base64` is empty and `more` is false; beyond EOF is an error. These methods never expose
 host paths, do not infer MIME/image validity, and are absent from the default peer allowlist.
-The Lua equivalents `mare.spill.save_bytes/read_bytes` and `ctx.output:save_bytes/read_bytes` use binary Lua strings directly.
+The Lua equivalents `mare.spill.save_bytes/read_bytes` and `ctx.spill:save_bytes/read_bytes` use binary Lua strings directly.
 Text APIs remain compatible: byte reads accept text handles; UTF-8 text reads reject invalid
-binary text. Disconnect/resume retain output; a fork's different owner cannot read it.
+binary text. Disconnect/resume retain spill output; a fork's different owner cannot read it.
 
 
 ### Service contracts and domain methods

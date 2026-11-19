@@ -5,14 +5,14 @@ return function(D, service)
 	local function load(key)
 		local ref = mare.json.decode(key)
 		assert(type(ref) == "table", "invalid output image reference")
-		local session, output = ctx:get("session"), ctx:get("output")
-		assert(session and output, "output image services unavailable")
+		local session, spill = ctx:get("session"), ctx:get("spill")
+		assert(session and spill, "output image services unavailable")
 		local function owned()
 			local owner = session:info()
 			return owner.id == ref.session_id and owner.generation == ref.generation and not session:switching()
 		end
 		assert(owned(), "output image owner changed")
-		local page = output:read_bytes(ref.session_id, ref.handle, { limit = 8 * 1024 * 1024 })
+		local page = spill:read_bytes(ref.session_id, ref.handle, { limit = 8 * 1024 * 1024 })
 		assert(owned(), "output image owner changed during read")
 		assert(
 			not page.more and page.size <= 8 * 1024 * 1024 and #page.bytes == page.size,
