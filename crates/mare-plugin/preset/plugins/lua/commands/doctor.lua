@@ -25,7 +25,16 @@ return function(ctx)
 		end
 	end
 	local warns = mare.config_warnings and mare.config_warnings() or {}
-	add(#warns == 0, "config", #warns == 0 and "no warnings" or table.concat(warns, "; "), #warns > 0)
+	local clean_warns = {}
+	for i, w in ipairs(warns) do
+		clean_warns[i] = mare.text.redact(w)
+	end
+	add(
+		#clean_warns == 0,
+		"config",
+		#clean_warns == 0 and "no warnings" or table.concat(clean_warns, "; "),
+		#clean_warns > 0
+	)
 	local unbound = require("commands.keys").unbound_essential()
 	if #unbound > 0 then
 		local parts = {}
@@ -94,7 +103,8 @@ return function(ctx)
 	})
 	if ui.connected() then
 		ui.overlay("Doctor", ui.Lines(lines))
-	else
+	elseif mare.mode == "print" or mare.mode == "tui" then
+		-- Never print() plain text when stdout carries a protocol stream (rpc/acp/json/child).
 		for _, c in ipairs(checks) do
 			print(("%s %s: %s"):format(c.ok and "ok" or "FAIL", c.name, c.detail or ""))
 		end

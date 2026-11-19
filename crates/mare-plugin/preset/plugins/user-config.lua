@@ -84,16 +84,8 @@ return {
 		ctx:inject({ "commands" }, function(sub)
 			local commands = sub.commands
 			for short, target in pairs(C.command_aliases or {}) do
-				if require("mare_lib").callable(commands.alias) then
-					commands:alias(short, target)
-				else
-					local def = commands:get(target)
-					if def then
-						commands:register(
-							short,
-							{ description = "alias of /" .. target, run = def.run, complete = def.complete }
-						)
-					end
+				if commands:get(target) then
+					commands:register(short, { alias_of = target })
 				end
 			end
 		end)

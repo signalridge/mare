@@ -872,10 +872,10 @@ fn published_fields_reach_the_registry_and_stay_current() {
     let first = state["result"]["session_id"].as_str().expect("a session id").to_string();
     registry_until(&s, "the session id", |e| e["plugins"]["session"]["id"] == first.as_str());
 
-    s.primary.call("command.run", json!({ "text": "/name alpha" }), |_| json!(null));
+    s.primary.call("commands.run", json!({ "line": "/name alpha" }), |_| json!(null));
     registry_until(&s, "the new name", |e| e["plugins"]["session"]["name"] == "alpha");
 
-    s.primary.call("command.run", json!({ "text": "/new" }), |_| json!(null));
+    s.primary.call("commands.run", json!({ "line": "/new" }), |_| json!(null));
     let e = registry_until(&s, "a new session", |e| {
         e["plugins"]["session"]["id"].is_string() && e["plugins"]["session"]["id"] != first.as_str()
     });

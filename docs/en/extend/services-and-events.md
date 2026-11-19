@@ -134,7 +134,7 @@ To change behaviour without replacing a service, prefer an event listener, or ch
 | `tools` | `tools` | The tool registry and the one guarded execution path: `register`, `shadow`, `command`, `get`, `list`, `execute`, `disable`, `enable`. |
 | `permissions` | `permissions` | Sandbox and approval presets: `preset`, `request`, `grants`. |
 | `approvals` | `approvals` | Independent approval policy and reviewers: `policy`, `set`, `request`, `register_reviewer`. |
-| `commands` | `commands` | Slash commands: `register`, `alias`, `run`, `list`, `get`. |
+| `commands` | `commands` | Slash commands: `register` (with `alias_of`), `run`, `list`, `get`. |
 | `ui` | `ui` | Plugin-scoped interface pieces: `widget`, `status`, `invalidate`, `key`, `action`, `renderer`, `style`. |
 | `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `override`, `reset`. |
 | `jobs` | `jobs` | Background processes: `start`, `track`, `get`, `list`, `background`, `kill`, `read`. |

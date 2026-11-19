@@ -20,9 +20,7 @@ return function(D)
 		ctx.commands:register(n, d)
 	end
 	local alias = function(n, target)
-		if ctx.commands.alias then
-			ctx.commands:alias(n, target)
-		end
+		ctx.commands:register(n, { alias_of = target })
 	end
 	local ended, new_pending = 0, false
 	ctx:on("agent/end", function()

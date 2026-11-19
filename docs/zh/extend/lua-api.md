@@ -103,16 +103,14 @@
 
 ## ctx.commands
 
-定义于 `types/mare/services/session.lua`.
+定义于 `types/mare/services/commands.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.commands:register(name, def)` | `availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"): "idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it in a child agent. A refused command shows a notice ("/resume isn't available without a saved session (--no-session)") and is dimmed in completion. Arguments arrive trimmed `local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it |
-| `ctx.commands:local_only(line)` |  |
-| `ctx.commands:alias(name, target)` | Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion. |
-| `ctx.commands:run(line)` |  |
-| `ctx.commands:list()` |  |
-| `ctx.commands:get(name)` | Current registered definition, or nil. This is the same definition identity returned by list; use run for command invocation so availability and input handling apply. |
+| `ctx.commands:get(name)` | Current definition data of command `name` (or alias), or nil if absent. |
+| `ctx.commands:list()` | Registered non-alias slash commands, sorted by name (data only, no callbacks). |
+| `ctx.commands:register(name, opts)` | Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition. |
+| `ctx.commands:run(line, input)` | Run a slash command line; returns {result?} on success and throws a coded error on failure. |
 
 ## ctx.compact
 

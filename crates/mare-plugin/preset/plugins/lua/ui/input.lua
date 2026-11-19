@@ -161,8 +161,18 @@ return function(D)
 		local now = mare.task.clock()
 		if now - last_esc < cfg.double_esc_ms then
 			last_esc = 0
-			if ctx:get("commands") then
-				ctx:get("commands"):run("/undo") -- the picker; `/undo N` steps back without asking
+			local cmds = ctx:get("commands")
+			if cmds then
+				-- `/undo` can raise `commands.command_unavailable` (e.g. under `--no-session`);
+				-- never let an error escape `key/interrupt` into plugin `problems`.
+				local ok, err = pcall(cmds.run, cmds, "/undo")
+				if
+					not ok
+					and err ~= nil
+					and not (type(err) == "table" and err.code == "commands.command_unavailable")
+				then
+					ui.notify(tostring(err), "warning")
+				end
 			end
 		else
 			last_esc = now

@@ -154,7 +154,7 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert_eq!(records(home.path()), before, "no policy record changed");
 
     // the live policy now differs from the config: `/approval` changes the session's only
-    rpc.call("command.run", json!({ "text": "/approval ask" }), |_| json!(null));
+    rpc.call("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     let batch = set(
         &mut rpc,
@@ -222,7 +222,7 @@ fn a_leaf_write_keeps_its_siblings_and_a_leaf_reads_the_live_policy() {
     );
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), true);
 
-    rpc.call("command.run", json!({ "text": "/approval never" }), |_| json!(null));
+    rpc.call("commands.run", json!({ "line": "/approval never" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "never");
     assert_eq!(get(&mut rpc, "plugins.approvals.policy.categories.network"), Value::Null, "not the stale config leaf");
     finish(child, rpc);

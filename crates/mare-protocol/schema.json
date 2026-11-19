@@ -353,133 +353,6 @@
         ]
       }
     },
-    "commands.register": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandRegisterParams",
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "availability": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "default": null
-          },
-          "replace": {
-            "type": "boolean",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "name"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandRegistration",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "name"
-        ]
-      }
-    },
-    "commands.list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Array_of_CommandInfo",
-        "type": "array",
-        "items": {
-          "$ref": "#/methods/commands.list/result/$defs/CommandInfo"
-        },
-        "$defs": {
-          "CommandInfo": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "description": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "availability": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "default": []
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "name"
-            ]
-          }
-        }
-      }
-    },
-    "commands.unregister": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandUnregisterParams",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "id"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandUnregisterResult",
-        "type": "object",
-        "properties": {
-          "removed": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "removed"
-        ]
-      }
-    },
     "providers.register": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -693,7 +566,6 @@
             "$ref": "#/methods/initialize/params/$defs/ClientCapabilities",
             "default": {
               "services": false,
-              "commands": false,
               "callbacks": false,
               "providers": false,
               "tools": false,
@@ -749,11 +621,6 @@
             "properties": {
               "services": {
                 "description": "host answers `service.call` for explicitly registered JSON service providers",
-                "type": "boolean",
-                "default": false
-              },
-              "commands": {
-                "description": "host answers `command.call` for commands it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -869,11 +736,6 @@
             "properties": {
               "services": {
                 "description": "host answers `service.call` for explicitly registered JSON service providers",
-                "type": "boolean",
-                "default": false
-              },
-              "commands": {
-                "description": "host answers `command.call` for commands it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -3853,42 +3715,6 @@
             ]
           }
         }
-      }
-    },
-    "command.run": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandRunParams",
-        "type": "object",
-        "properties": {
-          "text": {
-            "description": "e.g. `/compact focus on the parser`",
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandRunResult",
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "result": true
-        },
-        "required": [
-          "ok"
-        ]
       }
     },
     "state.get": {
@@ -9087,31 +8913,6 @@
           "service",
           "method",
           "arguments"
-        ]
-      },
-      "result": {}
-    },
-    "command.call": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "CommandCallParams",
-        "type": "object",
-        "properties": {
-          "registrationId": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "args": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "registrationId",
-          "name",
-          "args"
         ]
       },
       "result": {}

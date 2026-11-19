@@ -66,7 +66,7 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 - **Default methods only.** A peer may call `initialize`, `peer.info`,
   `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that
   connection), and receives `status/changed`. Everything else (`prompt`, `options.set`,
-  `command.run`, `tools.register`, `hooks.subscribe`, `session.*`, the `event` stream, …) fails
+  `commands.run`, `tools.register`, `hooks.subscribe`, `session.*`, the `event` stream, …) fails
   with `-32601` (method not allowed on the peer socket) unless the session allows it: `mare.setup { peer = { allow =
   { "prompt", "tools.register", "events" } } }` — method names or `prefix*`, `"events"` for the
   event stream. The list is read live from the effective config. `initialize` reports the methods
@@ -303,7 +303,7 @@ is a remote method the peer was granted, performs a public operation the peer wa
 (`authorizes`: session restoration and its default fallbacks need llm.set_model and
 llm.set_effort, checked before the session is published), or is an internal read marked
 `access = "peer"`. options.set model/effort need llm.set_model/llm.set_effort; any other option is writable by a
-peer only when its definition declares `peer = true` (today: reduce_motion). command.run is
+peer only when its definition declares `peer = true` (today: reduce_motion). `commands.run` is
 never granted to a peer: a slash command can do anything the user can. prompt, steer, follow_up,
 abort and compact hand work to the agent: their grant is the authorization, and the turn runs
 as the agent's own work.

@@ -215,7 +215,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
         let leaf: String = eval(&h, "return S:leaf()").await;
         for cmd in ["/tree", "/fork", "/clone", "/label here", "/resume", "/undo", "/retry"] {
             exec(&h, "N = {}").await;
-            exec(&h, &format!(r#"CM:run("{cmd}")"#)).await;
+            exec(&h, &format!(r#"pcall(CM.run, CM, "{cmd}")"#)).await;
             let h3 = h.clone();
             wait_until(WAIT_SECS, cmd, move || {
                 let h = h3.clone();

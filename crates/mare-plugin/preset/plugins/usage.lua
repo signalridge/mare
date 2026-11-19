@@ -355,11 +355,12 @@ return {
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
-			if ctx.commands.alias then
-				ctx:on("app/ready", function()
-					ctx.commands:alias("cost", "usage") -- Claude Code /cost
-				end)
+			local function alias(n, target)
+				ctx.commands:register(n, { alias_of = target })
 			end
+			ctx:on("app/ready", function()
+				alias("cost", "usage") -- Claude Code /cost
+			end)
 			ctx.commands:register("usage", {
 				description = "Token usage, cost and subscription quota for this session",
 				run = function()

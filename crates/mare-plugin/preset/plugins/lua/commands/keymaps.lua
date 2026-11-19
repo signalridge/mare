@@ -39,7 +39,14 @@ function M.register(ctx, cfg, commands)
 		if cfg.model_picker_key and cfg.model_picker_key ~= "" then
 			bind_editor_key(sub, cfg.model_picker_key, function()
 				ctx:spawn(function()
-					commands:run("/model")
+					local ok, err = pcall(commands.run, commands, "/model")
+					if
+						not ok
+						and err ~= nil
+						and not (type(err) == "table" and err.code == "commands.command_unavailable")
+					then
+						ui.notify(tostring(err), "warning")
+					end
 				end)
 			end, "select model (keeps the input)")
 		end

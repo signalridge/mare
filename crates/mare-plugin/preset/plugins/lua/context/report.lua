@@ -277,7 +277,8 @@ return function(D)
 		-- registered again once every plugin applied, so this one stays on top of a /context
 		-- another plugin registered after it
 		ctx:on("app/ready", function()
-			if ctx.commands:get("context") ~= context_def then
+			local current = ctx.commands:get("context")
+			if not current or current.description ~= context_def.description or current.args ~= context_def.args then
 				ctx.commands:register("context", context_def)
 			end
 		end)

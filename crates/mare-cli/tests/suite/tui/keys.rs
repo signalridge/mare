@@ -1134,11 +1134,7 @@ async fn without_keymap_default_text_still_types_and_doctor_reports_submit() {
 
         t.ctrl('c');
         t.step().await;
-        exec(
-            &t.vt.host,
-            r#"C.cordis:get("commands"):get("hotkeys").run("")"#,
-        )
-        .await;
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/hotkeys")"#).await;
         t.until("hotkeys overlay", |s| s.contains("No key") && s.contains("editor.submit")).await;
         assert!(
             eval::<bool>(

@@ -360,10 +360,6 @@ pub mod methods {
     pub const SERVICE_CALL: &str = "service.call";
     /// Release one registration returned to this connection (`{registration_id}`).
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
-    pub const COMMANDS_REGISTER: &str = "commands.register";
-    pub const COMMANDS_LIST: &str = "commands.list";
-    pub const COMMANDS_UNREGISTER: &str = "commands.unregister";
-    pub const COMMAND_CALL: &str = "command.call";
     /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
     pub const CALLBACK_CALL: &str = "callback.call";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
@@ -388,7 +384,6 @@ pub mod methods {
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";
-    pub const COMMAND_RUN: &str = "command.run";
     pub const STATE_GET: &str = "state.get";
     pub const STATE_SNAPSHOT: &str = "state.snapshot";
     pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
@@ -523,9 +518,6 @@ pub struct ClientCapabilities {
     /// host answers `service.call` for explicitly registered JSON service providers
     #[serde(default)]
     pub services: bool,
-    /// host answers `command.call` for commands it registers
-    #[serde(default)]
-    pub commands: bool,
     /// host answers `callback.call` for contract callbacks it implements
     #[serde(default)]
     pub callbacks: bool,
@@ -703,25 +695,8 @@ pub struct QueueInputParams {
 pub struct EmptyParams {}
 
 // ---------------------------------------------------------------------------
-// options / commands / state / compaction
+// options / state / compaction
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandRunParams {
-    /// e.g. `/compact focus on the parser`
-    pub text: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandRunResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -117,7 +117,7 @@ proc.wait()
 |---|---|
 | 会话 | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
 | 提示 | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
-| 状态 | `state.get`、`status.get`、`models.list`、`command.run` `{text}` |
+| 状态 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 扩展 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | 服务 | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`；契约中每个远程方法都以 `service.method` 提供（`theme.*`、`llm.*`、`usage.get`，见 `mare rpc schema`） |

@@ -14,9 +14,14 @@ local function aliases_of(stacks, name)
 	return out
 end
 
-local function browse(ctx, commands, title, filter)
+-- local helper keeps the `alias(commands, "x", "y")` / `alias("x", "y")` convention cleanly shared
+local function bind_alias(commands, n, target)
+	commands:register(n, { alias_of = target })
+end
+
+local function browse(commands, run_local, title, filter)
 	local list = {}
-	for _, d in ipairs(commands:list()) do
+	for _, d in ipairs(commands:list().data) do
 		if filter(d.name) then
 			list[#list + 1] = d
 		end
@@ -31,7 +36,15 @@ local function browse(ctx, commands, title, filter)
 	end
 	local i = ui.select({ title = title .. " (type to filter, Enter runs)", items = items })
 	if i then
-		commands:run("/" .. list[i].name)
+		local line = "/" .. list[i].name
+		if mare.mode == "tui" and run_local then
+			run_local(line)
+		else
+			local ok, err = pcall(commands.run, commands, line)
+			if not ok and err ~= nil and not (type(err) == "table" and err.code == "commands.command_unavailable") then
+				ui.notify(tostring(err), "warning")
+			end
+		end
 	end
 end
 
@@ -40,7 +53,7 @@ local function register_core(ctx, commands, stacks, registry)
 		commands:register(n, d)
 	end
 	local function alias(n, target)
-		commands:alias(n, target)
+		bind_alias(commands, n, target)
 	end
 
 	reg("help", {
@@ -48,7 +61,7 @@ local function register_core(ctx, commands, stacks, registry)
 		run = function()
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
-			for _, d in ipairs(commands:list()) do
+			for _, d in ipairs(commands:list().data) do
 				local al = aliases_of(stacks, d.name)
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("/%-14s"):format(d.name)):hl("MareAccent"),
@@ -137,7 +150,7 @@ local function register_core(ctx, commands, stacks, registry)
 	})
 end
 
-local function register_browse_and_thinking(ctx, commands)
+local function register_browse_and_thinking(ctx, commands, run_local)
 	local function reg(n, d)
 		commands:register(n, d)
 	end
@@ -145,7 +158,7 @@ local function register_browse_and_thinking(ctx, commands)
 	reg("commands", {
 		description = "Browse slash commands; Enter runs one",
 		run = function()
-			browse(ctx, commands, "Commands", function(n)
+			browse(commands, run_local, "Commands", function(n)
 				return string.sub(n, 1, 6) ~= "skill:"
 			end)
 		end,
@@ -154,7 +167,7 @@ local function register_browse_and_thinking(ctx, commands)
 	reg("skills", {
 		description = "Browse skills; Enter loads one",
 		run = function()
-			browse(ctx, commands, "Skills", function(n)
+			browse(commands, run_local, "Skills", function(n)
 				return string.sub(n, 1, 6) == "skill:"
 			end)
 		end,
@@ -196,7 +209,7 @@ local function register_browse_and_thinking(ctx, commands)
 	})
 	-- local helper keeps the `alias("x", "y")` form that scripts/gen_docs.py scans for alias names
 	local function alias(n, target)
-		commands:alias(n, target)
+		bind_alias(commands, n, target)
 	end
 	alias("effort", "thinking")
 end
@@ -317,9 +330,9 @@ local function register_ops(ctx, commands)
 	})
 end
 
-function M.register(ctx, commands, stacks, registry)
+function M.register(ctx, commands, stacks, registry, run_local)
 	register_core(ctx, commands, stacks, registry)
-	register_browse_and_thinking(ctx, commands)
+	register_browse_and_thinking(ctx, commands, run_local)
 	register_ops(ctx, commands)
 end
 

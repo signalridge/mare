@@ -1,5 +1,5 @@
 //! Who a piece of host work acts for (SPEC 5.8.1 part two, access). Work a peer connection
-//! starts indirectly — `command.run` running a slash command — runs inside a scope holding that
+//! starts indirectly — such as `commands.run` or a delegated session turn — runs inside a scope holding that
 //! connection's grant, so a contract operation reached through it is authorized exactly as if
 //! the peer had called it. Tasks spawned from the scope (`ctx:spawn`, `mare.task.spawn`) keep
 //! it. Work outside any scope acts for the host and is not restricted here.

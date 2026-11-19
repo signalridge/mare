@@ -54,7 +54,7 @@ fn rpc_python_client_end_to_end() {
         ("tools.register", json!({ "tools": [] })),
         ("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] })),
         ("models.list", json!({})),
-        ("command.run", json!({ "text": "/help" })),
+        ("commands.run", json!({ "line": "/help" })),
         ("state.get", json!({})),
         ("status.get", json!({})),
     ];
@@ -492,7 +492,7 @@ fn rpc_python_client_end_to_end() {
             cont_args.push("--continue");
             c = RpcClient::spawn(&cont_args, &rpc_env, work);
             c.call("initialize", json!({ "protocolVersion": "2.0" }));
-            assert_eq!(c.call("command.run", json!({ "text": "/continue" }))["ok"], true);
+            assert!(c.call("commands.run", json!({ "line": "/continue" })).is_object());
             let (_, retry) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
             assert!(retry.to_string().contains("first turn"), "{retry}");
         } else {

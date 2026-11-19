@@ -219,7 +219,6 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "abort",
     "approval",
     "callback",
-    "command",
     "config",
     "entry",
     "event",
@@ -929,14 +928,28 @@ pub(crate) fn positional_fields(
     Ok(Json::Object(object))
 }
 
+/// Does `result`'s schema explicitly allow `null`? Only then may a typed method return explicit `nil`.
+pub(crate) fn allows_null(result: &Json) -> bool {
+    let has_null_type = match result.get("type") {
+        Some(Json::String(kind)) => kind == "null",
+        Some(Json::Array(kinds)) => kinds.iter().any(|k| k.as_str() == Some("null")),
+        _ => false,
+    };
+    has_null_type
+        || ["anyOf", "oneOf"]
+            .iter()
+            .any(|key| result.get(key).and_then(Json::as_array).is_some_and(|arms| arms.iter().any(allows_null)))
+}
+
 /// How a contract method's Lua results become its one result, shared by the JSON adapter and
 /// the Lua proxy: `nil, message` raises the message; an explicit `nil` without a message is an
-/// error (a missing result is never success); no value at all is a mutation's `{}`.
+/// error unless `nullable` (`result` schema allows `null`); no value at all is a mutation's `{}`.
 pub(crate) const SETTLE: &str = r#"
-local name, r = ...
+local name, nullable, r = ...
 if r.n == 0 then return {} end
 if r[1] == nil then
   if r[2] ~= nil then error(r[2], 0) end
+  if nullable then return nil end
   -- the same coded value the Lua guard gives (invalid_result), not text
   error({ code = "invalid_result", message = ("%s: returned nil"):format(name) }, 0)
 end
@@ -947,7 +960,7 @@ return r[1]
 /// Parameters named by `order` are positional; with `...` the remaining ones form the opts
 /// table. The provider's results are settled by [`SETTLE`].
 pub(crate) const ADAPTER: &str = r#"
-local name, order, rest, settle = ...
+local name, order, rest, nullable, settle = ...
 local n, member = #order, {}
 for i = 1, n do member[order[i]] = true end
 -- a mare.Service's method takes its arguments after self; the caller is the ctx the service was
@@ -967,7 +980,7 @@ return function(impl, args)
   -- a traced method is a callable table
   local f = impl[name]
   if f == nil then error(("service method `%s` is not implemented"):format(name), 0) end
-  return settle(name, table.pack(f(impl, table.unpack(values, 1, count))))
+  return settle(name, nullable, table.pack(f(impl, table.unpack(values, 1, count))))
 end
 "#;
 

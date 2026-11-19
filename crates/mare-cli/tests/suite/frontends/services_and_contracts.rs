@@ -610,7 +610,7 @@ end}
     let rpc_caller = caller_for("hello");
     let apply_caller = caller_for("apply");
     let other_caller = caller_for("other-apply");
-    client.call("command.run", json!({ "text": "/apply-again" }));
+    client.call("commands.run", json!({ "line": "/apply-again" }));
     assert_eq!(caller_for("apply-again"), apply_caller, "the same plugin must keep its owner after apply");
     client
         .call("services.call", json!({ "service": "lua-probe", "method": "from_row", "arguments": { "text": "row" } }));
@@ -650,7 +650,7 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
     std::fs::create_dir_all(home.join("config/plugins")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "command.run", "llm.logout", "llm.set_effort", "relay.*"} } }
+        r#"mare.setup { peer = { allow = {"llm.list_models", "usage.get", "options.set", "commands.run", "llm.logout", "llm.set_effort", "relay.*"} } }
 "#,
     )
     .unwrap();
@@ -721,7 +721,7 @@ end}
     let model = peer.call("options.set", json!({ "values": { "model": "faux/echo" } }));
     assert!(model["error"]["message"].as_str().is_some_and(|m| m.contains("llm.set_model")), "{model}");
 
-    let ran = peer.call("command.run", json!({ "text": "/logout openai" }));
+    let ran = peer.call("commands.run", json!({ "line": "/logout openai" }));
     assert!(ran["error"]["message"].as_str().is_some_and(|m| m.contains("not allowed")), "{ran}");
 
     let relayed = peer.call("relay.logout", json!({ "provider": "openai" }));
@@ -736,7 +736,7 @@ end}
     assert!(openai_logged_in(&mut client), "a peer removed a credential through a service");
 
     client.notices.clear();
-    client.call("command.run", json!({ "text": "/logout openai" }));
+    client.call("commands.run", json!({ "line": "/logout openai" }));
     while !client.notices.iter().any(|n| n.to_string().contains("Logged out")) {
         let msg = client.read();
         client.dispatch(msg);
@@ -1060,7 +1060,7 @@ fn rpc_rate_limits_are_pushed_with_usage_changed() {
     let init = client.call("initialize", json!({}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
-    client.call("command.run", json!({ "text": "/push-limits" }));
+    client.call("commands.run", json!({ "line": "/push-limits" }));
     let ev = client.wait_event("usage/changed");
     let pushed = &ev["data"]["rate_limits"]["openai"];
     assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
@@ -1270,7 +1270,7 @@ fn rpc_wire_error_preserves_inactive_ctx_and_cordis_inactive_effect() {
     client.call("initialize", json!({}));
     client.call("wire-inactive.cordis", json!({}));
     std::fs::remove_file(home.join("config/plugins/wire_inactive_victim.lua")).unwrap();
-    client.call("command.run", json!({ "text": "/reload" }));
+    client.call("commands.run", json!({ "line": "/reload" }));
 
     let send_err = |c: &mut crate::common::rpc::RpcClient, method: &str| -> Value {
         let req = c.request(method, json!({}));

@@ -150,40 +150,57 @@ Result: `mare.CellResult`
 
 ### command
 
-#### `command.run`
+#### `commands.get`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | `string` | yes | e.g. `/compact focus on the parser` |
+| `name` | `string` | yes |  |
 
-Result: `CommandRunResult`
-
-### commands
+Result: `object \| null`
 
 #### `commands.list`
 
 No parameters.
 
-Result: `Array_of_CommandInfo`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `alias_of` | `string` |  |  |
+| `args` | `string` |  |  |
+| `auto_execute` | `boolean` |  |  |
+| `availability` | `"always" \| "idle" \| "session" \| "main" \| "running" \| "tui" \| "always" \| "idle" \| "session" \| "main" \| "running" \| "tui"[]` |  |  |
+| `description` | `string` |  |  |
+| `local_only` | `boolean` |  |  |
 | `name` | `string` | yes |  |
-| `description` | `string \| null` |  |  |
-| `availability` | `string[] \| null` |  |  |
-| `replace` | `boolean` |  | (default `false`) |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"complete" \| "run"[]` |  |  |
 
-Result: `CommandRegistration`
-
-#### `commands.unregister`
+Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `registration_id` | `string` | yes |  |
 
-Result: `CommandUnregisterResult`
+#### `commands.run`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `input` | `{ content?: object[] }` |  |  |
+| `line` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `result` | `any` |  |  |
 
 ### `compact`
 
@@ -2084,16 +2101,6 @@ checked against its result schema.
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
 | `arguments` | `any` | yes |  |
-
-Result: `any`
-
-### `command.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registrationId` | `string` | yes |  |
-| `name` | `string` | yes |  |
-| `args` | `string` | yes |  |
 
 Result: `any`
 

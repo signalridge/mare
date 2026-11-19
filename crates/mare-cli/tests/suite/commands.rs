@@ -69,13 +69,13 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
             async move { eval::<bool>(&h, "return A:busy()").await }
         })
         .await;
-        exec(&h, r#"CM:run("/probe now")"#).await;
+        exec(&h, r#"local ok, e = pcall(CM.run, CM, "/probe now") assert(not ok and e.code == "commands.command_unavailable", tostring(e))"#).await;
         assert!(notices(&h).await.contains("isn't available while a turn is running"));
         let n: usize = eval(&h, "return #GOT").await;
         assert_eq!(n, 1, "not run during the turn");
         // /effort is an alias now: hidden from the list, runs /thinking
         let listed: bool =
-            eval(&h, r#"for _, d in ipairs(CM:list()) do if d.name == "effort" then return true end end return false"#)
+            eval(&h, r#"for _, d in ipairs(CM:list().data) do if d.name == "effort" then return true end end return false"#)
                 .await;
         assert!(!listed, "/effort is an alias, not a listed command");
         let alias: String = eval(&h, r#"return CM:get("effort").alias_of"#).await;
@@ -100,7 +100,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         for cmd in ["/resume s1", "/sessions", "/continue", "/tree", "/undo", "/fork", "/clone", "/label x", "/retry"] {
-            exec(&h, &format!("N = {{}} CM:run({cmd:?})")).await;
+            exec(&h, &format!("N = {{}} local ok = pcall(CM.run, CM, {cmd:?}) assert(not ok)")).await;
             let name = cmd.trim_start_matches('/').split(' ').next().unwrap();
             assert_eq!(
                 notices(&h).await,
@@ -126,7 +126,9 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
                N = {} CM:run("/mainonly") CM:run("/both")
                local mode = mare.mode
                mare.mode = "child"
-               CM:run("/mainonly") CM:run("/both") CM:run("/resume")
+               assert(not pcall(CM.run, CM, "/mainonly"))
+               assert(not pcall(CM.run, CM, "/both"))
+               assert(not pcall(CM.run, CM, "/resume"))
                mare.mode = mode"#,
         )
         .await;
@@ -155,7 +157,7 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"A.persist_error = function() return "disk full" end N = {} CM:run("/label x")"#).await;
+        exec(&h, r#"A.persist_error = function() return "disk full" end N = {} assert(not pcall(CM.run, CM, "/label x"))"#).await;
         assert_eq!(notices(&h).await, "/label isn't available while session writes are failing");
         h.shutdown().await;
     })
@@ -177,7 +179,7 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         assert_eq!(eff, "high");
         let n = notices(&h).await;
         assert!(n.contains("doesn't support effort xhigh") && n.contains("using high"), "{n}");
-        exec(&h, r#"CM:run("/thinking banana")"#).await;
+        exec(&h, r#"assert(not pcall(CM.run, CM, "/thinking banana"))"#).await;
         assert!(notices(&h).await.contains("unknown effort \"banana\""));
         // remembered for faux/echo; another model without reasoning; back on echo it returns
         exec(&h, r#"CM:run("/thinking low")"#).await;
@@ -188,7 +190,7 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         let eff: String = eval(&h, "return L:raw_effort()").await;
         assert_eq!(eff, "medium", "the session selection stays with faux/echo");
         // a model without reasoning effort: /thinking says so instead of setting anything
-        exec(&h, r#"L:set_model("faux/echo2") CM:run("/thinking high")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") local ok = pcall(CM.run, CM, "/thinking high") assert(not ok)"#).await;
         assert!(notices(&h).await.contains("has no reasoning effort"));
         // --session doesn't touch state.json
         exec(&h, r#"L:set_model("faux/echo") CM:run("/thinking --session high")"#).await;
@@ -231,7 +233,8 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
         exec(&h, r#"CM:run("/effort high")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "high");
-        exec(&h, r#"L:set_model("faux/echo2") CM:run("/effort high") CM:run("/thinking")"#).await;
+        exec(&h, r#"L:set_model("faux/echo2") assert(not pcall(CM.run, CM, "/effort high")) CM:run("/thinking")"#)
+            .await;
         let n = notices(&h).await;
         assert_eq!(n.matches("faux/echo2 has no effort parameter; its parameters: thinking").count(), 2, "{n}");
         // a session effort the model doesn't offer: clamped per request, and /profile says so
@@ -341,7 +344,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
         )
         .await;
         let (summary, free, total): (i64, i64, i64) =
-            eval(&h, r#"local b = CM:get("context").run("") return b.summary, b.free, b.total"#).await;
+            eval(&h, r#"local b = CM:run("/context").result return b.summary, b.free, b.total"#).await;
         assert!(summary >= 900, "the summary has its own row: {summary}");
         assert_eq!(free, 100_000 - total, "faux/echo's window is 100k");
         let ov = last_overlay(&h).await;
@@ -358,7 +361,7 @@ async fn context_shows_the_summary_free_space_and_warns_over_the_window() {
             r#"A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 480000) } } } })"#,
         )
         .await;
-        let over: i64 = eval(&h, r#"return CM:get("context").run("").over"#).await;
+        let over: i64 = eval(&h, r#"return CM:run("/context").result.over"#).await;
         assert!(over > 0);
         assert!(last_overlay(&h).await.contains("Over the context window"));
         h.shutdown().await;
@@ -740,6 +743,348 @@ async fn cfg_root_config_command_has_project_tab_and_ignored_markers() {
         assert!(root_b["detail"].as_str().unwrap().contains(&sub.display().to_string()), "{root_b}");
         let ign_b = items_b.iter().find(|it| it["label"] == "ignored").expect("ignored item missing");
         assert!(ign_b["detail"].as_str().unwrap().contains(&repo.display().to_string()), "{ign_b}");
+    })
+    .await
+}
+
+/// API5 commands domain (review/api5-split.md §2, the content channel): a command receives what
+/// was submitted with its line — the arguments as the first text block, then the images — as
+/// `run(args, input)`; an alias hands it on. Reference: the plugin repository's `/goal`
+/// (`plugins/goal/lua/goal/input.lua`) and `/plan` (`plugins/plan-mode/init.lua:214`) read
+/// `input.content` this way. dsh, Codex and Kimi Code have no test of attachments on a slash
+/// command; the case follows the split's acceptance item.
+#[tokio::test]
+async fn a_command_receives_the_submitted_content() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            "CM:register('probe', { run = function(args, input) mare.g.probe = mare.json.encode({ args, input }) end })
+             CM:register('pr', { alias_of = 'probe' })",
+        )
+        .await;
+        let image = json!({ "type": "image", "data": "aGk=", "mime": "image/png" });
+        for line in ["/probe look here", "/pr look here"] {
+            h.submit_with(line, vec![image.clone()]).await;
+            let got: String = eval(&h, "return mare.g.probe").await;
+            let got: Value = serde_json::from_str(&got).unwrap();
+            assert_eq!(got[0], "look here", "{line}");
+            assert_eq!(got[1]["content"], json!([{ "type": "text", "text": "look here" }, image]), "{line}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// API5 commands domain (§2, argument completion): a command's `complete(prefix)` answers Tab on
+/// its argument — `/model gpt` offers the matching models (the definition existed, nothing called
+/// it). A failing `complete` offers nothing instead of breaking completion. Reference: Codex
+/// `codex-rs/tui/src/bottom_pane/command_popup.rs:375` (completing command names) and
+/// `chat_composer/slash_input.rs:736` (an existing argument tail is kept) — neither completes
+/// arguments; Kimi Code and dsh have no argument-completion test; the case follows the split.
+#[tokio::test]
+async fn a_command_completes_its_own_arguments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            "CM:register('probe', { args = '[name]', run = function() end,
+               complete = function(prefix) return { { label = prefix .. '-one', insert = prefix .. '-one' } } end })
+             CM:register('broken', { run = function() end, complete = function() error('boom') end })",
+        )
+        .await;
+        let menu = h
+            .bail_json("input/complete", json!({ "token": "ab", "start": 7, "line_index": 0, "text": "/probe ab" }))
+            .await;
+        assert_eq!(menu.unwrap_or_default()[0]["label"], "ab-one");
+        let broken = h
+            .bail_json("input/complete", json!({ "token": "x", "start": 8, "line_index": 0, "text": "/broken x" }))
+            .await;
+        assert!(broken.is_none_or(|m| m.as_array().is_none_or(|a| a.is_empty())), "nothing offered");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// API5 commands domain (§2, availability; slash-commands parity 35): `running` lets a command run
+/// only during a turn, `tui` only in the terminal UI — refused with the reason otherwise — and
+/// /compact declares `idle` instead of refusing a busy agent in its own body. Reference: Codex
+/// `codex-rs/tui/src/slash_command.rs:180-259` (per-command availability during a task) and its
+/// test `codex-rs/tui/src/bottom_pane/command_popup.rs:337` (an unavailable command is shown only
+/// when searched); dsh and Kimi Code have no availability-matrix test.
+#[tokio::test]
+async fn running_and_tui_availability_are_declared_not_hand_written() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"GOT = {}
+               CM:register("during", { availability = "running", run = function() GOT[#GOT + 1] = "during" end })
+               CM:register("termonly", { availability = "tui", run = function() GOT[#GOT + 1] = "tui" end })"#,
+        )
+        .await;
+        let idle: String =
+            eval(&h, r#"local ok, r = pcall(CM.run, CM, "/during") assert(not ok) return tostring(r.message)"#).await;
+        assert!(idle.contains("isn't available when no turn is running"), "{idle}");
+        let headless: String =
+            eval(&h, r#"local ok, r = pcall(CM.run, CM, "/termonly") assert(not ok) return tostring(r.message)"#).await;
+        assert!(headless.contains("isn't available outside the terminal UI"), "{headless}");
+        exec(&h, r#"mare.task.spawn(function() A:prompt("hi") end)"#).await;
+        wait_until(WAIT_SECS, "the turn to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return A:busy()").await }
+        })
+        .await;
+        exec(&h, r#"CM:run("/during")"#).await;
+        let busy_compact: String =
+            eval(&h, r#"local ok, r = pcall(CM.run, CM, "/compact") assert(not ok) return tostring(r.message)"#).await;
+        assert!(busy_compact.contains("/compact isn't available while a turn is running"), "{busy_compact}");
+        assert_eq!(eval::<String>(&h, "return table.concat(GOT, ',')").await, "during");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// API6 commands contract: `commands:run` waits out an in-flight `/reload` (`reload_barrier`) and
+/// fails closed when the VM's durable session barrier is poisoned (`exec_gate`).
+#[tokio::test]
+async fn commands_run_enforces_exec_gate_and_reload_barrier() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        let gate_dir = env.cwd.join("reload-gate");
+        std::fs::create_dir_all(&gate_dir).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/reload_gate.lua"),
+            format!(
+                r#"return {{ name = "reload-gate", apply = function(ctx)
+  ctx:effect(function() return function()
+    local gate = {:?}
+    local f = assert(io.open(gate .. "/started", "w")); f:close()
+    for _ = 1, 3000 do
+      if mare.fs.exists(gate .. "/release") then return end
+      mare.task.sleep(10)
+    end
+    error("reload gate timed out")
+  end end)
+end }}"#,
+                gate_dir
+            ),
+        )
+        .unwrap();
+        let h = env.host().faux(json!([])).no_session().user_plugins().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"RAN = 0; CM:register("probe", { run = function() RAN = RAN + 1 end })"#).await;
+
+        let reloading = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.kernel.reload(Some("reload-gate")).await.unwrap() })
+        };
+        wait_until(WAIT_SECS, "reload cleanup to enter", || async { gate_dir.join("started").exists() }).await;
+
+        let running = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move {
+                exec(&h, r#"CM:run("/probe")"#).await;
+            })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(eval::<i64>(&h, "return RAN").await, 0, "commands.run must wait behind reload_barrier");
+
+        std::fs::write(gate_dir.join("release"), "ok").unwrap();
+        reloading.await.unwrap();
+        running.await.unwrap();
+        assert_eq!(eval::<i64>(&h, "return RAN").await, 1);
+
+        mare_binding::exec_gate::poison(h.lua(), "test-poison");
+        let err: String =
+            eval(&h, r#"local ok, e = pcall(CM.run, CM, "/probe") assert(not ok) return tostring(e)"#).await;
+        assert!(err.contains("session transaction failed: test-poison"), "{err}");
+        assert_eq!(eval::<i64>(&h, "return RAN").await, 1, "poisoned VM refuses commands.run");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Review regressions:
+/// 1. TUI `/commands` `browse()` uses `run_local` so `/lua` (`local_only`) works and unavailable
+///    commands only emit a warning without raising a second red error bar;
+/// 2. Double-`Esc` (`/undo` in `--no-session`), `/skills` picking a failing skill, and `<M-p>`
+///    on `/model` failure never escape `key/interrupt` / `ctx:spawn` into kernel `problems`.
+#[tokio::test]
+async fn tui_browse_double_esc_skills_and_model_key_isolate_command_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("skills/badskill")).unwrap();
+        std::fs::write(
+            env.config_dir().join("skills/badskill/SKILL.md"),
+            "---\nname: badskill\ndescription: broken skill\n---\nbody\n",
+        )
+        .unwrap();
+        let mut b = env.host().faux(json!([])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+        exec(
+            &h,
+            r#"
+            N = {}
+            mare.ui.notify = function(t, lvl) N[#N + 1] = (lvl or "info") .. ":" .. tostring(t) end
+            mare.ui.overlay = function() end
+            local picked
+            mare.ui.select = function(opts)
+              for i, item in ipairs(opts.items or {}) do
+                if item.label == picked then return i end
+              end
+              return nil
+            end
+            CM:register("lua", { local_only = true, run = function() LUA_BROWSED = true end })
+            CM:register("skill:badskill", { run = function() error("skill-boom") end })
+            _G.set_pick = function(l) picked = l end
+            "#,
+        )
+        .await;
+
+        // 1. Double-Esc -> `/undo` fails in `--no-session` cleanly with warning, zero problems.
+        exec(
+            &h,
+            r#"
+            C.cordis:get("bus"):emit("key/interrupt", { editor_empty = true })
+            C.cordis:get("bus"):emit("key/interrupt", { editor_empty = true })
+            "#,
+        )
+        .await;
+        assert!(h.kernel.problems().is_empty(), "double-Esc leaked into problems: {:?}", h.kernel.problems());
+        assert!(notices(&h).await.contains("without a saved session"), "{}", notices(&h).await);
+
+        // 2. `/commands` browse picks `/lua` (succeeds) and `/resume` (warns, no red error bar).
+        exec(
+            &h,
+            r#"
+            N = {}
+            set_pick("/lua")
+            C.cordis:get("commands"):run("/commands")
+            set_pick("/resume")
+            C.cordis:get("commands"):run("/commands")
+            "#,
+        )
+        .await;
+        assert!(eval::<bool>(&h, "return LUA_BROWSED == true").await);
+        let n = notices(&h).await;
+        assert!(!n.contains("error:"), "browse emitted unexpected error notice: {n}");
+        assert!(h.kernel.problems().is_empty(), "browse leaked into problems: {:?}", h.kernel.problems());
+
+        // 3. `/skills` selecting a failing skill does not pollute problems.
+        exec(
+            &h,
+            r#"
+            set_pick("/skill:badskill")
+            C.cordis:get("commands"):run("/skills")
+            "#,
+        )
+        .await;
+        assert!(h.kernel.problems().is_empty(), "/skills leaked into problems: {:?}", h.kernel.problems());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Alias argument completion (`/effort <Tab>`) and unavailable completion hints (`(after this
+/// turn)` / `(unavailable here)` with `MareDim`); plus in-process `/q` and `/status` exemption
+/// when `exec_gate` is poisoned; plus `/doctor` warning redaction & quiet non-UI RPC mode.
+#[tokio::test]
+async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "A", h.service_table("agent").unwrap());
+
+        // Alias argument completion: `/effort ` delegates to `thinking`'s complete(prefix).
+        exec(
+            &h,
+            r#"
+            CM:register("probe-target", {
+              args = "[x]",
+              complete = function(p) return { { label = p .. "-via-alias", insert = p .. "-via-alias" } } end,
+              run = function() end,
+            })
+            CM:register("pa", { alias_of = "probe-target" })
+            "#,
+        )
+        .await;
+        let alias_comp = h
+            .bail_json("input/complete", json!({ "token": "hi", "start": 4, "line_index": 0, "text": "/pa hi" }))
+            .await
+            .expect("alias completion");
+        assert_eq!(alias_comp[0]["label"], "hi-via-alias");
+
+        // Unavailable completion detail for `/resume` under `--no-session`.
+        let cmd_menu = h
+            .bail_json("input/complete", json!({ "token": "/res", "start": 0, "line_index": 0, "text": "/res" }))
+            .await
+            .expect("command menu");
+        let resume = cmd_menu.as_array().unwrap().iter().find(|i| i["label"] == "/resume").expect("/resume item");
+        assert_eq!(resume["style"], "MareDim", "{resume}");
+        assert!(resume["detail"].as_str().unwrap_or("").contains("(unavailable here)"), "{resume}");
+
+        // `/compact` while busy shows `(after this turn)`.
+        exec(&h, r#"A.busy = function() return true end"#).await;
+        let busy_menu = h
+            .bail_json("input/complete", json!({ "token": "/com", "start": 0, "line_index": 0, "text": "/com" }))
+            .await
+            .expect("busy menu");
+        let compact = busy_menu.as_array().unwrap().iter().find(|i| i["label"] == "/compact").expect("/compact item");
+        assert_eq!(compact["style"], "MareDim", "{compact}");
+        assert!(compact["detail"].as_str().unwrap_or("").contains("(after this turn)"), "{compact}");
+
+        // /doctor redacts config_warnings and suppresses stdout print in non-print/non-tui mode.
+        let doctor_ok: bool = eval(
+            &h,
+            r#"
+            mare.config_warnings = function() return { "bad api_key = sk-super-secret-value-123456" } end
+            local checks = require("commands.doctor")(C.cordis)
+            for _, c in ipairs(checks) do
+              if c.name == "config" then
+                assert(not c.detail:find("sk-super-secret-value-123456", 1, true), "unredacted config warning: " .. c.detail)
+                return true
+              end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(doctor_ok);
+
+        // In-process Lua `/status` and `/q` remain exempt under exec_gate::poison.
+        mare_binding::exec_gate::poison(h.lua(), "test-poison");
+        exec(
+            &h,
+            r#"
+            mare.ui.connected = function() return false end
+            CM:run("/status")
+            mare.ui.exit = function() QUIT_CALLED = true end
+            CM:run("/q")
+            assert(QUIT_CALLED == true, "/q must run under exec_gate")
+            "#,
+        )
+        .await;
+        h.shutdown().await;
     })
     .await
 }

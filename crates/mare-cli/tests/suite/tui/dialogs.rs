@@ -242,7 +242,7 @@ async fn disabled_keymap_default_reports_unbound_accept_cancel_and_ctrl_c_still_
         let mut t = Term::with(json!([]), json!({"plugins": {"keymap-default": {"enabled": false}}}), 120, 45).await;
         expose(&t.vt.host);
         t.until_vt("startup", |t| !t.vt.starting()).await;
-        exec(&t.vt.host, r#"C.cordis:get("commands"):get("hotkeys").run("")"#).await;
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/hotkeys")"#).await;
         t.until("hotkeys reports unbound accept/cancel", |s| {
             s.contains("Key bindings")
                 && s.contains("select.accept")

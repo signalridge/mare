@@ -212,7 +212,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 	elseif key == "ctrl+g" then
 		-- The other screen (agents-ui: two screens, cross-linked).
 		local commands = P.ctx:get("commands")
-		if not (commands and commands:run("/agents")) then
+		if not (commands and pcall(commands.run, commands, "/agents")) then
 			ui.notify("/agents needs the agents plugin", "warning")
 		end
 		return true

@@ -3,7 +3,7 @@
 -- (`svc.<name>`) and `mare.g` are reachable. An expression's results are pretty-printed into the
 -- scrollback; an incomplete chunk asks for another line (multi-line, like the `lua` REPL);
 -- history lives in $XDG_STATE_HOME/mare/lua-history (WezTerm `repl-history`). TUI only: the
--- command isn't registered in headless/RPC mode and is marked local-only, so RPC `command.run`
+-- command isn't registered in headless/RPC mode and is marked local-only, so RPC `commands.run`
 -- and peer connections can't reach it. Errors are only reported; plugins are unaffected.
 
 return {
@@ -175,7 +175,7 @@ return {
 				description = "Run Lua in mare's running state (/lua [code])",
 				args = "[code]",
 				auto_execute = true,
-				local_only = true, -- never via RPC command.run or peer connections
+				local_only = true, -- never via RPC commands.run or peer connections
 				run = function(args)
 					ctx:spawn(function()
 						console(args ~= "" and args or nil)

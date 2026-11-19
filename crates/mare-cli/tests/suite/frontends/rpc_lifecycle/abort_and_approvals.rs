@@ -54,10 +54,13 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({}), |_| json!(null));
-    for (method, params) in [("prompt", json!({"text":"go"})), ("command.run", json!({"text":"/continue"}))] {
-        let result = c.call(method, params, |_| json!(null));
-        assert!(result["error"]["message"].as_str().unwrap_or("").contains("turn-scoped cancellation"), "{result}");
-    }
+    let result = c.call("prompt", json!({"text":"go"}), |_| json!(null));
+    assert!(result["error"]["message"].as_str().unwrap_or("").contains("turn-scoped cancellation"), "{result}");
+    let cont = c.call("commands.run", json!({"line":"/continue"}), |_| json!(null));
+    assert_eq!(
+        cont["error"]["data"]["code"], "commands.unknown_command",
+        "commands.run must refuse /continue without agent: {cont}"
+    );
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

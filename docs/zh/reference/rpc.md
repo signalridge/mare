@@ -150,40 +150,57 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### command
 
-#### `command.run`
+#### `commands.get`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `text` | `string` | 是 | e.g. `/compact focus on the parser` |
+| `name` | `string` | 是 |  |
 
-结果: `CommandRunResult`
-
-### commands
+结果: `object \| null`
 
 #### `commands.list`
 
 无参数。
 
-结果: `Array_of_CommandInfo`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `alias_of` | `string` |  |  |
+| `args` | `string` |  |  |
+| `auto_execute` | `boolean` |  |  |
+| `availability` | `"always" \| "idle" \| "session" \| "main" \| "running" \| "tui" \| "always" \| "idle" \| "session" \| "main" \| "running" \| "tui"[]` |  |  |
+| `description` | `string` |  |  |
+| `local_only` | `boolean` |  |  |
 | `name` | `string` | 是 |  |
-| `description` | `string \| null` |  |  |
-| `availability` | `string[] \| null` |  |  |
-| `replace` | `boolean` |  | (default `false`) |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"complete" \| "run"[]` |  |  |
 
-结果: `CommandRegistration`
-
-#### `commands.unregister`
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `registration_id` | `string` | 是 |  |
 
-结果: `CommandUnregisterResult`
+#### `commands.run`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `input` | `{ content?: object[] }` |  |  |
+| `line` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `result` | `any` |  |  |
 
 ### `compact`
 
@@ -2084,16 +2101,6 @@ checked against its result schema.
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
 | `arguments` | `any` | 是 |  |
-
-结果: `any`
-
-### `command.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registrationId` | `string` | 是 |  |
-| `name` | `string` | 是 |  |
-| `args` | `string` | 是 |  |
 
 结果: `any`
 

@@ -11,22 +11,68 @@ local function validate_availability(name, def)
 	end
 	for _, c in ipairs(list or {}) do
 		if not avail.AVAILABILITY[c] then
-			error(
-				('command /%s: availability must be "always", "idle", "session" or "main" (or a list), not %s'):format(
+			error({
+				code = "invalid_arguments",
+				message = ('command /%s: availability must be "always", "idle", "session", "main", "running" or "tui" (or a list), not %s'):format(
 					name,
 					tostring(c)
 				),
-				3
-			)
+			}, 0)
 		end
 	end
 	if type(list) == "table" and #list == 0 and next(list) ~= nil then
-		error(("command /%s: availability must be a list of conditions"):format(name), 3)
+		error({
+			code = "invalid_arguments",
+			message = ("command /%s: availability must be a list of conditions"):format(name),
+		}, 0)
 	end
+end
+
+local function copy_availability(a)
+	if type(a) ~= "table" then
+		return a
+	end
+	local copy = {}
+	for i, v in ipairs(a) do
+		copy[i] = v
+	end
+	return copy
+end
+
+local function to_info(d)
+	local info = { name = d.name }
+	if d.description ~= nil then
+		info.description = d.description
+	end
+	if d.args ~= nil then
+		info.args = d.args
+	end
+	if d.auto_execute ~= nil then
+		info.auto_execute = d.auto_execute
+	end
+	if d.local_only ~= nil then
+		info.local_only = d.local_only
+	end
+	if d.availability ~= nil then
+		info.availability = copy_availability(d.availability)
+	end
+	if d.alias_of ~= nil then
+		info.alias_of = d.alias_of
+	end
+	return info
+end
+
+local function parse_command_line(line)
+	local name, args = string.match(line or "", "^/([^/%s]+)(.*)$")
+	if not name or not (args == "" or string.find(args, "^%s")) then
+		return nil
+	end
+	return name, string.match(args, "^%s*(.-)%s*$")
 end
 
 function M.create(ctx)
 	local cordis = require("cordis")
+	local mare_lib = require("mare_lib")
 	-- name -> stack of definitions; disposing an override restores the previous command
 	local stacks = {}
 	local registry = setmetatable({}, {
@@ -36,6 +82,33 @@ function M.create(ctx)
 		end,
 	})
 
+	local function resolve(name)
+		local seen = {}
+		local cur = name
+		local local_only = false
+		while cur do
+			if seen[cur] then
+				return nil, false
+			end
+			seen[cur] = true
+			local d = registry[cur]
+			if not d then
+				return nil, false
+			end
+			local_only = local_only or (d.local_only == true)
+			if not d.alias_of then
+				return d, local_only
+			end
+			cur = d.alias_of
+		end
+		return nil, false
+	end
+
+	local function is_remote_caller(caller)
+		local cname = mare_lib.caller_name(caller)
+		return cname ~= nil and string.sub(cname, 1, 4) == "rpc:"
+	end
+
 	-- a mare.Service (SPEC 3.2, CK-3): inside a method `self.ctx` is the caller, so a command
 	-- registration is an effect of the registering plugin's fiber
 	local Commands = cordis.class("Commands", mare.Service)
@@ -43,11 +116,61 @@ function M.create(ctx)
 		Commands.super.constructor(self, owner, "commands")
 	end
 
-	--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
-	---   availability = "always"|"idle"|"session"|"main" or a list of them})
-	function Commands:register(name, def)
-		validate_availability(name, def)
-		def.name = name
+	function Commands:register(name, opts)
+		if type(name) ~= "string" or name == "" or string.find(name, "[/%s]") then
+			error({ code = "invalid_arguments", message = ("command name %q is invalid"):format(tostring(name)) }, 0)
+		end
+		if type(opts) ~= "table" then
+			error({ code = "invalid_arguments", message = ("command /%s: options must be a table"):format(name) }, 0)
+		end
+		if is_remote_caller(self.ctx) and stacks[name] and #stacks[name] > 0 and opts.replace ~= true then
+			error({
+				code = "invalid_arguments",
+				message = ("command /%s already exists (pass replace = true to replace it)"):format(name),
+			}, 0)
+		end
+		validate_availability(name, opts)
+		if opts.alias_of ~= nil then
+			if
+				type(opts.alias_of) ~= "string"
+				or opts.alias_of == ""
+				or string.find(opts.alias_of, "[/%s]")
+				or opts.alias_of == name
+			then
+				error({
+					code = "invalid_arguments",
+					message = ("command /%s: invalid alias_of %q"):format(name, tostring(opts.alias_of)),
+				}, 0)
+			end
+			if opts.run ~= nil then
+				error({
+					code = "invalid_arguments",
+					message = ("command /%s: alias_of cannot be combined with run"):format(name),
+				}, 0)
+			end
+		elseif not mare_lib.callable(opts.run) then
+			error({
+				code = "invalid_arguments",
+				message = ("command /%s: requires `run` or `alias_of`"):format(name),
+			}, 0)
+		end
+		if opts.complete ~= nil and not mare_lib.callable(opts.complete) then
+			error({
+				code = "invalid_arguments",
+				message = ("command /%s: complete must be callable"):format(name),
+			}, 0)
+		end
+		local def = {
+			name = name,
+			description = opts.description or (opts.alias_of and ("alias of /" .. opts.alias_of) or nil),
+			args = opts.args,
+			auto_execute = opts.auto_execute,
+			local_only = opts.local_only,
+			availability = copy_availability(opts.availability),
+			alias_of = opts.alias_of,
+			run = opts.run,
+			complete = opts.complete,
+		}
 		stacks[name] = stacks[name] or {}
 		local st = stacks[name]
 		table.insert(st, def)
@@ -65,28 +188,12 @@ function M.create(ctx)
 		end, "command /" .. name)
 	end
 
-	--- alias(name, target): `/name` runs `/target` (hidden from listings)
-	function Commands:alias(name, target)
-		return self:register(name, {
-			alias_of = target,
-			description = "alias of /" .. target,
-			-- the target's availability applies (checked when the target runs)
-			run = function(args)
-				local d = registry[target]
-				if not d then
-					error("unknown command /" .. target)
-				end
-				local why = avail.refuse(ctx, name, d)
-				if why then
-					return { ok = false, message = why }
-				end
-				return d.run(args)
-			end,
-		})
-	end
-
 	function Commands:get(name)
-		return registry[name]
+		local def = registry[name]
+		if not def then
+			return nil
+		end
+		return to_info(def)
 	end
 
 	function Commands:list()
@@ -94,66 +201,101 @@ function M.create(ctx)
 		for _, st in pairs(stacks) do
 			local d = st[#st]
 			if not d.alias_of then
-				out[#out + 1] = d
+				out[#out + 1] = to_info(d)
 			end
 		end
 		table.sort(out, function(a, b)
 			return a.name < b.name
 		end)
-		return out
+		return { data = out }
 	end
 
-	local function parse_command_line(line)
-		local name, args = string.match(line or "", "^/([^/%s]+)(.*)$")
-		if not name or not (args == "" or string.find(args, "^%s")) then
-			return nil
-		end
-		return name, args
-	end
-
-	--- run("/name args") -> true if handled, plus settled result table when handled
-	function Commands:run(line)
+	local function dispatch_line(caller_ctx, line, input, opts)
+		local ignore_non_cmd = opts and opts.ignore_non_command
+		local allow_local = opts and opts.allow_local
+		local return_outcome = opts and opts.return_outcome
+		local notify = not is_remote_caller(caller_ctx)
 		local name, args = parse_command_line(line)
 		if not name or not args then
-			return false
+			if ignore_non_cmd then
+				return false
+			end
+			local msg = string.sub(line or "", 1, 1) == "/" and "invalid command syntax" or "commands start with `/`"
+			error({ code = "invalid_arguments", message = msg }, 0)
 		end
-		-- arguments never carry the surrounding blanks (a trailing space after a completion,
-		-- a pasted newline): `/thinking high ` is `/thinking high`
-		args = string.match(args, "^%s*(.-)%s*$")
-		local def = registry[name]
-		-- an alias whose target is not registered is an unknown command (e.g. /permissions
-		-- without the permissions plugin)
-		local function missing()
-			return not def or (def.alias_of ~= nil and not registry[def.alias_of])
+		-- In-process Lua callers (`Commands:run`) can still run `/quit`, `/exit`, `/q`, and
+		-- `/status` without waiting on `exec_gate` / `reload_barrier` (RPC requests wait at
+		-- `serve.rs` `reload_settled` before entering Lua; remote diagnostics use `status.get`).
+		local reload_exempt = name == "quit" or name == "exit" or name == "q" or name == "status"
+		if not allow_local and not reload_exempt then
+			local failure = mare.task.session_error()
+			if failure then
+				error({ code = "unavailable", message = failure }, 0)
+			end
+			local kernel = ctx:get("kernel")
+			if kernel then
+				kernel:reload_barrier()
+			end
 		end
-		if missing() then
+		local entry = registry[name]
+		local target, chain_local_only = resolve(name)
+		if not entry or not target then
 			local msg = "Unknown command: /" .. name
-			ui.notify(msg, "warning")
-			return true, { ok = false, message = msg }
+			if notify then
+				ui.notify(msg, "warning")
+			end
+			if return_outcome then
+				return true, { ok = false, message = msg }
+			end
+			error({ code = "commands.unknown_command", message = msg }, 0)
 		end
-		local why = avail.refuse(ctx, name, def)
+		if not allow_local and chain_local_only then
+			error({
+				code = "commands.local_only",
+				message = "this command is only available in the terminal UI",
+			}, 0)
+		end
+		local why = avail.refuse(ctx, name, target, notify)
 		if why then
-			return true, { ok = false, message = why }
+			if return_outcome then
+				return true, { ok = false, message = why }
+			end
+			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
-		local ok, res, extra = pcall(def.run, args)
-		if not ok then
-			local msg = "/" .. name .. ": " .. tostring(res)
-			ui.notify(msg, "error")
-			return true, { ok = false, message = msg }
+		local ok, res, extra = pcall(target.run, args, input)
+		if return_outcome then
+			if not ok then
+				local msg = "/" .. name .. ": " .. avail.format_error(res)
+				ui.notify(msg, "error")
+				return true, { ok = false, message = msg }
+			end
+			return true, avail.normalize_result(res, extra)
 		end
-		return true, avail.normalize_result(res, extra)
+		return avail.settle_contract(name, ok, res, extra, notify)
 	end
 
-	--- local_only(line) -> true when the command must only run from the TUI's own input
-	--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
-	function Commands:local_only(line)
-		local name = parse_command_line(line)
-		local def = name and registry[name]
-		return def ~= nil and def.local_only == true
+	function Commands:run(line, input)
+		return dispatch_line(self.ctx, line, input, nil)
+	end
+
+	--- TUI runner: allows `local_only` (e.g. /lua), ignores non-commands (`false`), and
+	--- returns `{ ok, message?, result? }` for UI submit and `/commands` browser handling.
+	local function run_local(line, input)
+		return dispatch_line(nil, line, input, {
+			ignore_non_command = true,
+			allow_local = true,
+			return_outcome = true,
+		})
 	end
 
 	local commands = Commands.new(ctx)
-	return { commands = commands, stacks = stacks, registry = registry }
+	return {
+		commands = commands,
+		stacks = stacks,
+		registry = registry,
+		resolve = resolve,
+		run_local = run_local,
+	}
 end
 
 return M

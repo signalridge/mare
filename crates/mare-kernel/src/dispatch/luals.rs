@@ -34,6 +34,12 @@ fn luals_type(schema: &Json) -> String {
     if let Some(values) = schema.get("enum").and_then(Json::as_array) {
         return values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|");
     }
+    if let Some(branches) = schema.get("oneOf").or_else(|| schema.get("anyOf")).and_then(Json::as_array) {
+        let kinds: Vec<String> = branches.iter().map(|b| wrap(&luals_type(b))).collect();
+        if !kinds.is_empty() {
+            return kinds.join("|");
+        }
+    }
     let kind = |t: &str| match t {
         "string" => "string".to_owned(),
         "integer" => "integer".to_owned(),
@@ -55,7 +61,9 @@ fn luals_type(schema: &Json) -> String {
 }
 
 fn wrap(t: &str) -> String {
-    if t.contains('|') { format!("({t})") } else { t.to_owned() }
+    let has_return =
+        t.starts_with("fun(") && t.rsplit_once(')').is_some_and(|(_, tail)| tail.trim_start().starts_with(':'));
+    if t.contains('|') || has_return { format!("({t})") } else { t.to_owned() }
 }
 
 fn object_type(schema: &Json) -> String {
@@ -162,4 +170,18 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
 /// API4 generates service methods only.
 pub fn luals_events() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_of_and_one_of_unions_render_to_luals() {
+        assert_eq!(luals_schema_type(&json!({ "anyOf": [{ "type": "string" }, { "type": "null" }] })), "string|nil");
+        assert_eq!(
+            luals_schema_type(&json!({ "oneOf": [{ "type": "integer" }, { "type": "boolean" }] })),
+            "integer|boolean"
+        );
+    }
 }

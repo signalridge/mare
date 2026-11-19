@@ -532,9 +532,9 @@ return {
     assert!(act["result"]["session_id"].as_str().is_some_and(|s| !s.is_empty()), "{act}");
     assert_eq!(act["result"]["extra"]["probe"]["ok"], true, "{act}");
 
-    c.call("command.run", json!({ "text": "/probe-release" }), |_| json!(null));
+    c.call("commands.run", json!({ "line": "/probe-release" }), |_| json!(null));
     assert!(!listed(&mut c, "probe-mut"), "a command releases the provider");
-    c.call("command.run", json!({ "text": "/probe-register" }), |_| json!(null));
+    c.call("commands.run", json!({ "line": "/probe-register" }), |_| json!(null));
     assert!(listed(&mut c, "probe-late"), "a command registers a provider");
 
     c.call("shutdown", json!({}), |_| json!(null));
@@ -659,7 +659,7 @@ return {
     );
 
     let cancel_req = c.request("query.call", json!({ "operation": "probe.wait_cancel", "arguments": {} }));
-    let start_cmd = c.call("command.run", json!({ "text": "/probe-await-cancel-start" }), |_| json!(null));
+    let start_cmd = c.call("commands.run", json!({ "line": "/probe-await-cancel-start" }), |_| json!(null));
     assert!(start_cmd.get("error").is_none(), "{start_cmd}");
     c.notify("$/cancelRequest", json!({ "id": cancel_req }));
     let cancelled_reply = c.wait(cancel_req, |_| json!(null));
@@ -724,9 +724,9 @@ return {
     );
 
     let replace_req = c.request("query.call", json!({ "operation": "probe.block_replace", "arguments": {} }));
-    let block_started = c.call("command.run", json!({ "text": "/probe-await-block-start" }), |_| json!(null));
+    let block_started = c.call("commands.run", json!({ "line": "/probe-await-block-start" }), |_| json!(null));
     assert!(block_started.get("error").is_none(), "{block_started}");
-    let dropped = c.call("command.run", json!({ "text": "/probe-drop-and-unblock" }), |_| json!(null));
+    let dropped = c.call("commands.run", json!({ "line": "/probe-drop-and-unblock" }), |_| json!(null));
     assert!(dropped.get("error").is_none(), "{dropped}");
     let changed_reply = c.wait(replace_req, |_| json!(null));
     assert_eq!(changed_reply["error"]["data"]["code"], json!("query.provider_changed"), "{changed_reply}");

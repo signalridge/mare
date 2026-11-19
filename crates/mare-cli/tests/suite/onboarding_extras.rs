@@ -483,7 +483,7 @@ async fn rpc_with_a_connected_ui_never_requests_extras_questions() {
         json!(null)
     });
     assert!(init.get("error").is_none(), "{init}");
-    let response = rpc.call("command.run", json!({"text": "/help"}), |m| {
+    let response = rpc.call("commands.run", json!({"line": "/help"}), |m| {
         requests.push(m["method"].as_str().unwrap_or_default().to_string());
         json!(null)
     });

@@ -119,10 +119,6 @@ const PROTOCOL_LAYER: &[&str] = &[
 /// unified registration model (API5); the rest with API6. Nothing may be added here.
 const AWAITING_CONTRACT: &[&str] = &[
     "abort",
-    "command.run",
-    "commands.list",
-    "commands.register",
-    "commands.unregister",
     "compact",
     "entry.renderer",
     "follow_up",

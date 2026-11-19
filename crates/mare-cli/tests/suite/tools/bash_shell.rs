@@ -457,8 +457,8 @@ async fn command_parser_accepts_question_dot_and_non_ascii_names_but_ignores_pat
             local h1 = cmd:run("/? topic")
             local h2 = cmd:run("/foo.bar arg1")
             local h3 = cmd:run("/帮助 测试")
-            local h_path = cmd:run("/usr/bin/foo")
-            local h_slash = cmd:run("//comment")
+            local h_path = pcall(cmd.run, cmd, "/usr/bin/foo")
+            local h_slash = pcall(cmd.run, cmd, "//comment")
             assert(h1 and h2 and h3)
             return log.q, log.dot, log.cjk, h_path, h_slash
             "#,

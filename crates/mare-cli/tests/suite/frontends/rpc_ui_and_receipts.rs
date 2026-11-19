@@ -79,7 +79,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
-    let cmd_id = c.request("command.run", json!({"text": "/c9-select"}));
+    let cmd_id = c.request("commands.run", json!({"line": "/c9-select"}));
     let mut select_req_id = None;
     let mut select_params = Value::Null;
     let mut saw_update = false;
@@ -146,7 +146,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     let mut seen_notes = Vec::new();
     let mut editor_params = Value::Null;
     let mut questions_params = Value::Null;
-    let w_id = c.request("command.run", json!({"text": "/c9-widgets"}));
+    let w_id = c.request("commands.run", json!({"line": "/c9-widgets"}));
     let w_res = loop {
         let m = c.read();
         if let Some(method) = m.get("method").and_then(Value::as_str) {
@@ -304,7 +304,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         ctx.ui:notify("c9-cancel:ok", "info")
       end })
       ctx.commands:register("c9-nocap", { run = function()
-        assert(not ctx.ui:connected())
+        assert(not mare.ui.connected())
         local ed, ed_err = ctx.ui:editor({ title = "NoCap" })
         assert(ed == nil and ed_err ~= nil, "editor without ui cap must return err")
         local q, q_err = ctx.ui:questions({ title = "Qs", questions = { { id = "q1", question = "Why?", options = { { label = "a" } } } } })
@@ -327,7 +327,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .unwrap();
     let mut nocap = LineRpc::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
     nocap.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let nocap_res = nocap.call("command.run", json!({ "text": "/c9-nocap" }), |cb| {
+    let nocap_res = nocap.call("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
         panic!("unexpected UI callback without capabilities.ui: {cb}")
     });
     assert!(nocap_res.get("error").is_none(), "{nocap_res}");
@@ -347,7 +347,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({ "capabilities": { "ui": true } }), |_| json!(null));
 
-    let close_id = c.request("command.run", json!({ "text": "/c9-close" }));
+    let close_id = c.request("commands.run", json!({ "line": "/c9-close" }));
     let mut saw_close_note = false;
     let mut close_notes = Vec::new();
     let mut select_req_id = None;
@@ -376,7 +376,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
     assert!(saw_close_note, "sel:close() must emit ui.select.close");
     assert!(close_notes.iter().any(|p| p["text"] == "c9-close:ok"), "{close_notes:?}");
 
-    let cancel_id = c.request("command.run", json!({ "text": "/c9-cancel" }));
+    let cancel_id = c.request("commands.run", json!({ "line": "/c9-cancel" }));
     let mut fire_id = None;
     let mut saw_cancel_req = false;
     let mut cancel_notes = Vec::new();
@@ -385,7 +385,7 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         let m = c.read();
         if m.get("method").and_then(Value::as_str) == Some("ui.select") {
             pending_sel_id = m.get("id").cloned();
-            fire_id = Some(c.request("command.run", json!({ "text": "/c9-fire-cancel" })));
+            fire_id = Some(c.request("commands.run", json!({ "line": "/c9-fire-cancel" })));
             continue;
         }
         if Some(&m["id"]) == fire_id.as_ref().map(|id| json!(id)).as_ref() {
@@ -515,7 +515,7 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
                  trigger_highlight: bool,
                  expect_close_note: bool,
                  expected_notify: &str| {
-        let cmd_id = c.request("command.run", json!({"text": cmd}));
+        let cmd_id = c.request("commands.run", json!({"line": cmd}));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut select_req_id: Option<Value> = None;
         let mut saw_close_note = false;
@@ -558,7 +558,6 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
                 Some(_) => {}
                 None if msg["id"] == cmd_id => {
                     assert!(msg.get("error").is_none(), "{cmd} returned error: {msg}");
-                    assert_eq!(msg["result"]["ok"], true, "{cmd} failed: {msg}");
                     cmd_res = Some(msg);
                 }
                 None => {}
@@ -572,13 +571,12 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
     drive(&mut c, "/c9-cancel-token", true, false, "cancel-token:ok");
 
     // Dismissing ui.select / ui.input / ui.editor with null must yield (nil, "cancelled").
-    let dismiss_res = c.call("command.run", json!({"text": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
+    let dismiss_res = c.call("commands.run", json!({"line": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
         Some("ui.select") => json!({"index": null}),
         Some("ui.input" | "ui.editor") => json!({"text": null}),
         other => panic!("unexpected server call: {other:?}: {req}"),
     });
     assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
-    assert_eq!(dismiss_res["result"]["ok"], true, "dismiss failed: {dismiss_res}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
@@ -665,11 +663,10 @@ end }}"#
         .unwrap();
     let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({"capabilities": {}}), |_| json!(null));
-    let res = c.call("command.run", json!({"text": "/c9-probe-all"}), |req| {
+    let res = c.call("commands.run", json!({"line": "/c9-probe-all"}), |req| {
         panic!("unexpected UI RPC request when capabilities.ui is false: {req}")
     });
     assert!(res.get("error").is_none(), "probe-all error: {res}");
-    assert_eq!(res["result"]["ok"], true, "probe-all failed: {res}");
     assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
     std::fs::remove_file(&headless_marker).unwrap();
 
@@ -682,7 +679,7 @@ end }}"#
         ("questions", "ui.questions"),
     ] {
         c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
-        let cmd_id = c.request("command.run", json!({"text": format!("/c9-withdraw {kind}")}));
+        let cmd_id = c.request("commands.run", json!({"line": format!("/c9-withdraw {kind}")}));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // Wait for the server -> host UI request and withhold any reply; withdraw ui capability instead.
         let mut ui_req_id: Option<Value> = None;
@@ -710,7 +707,6 @@ end }}"#
                 saw_init = true;
             } else if msg.get("method").is_none() && msg["id"] == cmd_id {
                 assert!(msg.get("error").is_none(), "{kind} withdraw error: {msg}");
-                assert_eq!(msg["result"]["ok"], true, "{kind} withdraw failed: {msg}");
                 saw_cmd = true;
             }
         }
@@ -760,7 +756,7 @@ fn rpc_c9_ui_mid_call_disconnect_and_rpc_error_return_unavailable() {
         plugins.join("c9_disconnect_probe.lua"),
         format!(
             r#"local marker = "{marker_lua}"
-return {{ name = "c9-disconnect-probe", inject = {{ "commands", "ui" }}, apply = function(ctx)
+return {{ name = "c9-disconnect-probe", inject = {{ "commands", "ui", "task" }}, apply = function(ctx)
   ctx.commands:register("c9-error-prompts", {{ run = function()
     local c, cerr = ctx.ui:confirm({{ title = "ConfirmErr" }})
     assert(c == nil and cerr == "unavailable", "confirm err: " .. tostring(c) .. ":" .. tostring(cerr))
@@ -768,14 +764,16 @@ return {{ name = "c9-disconnect-probe", inject = {{ "commands", "ui" }}, apply =
     assert(q == nil and qerr == "unavailable", "questions err: " .. tostring(q) .. ":" .. tostring(qerr))
   end }})
   ctx.commands:register("c9-disconnect-select", {{ run = function()
-    local int_outcome = nil
-    mare.on("interaction/resolved", function(ev)
-      if ev.title == "DisconnectPick" then int_outcome = ev.outcome end
+    ctx:spawn(function()
+      local int_outcome = nil
+      mare.on("interaction/resolved", function(ev)
+        if ev.title == "DisconnectPick" then int_outcome = ev.outcome end
+      end)
+      local idx, err = ctx.ui:select({{ title = "DisconnectPick", items = {{ "Alpha" }} }})
+      local f = assert(io.open(marker, "w"))
+      f:write(tostring(idx) .. ":" .. tostring(err) .. ":" .. tostring(int_outcome))
+      f:close()
     end)
-    local idx, err = ctx.ui:select({{ title = "DisconnectPick", items = {{ "Alpha" }} }})
-    local f = assert(io.open(marker, "w"))
-    f:write(tostring(idx) .. ":" .. tostring(err) .. ":" .. tostring(int_outcome))
-    f:close()
   end }})
 end }}"#
         ),
@@ -795,7 +793,7 @@ end }}"#
     c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
 
     // 1. Host RPC error on confirm/questions must yield (nil, "unavailable").
-    let err_cmd = c.request("command.run", json!({"text": "/c9-error-prompts"}));
+    let err_cmd = c.request("commands.run", json!({"line": "/c9-error-prompts"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("c9-error-prompts stalled: {e}"));
@@ -805,7 +803,6 @@ end }}"#
             }
             None if msg["id"] == err_cmd => {
                 assert!(msg.get("error").is_none(), "rpc error: {msg}");
-                assert_eq!(msg["result"]["ok"], true, "c9-error-prompts failed: {msg}");
                 break;
             }
             _ => {}
@@ -813,7 +810,7 @@ end }}"#
     }
 
     // 2. Host disconnect (EOF) while ui.select is pending must yield (nil, "unavailable").
-    let _disc_cmd = c.request("command.run", json!({"text": "/c9-disconnect-select"}));
+    let _disc_cmd = c.request("commands.run", json!({"line": "/c9-disconnect-select"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let msg = c.read_timeout(deadline).unwrap_or_else(|e| panic!("waiting for ui.select: {e}"));
@@ -925,7 +922,7 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         p
     };
 
-    let cmd_id = c.request("command.run", json!({"text": "/c9-int-flow"}));
+    let cmd_id = c.request("commands.run", json!({"line": "/c9-int-flow"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut events = Vec::new();
     let mut cmd_done = false;
@@ -955,7 +952,6 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
             }
             None if msg["id"] == cmd_id => {
                 assert!(msg.get("error").is_none(), "flow error: {msg}");
-                assert_eq!(msg["result"]["ok"], true, "flow failed: {msg}");
                 cmd_done = true;
             }
             _ => {}
@@ -1001,13 +997,13 @@ fn rpc_c9_interaction_events_paired_and_observer_cannot_reply() {
         assert_eq!(peer_events.len(), 8, "peer events: {peer_events:?}");
     }
 
-    let check = c.call("command.run", json!({"text": "/c9-int-check-log"}), |_| json!(null));
-    assert_eq!(check["result"]["ok"], true, "lua observer log check failed: {check}");
+    let check = c.call("commands.run", json!({"line": "/c9-int-check-log"}), |_| json!(null));
+    assert!(check.get("error").is_none(), "lua observer log check failed: {check}");
 
     // Withdrawing `capabilities.ui` triggers the real `unavailable` path with a paired event.
     c.call("initialize", json!({"capabilities": {"ui": false}}), |_| json!(null));
-    let nocap = c.call("command.run", json!({"text": "/c9-int-nocap"}), |_| json!(null));
-    assert_eq!(nocap["result"]["ok"], true, "nocap unavailable check failed: {nocap}");
+    let nocap = c.call("commands.run", json!({"line": "/c9-int-nocap"}), |_| json!(null));
+    assert!(nocap.get("error").is_none(), "nocap unavailable check failed: {nocap}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
@@ -1061,7 +1057,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
     assert_eq!(print_def["ignorable"], true);
 
     c.call("events.subscribe", json!({"include": ["ui/*"]}), |_| json!(null));
-    let cmd_id = c.request("command.run", json!({"text": "/c9-emit-output"}));
+    let cmd_id = c.request("commands.run", json!({"line": "/c9-emit-output"}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut prints = Vec::new();
     let mut cards = Vec::new();
@@ -1076,7 +1072,7 @@ fn rpc_c9_ui_print_and_card_events_and_session_boundaries() {
                 _ => {}
             },
             None if msg["id"] == cmd_id => {
-                assert_eq!(msg["result"]["ok"], true, "c9-emit-output failed: {msg}");
+                assert!(msg.get("error").is_none(), "c9-emit-output failed: {msg}");
                 cmd_done = true;
             }
             _ => {}

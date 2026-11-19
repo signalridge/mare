@@ -270,34 +270,23 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
     apply = function(ctx)
         local Commands = require("cordis").class("Commands", mare.Service)
         function Commands:constructor(c) Commands.super.constructor(self, c, "commands") end
-        function Commands:register() end
-        function Commands:local_only(line)
-            if line == "/sideeffect" then
-                mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
-            end
-            return false
-        end
-        function Commands:alias() end
+        function Commands:register() return function() end end
         function Commands:run(line)
             if line == "/sideeffect" then
+                mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                 mare.fs.write(mare.cwd .. "/command-ran", "ran")
             end
-            return true
+            return {{}}
         end
-        function Commands:list() return mare.json.array() end
+        function Commands:list() return {{ data = {{}} }} end
         function Commands:get() return nil end
         ctx:plugin(Commands)
-        ctx:on("input/submit", function(ev)
-            if ev.text == "/sideeffect" then
-                ev.handled = ctx:get("commands"):run(ev.text)
-            end
-        end)
     end,
 }}"#
             )
         },
-        "command.run",
-        json!({"text": "/sideeffect"}),
+        "commands.run",
+        json!({"line": "/sideeffect"}),
     );
     assert!(
         !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
@@ -392,7 +381,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), input);
     c.call("initialize", json!({}), |_| json!(null));
     c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
-    c.request("command.run", json!({"text":"/start-turn"}));
+    c.request("commands.run", json!({"line":"/start-turn"}));
     loop {
         let m = c.read();
         if m["method"] == "event" && m["params"]["type"] == "agent/stream" {

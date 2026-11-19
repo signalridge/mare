@@ -189,6 +189,7 @@ impl ServiceExports {
                 method.as_str(),
                 order,
                 spec.rest,
+                super::contracts::allows_null(&spec.result),
                 settle.clone(),
             ))?;
             // pcall keeps the raised value itself (a coded table) for settle_error
@@ -314,6 +315,7 @@ fn guard(
     if let Some(definition) = typed {
         let (registration, response, meta) = (definition.spec.registration, definition.response.clone(), meta.clone());
         let result_schema = definition.spec.result.clone();
+        let nullable = super::contracts::allows_null(&result_schema);
         let (service, method_name, errors) =
             (service.to_owned(), method.to_owned(), super::contracts::method_errors(contract, method));
         guard.set(
@@ -324,6 +326,9 @@ fn guard(
                     Value::Table(lua.create_table()?)
                 } else {
                     match (packed.get::<Value>(1)?, packed.get::<Value>(2)?) {
+                        (Value::Nil, Value::Nil) if nullable => {
+                            return Ok((Value::Nil, Value::Nil));
+                        }
                         (Value::Nil, Value::Nil) => {
                             let error = ServiceCallError::coded("invalid_result", format!("{label}: returned nil"));
                             return Ok((Value::Nil, super::service_error::lua_error(lua, &meta, &error)?));

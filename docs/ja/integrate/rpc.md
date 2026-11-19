@@ -117,7 +117,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 |---|---|
 | セッション | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
 | プロンプト | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
-| 状態 | `state.get`、`status.get`、`models.list`、`command.run` `{text}` |
+| 状態 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
 | サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |

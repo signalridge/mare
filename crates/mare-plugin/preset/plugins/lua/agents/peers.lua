@@ -95,7 +95,7 @@ return function(svc)
 
 	--- Enter: message it through /peers (not a sub-agent: peers are other sessions)
 	function M.message(p)
-		if not (svc.commands and svc.commands:run("/peers " .. p.name)) then
+		if not (svc.commands and pcall(svc.commands.run, svc.commands, "/peers " .. p.name)) then
 			ui.notify(("/peers (the peers plugin) messages %s"):format(p.name), "warning")
 		end
 	end

@@ -177,7 +177,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
     let mut bodies = Vec::new();
-    let r = c.call("command.run", json!({"text": "/select-body"}), |m| {
+    let r = c.call("commands.run", json!({"line": "/select-body"}), |m| {
         if m["method"] == "ui.select" {
             bodies.push(m["params"]["body"].clone());
             json!({"index": 0})

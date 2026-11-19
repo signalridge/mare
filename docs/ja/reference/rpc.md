@@ -150,40 +150,57 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### command
 
-#### `command.run`
+#### `commands.get`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `text` | `string` | はい | e.g. `/compact focus on the parser` |
+| `name` | `string` | はい |  |
 
-結果: `CommandRunResult`
-
-### commands
+結果: `object \| null`
 
 #### `commands.list`
 
 パラメーターなし。
 
-結果: `Array_of_CommandInfo`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `alias_of` | `string` |  |  |
+| `args` | `string` |  |  |
+| `auto_execute` | `boolean` |  |  |
+| `availability` | `"always" \| "idle" \| "session" \| "main" \| "running" \| "tui" \| "always" \| "idle" \| "session" \| "main" \| "running" \| "tui"[]` |  |  |
+| `description` | `string` |  |  |
+| `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
-| `description` | `string \| null` |  |  |
-| `availability` | `string[] \| null` |  |  |
-| `replace` | `boolean` |  | (default `false`) |
+| `replace` | `boolean` |  |  |
+| `callbacks` | `"complete" \| "run"[]` |  |  |
 
-結果: `CommandRegistration`
-
-#### `commands.unregister`
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `registration_id` | `string` | はい |  |
 
-結果: `CommandUnregisterResult`
+#### `commands.run`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `input` | `{ content?: object[] }` |  |  |
+| `line` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `result` | `any` |  |  |
 
 ### `compact`
 
@@ -2084,16 +2101,6 @@ checked against its result schema.
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
 | `arguments` | `any` | はい |  |
-
-結果: `any`
-
-### `command.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registrationId` | `string` | はい |  |
-| `name` | `string` | はい |  |
-| `args` | `string` | はい |  |
 
 結果: `any`
 

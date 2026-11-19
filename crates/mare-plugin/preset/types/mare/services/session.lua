@@ -204,47 +204,10 @@ function ContextService:templates() end
 function ContextService:expand_template(body, args) end
 function ContextService:invalidate() end
 
----@alias mare.CommandAvailability "always"|"idle"|"session"|"main"
+---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"|"running"|"tui"
 
----@class mare.CommandDefinition
----@field name? string populated by registration
----@field description? string
----@field run fun(args: string): any
----@field complete? fun(prefix: string): table[]
----@field local_only? boolean
----@field availability? mare.CommandAvailability|mare.CommandAvailability[]
----@field args? string
----@field auto_execute? boolean
----@field alias_of? string target command name for an alias
-
----@class mare.CommandsService
-local CommandsService = {}
----@param name string
----@param def {description?: string, run: fun(args: string), complete?: (fun(prefix: string): table[]), local_only?: boolean, availability?: mare.CommandAvailability|mare.CommandAvailability[], args?: string, auto_execute?: boolean}
----`availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"):
----"idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent
----and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it
----in a child agent. A refused command shows a notice ("/resume isn't available without a saved session (--no-session)") and is
----dimmed in completion. Arguments arrive trimmed
----`local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it
-function CommandsService:register(name, def) end
----@param line string
----@return boolean local_only
-function CommandsService:local_only(line) end
---- Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion.
----@param name string
----@param target string
-function CommandsService:alias(name, target) end
----@param line string "/name args"
----@return boolean handled, {ok: boolean, message?: string, result?: any}|nil result
-function CommandsService:run(line) end
----@return table[]
-function CommandsService:list() end
---- Current registered definition, or nil. This is the same definition identity returned
---- by list; use run for command invocation so availability and input handling apply.
----@param name string
----@return mare.CommandDefinition|nil
-function CommandsService:get(name) end
+---@class mare.CommandInput
+---@field content? mare.ContentPart[]
 
 --- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
 --- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop

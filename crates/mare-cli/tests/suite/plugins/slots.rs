@@ -278,9 +278,8 @@ fn rpc_commands(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     let list = rpc.call("commands.list", json!({}), |_| json!(null));
-    let names = list["result"]["commands"]
+    let names = list["result"]["data"]
         .as_array()
-        .or_else(|| list["result"].as_array())
         .unwrap_or_else(|| panic!("{list}"))
         .iter()
         .filter_map(|c| c["name"].as_str().map(str::to_string))

@@ -43,8 +43,8 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local reg = require("commands.registry").create(ctx)
-		require("commands.completion").register(ctx, reg.commands)
-		require("commands.builtins").register(ctx, reg.commands, reg.stacks, reg.registry)
+		require("commands.completion").register(ctx, reg)
+		require("commands.builtins").register(ctx, reg.commands, reg.stacks, reg.registry, reg.run_local)
 		require("commands.keymaps").register(ctx, cfg, reg.commands)
 	end,
 }

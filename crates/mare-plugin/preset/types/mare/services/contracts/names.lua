@@ -20,7 +20,6 @@ return {
 		optional = {},
 	},
 	["changes"] = { required = { "turns", "diffs", "rewind" }, optional = {} },
-	["commands"] = { required = { "register", "local_only", "alias", "run", "list", "get" }, optional = {} },
 	["compact"] = {
 		required = { "run", "register_stage", "measure", "abort" },
 		optional = { "threshold", "busy", "offload_images" },

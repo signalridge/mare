@@ -292,7 +292,7 @@ return function(D)
 			return result == true
 		end) and true or false
 	end
-	-- the chains run on every frontend, with or without a UI attached (RPC `command.run` and
+	-- the chains run on every frontend, with or without a UI attached (RPC `commands.run` and
 	-- headless go through input/submit too); ui's own routing (ui.input, attached UIs only) is
 	-- registered after these and sees `ev.handled`
 	for kind, event in pairs({ submit = "input/submit", interrupt = "key/interrupt" }) do

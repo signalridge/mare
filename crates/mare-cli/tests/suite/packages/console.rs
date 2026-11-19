@@ -30,7 +30,13 @@ fn local_only_commands_are_refused_over_rpc() {
     std::fs::write(
         plugins.join("lo.lua"),
         r#"return { name = "lo", inject = { "commands" }, apply = function(ctx)
+  ctx.commands:register("safe-target", { run = function() return "safe" end })
   ctx.commands:register("secret", { local_only = true, run = function() mare.g.ran = true end })
+  ctx.commands:register("lua", { local_only = true, run = function() mare.g.ran_lua = true end })
+  ctx.commands:register("secret-alias", { alias_of = "secret" })
+  -- 3-hop alias with intermediate local_only node must still be rejected over RPC.
+  ctx.commands:register("secret-hop2", { local_only = true, alias_of = "safe-target" })
+  ctx.commands:register("secret-hop1", { alias_of = "secret-hop2" })
 end }"#,
     )
     .unwrap();
@@ -45,11 +51,20 @@ end }"#,
         .unwrap();
     let mut c = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({}), |_| json!(null));
-    let r = c.call("command.run", json!({ "text": "/secret" }), |_| json!(null));
-    assert!(r["error"]["message"].as_str().unwrap_or("").contains("only available in the terminal UI"), "{r}");
-    // and /lua isn't even registered outside the TUI
-    let r = c.call("command.run", json!({ "text": "/lua mare.g.x = 1" }), |_| json!(null));
-    assert!(r.get("error").is_none(), "{r}");
+    for line in ["/secret", "/lua mare.g.x = 1", "/secret-alias", "/secret-hop1", "/lua\t1"] {
+        let r = c.call("commands.run", json!({ "line": line }), |_| json!(null));
+        assert_eq!(r["error"]["data"]["code"], "commands.local_only", "{line}: {r}");
+        assert!(
+            r["error"]["message"].as_str().unwrap_or("").contains("only available in the terminal UI"),
+            "{line}: {r}"
+        );
+    }
+    let leading_ws = c.call("commands.run", json!({ "line": " /lua" }), |_| json!(null));
+    assert_eq!(leading_ws["error"]["data"]["code"], "invalid_arguments", "{leading_ws}");
+    let upper = c.call("commands.run", json!({ "line": "/LUA" }), |_| json!(null));
+    assert_eq!(upper["error"]["data"]["code"], "commands.unknown_command", "{upper}");
+    let check = c.call("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
+    assert_eq!(check["error"]["data"]["code"], "unsupported", "capabilities.callbacks required: {check}");
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

@@ -161,7 +161,7 @@ return function(D)
 		if base then
 			commands:register("skills", {
 				description = base.description,
-				run = function(args)
+				run = function()
 					local probs = context.skill_problems(context, ctx)
 					if #probs > 0 then
 						local lines = { ("Skill warnings (%d):"):format(#probs) }
@@ -170,7 +170,28 @@ return function(D)
 						end
 						ui.notify(table.concat(lines, "\n"), "warning")
 					end
-					return base.run(args)
+					local list, items = {}, {}
+					for _, d in ipairs(commands:list().data) do
+						if string.sub(d.name, 1, 6) == "skill:" then
+							list[#list + 1] = d
+							items[#items + 1] = { label = "/" .. d.name, detail = d.description }
+						end
+					end
+					if #list == 0 then
+						ui.notify("Skills: nothing to show", "info")
+						return
+					end
+					local i = ui.select({ title = "Skills (type to filter, Enter runs)", items = items })
+					if i then
+						local ok, err = pcall(commands.run, commands, "/" .. list[i].name)
+						if
+							not ok
+							and err ~= nil
+							and not (type(err) == "table" and err.code == "commands.command_unavailable")
+						then
+							ui.notify(tostring(err), "warning")
+						end
+					end
 				end,
 			})
 		end

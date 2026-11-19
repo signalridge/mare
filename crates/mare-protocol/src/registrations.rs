@@ -1,61 +1,8 @@
-//! Host-owned command and streaming provider registration types (C8).
+//! Host-owned callback and streaming provider registration types (C8).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-// ---------------------------------------------------------------------------
-// commands.register / commands.list / commands.unregister + command.call
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CommandRegisterParams {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub availability: Option<Vec<String>>,
-    #[serde(default)]
-    pub replace: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandRegistration {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandUnregisterParams {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandUnregisterResult {
-    pub removed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandInfo {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub availability: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CommandCallParams {
-    pub registration_id: String,
-    pub name: String,
-    pub args: String,
-}
 
 /// `callback.call`: server → client request invoking one contract callback on a registration the
 /// client holds (D11, SPEC §5.8.1 "回调"). Arguments match the callback's params schema; result is

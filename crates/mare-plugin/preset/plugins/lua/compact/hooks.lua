@@ -219,11 +219,8 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 		-- measure({ by_source = true }) for it
 		ctx.commands:register("compact", {
 			description = "Compact the conversation (/compact [focus])",
+			availability = "idle",
 			run = function(args)
-				if ctx.agent:busy() then
-					ui.notify("Wait for the current run to finish", "warning")
-					return false, "Wait for the current run to finish"
-				end
 				local session = S.svc.session
 				local owner = session and session.info and session:info().id or nil
 				ctx:spawn(function()

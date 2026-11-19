@@ -11,7 +11,7 @@ local function complete_commands(ctx, commands, ev)
 	end
 	local items = {}
 	local running = avail.busy(ctx)
-	for _, d in ipairs(commands:list()) do
+	for _, d in ipairs(commands:list().data) do
 		if string.find("/" .. d.name, tok, 1, true) == 1 then
 			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true for commands
 			-- without arguments: Enter runs them, otherwise Enter just completes
@@ -38,6 +38,39 @@ local function complete_commands(ctx, commands, ev)
 		end
 	end
 	return items
+end
+
+--- Argument completion (API5 §2): a command's `complete(prefix)` answers Tab on its argument.
+--- A failing `complete` offers nothing instead of breaking completion.
+local function complete_arguments(reg, ev)
+	if ev.line_index ~= 0 or (ev.start or 0) <= 0 then
+		return nil
+	end
+	local name = string.match(ev.text or "", "^/([^/%s]+)%s")
+	if not name then
+		return nil
+	end
+	local def = reg.resolve(name)
+	if not def or not def.complete then
+		return nil
+	end
+	local ok, items = pcall(def.complete, ev.token or "")
+	if not ok or type(items) ~= "table" then
+		return nil
+	end
+	local out = {}
+	for _, item in ipairs(items) do
+		if type(item) == "table" and item.label then
+			out[#out + 1] = {
+				label = item.label,
+				insert = item.insert or item.label,
+				detail = item.detail,
+				icon = item.icon or ui.icon("command"),
+				style = item.style or "MareAccent",
+			}
+		end
+	end
+	return #out > 0 and out or nil
 end
 
 local function complete_paths(ev)
@@ -75,14 +108,20 @@ local function complete_paths(ev)
 	return #items > 0 and items or nil
 end
 
-function M.register(ctx, commands)
+function M.register(ctx, reg)
+	local commands = reg.commands
 	-- route input: a step of ui's ordered submit chain (handoff cke-interface "Ordered chains"),
 	-- registered while the ui service is up
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("submit", "commands", { order = 20 }, function(ev)
 			local text = ev.text or ""
 			if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
-				local handled, res = commands:run(text)
+				local args = string.match(text, "^/%S*%s*(.-)%s*$") or ""
+				local content = { { type = "text", text = args } }
+				for _, img in ipairs(ev.images or {}) do
+					content[#content + 1] = img
+				end
+				local handled, res = reg.run_local(text, { content = content })
 				ev.handled = handled
 				if res ~= nil then
 					ev.result = res
@@ -95,6 +134,11 @@ function M.register(ctx, commands)
 	-- completion for "/..."
 	ctx:on("input/complete", function(ev)
 		return complete_commands(ctx, commands, ev)
+	end)
+
+	-- argument completion for "/<command> <arg>"
+	ctx:on("input/complete", function(ev)
+		return complete_arguments(reg, ev)
 	end)
 
 	-- path completion for arguments (Tab): ./x, ../x, ~/x, /x, dir/x

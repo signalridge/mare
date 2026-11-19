@@ -157,7 +157,6 @@ pub(super) async fn serve_inner<R, W>(
         conn_cancel: tokio_util::sync::CancellationToken::new(),
         requests: RefCell::new(HashMap::new()),
         service_registrations: RefCell::new(HashMap::new()),
-        command_registrations: RefCell::new(HashMap::new()),
         provider_registrations: RefCell::new(HashMap::new()),
         active_provider_streams: RefCell::new(HashMap::new()),
         owned_disposers: RefCell::new(HashMap::new()),
@@ -632,7 +631,6 @@ pub(super) async fn serve_inner<R, W>(
         tests::notify_test_input_eof();
     }
     services::withdraw_all(&conn).await;
-    commands::withdraw_all(&conn).await;
     providers::withdraw_all(&conn).await;
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
@@ -1109,7 +1107,7 @@ pub(super) mod tests {
                     ("tools.register", json!({"tools":[]})),
                     ("hooks.subscribe", json!({"event":"status/changed","callbacks":["handle"]})),
                     ("models.list", json!({})),
-                    ("command.run", json!({"text":"/help"})),
+                    ("commands.run", json!({"line":"/help"})),
                     ("state.get", json!({})),
                     ("status.get", json!({})),
                 ] {

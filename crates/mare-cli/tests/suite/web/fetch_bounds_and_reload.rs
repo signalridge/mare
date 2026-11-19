@@ -485,12 +485,12 @@ end }"#,
     assert_eq!(before["result"]["content"], "landed", "{before}");
     // the e2e's runtime writes to the web plugin's config before the reload
     for text in ["/web fetch http-text", "/web fetch auto"] {
-        let r = rpc.call("command.run", json!({ "text": text }), |_| json!(null));
+        let r = rpc.call("commands.run", json!({ "line": text }), |_| json!(null));
         assert!(r["error"].is_null(), "{text}: {r}");
-        assert_eq!(r["result"]["ok"], true, "{text}: {r}");
+        assert!(r["result"].is_object(), "{text}: {r}");
     }
     std::fs::write(&init, r#"mare.plugin("web-fetch-http", { redirect = "manual" })"#).unwrap();
-    let reload = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
+    let reload = rpc.call("commands.run", json!({ "line": "/reload" }), |_| json!(null));
     assert!(reload["error"].is_null(), "{reload}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !home.path().join("started").exists() {
@@ -571,7 +571,7 @@ end }"#,
     // timings are measured from t0 after this
     rpc.wait_event("agent/tool-start");
     let t0 = std::time::Instant::now();
-    rpc.call("command.run", json!({ "text": "/reload" }));
+    rpc.call("commands.run", json!({ "line": "/reload" }));
     rpc.call("abort", json!({}));
     let abort_ms = t0.elapsed().as_millis();
     rpc.call("session.messages", json!({}));

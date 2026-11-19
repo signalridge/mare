@@ -513,9 +513,6 @@ async fn handle(
         | methods::SERVICES_REGISTER
         | methods::SERVICES_UNREGISTER
         | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,
-        methods::COMMANDS_REGISTER | methods::COMMANDS_LIST | methods::COMMANDS_UNREGISTER => {
-            super::commands::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
-        }
         methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => super::providers::handle(conn, method, p)
             .await
             .map_err(|(code, message)| proto::RpcError::coded(code, message)),
@@ -571,7 +568,6 @@ async fn handle(
             host.kernel
                 .set_callback_channel(conn.ctx_id, caps.callbacks.then(|| super::services::callback_channel(conn)));
             let withdraw_services = conn.caps.borrow().services && !caps.services;
-            let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
             let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
             *conn.caps.borrow_mut() = caps;
             if withdraw_ui {
@@ -606,10 +602,6 @@ async fn handle(
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
                 super::services::withdraw_all(conn).await;
-            }
-            if withdraw_commands {
-                conn.cancel_pending(Some(methods::COMMAND_CALL), "commands capability withdrawn");
-                super::commands::withdraw_all(conn).await;
             }
             if withdraw_providers {
                 conn.cancel_pending(Some(methods::PROVIDER_STREAM), "providers capability withdrawn");
