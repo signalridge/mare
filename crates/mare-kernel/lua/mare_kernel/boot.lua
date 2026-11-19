@@ -148,24 +148,16 @@ return function(prims)
 		if calls.admitted[raw] == name then
 			return
 		end
-		-- Judged by the providing ctx: the first fiber up its chain that belongs to a definition's
-		-- row (calls.owners is set only on those; a named child service sits below its row). A
-		-- provide on the root ctx (`ctx[Context.root]:provide`) has no row and is not judged here.
-		for fiber in calls.fibers_up(ctx.fiber, root.fiber) do
-			if calls.owners[fiber] then
-				if prims.contracts.declared(name) then
-					error(
-						calls.coded(
-							"invalid_arguments",
-							("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(
-								name
-							)
-						),
-						0
-					)
-				end
-				return
-			end
+		-- Every declared service must pass mare.Service admission, regardless of which ctx
+		-- (including root) calls provide/set.
+		if prims.contracts.declared(name) then
+			error(
+				calls.coded(
+					"invalid_arguments",
+					("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(name)
+				),
+				0
+			)
 		end
 	end, { global = true })
 	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to

@@ -266,6 +266,13 @@ function ReflectService:_getImpl(name, strict)
   return impl
 end
 
+local function emitInternalProvide(ctx, name, value)
+  local hooks = ctx.events._hooks["internal/provide"]
+  if hooks and #hooks > 0 then
+    ctx.events:emit(ctx, "internal/provide", name, value)
+  end
+end
+
 function ReflectService:set(name, value)
   local key = self.ctx[S.isolate][name]
   local impl = key and self.store[key]
@@ -275,7 +282,11 @@ function ReflectService:set(name, value)
   if impl.ctx.fiber ~= self.ctx.fiber then
     error(errors.Error.new(string.format('cannot set property "%s" in multiple fibers', name)), 0)
   end
+  emitInternalProvide(self.ctx, name, value)
   impl.value = value
+  if self.ctx.fiber.state == state().ACTIVE then
+    self:notify({ name })
+  end
   return true
 end
 
@@ -290,10 +301,7 @@ function ReflectService:provide(name, value, check)
   local this = self
   local ctx = self.ctx
   return ctx.fiber:effect(function()
-    local hooks = ctx.events._hooks["internal/provide"]
-    if hooks and #hooks > 0 then
-      ctx.events:emit(ctx, "internal/provide", name, value)
-    end
+    emitInternalProvide(ctx, name, value)
     local props = this.props
     if not props[name] then
       props[name] = { type = "service" }

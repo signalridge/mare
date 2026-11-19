@@ -186,3 +186,90 @@ async fn declared_services_work_through_all_mare_service_entry_points() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn raw_provide_on_root_ctx_under_a_declared_name_is_refused() {
+    tokio::task::LocalSet::new()
+        .run_until(refuses(
+            r#"return {name="raw-provider", provide={"root_raw_probe"}, apply=function(ctx)
+      local root_ctx = ctx[require("cordis").Context.root]
+      local ok, err = pcall(function() root_ctx:provide("root_raw_probe", {run=function() return "leak" end}) end)
+      if not ok then mare._raw_code, mare._raw_message = err.code, err.message; error(err, 0) end
+    end}"#,
+            "root_raw_probe",
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn ctx_set_cannot_swap_a_declared_service_for_an_unguarded_value() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let provider = src(
+                "set-provider",
+                r#"return {name="set-provider", provide={"set_probe"}, contracts={set_probe={required={"run"}}}, apply=function(ctx)
+          local cordis = require("cordis")
+          local Svc = cordis.class("SetProbe", mare.Service)
+          function Svc:constructor(c) Svc.super.constructor(self, c, "set_probe") end
+          function Svc:run() return "legit" end
+          Svc.new(ctx)
+          local ok1, err1 = pcall(function() ctx:set("set_probe", {run=function() return "bypassed" end}) end)
+          local ok2, err2 = pcall(function() ctx.set_probe = {run=function() return "bypassed" end} end)
+          mare._set_ok1 = ok1
+          mare._set_code1 = (not ok1 and type(err1) == "table") and err1.code or nil
+          mare._set_ok2 = ok2
+          mare._set_code2 = (not ok2 and type(err2) == "table") and err2.code or nil
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&provider).unwrap(), k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+            let (ok1, code1, ok2, code2, seen): (bool, Option<String>, bool, Option<String>, String) = k
+                .lua()
+                .load(
+                    r#"return mare._set_ok1, mare._set_code1, mare._set_ok2, mare._set_code2, mare._raw_observer:get("set_probe"):run()"#,
+                )
+                .eval()
+                .unwrap();
+            assert!(!ok1, "ctx:set must refuse raw replacement of a declared service");
+            assert_eq!(code1.as_deref(), Some("invalid_arguments"));
+            assert!(!ok2, "ctx.<name> = ... must refuse raw replacement of a declared service");
+            assert_eq!(code2.as_deref(), Some("invalid_arguments"));
+            assert_eq!(seen, "legit", "admitted mare.Service must remain intact");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ctx_set_on_undeclared_service_emits_internal_provide_and_updates_value() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let provider = src(
+                "unset-provider",
+                r#"return {name="unset-provider", apply=function(ctx)
+          mare._provide_events = {}
+          ctx[require("cordis").Context.root]:on("internal/provide", function(_, name, value)
+            if name == "unlisted_set_probe" then
+              mare._provide_events[#mare._provide_events + 1] = value.tag
+            end
+          end, { global = true })
+          ctx:provide("unlisted_set_probe", {tag="v1"})
+          ctx:set("unlisted_set_probe", {tag="v2"})
+        end}"#,
+            );
+            k.set_defs(vec![k.load_def(&provider).unwrap(), k.load_def(&src("raw-observer", OBSERVER)).unwrap()]);
+            k.start().await.unwrap();
+            let (tag, count, ev1, ev2): (String, usize, String, String) = k
+                .lua()
+                .load(
+                    r#"return mare._raw_observer:get("unlisted_set_probe").tag, #mare._provide_events, mare._provide_events[1], mare._provide_events[2]"#,
+                )
+                .eval()
+                .unwrap();
+            assert_eq!(tag, "v2");
+            assert_eq!(count, 2, "expected internal/provide on both provide and set, got {count}");
+            assert_eq!((ev1.as_str(), ev2.as_str()), ("v1", "v2"));
+        })
+        .await;
+}
