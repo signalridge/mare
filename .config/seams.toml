@@ -83,12 +83,6 @@ condition = "cfg(test)"
 purpose = "Thread-local deterministic barrier (BeforeAnchor, AfterOpenDirBeforeResolve, AfterPostOpenCheckBeforeWrite) in write_file_inner/open_parent_dir_from_root to verify pre-mkdirat policy checks, post-open handle policy re-checks, and same-fd no-follow writes."
 
 [[cfg_test_seam]]
-name = "OBSERVE_HOOKS"
-location = "crates/mare-binding/src/ossandbox/bwrap_guard/mod.rs"
-condition = "cfg(test)"
-purpose = "Per-pid hook in ProcessWatch::wait to report watcher observations/releases and optionally bind fixture proc_root/pid_alive or feed."
-
-[[cfg_test_seam]]
 name = "TEST_PROC_ROOT"
 location = "crates/mare-binding/src/ossandbox/bwrap_guard/mod.rs"
 condition = "cfg(test)"

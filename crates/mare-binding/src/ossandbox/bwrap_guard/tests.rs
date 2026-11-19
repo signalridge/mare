@@ -15,6 +15,36 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
     }
 }
 
+fn configure_lifecycle_fds(command: &mut std::process::Command, fds: Option<[std::os::unix::io::RawFd; 2]>) {
+    if let Some(fds) = fds {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+        }
+    }
+}
+
+fn spawn_fake_proc_watch(
+    proc_root: &Path,
+    watch: ProcessWatch,
+    lease: Vec<SyntheticMount>,
+    pid_alive: impl Fn(u32) -> std::io::Result<bool> + Send + Sync + 'static,
+) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let proc_root = proc_root.to_path_buf();
+    let pid_alive = std::sync::Arc::new(pid_alive);
+    let handle = std::thread::spawn(move || {
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(proc_root));
+        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = Some(pid_alive));
+        watch.wait();
+        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = None);
+        drop(lease);
+        let _ = done_tx.send(());
+    });
+    (done_rx, handle)
+}
+
 #[test]
 fn unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring() {
     if !crate::ossandbox::expect::require(
@@ -56,12 +86,7 @@ fn process_exit_not_prepared_drop_releases_the_target() {
     let monitor = prepared.start_monitor().unwrap().unwrap();
     let mut command = std::process::Command::new(wrapped.prog);
     command.args(wrapped.args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
-    if let Some(fds) = wrapped.lifecycle_fds {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
-        }
-    }
+    configure_lifecycle_fds(&mut command, wrapped.lifecycle_fds);
     let mut child = command.spawn().unwrap();
     monitor.attach(Some(child.id())).unwrap();
     use std::io::{BufRead, BufReader};
@@ -245,28 +270,19 @@ fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty() {
     let unknown = Arc::new(AtomicBool::new(true));
     let unknown_check = Arc::clone(&unknown);
     let (seen_tx, seen_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel();
-    let proc_root = fixture.path().to_path_buf();
-    let handle = std::thread::spawn(move || {
-        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(proc_root));
-        TEST_PID_ALIVE.with(|cell| {
-            *cell.borrow_mut() = Some(Arc::new(move |_| {
-                let _ = seen_tx.send(());
-                if unknown_check.load(Ordering::SeqCst) {
-                    Err(std::io::Error::other("injected: group state unknown"))
-                } else {
-                    Ok(false)
-                }
-            }));
-        });
-        watch.wait();
-        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
-        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = None);
-        drop(lease);
-        let _ = done_tx.send(());
+    let (done_rx, handle) = spawn_fake_proc_watch(fixture.path(), watch, lease, move |_| {
+        let _ = seen_tx.send(());
+        if unknown_check.load(Ordering::SeqCst) {
+            Err(std::io::Error::other("injected: group state unknown"))
+        } else {
+            Ok(false)
+        }
     });
 
+    // Wait for two consecutive unknown-state observations so ProcessWatch::wait has processed at
+    // least one Err, refused to release, slept 20ms, and re-entered the scan loop.
     seen_rx.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
+    seen_rx.recv_timeout(Duration::from_secs(60)).expect("the watcher did not continue polling after unknown state");
     assert!(done_rx.try_recv().is_err(), "an unknown group state must keep the lease");
     assert!(dir.path().join(".mare").exists(), "the target must stay while the group state is unknown");
 
@@ -300,27 +316,15 @@ fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_check = Arc::clone(&calls);
     let (exhausted_tx, exhausted_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel();
-    let proc_root = fixture.path().to_path_buf();
-    let handle = std::thread::spawn(move || {
-        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(proc_root));
-        TEST_PID_ALIVE.with(|cell| {
-            *cell.borrow_mut() = Some(Arc::new(move |_| {
-                let n = calls_check.fetch_add(1, Ordering::SeqCst) + 1;
-                if n == MAX_PROC_OBSERVATIONS {
-                    let _ = exhausted_tx.send(());
-                }
-                Ok(conflict_check.load(Ordering::SeqCst))
-            }));
-        });
-        watch.wait();
-        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
-        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = None);
-        drop(lease);
-        let _ = done_tx.send(());
+    let (done_rx, handle) = spawn_fake_proc_watch(fixture.path(), watch, lease, move |_| {
+        let n = calls_check.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == MAX_PROC_OBSERVATIONS + 1 {
+            let _ = exhausted_tx.send(());
+        }
+        Ok(conflict_check.load(Ordering::SeqCst))
     });
 
-    exhausted_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never exhausted scan retries");
+    exhausted_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never resumed polling after retry exhaustion");
     let calls_during_conflict = calls.load(Ordering::SeqCst);
     assert!(
         calls_during_conflict >= MAX_PROC_OBSERVATIONS,
@@ -460,52 +464,48 @@ fn failed_child_start_releases_target() {
     let monitor = prepared.start_monitor().unwrap().unwrap();
     let mut command = std::process::Command::new(wrapped.prog);
     command.args(wrapped.args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    if let Some(fds) = wrapped.lifecycle_fds {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
-        }
-    }
+    configure_lifecycle_fds(&mut command, wrapped.lifecycle_fds);
     let mut child = command.spawn().unwrap();
     monitor.attach(Some(child.id())).unwrap();
     assert!(!child.wait().unwrap().success());
     wait_until(|| !dir.path().join(".mare").exists());
 }
 
-#[tokio::test]
-async fn exited_wrapper_retains_target_while_group_member_is_live() {
-    use crate::platform::{self, ProcessBackend};
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    if !crate::ossandbox::expect::require(
-        "exited_wrapper_retains_target_while_group_member_is_live",
-        crate::ossandbox::backend::backend().name(),
-        &["bwrap"],
-    ) {
+/// Covers the `ProcessWatch::open(pid, true)` + `wait()` fallback path (`prepared.rs` fallback
+/// when `bwrap_lifecycle` / `visible_proc` is not active): after the wrapper leader has exited
+/// and been reaped, a live background member in the same process group must prevent
+/// `ProcessWatch::wait` from releasing `.mare` until the member finishes.
+#[test]
+fn exited_wrapper_retains_target_while_group_member_is_live() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    if super::super::mount_inspection::visible_proc().is_err() {
+        eprintln!("skipped: complete procfs visibility is unavailable");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+    let lease = prepare(&policy(dir.path())).unwrap();
     let release = dir.path().join("release-member");
-    let wrapped = prepared.wrap_monitored(
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args([
+        "-c",
+        r#"(while [ ! -e "$1" ]; do sleep 0.01; done) >/dev/null 2>&1 & echo ready"#,
         "sh",
-        &[
-            "-c".into(),
-            r#"(while [ ! -e "$1" ]; do sleep 0.01; done) >/dev/null 2>&1 & echo ready"#.into(),
-            "sh".into(),
-            release.to_string_lossy().into_owned(),
-        ],
-    );
-    let monitor = prepared.start_monitor().unwrap().unwrap();
-    let mut command = tokio::process::Command::new(wrapped.prog);
-    command.args(wrapped.args).stdout(std::process::Stdio::piped()).kill_on_drop(true);
-    if let Some(fds) = wrapped.lifecycle_fds {
-        unsafe {
-            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
-        }
+        release.to_string_lossy().as_ref(),
+    ])
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
-    <platform::Process as ProcessBackend>::isolate(&mut command);
-    let mut child = platform::spawn(&mut command).unwrap();
-    let pid = child.id().unwrap();
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
     struct KillGroup(u32);
     impl Drop for KillGroup {
         fn drop(&mut self) {
@@ -513,17 +513,30 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
         }
     }
     let _group = KillGroup(pid);
-    monitor.attach(Some(pid)).unwrap();
-    drop(prepared);
 
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "ready");
+    assert!(child.wait().unwrap().success(), "wrapper leader must exit cleanly while descendant runs");
+    assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "background member must stay alive in pgrp");
+    assert!(group_has_live_processes(pid).unwrap(), "group scan must report live descendant after leader exits");
+
+    let watch = ProcessWatch::open(pid, true).unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        watch.wait();
+        drop(lease);
+        let _ = done_tx.send(());
+    });
+
+    // sleep-ok: let ProcessWatch::wait run multiple 20ms scan cycles while the descendant lives
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(done_rx.try_recv().is_err(), "ProcessWatch::wait must not finish while group member lives");
     assert!(dir.path().join(".mare").exists(), "a live descendant keeps the target after wrapper shell exits");
 
     std::fs::write(&release, "").unwrap();
-    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
-    child.wait().await.unwrap();
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("ProcessWatch::wait did not release after group exited");
+    handle.join().unwrap();
     assert!(!dir.path().join(".mare").exists());
 }
 
