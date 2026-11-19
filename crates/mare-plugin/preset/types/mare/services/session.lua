@@ -180,13 +180,6 @@ function ContextService:invalidate() end
 ---@class mare.CommandInput
 ---@field content? mare.ContentPart[]
 
---- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
---- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop
---- after the first summary stage that succeeds; a cancel, policy refusal or persistence failure
---- stops at once. The local summary is incremental (previous summary + newer messages); a request
---- that is still too long drops the oldest tool call/result units (recorded, never the previous
---- summary). Threshold: min(0.8 × window, window − output reserve − headroom_tokens); a model whose
---- budget is ≤ 0 is a configuration error (run returns it).
 ---@class mare.CompactService
 local CompactService = {}
 --- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order

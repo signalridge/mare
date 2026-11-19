@@ -92,7 +92,7 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
-            local r = K:run(nil, { reason = "auto" })
+            local r = K:run_internal(nil, { reason = "auto" })
             return (r.status == "compacted" or r.status == "unchanged"), ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
@@ -432,7 +432,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local before_est = K:measure()
                U:set_context(50000)
-               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
+               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
                local after_est = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), before_est, after_est"#,
         )
@@ -469,7 +469,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    return true
                end)
                U:set_context(50000)
-               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
+               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err)"#,
         )
         .await;
@@ -504,7 +504,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local b = K:measure()
                U:set_context(50000)
-               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
+               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
                local a = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), b, a"#,
         )

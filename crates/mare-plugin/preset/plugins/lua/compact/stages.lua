@@ -114,21 +114,47 @@ return function(D)
 		if type(cancel) == "function" then
 			cancel = cancel()
 		end
+		local reason = opts.reason or "manual"
+		local units
+		if opts.summarize_only then
+			units = units_of(opts.messages or {})
+			if #units == 0 then
+				return nil, "nothing to summarize"
+			end
+		else
+			if reason == "model_switch" and not S.transaction then
+				return nil, "model_switch requires an active model switch"
+			end
+			if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
+				return nil, "agent is busy"
+			end
+		end
+		local my_token = cancel and cancel:child() or mare.task.token()
+		local released = false
+		local function release_admission()
+			if released then
+				return
+			end
+			released = true
+			my_token:cancel()
+			if S.token == my_token then
+				S.token = nil
+				S.busy = false
+				S.released()
+			end
+		end
+		S.busy = true
+		S.token = my_token
+		local busy_guard <close> = setmetatable({}, {
+			__close = release_admission,
+		})
 		-- summarize given messages without touching the context (/tree branch summaries, SPEC
 		-- §5.5.1 part four): the same budget and oldest-first protocol-unit dropping as the
 		-- local stage → { status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped } | nil, err
 		if opts.summarize_only then
-			local units = units_of(opts.messages or {})
-			if #units == 0 then
-				return nil, "nothing to summarize"
-			end
-			S.busy = true
-			S.token = cancel or mare.task.token()
 			local ok, summary, dropped, kind = pcall(summarize, {}, units, instructions or "")
-			local cancelled = S.token:is_cancelled()
-			S.token = nil
-			S.busy = false
-			S.released()
+			local cancelled = my_token:is_cancelled()
+			release_admission()
 			if cancelled then
 				return nil, "compaction cancelled", "cancelled"
 			end
@@ -146,28 +172,6 @@ return function(D)
 				dropped = #(dropped or {}),
 			}
 		end
-		local reason = opts.reason or "manual"
-		if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
-			return nil, "agent is busy"
-		end
-		local my_token = cancel or mare.task.token()
-		local released = false
-		local function release_admission()
-			if released then
-				return
-			end
-			released = true
-			if S.token == my_token then
-				S.token = nil
-				S.busy = false
-				S.released()
-			end
-		end
-		S.busy = true
-		S.token = my_token
-		local busy_guard <close> = setmetatable({}, {
-			__close = release_admission,
-		})
 		local model = S.target_model or ctx.llm:current()
 		local limit, cerr = threshold(model)
 		if not limit then

@@ -689,6 +689,110 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     child.exit_ok(std::time::Duration::from_secs(30));
 }
 
+#[tokio::test]
+async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        r#"
+        mare.setup {
+            plugins = {
+                compact = { auto = false, keep_recent_tokens = 1, recent_user_tokens = 0, stages = { "local" } }
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "first ".repeat(400) },
+            { "text": "second ".repeat(400) },
+            { "text": "slow summary 1 ".repeat(400), "delay_ms": 20 },
+            { "text": "slow summary 2 ".repeat(400), "delay_ms": 20 },
+            { "text": "after cancel" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
+    let mut rpc = LineRpc::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
+    let mut child = KillOnDrop(Some(child));
+    let mut inbox = Inbox::default();
+    let id = rpc.request("initialize", json!({}));
+    inbox.reply(&mut lines, id);
+    let id = rpc.request("events.subscribe", json!({ "include": ["compact/start", "compact/end"] }));
+    inbox.reply(&mut lines, id);
+    let id = rpc.request("session.new", json!({}));
+    let owner = inbox.reply(&mut lines, id)["result"].clone();
+    for text in ["msg 1", "msg 2"] {
+        let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
+        inbox.reply(&mut lines, id);
+    }
+    inbox.clear_events();
+
+    // 1. Cancel `compact.run { summarize_only = true }` mid-flight via `$/cancelRequest`:
+    // the second concurrent `compact.run` proves `S.busy` is active; after cancelling `sum_id`,
+    // `S.busy` and `my_token` must both clear so `prompt` and `session.new` succeed cleanly.
+    let sum_id = rpc.request(
+        "compact.run",
+        json!({
+            "session_id": owner["id"],
+            "summarize_only": true,
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "u" }] },
+                { "role": "assistant", "content": [{ "type": "text", "text": "a" }] }
+            ]
+        }),
+    );
+    let concurrent_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let concurrent_res = inbox.reply(&mut lines, concurrent_id);
+    assert_eq!(
+        concurrent_res["error"]["data"]["code"], "compact.not_compacted",
+        "concurrent compact.run must fail while summarize_only is active: {concurrent_res}"
+    );
+    rpc.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": sum_id } }));
+    let sum_res = inbox.reply(&mut lines, sum_id);
+    assert!(sum_res.get("error").is_some(), "cancelled summarize_only must return error: {sum_res}");
+
+    // 2. Cancel regular `compact.run` mid-flight via `$/cancelRequest` (verifies `side_calls` `<close>` cleanup).
+    let cmp_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    inbox.event(&mut lines, "compact/start");
+    let concurrent_2 = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let concurrent_2_res = inbox.reply(&mut lines, concurrent_2);
+    assert_eq!(
+        concurrent_2_res["error"]["data"]["code"], "compact.not_compacted",
+        "concurrent compact.run must fail while regular compaction is active: {concurrent_2_res}"
+    );
+    rpc.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": cmp_id } }));
+    let cmp_res = inbox.reply(&mut lines, cmp_id);
+    assert!(cmp_res.get("error").is_some(), "cancelled compact.run must return error: {cmp_res}");
+
+    let id = rpc.request("prompt", json!({ "text": "still alive", "wait": true }));
+    let prompt_res = inbox.reply(&mut lines, id);
+    assert!(prompt_res.get("error").is_none(), "prompt after cancelled compaction failed: {prompt_res}");
+
+    let id = rpc.request("session.new", json!({}));
+    let switch_res = inbox.reply(&mut lines, id);
+    assert!(switch_res.get("error").is_none(), "session.new after cancelled compaction failed: {switch_res}");
+
+    let id = rpc.request("shutdown", json!({}));
+    inbox.reply(&mut lines, id);
+    child.exit_ok(std::time::Duration::from_secs(30));
+}
+
 /// Where an Inbox reads its next message from; `deadline` bounds the whole wait.
 pub(super) trait Source {
     fn next_msg(&mut self, deadline: std::time::Instant) -> serde_json::Value;

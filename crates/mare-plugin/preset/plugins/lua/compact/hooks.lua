@@ -59,7 +59,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 			model = { ref = ev.model.ref, effort = ev.effort },
 			target_model = ev.model,
 		}
-		local called, res = pcall(compact.run, compact, ctx, nil, { reason = "model_switch" })
+		local called, res = pcall(compact.run_internal, compact, ctx, nil, { reason = "model_switch" })
 		local ok = called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged")
 		local why = nil
 		if called and ok and metrics.estimate(S.transaction.messages) + metrics.overhead(ev.model, true) >= b.limit then
@@ -67,7 +67,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 		elseif not called then
 			-- compaction reporting `not_compacted` is an expected refusal and says why; compaction
 			-- raising an unexpected internal error goes on as it is (outside callers see `internal`)
-			if type(res) == "table" and (res.code == "not_compacted" or res.code == "compact.not_compacted") then
+			if type(res) == "table" and res.code == "compact.not_compacted" then
 				why = res.message
 			else
 				error(res, 0)
@@ -127,7 +127,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 				and (not S.last_compacted or metrics.estimate(msgs) + metrics.overhead(model) > S.last_compacted)
 				and mare.task.clock() >= retry_at
 			then
-				local called, res = pcall(compact.run, compact, ctx, nil, { reason = "auto" })
+				local called, res = pcall(compact.run_internal, compact, ctx, nil, { reason = "auto" })
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
 					msgs = table.copy(ctx.agent:messages())

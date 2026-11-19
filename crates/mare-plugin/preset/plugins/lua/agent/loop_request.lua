@@ -307,7 +307,7 @@ return function(D)
 			local max_rounds = cfg.max_overflow_compactions or 3
 			if S.overflow_rounds < max_rounds then
 				S.overflow_rounds = S.overflow_rounds + 1
-				local called, res = pcall(K.run, K, nil, {
+				local called, res = pcall(K.run_internal, K, nil, {
 					cancel = function()
 						return S.token
 					end,

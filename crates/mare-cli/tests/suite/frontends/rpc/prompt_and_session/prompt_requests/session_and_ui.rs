@@ -153,6 +153,21 @@ fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
         });
     assert_eq!(empty_sum["error"]["data"]["code"], "compact.not_compacted", "{empty_sum}");
 
+    let unknown_sid = c.call("compact.run", json!({ "session_id": "nonexistent-session" }), |_| json!(null));
+    assert_eq!(unknown_sid["error"]["data"]["code"], "unknown_session", "{unknown_sid}");
+
+    for internal_reason in ["auto", "overflow", "model_switch"] {
+        let rejected =
+            c.call("compact.run", json!({ "session_id": session_id, "reason": internal_reason }), |_| json!(null));
+        assert_eq!(
+            rejected["error"]["data"]["code"], "invalid_arguments",
+            "internal reason `{internal_reason}` must be rejected on external RPC: {rejected}"
+        );
+    }
+
+    let manual_res = c.call("compact.run", json!({ "session_id": session_id, "reason": "manual" }), |_| json!(null));
+    assert!(manual_res.get("error").is_none(), "explicit manual reason should succeed: {manual_res}");
+
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

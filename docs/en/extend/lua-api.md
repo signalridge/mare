@@ -119,7 +119,8 @@ Defined in `types/mare/services/compact.gen.lua`, `types/mare/services/session.l
 
 | | |
 |---|---|
-| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default, auto, overflow, or model_switch); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
+| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
+| `ctx.compact:run_internal(instructions, opts)` | Internal compaction entry supporting internal turn/model-switch reasons (Lua-only). |
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run. |
 | `ctx.compact:measure()` | Current usage: the larger of the local estimate and the provider-reported usage while that still belongs to the current context version. |
 | `ctx.compact:threshold(model)` | Optional extension. Tokens at which auto compaction triggers for `model` (default: the current model); nil when `auto` is off or the model's budgets are invalid. |

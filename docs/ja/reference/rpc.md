@@ -237,7 +237,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `instructions` | `string` |  |  |
 | `messages` | `object[]` |  |  |
-| `reason` | `"manual" \| "auto" \| "overflow" \| "model_switch"` |  |  |
+| `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
 | `session_id` | `string` | はい |  |
 

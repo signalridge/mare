@@ -181,27 +181,30 @@ function M.create(ctx, cfg, S, metrics)
 		return S.busy
 	end
 
-	local NOT_COMPACTED = {
-		__tostring = function(e)
-			return e.message
-		end,
-	}
-
-	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
-	--- opts: {cancel (token or function returning one), reason = "auto"|"overflow"|"manual"|"model_switch",
-	--- summarize_only, messages}; see lua/compact/stages.lua.
-	--- Failures raise `compact.not_compacted` with `{ data = { kind? } }`.
-	function compact.run(_, _, instructions, opts)
+	local function call_run(instructions, opts)
 		local res, err, kind = I().run(instructions, opts)
 		if res == nil then
-			local e = setmetatable({
-				code = "compact.not_compacted",
-				message = tostring(err or "compaction failed"),
-				data = kind ~= nil and { kind = tostring(kind) } or {},
-			}, NOT_COMPACTED)
-			error(e, 0)
+			require("mare_lib").fail(
+				"compact.not_compacted",
+				tostring(err or "compaction failed"),
+				kind ~= nil and { kind = tostring(kind) } or {}
+			)
 		end
 		return res
+	end
+
+	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
+	--- Public entrypoint: accepts manual compaction or `summarize_only` (`reason` may only be `"manual"`).
+	function compact.run(_, _, instructions, opts)
+		if opts and opts.reason ~= nil and opts.reason ~= "manual" then
+			require("mare_lib").fail("invalid_arguments", "compact.run only accepts manual compaction")
+		end
+		return call_run(instructions, opts)
+	end
+
+	--- Internal Lua-only entrypoint supporting `"auto"`, `"overflow"`, and `"model_switch"`.
+	function compact.run_internal(_, _, instructions, opts)
+		return call_run(instructions, opts)
 	end
 
 	-- a mare.Service (SPEC 3.2, CK-3)
