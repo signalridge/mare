@@ -550,6 +550,9 @@ fn luals_problems(
 ) -> Vec<String> {
     let mut problems = vec![];
     for (service, contract) in contracts {
+        if contract.owner.is_some() {
+            continue;
+        }
         let Some(class_set) = classes.get(service) else {
             problems.push(format!("ctx.lua types no class for service `{service}`"));
             continue;

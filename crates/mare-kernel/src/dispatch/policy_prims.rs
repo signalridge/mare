@@ -44,13 +44,42 @@ fn voters(kernel: &Kernel, list: Table) -> mlua::Result<Vec<Voter>> {
 }
 
 const LISTS: &str = "mare.policy.lists";
+const POINTS_KEY: &str = "mare.policy.points";
+const REWRITE_POINTS_KEY: &str = "mare.policy.rewrite_points";
+
+fn replace_seq(tbl: &Table, items: &[String]) -> mlua::Result<()> {
+    let old_len = tbl.raw_len();
+    for (idx, item) in items.iter().enumerate() {
+        tbl.raw_set(idx + 1, item.as_str())?;
+    }
+    for idx in (items.len() + 1)..=old_len {
+        tbl.raw_set(idx, Value::Nil)?;
+    }
+    Ok(())
+}
+
+/// Refresh `prims.policy.points` and `prims.policy.rewrite_points` in place from loaded contracts.
+pub(crate) fn sync_points(kernel: &Kernel) {
+    let lua = kernel.lua();
+    let (points, rewrite_points) = {
+        let points = kernel.policy_points();
+        let rewrite_points = kernel.rewrite_points();
+        (points, rewrite_points)
+    };
+    if let Ok(tbl) = lua.named_registry_value::<Table>(POINTS_KEY) {
+        let _ = replace_seq(&tbl, &points);
+    }
+    if let Ok(tbl) = lua.named_registry_value::<Table>(REWRITE_POINTS_KEY) {
+        let _ = replace_seq(&tbl, &rewrite_points);
+    }
+}
 
 /// The policy service's live `kind` ("voters" / "rewriters") of `point`, in the order to run;
 /// empty before the service is up or when the point is not listed.
 pub(crate) fn service_list(kernel: &Kernel, kind: &str, point: &str) -> mlua::Result<Vec<Voter>> {
     let listed = match kind {
-        "voters" => super::policy::POLICY_POINTS.contains(&point),
-        _ => super::policy::REWRITE_POINTS.contains(&point),
+        "voters" => kernel.is_policy_point(point),
+        _ => kernel.is_rewrite_point(point),
     };
     if !listed {
         return Ok(vec![]);
@@ -71,7 +100,11 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
             None => lua.unset_named_registry_value(LISTS),
         })?,
     )?;
-    t.set("points", lua.create_sequence_from(super::policy::POLICY_POINTS.iter().copied())?)?;
+    let points = lua.create_table()?;
+    let rewrite_points = lua.create_table()?;
+    lua.set_named_registry_value(POINTS_KEY, points.clone())?;
+    lua.set_named_registry_value(REWRITE_POINTS_KEY, rewrite_points.clone())?;
+    t.set("points", points)?;
     let k = kernel.clone();
     t.set(
         "timeout_ms",
@@ -99,7 +132,10 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
             Ok(())
         })?,
     )?;
-    t.set("rewrite_points", lua.create_sequence_from(super::policy::REWRITE_POINTS.iter().copied())?)?;
+    t.set("rewrite_points", rewrite_points)?;
+    if let Some(k) = Kernel::from_weak(&kernel) {
+        sync_points(&k);
+    }
     let k = kernel.clone();
     t.set(
         "changed",

@@ -26,6 +26,13 @@ return {
 	["agent"] = {
 		essential = true,
 		doc = "Agent turns, queues, activity, and session state.",
+		events = {
+			["step-ready"] = {
+				doc = "Policy gate checked before admitting each agent step.",
+				mode = "policy",
+				expose = "lua",
+			},
+		},
 		errors = {
 			queue_item_not_found = { doc = "no queued input with that id in this session" },
 		},

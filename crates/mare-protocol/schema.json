@@ -4179,7 +4179,9 @@
               "parallel",
               "serial",
               "bail",
-              "waterfall"
+              "waterfall",
+              "policy",
+              "rewrite"
             ]
           },
           "EventScope": {

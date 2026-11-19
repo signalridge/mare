@@ -85,9 +85,9 @@ impl Kernel {
     /// The plugins taking part in `event`, in the order they run: a decision point's voters /
     /// rewriters, else its bus listeners (diagnostics and order tests).
     pub fn listener_owners(&self, event: &str) -> Vec<String> {
-        let kind = if super::policy::POLICY_POINTS.contains(&event) {
+        let kind = if self.is_policy_point(event) {
             Some("voters")
-        } else if super::policy::REWRITE_POINTS.contains(&event) {
+        } else if self.is_rewrite_point(event) {
             Some("rewriters")
         } else {
             None

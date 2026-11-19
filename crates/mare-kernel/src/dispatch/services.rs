@@ -93,12 +93,84 @@ impl Kernel {
                 )));
             }
         }
-        let mut st = self.st();
-        if !st.services.is_empty() || !st.contracts.is_empty() {
-            return Err(mlua::Error::runtime("service contracts must be installed before services"));
+        {
+            let mut st = self.st();
+            if !st.services.is_empty() || !st.contracts.is_empty() {
+                return Err(mlua::Error::runtime("service contracts must be installed before services"));
+            }
+            st.contracts = contracts;
+            Self::rebuild_event_catalog_locked(&mut st);
         }
-        st.contracts = contracts;
+        super::policy_prims::sync_points(self);
         Ok(())
+    }
+
+    pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State) {
+        st.policy_metadata.clear();
+        st.policy_points.clear();
+        st.rewrite_points.clear();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            if spec.mode == mare_protocol::EventMode::Policy {
+                st.policy_points.insert(spec.name.clone());
+                if let Some(meta) = spec.policy_metadata() {
+                    st.policy_metadata.insert(spec.name.clone(), meta);
+                }
+            } else if spec.mode == mare_protocol::EventMode::Rewrite {
+                st.rewrite_points.insert(spec.name.clone());
+            }
+        }
+    }
+
+    /// Look up one active contract event declaration (`contracts.<root>.events`) by full name.
+    pub fn event_spec(&self, event: &str) -> Option<super::contracts::EventSpec> {
+        let st = self.st();
+        st.contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+            .find(|spec| spec.name == event)
+            .cloned()
+    }
+
+    /// Whether `event` is declared `expose = "spi"` in any active contract.
+    pub fn is_spi_event(&self, event: &str) -> bool {
+        self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::Expose::Spi)
+    }
+
+    /// Whether `event` is public via `PROTOCOL_EVENTS` or a contract declaration with `expose = "both"`.
+    pub fn is_public_declared_event(&self, event: &str) -> bool {
+        mare_protocol::headless::is_public(event)
+            || self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::Expose::Both)
+    }
+
+    /// Asynchronous remote hook mode declared by an active contract (`emit|parallel|serial|waterfall`).
+    /// Returns `None` for non-declared events, `expose = spi`, `expose = lua` (except `mode = rewrite`),
+    /// `mode = bail`, or `mode = policy` (policy points attach as voters via `mode = "policy"`).
+    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+        let spec = self.event_spec(event)?;
+        if spec.expose == super::contracts::Expose::Spi {
+            return None;
+        }
+        if spec.mode == mare_protocol::EventMode::Rewrite {
+            return Some("waterfall");
+        }
+        if spec.expose != super::contracts::Expose::Both {
+            return None;
+        }
+        match spec.mode {
+            mare_protocol::EventMode::Emit => Some("emit"),
+            mare_protocol::EventMode::Parallel => Some("parallel"),
+            mare_protocol::EventMode::Serial => Some("serial"),
+            mare_protocol::EventMode::Waterfall => Some("waterfall"),
+            mare_protocol::EventMode::Bail | mare_protocol::EventMode::Policy | mare_protocol::EventMode::Rewrite => {
+                None
+            }
+        }
     }
 
     /// Runtime event declarations merged across `protocol_events!`, built-in contracts, and

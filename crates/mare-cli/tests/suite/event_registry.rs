@@ -656,6 +656,22 @@ fn contract_events_c1_validation_rejects_invalid_declarations() {
             "return { s = { owner = 'svc', events = { pinged = { retain = { key = 'missing', cleared_by = 's/other' }, data = { type = 'object', properties = { present = { type = 'string' } } } } } } }",
         ),
         ("unknown field on event", "return { s = { owner = 'svc', events = { pinged = { bogon = 1 } } } }"),
+        (
+            "affirmative on non-policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'emit', affirmative = true } } } }",
+        ),
+        (
+            "join_ask_reasons on non-policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'emit', join_ask_reasons = true } } } }",
+        ),
+        (
+            "on_error on policy event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'policy', on_error = 'abort' } } } }",
+        ),
+        (
+            "on_error on rewrite event",
+            "return { s = { owner = 'svc', events = { pinged = { mode = 'rewrite', on_error = 'continue' } } } }",
+        ),
     ];
     for (label, code) in invalid_cases {
         let value: mlua::Value = lua.load(code).eval().unwrap();

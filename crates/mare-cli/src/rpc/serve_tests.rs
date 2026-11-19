@@ -1617,6 +1617,7 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
         .await;
 }
 
+<<<<<<< HEAD
 #[tokio::test]
 async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
     use mlua::ObjectLike;
@@ -1880,6 +1881,135 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
             drop(cw);
             drop(cr);
             tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// A7-3 Step 1: contract event declarations drive `hooks.subscribe` (`expose = "both"` allowed
+/// without `REMOTE_HOOKS`, `expose = "spi"` refused) and dynamically loaded `mode = "policy"` points.
+#[tokio::test]
+async fn contract_events_drive_hooks_subscribe_and_policy_points() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let plugin_path = dir.path().join("hook_demo.lua");
+            std::fs::write(
+                &plugin_path,
+                r#"return {
+    name = "hook-demo",
+    contracts = {
+        ["tp-hooks"] = {
+            methods = {},
+            events = {
+                ["public-emit"] = {
+                    doc = "Public contract emit event.",
+                    mode = "emit",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = true,
+                    data = { type = "object", properties = { msg = { type = "string" } }, required = { "msg" } },
+                    example = { msg = "hi" },
+                },
+                ["spi-secret"] = {
+                    doc = "Internal SPI-only event.",
+                    mode = "emit",
+                    expose = "spi",
+                },
+                ["custom-policy"] = {
+                    doc = "Declared third-party policy point.",
+                    mode = "policy",
+                    expose = "lua",
+                    affirmative = true,
+                },
+                ["spi-policy"] = {
+                    doc = "Internal SPI-only policy point.",
+                    mode = "policy",
+                    expose = "spi",
+                },
+            },
+        },
+    },
+}"#,
+            )
+            .unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let def = host
+                .kernel
+                .load_def(&mare_kernel::PluginSource {
+                    name_hint: "hook-demo".into(),
+                    path: Some(plugin_path),
+                    code: None,
+                    origin: mare_kernel::Origin::User,
+                })
+                .unwrap();
+            let (_, refused) = host.kernel.merge_defs(vec![def]);
+            assert!(refused.is_empty(), "{refused:?}");
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+            )
+            .await;
+            let _ = rpc_read_reply(&mut cr, 1).await;
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"event":"tp-hooks/public-emit","callbacks":["handle"]}}),
+            )
+            .await;
+            let pub_sub = rpc_read_reply(&mut cr, 2).await;
+            assert!(pub_sub["result"]["registration_id"].is_string(), "expected declared expose=both hook to subscribe: {pub_sub}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"hooks.subscribe","params":{"event":"tp-hooks/custom-policy","callbacks":["handle"]}}),
+            )
+            .await;
+            let pol_sub = rpc_read_reply(&mut cr, 3).await;
+            assert!(pol_sub["result"]["registration_id"].is_string(), "expected declared policy point hook to subscribe: {pol_sub}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"event":"tp-hooks/spi-secret","callbacks":["handle"]}}),
+            )
+            .await;
+            let spi_err = rpc_read_reply(&mut cr, 4).await;
+            assert_eq!(spi_err["error"]["code"], codes::INVALID_PARAMS, "expected invalid_arguments for spi emit: {spi_err}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"hooks.subscribe","params":{"event":"tp-hooks/spi-policy","callbacks":["handle"]}}),
+            )
+            .await;
+            let spi_pol_err = rpc_read_reply(&mut cr, 5).await;
+            assert_eq!(
+                spi_pol_err["error"]["code"],
+                codes::INVALID_PARAMS,
+                "expected invalid_arguments for spi policy: {spi_pol_err}"
+            );
+
+            drop(cw);
+            drop(cr);
+            let _ = server_task.await;
             host.shutdown().await;
         })
         .await;

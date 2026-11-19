@@ -35,9 +35,10 @@ local REGISTER_OPTS = {
 }
 
 local function contract(prims)
-	-- the points are Rust's (dispatch/policy.rs): one list for the contract and the policy epoch
-	local POINT = { type = "string", enum = prims.policy.points }
-	local REWRITE_POINT = { type = "string", enum = prims.policy.rewrite_points }
+	-- Validate point names dynamically inside methods against live prims.policy.{points,rewrite_points}
+	-- so plugins loaded/reloaded via merge_defs after kernel startup work too.
+	local POINT = { type = "string" }
+	local REWRITE_POINT = { type = "string" }
 	return {
 		doc = "Security decision points: registered voters and rewriters, and the fail-closed decision.",
 		methods = {
@@ -78,19 +79,7 @@ local function contract(prims)
 				{ access = "peer" }
 			),
 			has_voters = method("whether any voter (or rewriter) takes part in a point", {
-				point = {
-					type = "string",
-					enum = (function()
-						local all = {}
-						for _, p in ipairs(prims.policy.points) do
-							all[#all + 1] = p
-						end
-						for _, p in ipairs(prims.policy.rewrite_points) do
-							all[#all + 1] = p
-						end
-						return all
-					end)(),
-				},
+				point = { type = "string" },
 			}, { "point" }, { access = "peer" }),
 			rewrite = method(
 				"run the point's rewriters over the call",
@@ -192,11 +181,28 @@ return function(prims, Service, bus)
 		end
 	end
 
+	local function listed(items, point)
+		for _, p in ipairs(items or {}) do
+			if p == point then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function require_point(items, kind, point)
+		if not listed(items, point) then
+			error(("`%s` is not a declared %s point"):format(tostring(point), kind), 0)
+		end
+	end
+
 	function Policy:voter(point, fn, opts)
+		require_point(prims.policy.points, "policy", point)
 		return register(self, self.voters, point, fn, opts)
 	end
 
 	function Policy:rewriter(point, fn, opts)
+		require_point(prims.policy.rewrite_points, "rewrite", point)
 		return register(self, self.rewriters, point, fn, opts)
 	end
 
@@ -239,11 +245,15 @@ return function(prims, Service, bus)
 	-- a read: whether a point has voters (rewriters) now (§14.12 ④; was ctx:has_listeners on a
 	-- decision point)
 	function Policy:has_voters(point)
+		if not listed(prims.policy.points, point) and not listed(prims.policy.rewrite_points, point) then
+			error(("`%s` is not a declared policy or rewrite point"):format(tostring(point)), 0)
+		end
 		local list = self.voters[point] or self.rewriters[point]
 		return #snapshot(list) > 0
 	end
 
 	function Policy:decide(point, args, options)
+		require_point(prims.policy.points, "policy", point)
 		args = args or {}
 		return prims.policy.decide(point, options, table.unpack(args, 1, args.n or #args))
 	end
@@ -251,6 +261,7 @@ return function(prims, Service, bus)
 	-- one result (a contract method settles to one value): a failed rewrite is not an error of the
 	-- call, it tells the owner of the point to refuse what it was about to run
 	function Policy:rewrite(point, call)
+		require_point(prims.policy.rewrite_points, "rewrite", point)
 		local ok, value = prims.policy.rewrite(point, call)
 		if ok then
 			return { ok = true, arguments = value }

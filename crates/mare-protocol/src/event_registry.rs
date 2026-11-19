@@ -20,6 +20,8 @@ pub enum EventMode {
     Serial,
     Bail,
     Waterfall,
+    Policy,
+    Rewrite,
 }
 
 /// Execution scope of a registered event (`host`, `session`, or `turn`, SPEC §5.8.3).

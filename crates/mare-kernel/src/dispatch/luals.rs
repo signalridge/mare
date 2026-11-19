@@ -200,6 +200,8 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
         mare_protocol::EventMode::Serial => "serial",
         mare_protocol::EventMode::Bail => "bail",
         mare_protocol::EventMode::Waterfall => "waterfall",
+        mare_protocol::EventMode::Policy => "policy",
+        mare_protocol::EventMode::Rewrite => "rewrite",
     };
     let delivery_name = |d: mare_protocol::EventDelivery| match d {
         mare_protocol::EventDelivery::Required => "required",
@@ -297,6 +299,9 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
             let _ = writeln!(out, "---@alias {ident} {}", luals_type(&entry.data));
         }
 
+        if matches!(entry.mode, "policy" | "rewrite") {
+            continue;
+        }
         let ret = match &entry.result {
             Some(schema) => format!(": ({}|nil)", luals_type(schema)),
             None => ": any".to_owned(),

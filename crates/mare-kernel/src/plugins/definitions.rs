@@ -341,7 +341,9 @@ impl Kernel {
             Self::strip_conflicting_events(&state.contracts, &mut out, &mut state.problems);
             state.defs = out;
             state.problems.extend(refused.iter().map(OverrideRefusal::message));
+            Self::rebuild_event_catalog_locked(state);
         }
+        crate::dispatch::policy_prims::sync_points(self);
         self.sync_plugin_flags();
         refused
     }
@@ -357,8 +359,10 @@ impl Kernel {
             let (replaced, refused) = overrides::merge(&mut state.defs, defs);
             Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
             state.problems.extend(refused.iter().map(OverrideRefusal::message));
+            Self::rebuild_event_catalog_locked(state);
             (replaced, refused)
         };
+        crate::dispatch::policy_prims::sync_points(self);
         self.sync_plugin_flags();
         (replaced, refused)
     }

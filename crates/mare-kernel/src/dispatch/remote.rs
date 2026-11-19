@@ -166,12 +166,16 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     t.set(
         "remote_mode",
         lua.create_function(move |_, event: String| {
-            Ok(REMOTE.with(|remote| {
+            let from_table = REMOTE.with(|remote| {
                 remote
                     .borrow()
                     .get(&key(&k))
                     .and_then(|r| r.hooks.iter().find(|(name, _)| *name == event).map(|(_, mode)| mode.clone()))
-            }))
+            });
+            if from_table.is_some() {
+                return Ok(from_table);
+            }
+            Ok(Kernel::from_weak(&k).and_then(|kernel| kernel.declared_remote_hook_mode(&event)).map(str::to_owned))
         })?,
     )?;
     Ok(t)

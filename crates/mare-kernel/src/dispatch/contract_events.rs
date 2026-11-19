@@ -46,11 +46,32 @@ pub struct EventSpec {
     pub ignorable: bool,
     pub retain: Option<EventRetain>,
     pub on_error: EventOnError,
+    pub affirmative: bool,
+    pub join_ask_reasons: bool,
     pub example: Option<Json>,
     pub result: Option<Json>,
 }
 
 impl EventSpec {
+    /// Derive [`crate::PolicyMetadata`] when this declaration is a `mode = "policy"` point.
+    pub fn policy_metadata(&self) -> Option<crate::PolicyMetadata> {
+        if self.mode != EventMode::Policy {
+            return None;
+        }
+        let props = self.result.as_ref().and_then(|s| s.get("properties")).and_then(Json::as_object);
+        let has_prop = |names: &[&str]| props.is_some_and(|m| names.iter().any(|k| m.contains_key(*k)));
+        let permissions = has_prop(&["permission_constraints", "scope"]);
+        let sandbox_grant = has_prop(&["sandbox_grant"]);
+        let fold = if self.affirmative {
+            crate::PolicyFold::Affirmative
+        } else if permissions {
+            crate::PolicyFold::Approval
+        } else {
+            crate::PolicyFold::Restrictive
+        };
+        Some(crate::PolicyMetadata { fold, permissions, sandbox_grant, join_ask_reasons: self.join_ask_reasons })
+    }
+
     /// Materialize into the `events.list` wire shape shared with `protocol_events!`.
     pub fn to_info(&self) -> EventInfo {
         EventInfo {
@@ -86,7 +107,10 @@ pub fn is_protocol_reserved_event_root(root: &str, owner: &str, is_third_party: 
     if !in_protocol_table {
         return false;
     }
-    is_third_party || owner != root
+    if is_third_party {
+        return true;
+    }
+    !(owner == root || owner.strip_suffix('s') == Some(root))
 }
 
 /// Validate `<kebab-name>` in `<root>/<kebab-name>` (SPEC §5.8.3 / `fable-v2.md` §1.4).
@@ -169,6 +193,8 @@ fn parse_mode(root: &str, full_name: &str, entry: &Table) -> mlua::Result<EventM
             "serial" => Ok(EventMode::Serial),
             "bail" => Ok(EventMode::Bail),
             "waterfall" => Ok(EventMode::Waterfall),
+            "policy" => Ok(EventMode::Policy),
+            "rewrite" => Ok(EventMode::Rewrite),
             other => Err(err(root, format!("`{full_name}` invalid mode `{other}`"))),
         },
         _ => Err(err(root, format!("`{full_name}` `mode` must be a string"))),
@@ -214,15 +240,31 @@ fn parse_delivery(root: &str, full_name: &str, expose: Expose, entry: &Table) ->
     }
 }
 
-fn parse_on_error(root: &str, full_name: &str, entry: &Table) -> mlua::Result<EventOnError> {
+fn parse_on_error(root: &str, full_name: &str, mode: EventMode, entry: &Table) -> mlua::Result<EventOnError> {
     match entry.get::<Value>("on_error")? {
         Value::Nil => Ok(EventOnError::Continue),
+        _ if matches!(mode, EventMode::Policy | EventMode::Rewrite) => {
+            Err(err(root, format!("`{full_name}` cannot set `on_error` when mode is policy or rewrite")))
+        }
         Value::String(s) => match s.to_str()?.as_ref() {
             "continue" => Ok(EventOnError::Continue),
             "abort" => Ok(EventOnError::Abort),
             other => Err(err(root, format!("`{full_name}` invalid on_error `{other}`"))),
         },
         _ => Err(err(root, format!("`{full_name}` `on_error` must be a string"))),
+    }
+}
+
+fn parse_policy_flag(root: &str, full_name: &str, mode: EventMode, entry: &Table, key: &str) -> mlua::Result<bool> {
+    match entry.get::<Value>(key)? {
+        Value::Nil => Ok(false),
+        Value::Boolean(b) => {
+            if mode != EventMode::Policy {
+                return Err(err(root, format!("`{full_name}` `{key}` is only allowed when mode = \"policy\"")));
+            }
+            Ok(b)
+        }
+        _ => Err(err(root, format!("`{full_name}` `{key}` must be a boolean"))),
     }
 }
 
@@ -302,6 +344,8 @@ pub(crate) fn parse_events(
                     | "ignorable"
                     | "retain"
                     | "on_error"
+                    | "affirmative"
+                    | "join_ask_reasons"
                     | "example"
                     | "result"
             ) {
@@ -312,7 +356,9 @@ pub(crate) fn parse_events(
         let expose = parse_expose(root, &full_name, &entry)?;
         let scope = parse_scope(root, &full_name, &entry)?;
         let delivery = parse_delivery(root, &full_name, expose, &entry)?;
-        let on_error = parse_on_error(root, &full_name, &entry)?;
+        let on_error = parse_on_error(root, &full_name, mode, &entry)?;
+        let affirmative = parse_policy_flag(root, &full_name, mode, &entry, "affirmative")?;
+        let join_ask_reasons = parse_policy_flag(root, &full_name, mode, &entry, "join_ask_reasons")?;
         let retain = parse_retain(root, &full_name, &entry)?;
         let doc: String = entry.get::<Option<String>>("doc")?.unwrap_or_default();
         if expose == Expose::Both && doc.trim().is_empty() {
@@ -379,10 +425,12 @@ pub(crate) fn parse_events(
         let result = match entry.get::<Value>("result")? {
             Value::Nil => None,
             value => {
-                if !matches!(mode, EventMode::Bail | EventMode::Serial | EventMode::Waterfall) {
+                if !matches!(mode, EventMode::Bail | EventMode::Serial | EventMode::Waterfall | EventMode::Policy) {
                     return Err(err(
                         root,
-                        format!("`{full_name}` declares `result`, which is only allowed for bail/serial/waterfall"),
+                        format!(
+                            "`{full_name}` declares `result`, which is only allowed for bail/serial/waterfall/policy"
+                        ),
                     ));
                 }
                 let schema = mare_shared::lua::strict_lua_to_json(lua, value)?;
@@ -407,6 +455,8 @@ pub(crate) fn parse_events(
                 ignorable,
                 retain,
                 on_error,
+                affirmative,
+                join_ask_reasons,
                 example,
                 result,
             },

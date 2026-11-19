@@ -29,12 +29,6 @@ pub use dispatch::bus::{HostOn, HostVoter};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
-
-/// The policy service's decision points: what a voter may be registered on (init.lua's
-/// `mare.policy.voter` checks its point against them before the config is committed).
-pub fn policy_points() -> &'static [&'static str] {
-    dispatch::policy::POLICY_POINTS
-}
 pub use dispatch::remote::RemoteChannel;
 pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
 pub use dispatch::service_rpc::{
@@ -57,29 +51,19 @@ pub use plugins::reload::ReloadReport;
 pub use plugins::tree::PluginTreeRow;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum PolicyFold {
     #[default]
     Restrictive,
     Approval,
     Affirmative,
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PolicyMetadata {
     pub fold: PolicyFold,
     pub permissions: bool,
-}
-/// The policy fold of the built-in approval points (an event not listed folds restrictively).
-fn builtin_event_metadata() -> HashMap<String, PolicyMetadata> {
-    [
-        ("tool/approval", PolicyFold::Approval, true),
-        ("tool/approval-host", PolicyFold::Approval, true),
-        ("net/approval", PolicyFold::Affirmative, false),
-        ("net/approval-host", PolicyFold::Affirmative, false),
-    ]
-    .into_iter()
-    .map(|(name, fold, permissions)| (name.to_owned(), PolicyMetadata { fold, permissions }))
-    .collect()
+    pub sandbox_grant: bool,
+    pub join_ask_reasons: bool,
 }
 
 struct ServiceEntry {
@@ -136,7 +120,9 @@ struct State {
     /// core service (dsh/cordis marks a provider when `ctx.provide` runs)
     provided: HashMap<String, Vec<String>>,
     ctxs: HashMap<u64, CtxState>,
-    event_metadata: HashMap<String, PolicyMetadata>,
+    policy_metadata: HashMap<String, PolicyMetadata>,
+    policy_points: std::collections::BTreeSet<String>,
+    rewrite_points: std::collections::BTreeSet<String>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
@@ -185,7 +171,7 @@ impl Kernel {
         let k = Self(Arc::new(KernelInner {
             lua,
             modules: Mutex::new(Modules::default()),
-            state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
+            state: Mutex::new(State { next_id: 1, ..Default::default() }),
             config: Arc::new(Mutex::new(config.clone())),
             event_log: log,
             baselines: Mutex::new(Default::default()),

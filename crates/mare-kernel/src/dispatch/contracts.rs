@@ -913,6 +913,19 @@ pub fn parse_contracts(lua: &Lua, value: Value) -> mlua::Result<BTreeMap<String,
     Ok(out)
 }
 
+/// Policy decision point names declared across a Lua `contracts` manifest (`mode = "policy"`).
+pub fn policy_points_from_lua(lua: &Lua, value: Value) -> mlua::Result<Vec<String>> {
+    let mut points = Vec::new();
+    for contract in parse_contracts(lua, value)?.into_values() {
+        for spec in contract.events.into_values() {
+            if spec.mode == mare_protocol::EventMode::Policy {
+                points.push(spec.name);
+            }
+        }
+    }
+    Ok(points)
+}
+
 /// RPC catalog entries derived from contracts: `service.method` → `{description, params, result}`.
 pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String, Json>> {
     let mut out = BTreeMap::new();

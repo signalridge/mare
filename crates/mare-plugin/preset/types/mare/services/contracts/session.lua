@@ -26,6 +26,33 @@ return {
 	["session"] = {
 		essential = true,
 		doc = "Session tree, persistence journal, index queries, and metadata management.",
+		events = {
+			["before-fork"] = {
+				doc = "Policy gate evaluated before forking a session.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["before-switch"] = {
+				doc = "Policy gate evaluated before switching sessions.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["before-tree"] = {
+				doc = "Policy gate evaluated before navigating the session tree.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["commit-ready"] = {
+				doc = "Fail-closed policy gate before committing queued input.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["mutation-ready"] = {
+				doc = "Policy gate evaluated before a session transition mutates state.",
+				mode = "policy",
+				expose = "lua",
+			},
+		},
 		errors = {
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_entry = { doc = "no session entry with that id in the active session" },

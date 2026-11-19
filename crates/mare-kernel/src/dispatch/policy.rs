@@ -5,28 +5,6 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use crate::dispatch::events::record_event;
 use crate::{Kernel, PolicyFold, PolicyMetadata};
 
-/// The decision points of the `policy` service (mare_kernel/plugins/policy.lua reads them as
-/// `prims.policy.points`): the list for the service's contract.
-pub(crate) const POLICY_POINTS: &[&str] = &[
-    "agent/step-ready",
-    "fs/edit-intent",
-    "fs/write-intent",
-    "net/approval",
-    "net/approval-host",
-    "permission/verdict",
-    "request/ready",
-    "session/before-fork",
-    "session/before-switch",
-    "session/before-tree",
-    "session/commit-ready",
-    "session/mutation-ready",
-    "tool/approval",
-    "tool/approval-host",
-    "tool/before",
-];
-/// The `policy` service's rewrite points (`prims.policy.rewrite_points`).
-pub(crate) const REWRITE_POINTS: &[&str] = &["tool/rewrite"];
-
 /// Producer-declared options for [`Kernel::policy_with`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolicyOptions {
@@ -73,7 +51,7 @@ impl Kernel {
         let lua = self.lua().clone();
         let args: Vec<Value> =
             args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
-        let mut fold = PolicyFoldState::new(lua, event, metadata)?;
+        let mut fold = PolicyFoldState::new(lua, metadata)?;
         // the policy service's voters of this point
         for voter in super::policy_prims::service_list(self, "voters", event)? {
             let vote = self.eval_voter(event, &voter, &args, &mut fold).await;
@@ -118,9 +96,8 @@ fn freeze_lua_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
     }
 }
 
-struct PolicyFoldState<'a> {
+struct PolicyFoldState {
     lua: Lua,
-    event: &'a str,
     metadata: PolicyMetadata,
     decision: &'static str,
     explicitly_approved: bool,
@@ -143,14 +120,13 @@ struct PolicyFoldState<'a> {
     reasons: Table,
 }
 
-impl<'a> PolicyFoldState<'a> {
-    fn new(lua: Lua, event: &'a str, metadata: PolicyMetadata) -> mlua::Result<Self> {
+impl PolicyFoldState {
+    fn new(lua: Lua, metadata: PolicyMetadata) -> mlua::Result<Self> {
         // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
         let sandboxes = lua.create_table()?;
         let reasons = lua.create_table()?;
         Ok(Self {
             lua,
-            event,
             metadata,
             decision: "allow",
             explicitly_approved: false,
@@ -207,20 +183,20 @@ impl<'a> PolicyFoldState<'a> {
             && vote.scope.is_none()
             && vote.grant == "allow";
         if !vote.permission_constraints.is_empty() && !self.metadata.permissions {
-            return Ok(self.deny("permission_constraints is only allowed in tool/approval votes"));
+            return Ok(self.deny("permission_constraints is not allowed in this policy event"));
         }
         for profile in vote.permission_constraints {
             self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
         }
         if let Some(profile) = vote.permissions {
             if !self.metadata.permissions {
-                return Ok(self.deny("permissions is only allowed in tool/approval votes"));
+                return Ok(self.deny("permissions is not allowed in this policy event"));
             }
             self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
         }
         if let Some(scope) = vote.scope {
             if !self.metadata.permissions {
-                return Ok(self.deny("scope is only allowed in tool/approval votes"));
+                return Ok(self.deny("scope is not allowed in this policy event"));
             }
             if self.permission_scope != Some("turn") {
                 self.permission_scope = Some(scope);
@@ -233,15 +209,15 @@ impl<'a> PolicyFoldState<'a> {
             self.sandboxes.push(freeze_lua_value(&self.lua, sb)?)?;
         }
         if let Some(sb) = vote.sandbox_grant {
-            if self.event != "tool/before" {
-                return Ok(self.deny("sandbox_grant is only allowed in tool/before votes"));
+            if !self.metadata.sandbox_grant {
+                return Ok(self.deny("sandbox_grant is not allowed in this policy event"));
             }
             if self.sandbox_grant.is_some() {
                 return Ok(self.deny("conflicting policy sandbox grants"));
             }
             self.sandbox_grant = Some(freeze_lua_value(&self.lua, sb)?);
         }
-        if (self.event == "tool/before" || self.event == "permission/verdict") && vote.decision == "ask" {
+        if self.metadata.join_ask_reasons && vote.decision == "ask" {
             self.ask_reasons.push(vote.reason.clone().unwrap_or_else(|| format!("{plugin} requires approval")));
         }
         self.fold_decision(
@@ -338,7 +314,7 @@ impl<'a> PolicyFoldState<'a> {
         if self.metadata.fold == PolicyFold::Approval && self.decision == "allow" && !self.explicitly_approved {
             self.decision = "ask";
         }
-        if self.decision == "ask" && self.event == "permission/verdict" {
+        if self.decision == "ask" && self.metadata.join_ask_reasons {
             self.reason = Some(self.ask_reasons.join(" · "));
         }
         let out = self.lua.create_table()?;
@@ -572,9 +548,7 @@ fn parse_vote_table(t: &Table) -> Result<Vote, String> {
                 vote.sandbox_constraints = parse_sandbox_constraints(&list)?;
             }
             ("arguments", _) => {
-                return Err(
-                    "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)".into()
-                );
+                return Err("votes can't rewrite arguments (they are frozen before voting)".into());
             }
             (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
         }
@@ -653,7 +627,7 @@ impl Kernel {
         r
     }
 
-    async fn eval_voter(&self, point: &str, voter: &Voter, args: &[Value], fold: &mut PolicyFoldState<'_>) -> Vote {
+    async fn eval_voter(&self, point: &str, voter: &Voter, args: &[Value], fold: &mut PolicyFoldState) -> Vote {
         let fold_kind = fold.metadata.fold;
         let cloned = args
             .iter()
@@ -719,5 +693,116 @@ impl Kernel {
             }
         }
         Ok(Ok(args))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn custom_declared_policy_points_drive_fold_permissions_sandbox_grant_and_ask_join() {
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let lua = kernel.lua();
+        let contracts: Table = lua
+            .load(
+                r#"return {
+                    org = {
+                        methods = {},
+                        events = {
+                            affirmative = { mode = "policy", affirmative = true },
+                            approval = {
+                                mode = "policy",
+                                result = {
+                                    type = "object",
+                                    properties = {
+                                        decision = { type = "string" },
+                                        permissions = { type = "object" },
+                                        permission_constraints = { type = "array" },
+                                        scope = { type = "string" },
+                                        source = { type = "string" },
+                                    },
+                                },
+                            },
+                            sandboxed = {
+                                mode = "policy",
+                                result = {
+                                    type = "object",
+                                    properties = {
+                                        decision = { type = "string" },
+                                        sandbox_grant = { type = "string" },
+                                    },
+                                },
+                            },
+                            verdict = { mode = "policy", join_ask_reasons = true },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        kernel.install_service_contracts(contracts).unwrap();
+
+        // 1. Affirmative fold: abstaining (no explicit allow) -> unavailable deny.
+        let aff_meta = kernel.policy_metadata("org/affirmative");
+        assert_eq!(aff_meta.fold, PolicyFold::Affirmative);
+        assert!(!aff_meta.permissions);
+        assert!(!aff_meta.sandbox_grant);
+        let aff_empty = PolicyFoldState::new(lua.clone(), aff_meta).unwrap().finalize(false, None).unwrap();
+        assert_eq!(aff_empty.get::<String>("decision").unwrap(), "deny");
+        assert_eq!(aff_empty.get::<Option<bool>>("unavailable").unwrap(), Some(true));
+
+        // 2. Approval fold: all abstain -> ask; permissions + scope allowed on approval, denied on affirmative.
+        let app_meta = kernel.policy_metadata("org/approval");
+        assert_eq!(app_meta.fold, PolicyFold::Approval);
+        assert!(app_meta.permissions);
+        let app_empty = PolicyFoldState::new(lua.clone(), app_meta).unwrap().finalize(false, None).unwrap();
+        assert_eq!(app_empty.get::<String>("decision").unwrap(), "ask");
+
+        let mut app_fold = PolicyFoldState::new(lua.clone(), app_meta).unwrap();
+        let v_allow: Table = lua
+            .load(
+                "return { decision = 'allow', permissions = { read = {'/a'} }, scope = 'session', source = 'custom' }",
+            )
+            .eval()
+            .unwrap();
+        app_fold.explicitly_approved = true;
+        assert!(!app_fold.apply_vote("p", parse_vote(&Value::Table(v_allow)).unwrap()).unwrap());
+        let app_perm = app_fold.finalize(false, None).unwrap();
+        assert_eq!(app_perm.get::<String>("decision").unwrap(), "allow");
+        assert_eq!(app_perm.get::<Option<String>>("source").unwrap().as_deref(), Some("custom"));
+        assert_eq!(app_perm.get::<Option<String>>("scope").unwrap().as_deref(), Some("session"));
+
+        let mut aff_bad_perm = PolicyFoldState::new(lua.clone(), aff_meta).unwrap();
+        let v_perm: Table = lua.load("return { decision = 'allow', permissions = { read = {'/a'} } }").eval().unwrap();
+        assert!(aff_bad_perm.apply_vote("p", parse_vote(&Value::Table(v_perm)).unwrap()).unwrap());
+        assert_eq!(aff_bad_perm.finalize(false, None).unwrap().get::<String>("decision").unwrap(), "deny");
+
+        // 3. sandbox_grant allowed where result declares it (`org/sandboxed`), denied where omitted (`org/affirmative`).
+        let sb_meta = kernel.policy_metadata("org/sandboxed");
+        assert!(sb_meta.sandbox_grant);
+        let mut sb_fold = PolicyFoldState::new(lua.clone(), sb_meta).unwrap();
+        let v_sb: Table = lua.load("return { decision = 'allow', sandbox_grant = 'workspace-write' }").eval().unwrap();
+        assert!(!sb_fold.apply_vote("p", parse_vote(&Value::Table(v_sb)).unwrap()).unwrap());
+        let sb_res = sb_fold.finalize(false, None).unwrap();
+        assert_eq!(sb_res.get::<String>("decision").unwrap(), "allow");
+        assert_eq!(sb_res.get::<Option<String>>("sandbox_grant").unwrap().as_deref(), Some("workspace-write"));
+
+        let mut aff_bad_sb = PolicyFoldState::new(lua.clone(), aff_meta).unwrap();
+        let v_sb2: Table = lua.load("return { decision = 'allow', sandbox_grant = 'workspace-write' }").eval().unwrap();
+        assert!(aff_bad_sb.apply_vote("p", parse_vote(&Value::Table(v_sb2)).unwrap()).unwrap());
+        assert_eq!(aff_bad_sb.finalize(false, None).unwrap().get::<String>("decision").unwrap(), "deny");
+
+        // 4. join_ask_reasons joins multiple ask reasons with " · ".
+        let verdict_meta = kernel.policy_metadata("org/verdict");
+        assert!(verdict_meta.join_ask_reasons);
+        let mut v_fold = PolicyFoldState::new(lua.clone(), verdict_meta).unwrap();
+        let ask1: Table = lua.load("return { decision = 'ask', reason = 'first' }").eval().unwrap();
+        let ask2: Table = lua.load("return { decision = 'ask', reason = 'second' }").eval().unwrap();
+        assert!(!v_fold.apply_vote("p1", parse_vote(&Value::Table(ask1)).unwrap()).unwrap());
+        assert!(!v_fold.apply_vote("p2", parse_vote(&Value::Table(ask2)).unwrap()).unwrap());
+        let v_res = v_fold.finalize(false, None).unwrap();
+        assert_eq!(v_res.get::<String>("decision").unwrap(), "ask");
+        assert_eq!(v_res.get::<Option<String>>("reason").unwrap().as_deref(), Some("first · second"));
     }
 }

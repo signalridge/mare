@@ -40,7 +40,9 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         if !conn.allowed("hooks.subscribe") {
             return Some("hooks.subscribe is no longer granted to this peer".into());
         }
-        if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+        if !conn.host.kernel.is_public_declared_event(event)
+            && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host))
+        {
             return Some("the event is no longer public".into());
         }
         None
@@ -52,7 +54,10 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 
     fn subscribe_refused(&self, event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
-        if !conn.is_owner() && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+        if !conn.is_owner()
+            && !conn.host.kernel.is_public_declared_event(event)
+            && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host))
+        {
             return Some(format!("not a public event for a peer hook: {event}"));
         }
         None

@@ -13,6 +13,10 @@
 ---@field prepend? boolean
 ---@field global? boolean
 
+--- Policy gate checked before admitting each agent step.
+--- `agent/step-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.agent__step_ready table
+
 --- Approval policy or revision changed.
 --- `approval/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.approval__changed
@@ -77,6 +81,14 @@
 ---@field messages? integer
 ---@field reason string
 
+--- Policy gate evaluated before editing an existing workspace file.
+--- `fs/edit-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.fs__edit_intent table
+
+--- Policy gate evaluated before writing a workspace file.
+--- `fs/write-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.fs__write_intent table
+
 --- Interactive prompt opened and waiting for a responder.
 --- `interaction/requested` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.interaction__requested
@@ -135,6 +147,14 @@
 ---@field id string
 ---@field ref string
 
+--- Affirmative network access approval point.
+--- `net/approval` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.net__approval table
+
+--- Host-level affirmative network access approval point.
+--- `net/approval-host` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.net__approval_host table
+
 --- Informational or warning notice from the agent or host.
 --- `notice` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
 ---@class mare.event.notice
@@ -149,6 +169,10 @@
 ---@field label? string|nil
 ---@field partial? boolean|nil
 
+--- Secondary policy check that may tighten a tool/before verdict and joins ask reasons.
+--- `permission/verdict` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.permission__verdict table
+
 --- Agent steer/follow-up queue snapshot changed.
 --- `queue/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.queue__changed
@@ -157,12 +181,36 @@
 ---@field follow? any[]|nil
 ---@field action? string|nil
 
+--- Policy gate evaluated before dispatching an LLM provider request.
+--- `request/ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.request__ready table
+
+--- Policy gate evaluated before forking a session.
+--- `session/before-fork` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.session__before_fork table
+
+--- Policy gate evaluated before switching sessions.
+--- `session/before-switch` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.session__before_switch table
+
+--- Policy gate evaluated before navigating the session tree.
+--- `session/before-tree` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.session__before_tree table
+
 --- Active session created, resumed, or forked.
 --- `session/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.session__changed
 ---@field id string
 ---@field path? string|nil
 ---@field reason string
+
+--- Fail-closed policy gate before committing queued input.
+--- `session/commit-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.session__commit_ready table
+
+--- Policy gate evaluated before a session transition mutates state.
+--- `session/mutation-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.session__mutation_ready table
 
 --- Unified agent status changed.
 --- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -228,6 +276,22 @@
 ---@field parent_session? string|nil
 ---@field parent_generation? string|nil
 ---@field child_session_id? string|nil
+
+--- Tri-state tool approval decision point.
+--- `tool/approval` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.tool__approval table
+
+--- Host-level tri-state tool approval decision point.
+--- `tool/approval-host` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.tool__approval_host table
+
+--- Policy gate evaluated on frozen tool call arguments before execution.
+--- `tool/before` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.tool__before table
+
+--- Strict sequential rewrite chain run on tool arguments before freezing for policy.
+--- `tool/rewrite` (`mode = rewrite`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.tool__rewrite table
 
 --- Agent turn completed after run-end durability confirmation.
 --- `turn/completed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)

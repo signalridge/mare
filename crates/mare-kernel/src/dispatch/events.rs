@@ -11,7 +11,23 @@ use mare_shared::lua::{json_to_lua, lua_to_json};
 
 impl Kernel {
     pub fn policy_metadata(&self, event: &str) -> crate::PolicyMetadata {
-        self.st().event_metadata.get(event).copied().unwrap_or_default()
+        self.st().policy_metadata.get(event).copied().unwrap_or_default()
+    }
+
+    pub fn is_policy_point(&self, event: &str) -> bool {
+        self.st().policy_points.contains(event)
+    }
+
+    pub fn is_rewrite_point(&self, event: &str) -> bool {
+        self.st().rewrite_points.contains(event)
+    }
+
+    pub fn policy_points(&self) -> Vec<String> {
+        self.st().policy_points.iter().cloned().collect()
+    }
+
+    pub fn rewrite_points(&self) -> Vec<String> {
+        self.st().rewrite_points.iter().cloned().collect()
     }
 
     pub fn policy_epoch(&self) -> u64 {
