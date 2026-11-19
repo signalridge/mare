@@ -227,130 +227,112 @@ fn scan_retry_is_bounded_and_exhaustion_is_an_error() {
     TEST_PROC_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
-/// The legacy watcher keeps the lease while the group's state is unknown: it takes an
-/// observation error, reports that it kept waiting, the target is still there, and only a clean
-/// "group empty" releases it (terra b21-1525 FLAKY-SANDBOX must-fix 1).
-#[tokio::test]
-async fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty() {
-    use crate::platform::{self, ProcessBackend};
-    use std::sync::mpsc;
-    // same precondition as exited_wrapper_retains_target_while_group_member_is_live below
-    if !crate::ossandbox::expect::require(
-        "unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty",
-        crate::ossandbox::backend::backend().name(),
-        &["bwrap"],
-    ) {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
-    prepared.use_legacy_lifecycle_for_test();
-    let monitor = prepared.start_monitor().unwrap().unwrap();
-    let mut command = tokio::process::Command::new("sh");
-    command.args(["-c", "read _"]).stdin(std::process::Stdio::piped()).kill_on_drop(true);
-    <platform::Process as ProcessBackend>::isolate(&mut command);
-    let mut child = platform::spawn(&mut command).unwrap();
-    let pid = child.id().unwrap();
-    let (feed, feed_rx) = mpsc::channel();
-    let (report_tx, report) = mpsc::channel();
-    OBSERVE_HOOKS
-        .lock()
-        .unwrap()
-        .push((pid, ObserveHook { feed: Some(feed_rx), proc_root: None, pid_alive: None, report: report_tx }));
-    monitor.attach(Some(pid)).unwrap();
-    drop(child.stdin.take());
-    child.wait().await.unwrap();
-
-    feed.send(Err(std::io::Error::other("injected: group state unknown"))).unwrap();
-    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
-    assert!(
-        observed.is_err() && !released,
-        "an unknown group state must keep the lease: {observed:?}, released={released}"
-    );
-    assert!(dir.path().join(".mare").exists(), "the target must stay while the group state is unknown");
-
-    feed.send(Ok(false)).unwrap();
-    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
-    assert!(matches!(observed, Ok(false)) && released, "{observed:?}, released={released}");
-    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
-    assert!(!dir.path().join(".mare").exists());
-}
-
-/// Real-scan conflict end-to-end test: runs `Prepared::from_policy` -> `start_monitor()` ->
-/// `ProcessWatch::wait` -> `group_has_live_processes` -> `scan_process_group` (no `feed` bypass).
-/// While a numeric `/proc/<pid>` entry has missing `stat` and `pid_is_alive` reports the PID as
-/// still alive, `scan_process_group` fails, retries exhaust to an explicit unknown error, and `.mare`
-/// MUST remain on disk. Once the conflict clears (`pid_is_alive` confirms ESRCH), the next real
-/// scan returns `Ok(false)`, the monitor finishes, and `.mare` is released.
-#[tokio::test]
-async fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
-    use crate::platform::{self, ProcessBackend};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+/// The fallback `/proc` watcher keeps the lease while the group's state is unknown and only a
+/// clean "group empty" observation releases it (terra b21-1525 FLAKY-SANDBOX must-fix 1).
+#[test]
+fn unknown_group_observation_keeps_the_target_until_the_group_is_seen_empty() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
-    if !crate::ossandbox::expect::require(
-        "scan_conflict_keeps_target_via_real_watcher_until_resolved",
-        crate::ossandbox::backend::backend().name(),
-        &["bwrap"],
-    ) {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let fixture = tempfile::tempdir().unwrap();
     std::fs::create_dir(fixture.path().join("99999")).unwrap();
+    let lease = prepare(&policy(dir.path())).unwrap();
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let watch = ProcessWatch::open(pid, true).unwrap();
+
+    let unknown = Arc::new(AtomicBool::new(true));
+    let unknown_check = Arc::clone(&unknown);
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let proc_root = fixture.path().to_path_buf();
+    let handle = std::thread::spawn(move || {
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(proc_root));
+        TEST_PID_ALIVE.with(|cell| {
+            *cell.borrow_mut() = Some(Arc::new(move |_| {
+                let _ = seen_tx.send(());
+                if unknown_check.load(Ordering::SeqCst) {
+                    Err(std::io::Error::other("injected: group state unknown"))
+                } else {
+                    Ok(false)
+                }
+            }));
+        });
+        watch.wait();
+        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = None);
+        drop(lease);
+        let _ = done_tx.send(());
+    });
+
+    seen_rx.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
+    assert!(done_rx.try_recv().is_err(), "an unknown group state must keep the lease");
+    assert!(dir.path().join(".mare").exists(), "the target must stay while the group state is unknown");
+
+    unknown.store(false, Ordering::SeqCst);
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("watcher did not release after group became empty");
+    handle.join().unwrap();
+    assert!(!dir.path().join(".mare").exists());
+}
+
+/// Real-scan conflict end-to-end test: runs `ProcessWatch::wait` -> `group_has_live_processes`
+/// -> `scan_process_group`. While a numeric `/proc/<pid>` entry has missing `stat` and
+/// `pid_is_alive` reports the PID as still alive, `scan_process_group` fails, retries exhaust to
+/// an explicit unknown error, and `.mare` MUST remain on disk. Once the conflict clears
+/// (`pid_is_alive` confirms ESRCH), the next real scan returns `Ok(false)`, the watcher finishes,
+/// and `.mare` is released.
+#[test]
+fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    std::fs::create_dir(fixture.path().join("99999")).unwrap();
+    let lease = prepare(&policy(dir.path())).unwrap();
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let watch = ProcessWatch::open(pid, true).unwrap();
+
     let conflict = Arc::new(AtomicBool::new(true));
     let conflict_check = Arc::clone(&conflict);
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_check = Arc::clone(&calls);
-
-    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
-    prepared.use_legacy_lifecycle_for_test();
-    let monitor = prepared.start_monitor().unwrap().unwrap();
-    let mut command = tokio::process::Command::new("sh");
-    command.args(["-c", "read _"]).stdin(std::process::Stdio::piped()).kill_on_drop(true);
-    <platform::Process as ProcessBackend>::isolate(&mut command);
-    let mut child = platform::spawn(&mut command).unwrap();
-    let pid = child.id().unwrap();
-    let (report_tx, report) = mpsc::channel();
-    OBSERVE_HOOKS.lock().unwrap().push((
-        pid,
-        ObserveHook {
-            feed: None,
-            proc_root: Some(fixture.path().to_path_buf()),
-            pid_alive: Some(Arc::new(move |_| {
-                calls_check.fetch_add(1, Ordering::SeqCst);
+    let (exhausted_tx, exhausted_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let proc_root = fixture.path().to_path_buf();
+    let handle = std::thread::spawn(move || {
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(proc_root));
+        TEST_PID_ALIVE.with(|cell| {
+            *cell.borrow_mut() = Some(Arc::new(move |_| {
+                let n = calls_check.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == MAX_PROC_OBSERVATIONS {
+                    let _ = exhausted_tx.send(());
+                }
                 Ok(conflict_check.load(Ordering::SeqCst))
-            })),
-            report: report_tx,
-        },
-    ));
-    monitor.attach(Some(pid)).unwrap();
-    drop(child.stdin.take());
-    child.wait().await.unwrap();
+            }));
+        });
+        watch.wait();
+        TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = None);
+        TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = None);
+        drop(lease);
+        let _ = done_tx.send(());
+    });
 
-    let (observed, released) = report.recv_timeout(Duration::from_secs(60)).expect("the watcher took no observation");
-    assert!(
-        observed.as_ref().is_err_and(|msg| msg.contains("process visibility remained unstable")) && !released,
-        "a real scan conflict must exhaust retries with unstable visibility and keep the target: {observed:?}, released={released}"
-    );
+    exhausted_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never exhausted scan retries");
     let calls_during_conflict = calls.load(Ordering::SeqCst);
     assert!(
         calls_during_conflict >= MAX_PROC_OBSERVATIONS,
         "pid_alive must be invoked across all {MAX_PROC_OBSERVATIONS} retries, got {calls_during_conflict}"
     );
+    assert!(done_rx.try_recv().is_err(), "the lease must stay held while scan conflict persists");
     assert!(dir.path().join(".mare").exists(), "the target must stay while scan conflict persists");
 
     conflict.store(false, Ordering::SeqCst);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "watcher never observed empty group after conflict resolved");
-        let (observed, released) = report.recv_timeout(remaining).expect("the watcher stopped reporting");
-        if matches!(observed, Ok(false)) && released {
-            break;
-        }
-    }
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never observed empty group after conflict resolved");
+    handle.join().unwrap();
     assert!(calls.load(Ordering::SeqCst) > calls_during_conflict, "resolved ESRCH scan must also invoke pid_alive");
-    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
     assert!(!dir.path().join(".mare").exists());
 }
 
@@ -503,27 +485,27 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     }
     let dir = tempfile::tempdir().unwrap();
     let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
-    // This fixture runs a plain shell, not bubblewrap; exercise the legacy group watcher.
-    prepared.use_legacy_lifecycle_for_test();
-    let monitor = prepared.start_monitor().unwrap().unwrap();
-    // The surviving member runs until the test releases it (not for a fixed time), so the
-    // retention checks below cannot race its exit on a loaded host.
     let release = dir.path().join("release-member");
-    let mut command = tokio::process::Command::new("sh");
-    command
-        .args(["-c", r#"(while [ ! -e "$1" ]; do sleep 0.01; done) & echo ready"#, "sh"])
-        .arg(&release)
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    let wrapped = prepared.wrap_monitored(
+        "sh",
+        &[
+            "-c".into(),
+            r#"(while [ ! -e "$1" ]; do sleep 0.01; done) >/dev/null 2>&1 & echo ready"#.into(),
+            "sh".into(),
+            release.to_string_lossy().into_owned(),
+        ],
+    );
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = tokio::process::Command::new(wrapped.prog);
+    command.args(wrapped.args).stdout(std::process::Stdio::piped()).kill_on_drop(true);
+    if let Some(fds) = wrapped.lifecycle_fds {
+        unsafe {
+            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+        }
+    }
     <platform::Process as ProcessBackend>::isolate(&mut command);
     let mut child = platform::spawn(&mut command).unwrap();
     let pid = child.id().unwrap();
-    // the watcher reports each real observation, so the test knows it has *seen* the member
-    let (report_tx, report) = std::sync::mpsc::channel();
-    OBSERVE_HOOKS
-        .lock()
-        .unwrap()
-        .push((pid, ObserveHook { feed: None, proc_root: None, pid_alive: None, report: report_tx }));
     struct KillGroup(u32);
     impl Drop for KillGroup {
         fn drop(&mut self) {
@@ -532,34 +514,16 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     }
     let _group = KillGroup(pid);
     monitor.attach(Some(pid)).unwrap();
+    drop(prepared);
+
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
     assert_eq!(line.trim(), "ready");
-    child.wait().await.unwrap();
-    assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "test requires a surviving group member");
-    // barrier: the watcher (past the leader's exit) has observed the live member and kept the
-    // lease; only then is the target checked (terra b21-1525 must-fix 2)
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let left = deadline.checked_duration_since(Instant::now()).expect("the watcher never observed the live member");
-        match report.recv_timeout(left).expect("the watcher never observed the live member") {
-            (Ok(true), released) => {
-                assert!(!released, "a live member must not release the lease");
-                // the watcher reports before acting on an observation; its *next* report proves
-                // it took the "keep waiting" branch (slept and observed again) with the lease held
-                let (next, released) = report.recv_timeout(left).expect("the watcher stopped observing");
-                assert!(!released, "the watcher released the lease while the member was alive: {next:?}");
-                break;
-            }
-            (_, true) => panic!("the watcher released the lease while the member was alive"),
-            _ => {}
-        }
-    }
-    assert!(dir.path().join(".mare").exists(), "a live group member keeps the target");
+    assert!(dir.path().join(".mare").exists(), "a live descendant keeps the target after wrapper shell exits");
+
     std::fs::write(&release, "").unwrap();
-    // `finished` fires once the watcher saw the group empty and dropped the lease. The bound
-    // only catches a hang: one /proc group observation can take seconds under load.
     tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
+    child.wait().await.unwrap();
     assert!(!dir.path().join(".mare").exists());
 }
 

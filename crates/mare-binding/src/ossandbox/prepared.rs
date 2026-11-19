@@ -227,11 +227,6 @@ impl ProtectionMonitor {
 }
 
 impl Prepared {
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn use_legacy_lifecycle_for_test(&self) {
-        self.lifecycle_gate.lock().unwrap().take();
-    }
-
     /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {

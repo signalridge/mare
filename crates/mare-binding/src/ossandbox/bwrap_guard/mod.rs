@@ -79,21 +79,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test seam for the legacy group watcher (`ProcessWatch::wait`), registered per watched pid
-/// before the monitor attaches. The watcher reports every group observation it acted on and
-/// whether it released the lease; with `feed` it takes its observations from the test instead
-/// of /proc (a dropped feed reads as an empty group, so a test can't leave it hanging).
-#[cfg(test)]
-pub(super) struct ObserveHook {
-    pub(super) feed: Option<std::sync::mpsc::Receiver<std::io::Result<bool>>>,
-    pub(super) proc_root: Option<PathBuf>,
-    pub(super) pid_alive: Option<std::sync::Arc<dyn Fn(u32) -> std::io::Result<bool> + Send + Sync>>,
-    pub(super) report: std::sync::mpsc::Sender<(Result<bool, String>, bool)>,
-}
-
-#[cfg(test)]
-pub(super) static OBSERVE_HOOKS: std::sync::Mutex<Vec<(u32, ObserveHook)>> = std::sync::Mutex::new(Vec::new());
-
 fn safe_file_metadata(meta: &std::fs::Metadata) -> bool {
     meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.nlink() == 1 && meta.mode() & 0o077 == 0
 }
@@ -282,35 +267,10 @@ impl ProcessWatch {
         };
         // Bubblewrap's namespace reaper remains in this group until all namespace descendants,
         // including descendants that called setsid, have stopped. Ignore only zombie members.
-        #[cfg(test)]
-        let hook = {
-            let mut hooks = OBSERVE_HOOKS.lock().unwrap();
-            hooks.iter().position(|(p, _)| *p == pid).map(|i| hooks.swap_remove(i).1)
-        };
-        #[cfg(test)]
-        if let Some(hook) = &hook {
-            if let Some(root) = &hook.proc_root {
-                TEST_PROC_ROOT.with(|cell| *cell.borrow_mut() = Some(root.clone()));
-            }
-            if let Some(pid_alive) = &hook.pid_alive {
-                TEST_PID_ALIVE.with(|cell| *cell.borrow_mut() = Some(pid_alive.clone()));
-            }
-        }
         loop {
-            #[cfg(test)]
-            let observed = match hook.as_ref().and_then(|h| h.feed.as_ref()) {
-                Some(feed) => feed.recv().unwrap_or(Ok(false)),
-                None => group_has_live_processes(pid),
-            };
-            #[cfg(not(test))]
             let observed = group_has_live_processes(pid);
             // only a clean observation of an empty group releases; an unknown result keeps it
-            let release = observed.as_ref().is_ok_and(|live| !live);
-            #[cfg(test)]
-            if let Some(hook) = &hook {
-                let _ = hook.report.send((observed.as_ref().map(|live| *live).map_err(|e| e.to_string()), release));
-            }
-            if release {
+            if observed.as_ref().is_ok_and(|live| !live) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
