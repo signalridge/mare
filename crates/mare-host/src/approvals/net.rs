@@ -480,9 +480,11 @@ mod tests {
                     Default::default(),
                     scope,
                     approver(p1.lua()),
+                    "child-net-1".into(),
                 )
                 .await
                 .unwrap();
+                assert_eq!(child.kernel.event_log().session_identity().0.as_deref(), Some("child-net-1"));
 
                 let child_approver = approver(child.lua());
                 assert!(child_approver.is_some());
@@ -506,9 +508,11 @@ mod tests {
                     Default::default(),
                     scope2,
                     None,
+                    "child-net-2".into(),
                 )
                 .await
                 .unwrap();
+                assert_eq!(orphan.kernel.event_log().session_identity().0.as_deref(), Some("child-net-2"));
                 assert!(approver(orphan.lua()).is_none());
                 assert!(
                     NetPolicy::deny_all()

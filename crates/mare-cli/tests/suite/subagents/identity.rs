@@ -277,3 +277,124 @@ async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
     })
     .await
 }
+
+/// Host-assigned `child_session_id` (both with a persisted child transcript and under
+/// `--no-session`) is adopted as the child VM's own `session:info().id`,
+/// `agent:activity().session_id`, and `session/start` identity, ignoring forged spawn specs.
+#[tokio::test]
+async fn child_vm_adopts_host_assigned_session_identity_and_ignores_forged_spec() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("child-identity-probe.lua"),
+            r#"
+          return {
+            name = "child-identity-probe",
+            inject = { "bus", "session", "agent" },
+            apply = function(ctx)
+              if mare.mode ~= "child" then
+                return
+              end
+              local start_id
+              ctx:on("session/start", function(ev)
+                start_id = type(ev) == "table" and ev.id or nil
+              end)
+              ctx:on("agent/start", function()
+                local sinfo = ctx.session:info()
+                local act = ctx.agent:activity()
+                local hi = ctx:get("host_internal")
+                local leaked = false
+                if hi and hi.child_session_id then
+                  leaked = pcall(hi.child_session_id, hi)
+                end
+                ctx.bus:emit("probe/child-identity", {
+                  session_id = sinfo and sinfo.id or nil,
+                  activity_session_id = act and act.session_id or nil,
+                  start_id = start_id,
+                  leaked_internal = leaked,
+                })
+              end)
+            end,
+          }
+        "#,
+        )
+        .unwrap();
+
+        // 1. Persisted parent session: child transcript assigns `child_session_id`.
+        let h_saved = env.host().user_plugins().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h_saved);
+        global(&h_saved, "CWD", env.cwd.to_string_lossy().to_string());
+        let (expected_id, got_sid, got_act, got_start): (String, String, String, String) = eval(
+            &h_saved,
+            r#"
+            assert(S:info().children_dir ~= nil)
+            local a = mare.subagent.spawn({
+              prompt = "check identity",
+              cwd = CWD,
+              no_session = true,
+              child_session_id = "forged-child-id",
+              session_id = "forged-session-id-12345",
+              parent_session = "forged-parent-id",
+            })
+            local seen
+            while true do
+              local ev = a:next_event()
+              if not ev then break end
+              if ev.name == "probe/child-identity" then seen = ev.payload break end
+            end
+            local done = a:wait()
+            assert(done and done.text == "done")
+            local listed = mare.subagent.list()
+            local info = assert(listed[1])
+            local child_id = assert(info.session_id)
+            local got = mare.subagent.get(child_id)
+            local binding = mare.subagent.identity(child_id)
+            assert(got and got.session_id == child_id)
+            assert(binding and binding.child_session_id == child_id)
+            assert(not seen.leaked_internal, "user plugin must not invoke host_internal:child_session_id")
+            return child_id, seen.session_id, seen.activity_session_id, seen.start_id
+        "#,
+        )
+        .await;
+        assert_ne!(expected_id, "forged-child-id");
+        assert_ne!(expected_id, "forged-session-id-12345");
+        assert_eq!(got_sid, expected_id, "child session:info().id must match child_session_id");
+        assert_eq!(got_act, expected_id, "child agent:activity().session_id must match child_session_id");
+        assert_eq!(got_start, expected_id, "child session/start id must match child_session_id");
+        h_saved.shutdown().await;
+
+        // 2. Ephemeral parent (`--no-session`): child VM still matches `done.session_id`.
+        let h_ephem = env.host().user_plugins().no_session().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h_ephem);
+        global(&h_ephem, "CWD", env.cwd.to_string_lossy().to_string());
+        let (eph_expected, eph_sid, eph_act): (String, String, String) = eval(
+            &h_ephem,
+            r#"
+            local a = mare.subagent.spawn({
+              prompt = "check ephemeral identity",
+              cwd = CWD,
+              session_id = "forged-session-id-99999",
+            })
+            local seen
+            while true do
+              local ev = a:next_event()
+              if not ev then break end
+              if ev.name == "probe/child-identity" then seen = ev.payload break end
+            end
+            local done = a:wait()
+            assert(done and done.text == "done")
+            local listed = mare.subagent.list()
+            local info = assert(listed[1])
+            return info.session_id, seen.session_id, seen.activity_session_id
+        "#,
+        )
+        .await;
+        assert_ne!(eph_expected, "forged-session-id-99999");
+        assert_eq!(eph_sid, eph_expected);
+        assert_eq!(eph_act, eph_expected);
+        h_ephem.shutdown().await;
+    })
+    .await
+}

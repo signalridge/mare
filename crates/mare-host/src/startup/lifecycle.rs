@@ -17,6 +17,8 @@ use mare_kernel::Kernel;
 use mare_plugin::{self as lua, Env, Mode};
 use mare_shared::ui::UiShared;
 
+struct ChildSessionId(String);
+
 impl Host {
     pub async fn new(opts: HostOptions) -> Result<Arc<Self>> {
         let ui = UiShared::new();
@@ -24,7 +26,7 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,7 +36,7 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None, None).await
     }
 
     pub(crate) async fn new_child(
@@ -43,11 +45,22 @@ impl Host {
         carried: mare_shared::carry::Carried,
         scope: crate::agent_tree::Scope,
         net_approver: Option<mare_binding::netauth::NetApprover>,
+        child_session_id: String,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope), net_approver)
-            .await
+        Self::with_ui_inherited(
+            opts,
+            UiShared::new(),
+            Some(ceiling),
+            None,
+            Some(carried),
+            Some(scope),
+            net_approver,
+            Some(child_session_id),
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn with_ui_inherited(
         opts: HostOptions,
         ui: Arc<UiShared>,
@@ -56,6 +69,7 @@ impl Host {
         carried: Option<mare_shared::carry::Carried>,
         scope: Option<crate::agent_tree::Scope>,
         net_approver: Option<mare_binding::netauth::NetApprover>,
+        child_session_id: Option<String>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -226,6 +240,13 @@ impl Host {
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
         let mare: mlua::Table = kernel.lua().globals().get("mare")?;
         mare_plugin::config_load::sync_plugin_slots(kernel.lua(), &kernel.effective_declared())?;
+        if let Some(id) = child_session_id {
+            kernel.lua().set_app_data(ChildSessionId(id));
+        }
+        kernel.register_host_internal(
+            "child_session_id",
+            kernel.lua().create_function(|lua, ()| Ok(lua.app_data_ref::<ChildSessionId>().map(|c| c.0.clone())))?,
+        )?;
         crate::plugins::introspect::install_early(&kernel, &mare)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {
@@ -325,7 +346,8 @@ impl Host {
         let id = session_info_for_kernel(&host.kernel)
             .ok()
             .flatten()
-            .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
+            .and_then(|info| info.get::<Option<String>>("id").ok().flatten())
+            .or_else(|| host.lua().app_data_ref::<ChildSessionId>().map(|c| c.0.clone()));
         mare_binding::peers::session_cell(host.lua()).set(id.clone());
         host.kernel.set_session_identity(id);
         host.sync_net_origin();

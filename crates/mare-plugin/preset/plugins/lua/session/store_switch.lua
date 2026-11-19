@@ -191,7 +191,9 @@ end
 
 -- A detached state for a pending load. No live session or agent state is touched.
 local function new_snapshot(st, cwd)
-	local id = mare.crypto.uuid()
+	local hi = st and st.ctx and st.ctx.host_internal
+	local child_id = (mare.mode == "child" and hi and hi.child_session_id) and hi:child_session_id() or nil
+	local id = child_id or mare.crypto.uuid()
 	local target_dir = cwd and mare.store.dir(cwd) or st.dir
 	return {
 		id = id,

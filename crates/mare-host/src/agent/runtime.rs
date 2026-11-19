@@ -172,6 +172,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             steer_rx: args.steer_rx,
             approvals: args.lifecycle.clone(),
             child_id: args.meta.child_id,
+            session_id: args.meta.session_id.clone(),
         }),
     );
     let was_cancelled = cancel_after.is_cancelled();
@@ -225,11 +226,20 @@ struct ChildHostArgs {
     steer_rx: mpsc::Receiver<(String, Option<String>)>,
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
     child_id: u64,
+    session_id: String,
 }
 
 async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, super::ChildError> {
     if args.cancel.is_cancelled() {
         return Err(super::ChildError::Cancelled);
+    }
+    let mut child_args = args.spec.clone();
+    if let Some(obj) = child_args.as_object_mut() {
+        for key in
+            ["session_id", "child_session_id", "parent_session", "resume", "continue", "fork_session", "session_new"]
+        {
+            obj.remove(key);
+        }
     }
     let startup = Host::new_child(
         HostOptions {
@@ -238,13 +248,14 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
             config: args.config,
             load_init: false,
             project_trusted: false,
-            args: args.spec.clone(),
+            args: child_args,
             no_user_plugins: false,
         },
         args.parent_policy,
         args.carried,
         args.scope,
         args.parent_net_approver,
+        args.session_id,
     );
     let host = tokio::select! {
         biased;
