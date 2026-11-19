@@ -9,7 +9,6 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
-| `ambiwidth` | enum |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
 | `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
 | `cache_retention` | string | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |

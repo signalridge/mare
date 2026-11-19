@@ -481,6 +481,40 @@ async fn modal_stacks_above_custom_overlay_and_restores_focus_and_cursor() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("back to transcript", |s| !s.contains("OverTranscript") && s.contains("hello transcript")).await;
         assert!(t.parser.screen().hide_cursor(), "transcript restores hidden cursor");
+
+        // CJK wide-char cursor placement + hiding cursor when scrolled out of viewport + Esc when
+        // custom subcontext is removed while overlay is open.
+        exec(
+            &t.vt.host,
+            r#"OV_CTX_H = mare.keymap.context("info.ephemeral", { parent = "info" })
+               local lines = "中文x"
+               for i = 1, 30 do lines = lines .. "\nline_" .. i end
+               mare.ui.overlay("WideAndScroll", lines, {
+                 context = "info.ephemeral",
+                 cursor = { row = 0, col = 4 },
+               })"#,
+        )
+        .await;
+        t.until("wide overlay open", |s| s.contains("WideAndScroll") && s.contains("中文x")).await;
+        let (exp_r, exp_c) = t
+            .screen()
+            .lines()
+            .enumerate()
+            .find_map(|(r, line)| {
+                line.find("中文x").map(|c| (r as u16, (mare_shared::style::str_width(&line[..c]) + 4) as u16))
+            })
+            .expect("中文x visible");
+        assert!(!t.parser.screen().hide_cursor());
+        assert_eq!(t.parser.screen().cursor_position(), (exp_r, exp_c), "cursor after CJK chars");
+
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.step().await;
+        assert!(t.parser.screen().hide_cursor(), "scrolled-away cursor must be hidden, not clamped");
+
+        exec(&t.vt.host, "OV_CTX_H.remove()").await;
+        t.step().await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc closes overlay even after subcontext removed", |s| !s.contains("WideAndScroll")).await;
     })
     .await
 }

@@ -51,8 +51,8 @@ return {
 		-- segments not shown (`/statusline` toggles them and saves the choice in state.json):
 		-- mode, model, effort, context, cwd, branch, pr, changes, cost, quota
 		hidden = { type = "list", items = { type = "string" }, default = {}, desc = "Segments not shown." },
-		-- the bar's layout (statusline.looks; a candidate set, the classic bar stays the default):
-		-- nil/"classic" | "codex" | "kimi" | "combined" | a name in `looks` | a look table.
+		-- the bar's layout (statusline.looks; `"combined"` is the default):
+		-- nil/"combined" | "classic" | "codex" | "kimi" | a name in `looks` | a look table.
 		-- `layout_opts` overrides single elements of it (`{ sep = "space", flash = 0 }`) and
 		-- `looks` adds or replaces named looks (segments, order and drop priority are data).
 		layout = {
@@ -119,38 +119,40 @@ return {
 		end)
 
 		local look = require("statusline.looks").resolve(cfg)
-		require("statusline.layout").install(ctx, cfg, {
-			shown = S.shown,
-			fmt_k = helpers.fmt_k,
-			MODE_TEXT = helpers.MODE_TEXT,
-			MODE_STYLE = helpers.MODE_STYLE,
-			cwd_width = cfg.cwd_width,
-			cwd_min_terminal_width = cfg.cwd_min_terminal_width,
-			mode = function()
-				return ctx:get("permissions") and S.mode or "full-access", S.partial
-			end,
-			ephemeral = function()
-				return S.ephemeral
-			end,
-			readonly = function()
-				return S.readonly_view
-			end,
-			workflow = function()
-				return S.workflow
-			end,
-			peer_allow = helpers.peer_allow,
-			mcp_connecting = helpers.mcp_connecting,
-			jobs = helpers.count_jobs,
-			branch = function()
-				return S.branch
-			end,
-			changed = function()
-				return S.changed
-			end,
-			pr = function()
-				return S.pr_branch == S.branch and S.pr or nil
-			end,
-			quota = helpers.quota_text,
-		}, look)
+		if not (cfg.command and cfg.command_replaces) then
+			require("statusline.layout").install(ctx, cfg, {
+				shown = S.shown,
+				fmt_k = helpers.fmt_k,
+				MODE_TEXT = helpers.MODE_TEXT,
+				MODE_STYLE = helpers.MODE_STYLE,
+				cwd_width = cfg.cwd_width,
+				cwd_min_terminal_width = cfg.cwd_min_terminal_width,
+				mode = function()
+					return ctx:get("permissions") and S.mode or "full-access", S.partial
+				end,
+				ephemeral = function()
+					return S.ephemeral
+				end,
+				readonly = function()
+					return S.readonly_view
+				end,
+				workflow = function()
+					return S.workflow
+				end,
+				peer_allow = helpers.peer_allow,
+				mcp_connecting = helpers.mcp_connecting,
+				jobs = helpers.count_jobs,
+				branch = function()
+					return S.branch
+				end,
+				changed = function()
+					return S.changed
+				end,
+				pr = function()
+					return S.pr_branch == S.branch and S.pr or nil
+				end,
+				quota = helpers.quota_text,
+			}, look)
+		end
 	end,
 }

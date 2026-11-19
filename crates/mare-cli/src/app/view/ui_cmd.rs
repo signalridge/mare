@@ -47,10 +47,9 @@ impl App {
                 }
             }
             UiCmd::Status { id, align, order, node, keep } => {
-                let prev_seq = self.status.keys().find(|k| k.0 == align && k.1 == order && k.3 == id).map(|k| k.2);
                 self.status.retain(|k, _| k.3 != id);
                 if let Some(n) = node {
-                    let seq = prev_seq.unwrap_or_else(|| {
+                    let seq = *self.status_known_seq.entry(id.clone()).or_insert_with(|| {
                         let s = self.status_seq;
                         self.status_seq = self.status_seq.saturating_add(1);
                         s

@@ -77,13 +77,6 @@ mare.options = mare.options
 			desc = "panel/popup borders: rounded|single|double|thick|hidden",
 		},
 		icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
-		ambiwidth = {
-			type = "enum",
-			luals_type = '"single"|"double"',
-			choices = { "single", "double" },
-			apply = "live",
-			desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
-		},
 		terminal = {
 			type = "object",
 			luals_type = '{ ambiwidth?: "single"|"double" }',

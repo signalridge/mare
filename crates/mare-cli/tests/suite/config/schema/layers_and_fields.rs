@@ -506,10 +506,11 @@ async fn config_lists_every_declared_option_with_its_default() {
 #[tokio::test]
 async fn the_deprecated_core_options_are_gone() {
     local(async {
-        let (_env, h) = probe_host("mare.setup { notify = 'always', scroll_lines = 5 }").await;
+        let (_env, h) = probe_host("mare.setup { notify = 'always', scroll_lines = 5, ambiwidth = 'double' }").await;
         let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
         assert!(w.contains("unknown option `notify`"), "{w}");
         assert!(w.contains("unknown option `scroll_lines`"), "{w}");
+        assert!(w.contains("unknown option `ambiwidth`"), "{w}");
         assert!(!w.contains("will be removed"), "{w}");
         h.shutdown().await;
     })

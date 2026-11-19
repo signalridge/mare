@@ -167,6 +167,7 @@ return {
 			{ "info", { "<PageDown>", "<Space>" }, "info.page_down" },
 			{ "info", { "<Home>" }, "info.top" },
 			{ "info", { "<End>" }, "info.bottom" },
+			{ "info", { "<Esc>" }, "info.close" },
 		}
 		for _, d in ipairs(modal_defaults) do
 			for _, key in ipairs(d[2]) do

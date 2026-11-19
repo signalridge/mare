@@ -92,18 +92,9 @@ impl App {
             _ => None,
         };
         let custom = ctx.is_some();
-        let handled = if let Some(ctx) = ctx {
-            match self.keymap.chain_for(&ctx) {
-                Ok(chain) => {
-                    let owned: Vec<String> = chain.into_iter().map(str::to_owned).collect();
-                    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                    self.dispatch_bindings_stops(&refs, &ks, false)
-                }
-                Err(_) => self.dispatch_bindings_stops(&["info"], &ks, false),
-            }
-        } else {
-            self.dispatch_bindings_stops(&["info"], &ks, false)
-        };
+        let owned = self.info_context_chain(ctx.as_deref());
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let handled = self.dispatch_bindings_stops(&refs, &ks, false);
         if handled {
             return;
         }

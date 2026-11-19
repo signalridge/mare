@@ -32,7 +32,7 @@ local function load_hidden(cfg)
 end
 
 function M.invalidate_all(ctx)
-	for _, id in ipairs({ "left", "right", "cost", "quota" }) do
+	for _, id in ipairs({ "left", "right" }) do
 		ctx.ui:invalidate(id)
 	end
 end

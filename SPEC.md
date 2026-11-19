@@ -2325,7 +2325,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 
 - **图标**：默认只用任何字体都有的字符（上表）；`mare.o.icons = "nerd"` 时换成 Nerd Font 图标（提示框和代码块语言名前的图标，照 render-markdown 的图标表）；没装 Nerd Font 的用户不会看到方框乱码；
 - **选项**：`mare.o.markdown = { glyphs = { … }, code_line_numbers = false }`；`glyphs` 的键：`bullet1`–`bullet3`、`rule`、`quote`、`code_top`、`code_bottom`、`streaming`、`task_done`、`task_todo`、`table_rule`、`note`、`tip`、`important`、`warning`、`caution`；
-- **宽度**：所有符号都用第 6.4.1 节统一的宽度函数（照 pi 的字素宽度）计算；`•`、`◦`、`▪`、`✓`、`ⓘ`、`⚠` 这些在 Unicode 里是“宽度有歧义”的字符，按 `mare.o.ambiwidth`（`"single"` 或 `"double"`，默认 `"single"`，照 Vim 的 `ambiwidth`）计算，中文环境里把它设成 `"double"` 的终端也能对齐；
+- **宽度**：所有符号都用第 6.4.1 节统一的宽度函数（照 pi 的字素宽度）计算；`•`、`◦`、`▪`、`✓`、`ⓘ`、`⚠` 这些在 Unicode 里是“宽度有歧义”的字符，按 `mare.o.terminal.ambiwidth`（`"single"` 或 `"double"`，默认 `"single"`，照 Vim 的 `ambiwidth`）计算，中文环境里把它设成 `"double"` 的终端也能对齐；
 - **流式输出**：沿用第 6.4.1 节照 Codex 做的分块（只在换行处提交，不同分块方式结果一致）；只重新渲染末尾还没结束的块（pi `:324-327`）；
 - **复制**：`/copy` 复制的是 Markdown 原文（第 6.5.2 节）；从滚动历史直接选择复制时，代码块因为不换行、默认不显示行号，空白和内容原样（活动区里被截断的行要等提交后再复制，或用 `/copy`）。
 

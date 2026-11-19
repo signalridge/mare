@@ -136,7 +136,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     )?;
     let s = sh!();
     ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
-    // _set_ambiwidth("single"|"double"): internal applier driven by `terminal.ambiwidth` / `ambiwidth`.
+    // _set_ambiwidth("single"|"double"): internal applier driven by `terminal.ambiwidth`.
     let s = sh!();
     ui.set(
         "_set_ambiwidth",

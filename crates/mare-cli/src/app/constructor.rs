@@ -25,6 +25,7 @@ impl App {
             widgets: BTreeMap::new(),
             status: BTreeMap::new(),
             status_seq: 0,
+            status_known_seq: std::collections::HashMap::new(),
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
             notices: Notices::new(startup_hint),

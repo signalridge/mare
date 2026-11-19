@@ -44,11 +44,17 @@ return function(D)
 		U._validate_status_align(def and def.align)
 		local owner = caller_id(caller) or caller
 		local cur = status_owners[id]
-		assert(not cur or cur == owner, "ui.status: segment '" .. tostring(id) .. "' is owned by another caller")
-		status_owners[id] = owner
+		assert(not cur or cur.owner == owner, "ui.status: segment '" .. tostring(id) .. "' is owned by another caller")
 		local inner = U.status(id, def)
+		local token = {}
+		status_owners[id] = { owner = owner, token = token }
+		local released = false
 		local function release()
-			if status_owners[id] == owner then
+			if released then
+				return
+			end
+			released = true
+			if status_owners[id] and status_owners[id].token == token then
 				status_owners[id] = nil
 			end
 			inner()
@@ -346,7 +352,7 @@ return function(D)
 			markdown = o.markdown or {},
 		})
 		local term = type(o.terminal) == "table" and o.terminal or nil
-		U._set_ambiwidth((term and term.ambiwidth) or o.ambiwidth or "single")
+		U._set_ambiwidth((term and term.ambiwidth) or "single")
 		-- no spinner animation: a static marker and static status text (SPEC §6.5)
 		U.flag("reduce_motion", o.reduce_motion == true)
 		-- the working line's style (`mare.o.working_indicator`, ui.working; default the spinner),
@@ -376,7 +382,6 @@ return function(D)
 		border = true,
 		icons = true,
 		markdown = true,
-		ambiwidth = true,
 		terminal = true,
 		spinner = true,
 		reduce_motion = true,

@@ -108,6 +108,15 @@ impl App {
         }
     }
 
+    /// Keymap context chain for a `Modal::Info` overlay, falling back to `["info"]` if a custom
+    /// plugin subcontext was removed while the overlay remained open.
+    pub(in crate::app) fn info_context_chain(&self, context: Option<&str>) -> Vec<String> {
+        context
+            .and_then(|c| self.keymap.chain_for(c).ok())
+            .map(|v| v.into_iter().map(str::to_owned).collect())
+            .unwrap_or_else(|| vec!["info".to_string()])
+    }
+
     fn modal_hint_entry(
         &self,
         actions: &[&str],
@@ -172,11 +181,7 @@ impl App {
                 }
             }
             Some(Modal::Info { context, .. }) => {
-                let owned: Vec<String> = context
-                    .as_deref()
-                    .and_then(|c| self.keymap.chain_for(c).ok())
-                    .map(|v| v.into_iter().map(str::to_owned).collect())
-                    .unwrap_or_else(|| vec!["info".to_string()]);
+                let owned = self.info_context_chain(context.as_deref());
                 let chain: Vec<&str> = owned.iter().map(String::as_str).collect();
                 push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &chain, "scroll"));
                 if context.is_some() {
@@ -480,10 +485,11 @@ impl App {
                 boxed = frame::boxed(&shown, pop_w, &o);
                 if let Some((cr, cc)) = cursor
                     && !shown.is_empty()
+                    && *cr >= sc
+                    && *cr - sc < shown.len()
                 {
                     let inner_w = pop_w.saturating_sub(4);
-                    let max_r = shown.len().saturating_sub(1);
-                    pop_cursor = Some((cr.saturating_sub(sc).min(max_r), (*cc).min(inner_w)));
+                    pop_cursor = Some((*cr - sc, (*cc).min(inner_w)));
                 }
             }
             None => {}

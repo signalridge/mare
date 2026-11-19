@@ -8,7 +8,6 @@
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
----@field ambiwidth? "single"|"double" width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }

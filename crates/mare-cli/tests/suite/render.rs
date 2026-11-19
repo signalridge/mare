@@ -640,12 +640,20 @@ async fn v5_theme_merge_order_diagnostics_namespace_and_live_ambiwidth() {
 
             -- terminal.ambiwidth switches width calculation live.
             assert(mare.text.width("•") == 1, "default ambiwidth should be single")
+            assert(mare.ui.render_text(mare.ui.Line("••x"), 4) == "••x", "single-width renders on 1 line at width 4")
             mare.o.terminal.ambiwidth = "double"
             mare.task.sleep(20)
             assert(mare.text.width("•") == 2, "live terminal.ambiwidth=double should take effect")
+            assert(mare.ui.render_text(mare.ui.Line("••x"), 4) ~= "••x", "double-width bullets + x must exceed width 4")
             mare.o.terminal.ambiwidth = "single"
             mare.task.sleep(20)
             assert(mare.text.width("•") == 1, "live terminal.ambiwidth=single should restore width")
+
+            -- Imperative theme.override / theme.register must reject reserved unknown Mare* and bad colors strictly.
+            local ok_mare = pcall(function() th:override("bad-mare", { MareNopeStrict = { fg = "#123456" } }) end)
+            assert(not ok_mare, "th:override must error on unknown Mare* style")
+            local ok_col = pcall(function() th:override("bad-col", { CustomBadgeStrict = { fg = "not-a-color" } }) end)
+            assert(not ok_col, "th:override must error on invalid color")
 
             -- Hook mare.log to capture theme diagnostic warnings on runtime theme update.
             local orig_log = mare.log

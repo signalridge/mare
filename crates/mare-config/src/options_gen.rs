@@ -5,7 +5,6 @@
 /// tests keep them in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
 pub const CORE_OPTIONS: &[&str] = &[
     "agents",
-    "ambiwidth",
     "border",
     "cache_retention",
     "char_widths",
