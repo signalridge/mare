@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 /// table argument to strict JSON, so a hook's JSON return value can restore runtime fields
 /// and preserve Lua table identity for unchanged `model` / `tools` declarations.
 pub struct ProjectedTable {
-    fields: Vec<(&'static str, Value)>,
+    fields: Vec<(String, Value)>,
     model: Option<(Value, serde_json::Value)>,
     /// the `model` field lost function-valued parameter rules in the projection
     model_lossy: bool,
@@ -33,19 +33,19 @@ fn is_task_token(value: &Value) -> bool {
 }
 
 fn is_runtime_field(key: &str, value: &Value) -> bool {
-    match key {
-        "cancel" => is_task_token(value),
-        "_rebuild_tool_declarations" | "on_attempt" => matches!(value, Value::Function(_)),
-        _ => false,
-    }
+    is_task_token(value)
+        || (matches!(key, "_rebuild_tool_declarations" | "on_attempt") && matches!(value, Value::Function(_)))
 }
 
-fn collect_runtime_fields(table: &Table) -> mlua::Result<Vec<(&'static str, Value)>> {
+fn collect_runtime_fields(table: &Table) -> mlua::Result<Vec<(String, Value)>> {
     let mut fields = Vec::new();
-    for key in ["cancel", "_rebuild_tool_declarations", "on_attempt"] {
-        let value: Value = table.raw_get(key)?;
-        if is_runtime_field(key, &value) {
-            fields.push((key, value));
+    for pair in table.pairs::<Value, Value>() {
+        let (k, value) = pair?;
+        if let Value::String(s) = k
+            && let Ok(key) = s.to_str()
+            && is_runtime_field(&key, &value)
+        {
+            fields.push((key.to_owned(), value));
         }
     }
     Ok(fields)
@@ -318,10 +318,11 @@ fn project_model_table(lua: &Lua, model: &Table) -> mlua::Result<Option<Table>> 
     .map(Some)
 }
 
-/// Project runtime-only fields (`cancel` token, `_rebuild_tool_declarations` function,
-/// `on_attempt` function, and supported functional parameter rules in `model.params`) out of a
-/// Lua value before strict bounded JSON conversion. Any other function, userdata, or unsupported
-/// metatable is rejected by `strict_lua_to_json_bounded`.
+/// Project runtime-only fields (any top-level `Token` userdata identified by type, plus
+/// `_rebuild_tool_declarations` / `on_attempt` functions and supported functional parameter rules
+/// in `model.params`) out of a Lua value before strict bounded JSON conversion. Any other
+/// function, nested `Token`, non-Token userdata, or unsupported metatable is rejected by
+/// `strict_lua_to_json_bounded`.
 pub(crate) fn project_value_for_strict_json(
     lua: &Lua,
     value: Value,
@@ -365,7 +366,7 @@ pub(crate) fn project_value_for_strict_json(
                     if let Value::String(ref s) = k
                         && let Ok(key) = s.to_str()
                     {
-                        if fields.iter().any(|(name, _)| *name == &*key) {
+                        if fields.iter().any(|(name, _)| name == &*key) {
                             continue;
                         }
                         if key == "model"
@@ -488,12 +489,12 @@ pub fn restore_event_result(
             return Err(mlua::Error::runtime("hook return value cannot replace runtime-field object with an array"));
         }
         for (key, orig_val) in &pt.fields {
-            if !matches!(ret_table.raw_get::<Value>(*key)?, Value::Nil) {
+            if !matches!(ret_table.raw_get::<Value>(key.as_str())?, Value::Nil) {
                 return Err(mlua::Error::runtime(format!(
                     "hook return value cannot overwrite runtime-only field `{key}`"
                 )));
             }
-            ret_table.raw_set(*key, orig_val.clone())?;
+            ret_table.raw_set(key.as_str(), orig_val.clone())?;
         }
         if let Some((orig_model_val, orig_model_json)) = &pt.model {
             if returned.get("model").is_some_and(|model| json_equal(model, orig_model_json)) {
@@ -726,6 +727,69 @@ mod tests {
         for scalar in [serde_json::json!("x"), serde_json::json!(5), serde_json::json!(true)] {
             let err = restore_event_result(&lua, &projected, &scalar).unwrap_err().to_string();
             assert!(err.contains("functions"), "{scalar}: {err}");
+        }
+    }
+
+    #[test]
+    fn projects_arbitrary_top_level_tokens_by_type_and_restores_them() {
+        #[derive(Clone)]
+        struct OpaqueUd;
+        impl mlua::UserData for OpaqueUd {}
+
+        let lua = Lua::new();
+        let tok_a = mare_shared::lua::Token(CancellationToken::new());
+        let tok_b = mare_shared::lua::Token(CancellationToken::new());
+        lua.globals().set("tok_a", tok_a).unwrap();
+        lua.globals().set("tok_b", tok_b).unwrap();
+        lua.globals().set("opaque_ud", OpaqueUd).unwrap();
+
+        let arg0: Table = lua
+            .load("return { payload = 'ok', run_cancel = tok_a, on_attempt = function() return true end }")
+            .eval()
+            .unwrap();
+        let arg2: Table =
+            lua.load("return { max_bytes = 1024, run_cancel = tok_b, custom_tok = tok_a }").eval().unwrap();
+
+        let projected = project_event_args(
+            &lua,
+            "tool/result",
+            MultiValue::from_vec(vec![
+                Value::Table(arg0),
+                Value::String(lua.create_string("call").unwrap()),
+                Value::Table(arg2),
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(projected.json_args[0], serde_json::json!({ "payload": "ok" }));
+        assert_eq!(projected.json_args[2], serde_json::json!({ "max_bytes": 1024 }));
+
+        let mut returned = projected.json_args[0].clone();
+        returned["payload"] = serde_json::json!("rewritten");
+        let Value::Table(restored) = restore_event_result(&lua, &projected, &returned).unwrap() else {
+            panic!("expected table");
+        };
+        assert_eq!(restored.get::<String>("payload").unwrap(), "rewritten");
+        assert!(is_task_token(&restored.get::<Value>("run_cancel").unwrap()));
+        assert!(matches!(restored.get::<Value>("on_attempt").unwrap(), Value::Function(_)));
+
+        let mut spoofed = returned.clone();
+        spoofed["run_cancel"] = serde_json::json!("forged");
+        let err = restore_event_result(&lua, &projected, &spoofed).unwrap_err().to_string();
+        assert!(err.contains("run_cancel"), "{err}");
+
+        // Nested Token / arbitrary Function / non-Token UserData must still be rejected.
+        for bad_script in [
+            "return { nested = { run_cancel = tok_a } }",
+            "return { custom_cb = function() end }",
+            "return { nested = { cb = function() end } }",
+            "return { opaque = opaque_ud }",
+        ] {
+            let tbl: Table = lua.load(bad_script).eval().unwrap();
+            let err = project_event_args(&lua, "tool/result", MultiValue::from_vec(vec![Value::Table(tbl)]))
+                .err()
+                .expect("expected non-JSON rejection");
+            assert!(err.to_string().contains("unsupported JSON value"), "{bad_script}: {err}");
         }
     }
 }
