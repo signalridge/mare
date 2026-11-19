@@ -1538,4 +1538,31 @@ function M.decode_models_envelope(raw, field, id_field, label)
 	return j[field], lossless[field], j
 end
 
+--- Slice `items` by `{ cursor?, limit? }` with strict positive-integer validation.
+function M.paginate(items, opts)
+	opts = type(opts) == "table" and opts or {}
+	local start_idx = 1
+	if opts.cursor ~= nil then
+		if type(opts.cursor) ~= "string" or not opts.cursor:match("^%d+$") then
+			M.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
+		end
+		local parsed = tonumber(opts.cursor)
+		if not parsed or parsed < 1 or parsed >= math.huge or math.floor(parsed) ~= parsed then
+			M.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
+		end
+		start_idx = parsed
+	end
+	local limit = opts.limit
+	if limit ~= nil and (type(limit) ~= "number" or limit < 1 or limit >= math.huge or math.floor(limit) ~= limit) then
+		M.fail("invalid_arguments", "limit must be a positive integer")
+	end
+	local data = {}
+	local end_idx = limit and math.min(#items, start_idx + limit - 1) or #items
+	for i = start_idx, end_idx do
+		data[#data + 1] = items[i]
+	end
+	local next_cursor = end_idx < #items and tostring(end_idx + 1) or nil
+	return { data = mare.json.array(data), next_cursor = next_cursor }
+end
+
 return M

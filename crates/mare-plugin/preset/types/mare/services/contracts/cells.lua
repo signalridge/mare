@@ -50,7 +50,7 @@ return {
 		},
 		methods = {
 			start = {
-				doc = "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion.",
+				doc = "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
 				expose = "both",
 				access = "peer",
 				params = object({
@@ -63,11 +63,12 @@ return {
 					state_owner = string,
 				}, { "code" }),
 				order = { "code", "..." },
+				callbacks = { cancel = "fun(): mare.Token|nil", wait_cancel = "fun(): mare.Token|nil" },
 				result = cell_result,
 				errors = { "duplicate_cell", "cell_limit_reached", "busy" },
 			},
 			wait = {
-				doc = "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s.",
+				doc = "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token.",
 				expose = "both",
 				access = "peer",
 				params = object({
@@ -77,6 +78,7 @@ return {
 					terminate = boolean,
 				}, { "cell_id" }),
 				order = { "cell_id", "..." },
+				callbacks = { cancel = "fun(): mare.Token|nil" },
 				result = cell_result,
 				errors = { "unknown_cell" },
 			},

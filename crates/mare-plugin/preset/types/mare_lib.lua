@@ -361,4 +361,11 @@ function M.has_error_field(t) end
 ---@return table[], table[], table
 function M.decode_models_envelope(raw, field, id_field, label) end
 
+--- Slice `items` by `{ cursor?, limit? }` with positive-integer validation.
+---@generic T
+---@param items T[]
+---@param opts? {cursor?: string, limit?: integer}
+---@return {data: T[], next_cursor?: string}
+function M.paginate(items, opts) end
+
 return M

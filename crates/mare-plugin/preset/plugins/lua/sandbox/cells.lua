@@ -1,3 +1,6 @@
+local function resolve_token(tok)
+	return type(tok) == "function" and tok() or tok
+end
 -- Asynchronous script cells. Results are consumed once, with an output cursor per cell.
 return function(ctx, run)
 	local lib = require("mare_lib")
@@ -79,8 +82,9 @@ return function(ctx, run)
 		if options.terminate then
 			deadline = mare.task.clock() + 5000
 		end
+		local cancel_tok = resolve_token(options.cancel)
 		while not cell.done and not cell.notified and mare.task.clock() < deadline do
-			if options.cancel and options.cancel:is_cancelled() then
+			if cancel_tok and cancel_tok:is_cancelled() then
 				return {
 					cell_id = cell.cell_id,
 					status = "running",
@@ -129,9 +133,10 @@ return function(ctx, run)
 		if cells[key] then
 			lib.fail("cells.duplicate_cell", "cell_id is already active: " .. cell_id)
 		end
-		local token = options.cancel and options.cancel:child() or mare.task.token()
+		local caller_cancel = resolve_token(options.cancel)
+		local token = caller_cancel and caller_cancel:child() or mare.task.token()
 		local initial_done = false
-		local wait_cancel = options.wait_cancel
+		local wait_cancel = resolve_token(options.wait_cancel)
 		local watcher
 		if wait_cancel then
 			watcher = mare.task.spawn(function()
@@ -164,7 +169,7 @@ return function(ctx, run)
 		options.cell_id = cell_id
 		options.cancel = token
 		local channel, channel_error
-		if require("mare_lib").callable(ctx.tools.output_channel) then
+		if lib.callable(ctx.tools.output_channel) then
 			channel, channel_error = ctx.tools:output_channel()
 		else
 			channel_error = "active_output_unavailable"
@@ -219,7 +224,7 @@ return function(ctx, run)
 			end
 		end)
 		local waiting = table.copy(options)
-		waiting.cancel = wait_cancel or options.cancel
+		waiting.cancel = wait_cancel or caller_cancel
 		local result = wait(cell_id, waiting, owner)
 		initial_done = not (wait_cancel and wait_cancel:is_cancelled())
 		return result

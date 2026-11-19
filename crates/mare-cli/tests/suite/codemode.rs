@@ -612,21 +612,31 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
     let marker = home.path().join("lua-cells-contract.txt");
     std::fs::write(
         plugins.join("cells_contract_probe.lua"),
-        format!(
-            r#"return {{
+        r#"return {
   name = "cells-contract-probe",
-  inject = {{ "cells", "task", "tools" }},
+  inject = { "cells", "task", "tools" },
   apply = function(ctx)
-    ctx.tools:register("hold_cell", {{
+    local wc_token = mare.task.token()
+    ctx.tools:register("hold_cell", {
       description = "Hold a cell deterministically until cancelled",
       readonly = true,
-      parameters = {{ type = "object", additionalProperties = false, properties = {{}} }},
-      execute = function(_, tctx)
+      parameters = {
+        type = "object",
+        additionalProperties = false,
+        properties = { mode = { type = "string" } },
+      },
+      execute = function(args, tctx)
+        if type(args) == "table" and args.mode == "wc" then
+          wc_token:cancel()
+        end
         tctx.cancel:wait()
-        return {{ content = "held-cancelled", is_error = true, cancelled = true }}
+        return { content = "held-cancelled", is_error = true, cancelled = true }
       end,
-    }})
-    local out_path = {marker_json}
+    })
+    local out_path = "#
+            .to_owned()
+            + &serde_json::to_string(&marker.display().to_string()).unwrap()
+            + r#"
     ctx:spawn(function()
       local ok, res = pcall(function()
         assert(ctx:get("sandbox") == nil, "legacy sandbox service must be removed without dual path")
@@ -635,28 +645,106 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
 
         local miss_ok, miss_err = pcall(function() return svc:wait("missing-cell") end)
         assert(not miss_ok and miss_err.code == "cells.unknown_cell", tostring(miss_err))
+        local miss_c_ok, miss_c_err = pcall(function() return svc:cancel("missing-cell") end)
+        assert(not miss_c_ok and miss_c_err.code == "cells.unknown_cell", tostring(miss_c_err))
 
-        local a = svc:start("yield_control(); return tools.hold_cell({{}})", {{ cell_id = "cell-a", capabilities = {{ "hold_cell" }}, yield_time_ms = 5000 }})
-        assert(a.cell_id == "cell-a" and a.status == "running", mare.json.encode_strict(a))
+        -- Caller isolation: both callers can run cells with the same cell_id, and neither can wait/cancel the other's.
+        local a = svc:start("yield_control(); return tools.hold_cell({})", { cell_id = "shared-id", capabilities = { "hold_cell" }, yield_time_ms = 5000 })
+        assert(a.cell_id == "shared-id" and a.status == "running", mare.json.encode_strict(a))
+        mare.g._shared_started = true
+        while not mare.g._other_done do mare.task.sleep(5) end
+        assert(not mare.g._other_err, tostring(mare.g._other_err))
 
-        local dup_ok, dup_err = pcall(function() return svc:start("return 1", {{ cell_id = "cell-a" }}) end)
+        local dup_ok, dup_err = pcall(function() return svc:start("return 1", { cell_id = "shared-id" }) end)
         assert(not dup_ok and dup_err.code == "cells.duplicate_cell", tostring(dup_err))
 
-        local b = svc:start("return 'two'", {{ cell_id = "cell-b", yield_time_ms = 5000 }})
-        assert(b.cell_id == "cell-b" and b.status == "completed" and b.result == "two", mare.json.encode_strict(b))
+        local b = svc:start("yield_control(); return tools.hold_cell({})", { cell_id = "cell-b", capabilities = { "hold_cell" }, yield_time_ms = 5000 })
+        assert(b.cell_id == "cell-b" and b.status == "running", mare.json.encode_strict(b))
 
-        local page1 = svc:list({{ limit = 1 }})
-        assert(#page1.data == 1 and page1.data[1].cell_id == "cell-a")
-        local cat1 = svc:catalog({{ limit = 1 }})
-        assert(#cat1.data == 1 and type(cat1.next_cursor) == "string")
+        -- Full cursor traversal for list and catalog.
+        local seen_cells = {}
+        local cur
+        for _ = 1, 10 do
+          local page = svc:list({ cursor = cur, limit = 1 })
+          assert(#page.data <= 1)
+          for _, item in ipairs(page.data) do seen_cells[item.cell_id] = true end
+          cur = page.next_cursor
+          if not cur then break end
+        end
+        assert(not cur and seen_cells["shared-id"] and seen_cells["cell-b"], "list pagination missed entries")
+        svc:cancel("cell-b")
+        svc:wait("cell-b", { yield_time_ms = 2000 })
 
+        local cat_count, cat_cur = 0, nil
+        for _ = 1, 50 do
+          local page = svc:catalog({ cursor = cat_cur, limit = 1 })
+          cat_count = cat_count + #page.data
+          cat_cur = page.next_cursor
+          if not cat_cur then break end
+        end
+        assert(not cat_cur and cat_count >= 2, "catalog pagination failed")
+
+        -- Invalid pagination cursors / limits and entry bounds are rejected synchronously.
+        for _, bad in ipairs({ "0", "abc", "inf", "-1" }) do
+          local lok, lerr = pcall(function() return svc:list({ cursor = bad }) end)
+          assert(not lok and lerr.code == "invalid_arguments", bad)
+        end
+        local lim_ok, lim_err = pcall(function() return svc:list({ limit = 0 }) end)
+        assert(not lim_ok and lim_err.code == "invalid_arguments")
+        local tm_ok, tm_err = pcall(function() return svc:start("return 1", { timeout_ms = 600001 }) end)
+        assert(not tm_ok and tm_err.code == "invalid_arguments", tostring(tm_err))
+        local so_ok, so_err = pcall(function() return svc:start("return 1", { state_owner = ("x"):rep(256) }) end)
+        assert(not so_ok and so_err.code == "invalid_arguments", tostring(so_err))
+
+        -- Contract callbacks: wait_cancel on start & cancel on wait.
+        local wc = svc:start("return tools.hold_cell({ mode = 'wc' })", {
+          cell_id = "wc-cell",
+          capabilities = { "hold_cell" },
+          yield_time_ms = 5000,
+          wait_cancel = function() return wc_token end,
+        })
+        assert(wc.cancelled == true, mare.json.encode_strict(wc))
+        local wc_gone, wc_err = pcall(function() return svc:wait("wc-cell") end)
+        assert(not wc_gone and wc_err.code == "cells.unknown_cell", "wait_cancel must clean up unhanded cell")
+
+        local hold = svc:start("yield_control(); return tools.hold_cell({})", {
+          cell_id = "cb-wait",
+          capabilities = { "hold_cell" },
+          yield_time_ms = 5000,
+        })
+        assert(hold.status == "running")
+        local w2 = mare.task.token()
+        mare.task.spawn(function() mare.task.sleep(30); w2:cancel() end)
+        local wres = svc:wait("cb-wait", { yield_time_ms = 5000, cancel = function() return w2 end })
+        assert(wres.status == "running" and wres.cancelled == true, mare.json.encode_strict(wres))
+
+        -- Finish & clean up active cells.
         local st = svc:status()
-        assert(st.running >= 1)
+        assert(st.running >= 2)
+        assert(svc:cancel("shared-id").cancelled == true)
+        assert(svc:wait("shared-id", { yield_time_ms = 2000 }).cancelled == true)
+        assert(svc:cancel("cb-wait").cancelled == true)
+        assert(svc:wait("cb-wait", { yield_time_ms = 2000 }).cancelled == true)
 
-        local cancelled = svc:cancel("cell-a")
-        assert(cancelled.cancelled == true)
-        local waited = svc:wait("cell-a", {{ yield_time_ms = 2000 }})
-        assert(waited.cell_id == "cell-a" and waited.cancelled == true, mare.json.encode_strict(waited))
+        -- Cell limit reached at 32 active cells.
+        local ids = {}
+        for i = 1, 32 do
+          local id = "lim-" .. i
+          local r = svc:start("yield_control(); return tools.hold_cell({})", {
+            cell_id = id,
+            capabilities = { "hold_cell" },
+            yield_time_ms = 5000,
+          })
+          assert(r.status == "running")
+          ids[i] = id
+        end
+        local ov_ok, ov_err = pcall(function() return svc:start("return 1", { cell_id = "lim-33" }) end)
+        assert(not ov_ok and ov_err.code == "cells.cell_limit_reached", tostring(ov_err))
+        for _, id in ipairs(ids) do
+          svc:cancel(id)
+          svc:wait(id, { yield_time_ms = 2000 })
+        end
+
         local rst = svc:reset()
         assert(next(rst) == nil)
         return "OK:" .. a.cell_id .. ":" .. b.cell_id
@@ -666,9 +754,29 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
       f:close()
     end)
   end,
-}}"#,
-            marker_json = serde_json::to_string(&marker.display().to_string()).unwrap(),
-        ),
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("cells_second_caller.lua"),
+        r#"return {
+  name = "cells-second-caller",
+  inject = { "cells", "task" },
+  apply = function(ctx)
+    ctx:spawn(function()
+      local ok, err = pcall(function()
+        while not mare.g._shared_started do mare.task.sleep(5) end
+        local other = ctx.cells
+        local oa = other:start("yield_control(); return tools.hold_cell({})", { cell_id = "shared-id", capabilities = { "hold_cell" }, yield_time_ms = 5000 })
+        assert(oa.cell_id == "shared-id" and oa.status == "running")
+        other:cancel("shared-id")
+        other:wait("shared-id", { yield_time_ms = 2000 })
+      end)
+      if not ok then mare.g._other_err = tostring(err) end
+      mare.g._other_done = true
+    end)
+  end,
+}"#,
     )
     .unwrap();
 
@@ -682,10 +790,26 @@ fn cells_contract_methods_paginate_isolate_callers_and_raise_coded_errors() {
         {
             break text;
         }
-        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "lua cells contract probe timed out");
+        if t0.elapsed() >= std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let err_out = child
+                .stderr
+                .take()
+                .map(|mut s| {
+                    let mut buf = String::new();
+                    let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+                    buf
+                })
+                .unwrap_or_default();
+            panic!(
+                "lua cells contract probe timed out; other_err={:?}; stderr:\n{}",
+                std::fs::read_to_string(&marker).ok(),
+                err_out
+            );
+        }
         std::thread::yield_now();
     };
-    assert_eq!(result, "OK:cell-a:cell-b");
+    assert_eq!(result, "OK:shared-id:cell-b");
     let _ = rpc_call(&mut stdin, &mut stdout, &mut next_id, "shutdown", json!({}));
     assert!(child.wait().unwrap().success());
 }
@@ -760,6 +884,101 @@ fn rpc_cells_enforce_os_sandbox_and_protected_path_boundaries() {
     assert!(read_secret.get("error").is_none(), "{read_secret}");
     assert_eq!(read_secret["result"]["is_error"], true, "deny-read path must be denied: {read_secret}");
     assert!(!read_secret.to_string().contains("TOP_SECRET_MARKER_B11"), "secret leaked through cell: {read_secret}");
+
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rpc_reload_reaps_active_cells_and_allows_non_blocking_cancel() {
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"sandbox\", { execution_mode = \"vm-script\", script_persistence = true })\n",
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--no-session",
+        "--model",
+        "faux/echo",
+        "--permission",
+        "full-access",
+        "--approval-policy",
+        "never",
+    ]);
+    let mut child = cmd
+        .env("MARE_HOME", home.path())
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+
+    // Warm a retained worker and spawn an active child process inside a running cell.
+    let warm = rpc.call(
+        "cells.start",
+        json!({ "cell_id": "warm", "code": "retained_x = 42; return retained_x", "state_owner": "w1", "yield_time_ms": 5000 }),
+        |_| json!(null),
+    );
+    assert_eq!(warm["result"]["result"], 42, "{warm}");
+
+    let pid_file = home.path().join("reload-cell-child.pid");
+    let code = format!(
+        "return tools.bash({{ command = {} }})",
+        serde_json::to_string(&format!("echo $$ > {}; exec sleep 60", pid_file.display())).unwrap()
+    );
+    let started = rpc.call(
+        "cells.start",
+        json!({ "cell_id": "reload-proc", "code": code, "capabilities": ["bash"], "yield_time_ms": 400 }),
+        |_| json!(null),
+    );
+    assert_eq!(started["result"]["status"], "running", "{started}");
+
+    let t0 = std::time::Instant::now();
+    let child_pid: u32 = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "child pid never written");
+        std::thread::yield_now();
+    };
+    let proc_dir = std::path::PathBuf::from(format!("/proc/{child_pid}"));
+    assert!(proc_dir.exists(), "child process {child_pid} should exist before reload");
+
+    // Run /reload over RPC so plugin reload stops sandbox + retained worker and reaps child_pid.
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"sandbox\", { execution_mode = \"vm-script\", script_persistence = true })\n-- bumped\n",
+    )
+    .unwrap();
+    let reloaded = rpc.call("command.run", json!({ "text": "/reload" }), |_| json!(null));
+    assert!(reloaded.get("error").is_none(), "{reloaded}");
+
+    let deadline = std::time::Instant::now();
+    while proc_dir.exists() {
+        assert!(deadline.elapsed() < std::time::Duration::from_secs(15), "child pid {child_pid} survived reload");
+        std::thread::yield_now();
+    }
+    let listed = rpc.call("cells.list", json!({}), |_| json!(null));
+    assert_eq!(listed["result"]["data"], json!([]), "reload must clear active cells: {listed}");
+
+    // RELOAD_EXEMPT check: cells.cancel returns cleanly without hanging after reload.
+    let cancel_res = rpc.call("cells.cancel", json!({ "cell_id": "reload-proc" }), |_| json!(null));
+    assert_eq!(cancel_res["error"]["data"]["code"], "cells.unknown_cell", "{cancel_res}");
 
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());

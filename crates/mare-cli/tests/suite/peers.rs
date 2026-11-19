@@ -676,7 +676,7 @@ end }"#;
 /// cells resets its own, not the primary's: the primary's running cell is still there.
 #[test]
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
-    let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list" }"#);
+    let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
     let _wd = watchdog(s.child.id(), 60);
     let started = s.primary.call(
         "cells.start",
@@ -685,6 +685,10 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
     );
     assert_eq!(started["result"]["status"], "running", "{started}");
     let mut b = s.peer_with(json!({}));
+    let peer_wait = b.call("cells.wait", json!({ "cell_id": "cell-a", "yield_time_ms": 200 }), |_| json!(null));
+    assert_eq!(peer_wait["error"]["data"]["code"], "cells.unknown_cell", "{peer_wait}");
+    let peer_cancel = b.call("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
+    assert_eq!(peer_cancel["error"]["data"]["code"], "cells.unknown_cell", "{peer_cancel}");
     let reset = b.call("cells.reset", json!({}), |_| json!(null));
     assert!(reset.get("error").is_none(), "{reset}");
     let listed = s.primary.call("cells.list", json!({}), |_| json!(null));

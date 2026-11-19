@@ -32,8 +32,9 @@ return {
 		script_persistence = { type = "boolean", default = false, desc = "Persist scripts across sessions." },
 	},
 	apply = function(ctx, cfg)
+		local lib = require("mare_lib")
 		-- the optional session and mcp services, read on each call (ck2-interface §14.4)
-		local svc = require("mare_lib").followers(ctx, { "session", "mcp" })
+		local svc = lib.followers(ctx, { "session", "mcp" })
 		local active = {}
 		local executions = {}
 		local execution_options = {}
@@ -163,8 +164,13 @@ return {
 				return execute(args.code, args, tctx)
 			end,
 		})
+		local function ensure_not_resetting(owner)
+			if owner.resetting then
+				lib.fail("cells.busy", "execution owner is resetting")
+			end
+		end
 		local function owned(caller)
-			local id = require("mare_lib").caller_id(caller) or require("mare_lib").caller_id(ctx)
+			local id = lib.caller_id(caller) or lib.caller_id(ctx)
 			local owner = owners[id]
 			if not owner then
 				owner = {
@@ -176,7 +182,7 @@ return {
 					memory = { values = {}, generation = session_info().generation },
 				}
 				-- the owner's state ends with the caller's fiber (CK-3)
-				require("mare_lib").owned(caller or ctx, function()
+				lib.owned(caller or ctx, function()
 					for _, token in pairs(owner.runs) do
 						token:cancel()
 					end
@@ -195,40 +201,15 @@ return {
 			end
 			return id, owner
 		end
-		local lib = require("mare_lib")
-		local function paginate(items, opts)
-			opts = type(opts) == "table" and opts or {}
-			local start_idx = 1
-			if opts.cursor ~= nil then
-				local parsed = tonumber(opts.cursor)
-				if not parsed or parsed < 1 or math.floor(parsed) ~= parsed then
-					lib.fail("invalid_arguments", "invalid cursor: " .. tostring(opts.cursor))
-				end
-				start_idx = parsed
-			end
-			local limit = opts.limit
-			if limit ~= nil and (type(limit) ~= "number" or limit < 1 or math.floor(limit) ~= limit) then
-				lib.fail("invalid_arguments", "limit must be a positive integer")
-			end
-			local data = mare.json.array()
-			local end_idx = limit and math.min(#items, start_idx + limit - 1) or #items
-			for i = start_idx, end_idx do
-				data[#data + 1] = items[i]
-			end
-			local next_cursor = end_idx < #items and tostring(end_idx + 1) or nil
-			return { data = data, next_cursor = next_cursor }
-		end
 		local function run(_, caller, code, options)
 			options = table.copy(options or {})
 			local caller_id, owner = owned(caller)
-			if owner.resetting then
-				lib.fail("cells.busy", "execution owner is resetting")
-			end
+			ensure_not_resetting(owner)
 			options.owner = owner
 			options.state_owner = tostring(caller_id) .. "/" .. (options.state_owner or "session")
 			owner.keys[options.state_owner] = true
-			local cell_id = options.cell_id or options.id or mare.crypto.uuid()
-			if type(cell_id) ~= "string" or #cell_id == 0 or #cell_id > 256 then
+			local cell_id = options.cell_id or mare.crypto.uuid()
+			if type(cell_id) ~= "string" or #cell_id == 0 or #cell_id > 128 then
 				lib.fail("invalid_arguments", "invalid cell_id")
 			end
 			local key = tostring(caller_id or "host") .. "/" .. cell_id
@@ -319,9 +300,7 @@ return {
 		cells = require("sandbox.cells")(ctx, run)
 		local function reset(caller)
 			local id, owner = owned(caller)
-			if owner.resetting then
-				lib.fail("cells.busy", "execution owner is resetting")
-			end
+			ensure_not_resetting(owner)
 			owner.resetting = true
 			local guard <close> = setmetatable({}, {
 				__close = function()
@@ -354,17 +333,30 @@ return {
 		end
 		lib.service(ctx, "cells", {
 			start = function(_, caller, code, options)
-				local _, owner = owned(caller)
-				if owner.resetting then
-					lib.fail("cells.busy", "execution owner is resetting")
-				end
-				if
-					type(options) == "table"
-					and options.timeout_ms ~= nil
-					and options.timeout_ms ~= false
-					and (math.type(options.timeout_ms) ~= "integer" or options.timeout_ms < 1)
-				then
-					lib.fail("invalid_arguments", "timeout_ms must be a positive integer or false")
+				local caller_id, owner = owned(caller)
+				ensure_not_resetting(owner)
+				if type(options) == "table" then
+					if
+						options.timeout_ms ~= nil
+						and options.timeout_ms ~= false
+						and (
+							math.type(options.timeout_ms) ~= "integer"
+							or options.timeout_ms < 1
+							or options.timeout_ms > 600000
+						)
+					then
+						lib.fail("invalid_arguments", "timeout_ms must be between 1 and 600000, or false")
+					end
+					if
+						options.state_owner ~= nil
+						and (
+							type(options.state_owner) ~= "string"
+							or #options.state_owner == 0
+							or #(tostring(caller_id) .. "/" .. options.state_owner) > 256
+						)
+					then
+						lib.fail("invalid_arguments", "state_owner must be non-empty and within 256 bytes with owner")
+					end
 				end
 				return cells.start(code, options, caller)
 			end,
@@ -372,7 +364,7 @@ return {
 				return cells.wait(cell_id, options, lib.caller_id(caller) or lib.caller_id(ctx))
 			end,
 			list = function(_, caller, opts)
-				return paginate(cells.list(lib.caller_id(caller) or lib.caller_id(ctx)), opts)
+				return lib.paginate(cells.list(lib.caller_id(caller) or lib.caller_id(ctx)), opts)
 			end,
 			reset = function(_, caller)
 				return reset(caller)
@@ -390,17 +382,13 @@ return {
 				return { running = count, stored_keys = keys, retains_state = pool.retained, store_durable = false }
 			end,
 			catalog = function(_, _, opts)
-				return paginate(catalog(), opts)
+				return lib.paginate(catalog(), opts)
 			end,
 			cancel = function(_, caller, cell_id)
-				local caller_id, owner = owned(caller)
+				local caller_id = lib.caller_id(caller) or lib.caller_id(ctx)
 				local was_running = cells.cancel(caller_id, cell_id)
 				if was_running == nil then
 					lib.fail("cells.unknown_cell", "unknown cell: " .. tostring(cell_id))
-				end
-				local token = owner.runs[cell_id]
-				if token then
-					token:cancel()
 				end
 				return { cancelled = was_running }
 			end,
