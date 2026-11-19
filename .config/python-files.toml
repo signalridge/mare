@@ -5,7 +5,7 @@
 [[file]]
 path = "scripts/check_commit_evidence.py"
 category = "check"
-max_lines = 2382
+max_lines = 2409
 
 [[file]]
 path = "scripts/check_core_literals.py"
@@ -100,7 +100,7 @@ max_lines = 307
 [[file]]
 path = "scripts/test_accept.py"
 category = "check"
-max_lines = 2951
+max_lines = 3027
 
 [[file]]
 path = "scripts/test_gen_docs.py"
