@@ -55,6 +55,7 @@ pub const PROCESS_ONLY: &[&str] = &[
     "provider/request",
     "provider/transport",
     "tool/authorized",
+    "ui/markdown-changed",
 ];
 /// The process-only namespace (see [`PROCESS_ONLY`]).
 pub const PROCESS_ONLY_PREFIX: &str = "pipeline/";
@@ -192,5 +193,7 @@ mod tests {
             super::extract_public_extra(&serde_json::json!({ "public_events": ["workflow/*", 123, "custom/ev"] })),
             vec!["workflow/*".to_string(), "custom/ev".to_string()]
         );
+        assert!(super::is_process_only("ui/markdown-changed"));
+        assert!(!super::is_public_with("ui/markdown-changed", &["ui/*".to_string()]));
     }
 }

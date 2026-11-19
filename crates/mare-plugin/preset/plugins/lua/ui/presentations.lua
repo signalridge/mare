@@ -70,7 +70,41 @@ return function(D, service)
 		end
 	end
 
-	local function snapshot(doc)
+	local function project_wire(value)
+		if value ~= nil and mare.projection and mare.projection.active() then
+			return mare.projection.project(value, { lossy = true })
+		end
+		return value
+	end
+
+	local function supports_artifact_images(doc)
+		if doc.remote then
+			return doc.viewport ~= nil and doc.viewport.supports_artifact_images == true
+		end
+		return doc.viewport == nil or doc.viewport.supports_artifact_images == true
+	end
+
+	local function has_image_resource(value, seen)
+		if type(value) ~= "table" then
+			return false
+		end
+		seen = seen or {}
+		if seen[value] then
+			return false
+		end
+		seen[value] = true
+		if value.type == "image" and value.resource ~= nil then
+			return true
+		end
+		for _, child in pairs(value) do
+			if has_image_resource(child, seen) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function make_snapshot(doc, encoded_node, encoded_expanded, source, diagnostic)
 		local pending = 0
 		for _, request in pairs(doc.requests) do
 			if not request.done then
@@ -79,7 +113,7 @@ return function(D, service)
 		end
 		return {
 			id = doc.id,
-			source = doc.source,
+			source = source,
 			revision = doc.revision,
 			generation = generation,
 			session_id = doc.session.id,
@@ -87,33 +121,56 @@ return function(D, service)
 			pending = pending,
 			enhanced = next(doc.blocks) ~= nil,
 			supports_artifact_images = (doc.viewport and doc.viewport.supports_artifact_images == true) or false,
-			diagnostic = doc.diagnostic,
-			node = U.snapshot_node(node(doc)),
-			expanded_node = U.snapshot_node(node(doc, true)),
+			diagnostic = diagnostic,
+			node = encoded_node,
+			expanded_node = encoded_expanded,
 		}
 	end
 
+	local function snapshot(doc)
+		return make_snapshot(
+			doc,
+			U.snapshot_node(node(doc)),
+			U.snapshot_node(node(doc, true)),
+			doc.source,
+			doc.diagnostic
+		)
+	end
+
+	local function encode_wire_node(raw_node, can_artifacts)
+		if not can_artifacts and has_image_resource(raw_node) then
+			return nil, "Consumer did not negotiate artifact images; complete source is shown."
+		end
+		local ok, encoded = pcall(U.node_to_wire, raw_node)
+		if not ok then
+			return nil, tostring(encoded)
+		end
+		return encoded, nil
+	end
+
 	local function wire_snapshot(doc)
-		local pending = 0
-		for _, request in pairs(doc.requests) do
-			if not request.done then
-				pending = pending + 1
+		local can_artifacts = supports_artifact_images(doc)
+		local diagnostic = doc.diagnostic
+		local compact, err = encode_wire_node(node(doc), can_artifacts)
+		local expanded
+		if compact then
+			expanded, err = encode_wire_node(node(doc, true), can_artifacts)
+		end
+		if not compact or not expanded then
+			local fallback_raw = U.PresentedMarkdown(doc.source, {})
+			compact = U.node_to_wire(fallback_raw)
+			expanded = U.node_to_wire(fallback_raw)
+			if not diagnostic then
+				diagnostic = err
 			end
 		end
-		return {
-			id = doc.id,
-			source = doc.source,
-			revision = doc.revision,
-			generation = generation,
-			session_id = doc.session.id,
-			session_generation = doc.session.generation,
-			pending = pending,
-			enhanced = next(doc.blocks) ~= nil,
-			supports_artifact_images = (doc.viewport and doc.viewport.supports_artifact_images == true) or false,
-			diagnostic = doc.diagnostic,
-			node = U.node_to_wire(node(doc)),
-			expanded_node = U.node_to_wire(node(doc, true)),
-		}
+		return make_snapshot(
+			doc,
+			project_wire(compact),
+			project_wire(expanded),
+			project_wire(doc.source),
+			project_wire(diagnostic)
+		)
 	end
 
 	local function deliver(doc)
@@ -152,7 +209,7 @@ return function(D, service)
 		if supports_images == nil then
 			supports_images = U.connected() and image_capability ~= nil and image_capability ~= "none"
 		end
-		local supports_artifacts = doc.viewport == nil or viewport.supports_artifact_images == true
+		local supports_artifacts = supports_artifact_images(doc)
 		local profile = mare.json.encode({
 			width,
 			height,
@@ -239,7 +296,7 @@ return function(D, service)
 					capabilities = U.snapshot_node(capabilities),
 					layout_revision = layout_revision,
 					supports_images = supports_images,
-					supports_artifact_images = doc.viewport == nil or doc.viewport.supports_artifact_images == true,
+					supports_artifact_images = supports_artifacts,
 					theme = U.snapshot_node(theme_info),
 					replay = doc.replay,
 					cancel = token,
@@ -432,39 +489,50 @@ return function(D, service)
 		return remove
 	end
 
-	function service.markdown_document(_, caller, id, source, opts)
-		assert(type(id) == "string" and id ~= "" and #id <= 256 and not id:find("%c"), "invalid document id")
-		assert(type(source) == "string" and #source <= 8 * 1024 * 1024, "document source must be a string up to 8 MiB")
-		assert(utf8.len(source) ~= nil, "document source must be UTF-8")
+	local function invalid_arg(ok, msg)
+		if not ok then
+			require("mare_lib").fail("invalid_arguments", msg)
+		end
+	end
+
+	local function upsert_markdown_document(caller, id, source, opts, format_snapshot)
+		invalid_arg(type(id) == "string" and id ~= "" and #id <= 256 and not id:find("%c"), "invalid document id")
+		invalid_arg(
+			type(source) == "string" and #source <= 8 * 1024 * 1024,
+			"document source must be a string up to 8 MiB"
+		)
+		invalid_arg(utf8.len(source) ~= nil, "document source must be UTF-8")
 		if opts == nil then
 			opts = {}
 		end
-		assert(type(opts) == "table", "document options must be a table")
+		invalid_arg(type(opts) == "table", "document options must be a table")
 		for key in pairs(opts) do
-			assert(
+			invalid_arg(
 				key == "on_update" or key == "replay" or key == "base_node" or key == "viewport",
 				"unknown document option: " .. tostring(key)
 			)
 		end
-		assert(opts.replay == nil or type(opts.replay) == "boolean", "invalid replay flag")
+		invalid_arg(opts.replay == nil or type(opts.replay) == "boolean", "invalid replay flag")
 		if opts.viewport ~= nil then
-			assert(type(opts.viewport) == "table", "viewport must be a table")
+			invalid_arg(type(opts.viewport) == "table", "viewport must be a table")
 			for key, value in pairs(opts.viewport) do
 				if key == "width" or key == "height" then
-					assert(
+					invalid_arg(
 						type(value) == "number" and value % 1 == 0 and value >= 1 and value <= 10000,
 						"invalid viewport size"
 					)
 				elseif key == "supports_images" or key == "supports_artifact_images" then
-					assert(type(value) == "boolean", "invalid image capability")
+					invalid_arg(type(value) == "boolean", "invalid image capability")
 				else
-					error("unknown viewport option: " .. tostring(key))
+					invalid_arg(false, "unknown viewport option: " .. tostring(key))
 				end
 			end
 		end
-		assert(opts.on_update == nil or type(opts.on_update) == "function", "invalid update callback")
-		local base = opts.base_node ~= nil and U.snapshot_node(opts.base_node) or nil
-		assert(base == nil or U.validate_node(base), "invalid base node")
+		invalid_arg(opts.on_update == nil or type(opts.on_update) == "function", "invalid update callback")
+		local ok_base, base = pcall(function()
+			return opts.base_node ~= nil and U.snapshot_node(opts.base_node) or nil
+		end)
+		invalid_arg(ok_base and (base == nil or U.validate_node(base)), "invalid base node")
 		local viewport = opts.viewport and U.snapshot_node(opts.viewport) or nil
 		local owner = owner_id(caller)
 		local owned = owners[owner]
@@ -504,7 +572,17 @@ return function(D, service)
 		doc.remote = tostring(require("mare_lib").caller_name(caller) or ""):sub(1, 4) == "rpc:" and doc.update == nil
 		doc.base, doc.viewport = base, viewport
 		refresh(doc, true)
-		return wire_snapshot(doc)
+		return format_snapshot(doc)
+	end
+
+	-- Same-process TUI updates need native nodes (including artifact resolver_id and raw bytes);
+	-- service exports go through guard.leave (strict_lua_to_json) and RPC wire encoding.
+	function D.native_markdown_document(caller, id, source, opts)
+		return upsert_markdown_document(caller, id, source, opts, snapshot)
+	end
+
+	function service.markdown_document(_, caller, id, source, opts)
+		return upsert_markdown_document(caller, id, source, opts, wire_snapshot)
 	end
 
 	function service.markdown_forget(_, caller, id)

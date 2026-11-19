@@ -137,7 +137,11 @@ return function(D)
 
 	--- transform_markdown(text, context?) — run registered markdown transformers
 	function service.transform_markdown(_, _, text, context)
-		return { text = U.transform_markdown(text, context) }
+		local out = U.transform_markdown(text, context)
+		if mare.projection and mare.projection.active() then
+			out = mare.projection.project(out, { lossy = true })
+		end
+		return { text = out }
 	end
 
 	--- style(name, spec) — plugin-scoped mare.ui.style; the previous value returns on dispose

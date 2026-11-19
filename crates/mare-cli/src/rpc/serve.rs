@@ -201,6 +201,33 @@ async fn serve_inner<R, W>(
     });
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
+    // `ui/markdown-changed` is PROCESS_ONLY (carries internal `owner` fiber uid) so it bypasses taps;
+    // deliver it only to the connection fiber that owns the document, projecting secrets on exit.
+    if let Ok(ctx) = super::tree_hooks::connection_table(&conn) {
+        let md_conn = Rc::downgrade(&conn);
+        if let Ok(listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
+            let Some(conn) = md_conn.upgrade() else {
+                return Ok(());
+            };
+            let Ok(ev_json) = mare_shared::lua::lua_to_json(lua, payload) else {
+                return Ok(());
+            };
+            if conn.fiber_uid.get().is_some_and(|uid| ev_json.get("owner").and_then(J::as_u64) == Some(uid))
+                && let Some(presentation) = ev_json.get("presentation")
+            {
+                let mut projected = presentation.clone();
+                if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(lua) {
+                    projector.project_json(&mut projected);
+                }
+                conn.notify(methods::MARKDOWN_CHANGED, projected);
+            }
+            Ok(())
+        }) && let Err(error) =
+            conn.host.kernel.host_on(&ctx, conn.ctx_id, "ui/markdown-changed", listener, mare_kernel::HostOn::default())
+        {
+            tracing::warn!("rpc markdown-changed listener: {error}");
+        }
+    }
 
     // event stream → `event` / `lagged` / `dropped` notifications over shared session event log
     let filter = conn.event_filter.clone();
@@ -218,11 +245,10 @@ async fn serve_inner<R, W>(
         let extra = proto::headless::extract_public_extra(&cfg);
         drop(cfg);
         // A peer's `include` narrows, never widens: it only ever selects public events.
-        let selected = name != "ui/markdown-changed"
-            && allowed
+        let selected = allowed
             && (primary || proto::headless::is_public_with(name, &extra))
             && filter.read().expect("event filter poisoned").wants(name, &extra);
-        let tracking = matches!(name, "status/changed" | "ui/markdown-changed" | "app/shutdown");
+        let tracking = matches!(name, "status/changed" | "app/shutdown");
         (selected || tracking).then_some(selected)
     }));
     let mut tap_failure = cursor.failure();
@@ -245,14 +271,6 @@ async fn serve_inner<R, W>(
                 true
             }
             mare_kernel::CursorRecord::Event { event: ev, selected } => {
-                if ev.name == "ui/markdown-changed" {
-                    if ev_conn.fiber_uid.get().is_some_and(|uid| ev.payload.get("owner").and_then(J::as_u64) == Some(uid))
-                        && let Some(presentation) = ev.payload.get("presentation")
-                    {
-                        ev_conn.notify(methods::MARKDOWN_CHANGED, presentation.clone());
-                    }
-                    return true;
-                }
                 if (selected || ev.name == methods::STATUS_CHANGED)
                     && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
                 {
@@ -2088,6 +2106,207 @@ pub(super) mod tests {
                     );
                     g.host.shutdown().await;
                 }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
+        use mlua::ObjectLike;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let slow_entered = Arc::new(tokio::sync::Notify::new());
+                let slow_cancelled = Arc::new(AtomicBool::new(false));
+                let slow_done = Arc::new(tokio::sync::Notify::new());
+                {
+                    let lua = host.lua();
+                    let ui = host.service_table("ui").unwrap();
+                    let register: mlua::Function = ui.get("markdown_presenter").unwrap();
+                    let entered_c = slow_entered.clone();
+                    let cancelled_c = slow_cancelled.clone();
+                    let done_c = slow_done.clone();
+                    let render_slow = lua
+                        .create_async_function(move |_, req: mlua::Table| {
+                            let entered = entered_c.clone();
+                            let cancelled = cancelled_c.clone();
+                            let done = done_c.clone();
+                            async move {
+                                let source: String = req.get("source")?;
+                                if source.contains("wait-disconnect") {
+                                    let token: mlua::AnyUserData = req.get("cancel")?;
+                                    entered.notify_one();
+                                    let _ = token.call_async_method::<()>("wait", ()).await;
+                                    cancelled.store(true, Ordering::SeqCst);
+                                    done.notify_one();
+                                }
+                                let code_tbl = req.get::<mlua::Table>("theme")?;
+                                let _ = code_tbl;
+                                Ok(mlua::Value::Nil)
+                            }
+                        })
+                        .unwrap();
+                    let def = lua.create_table().unwrap();
+                    def.set("render", render_slow).unwrap();
+                    register.call_async::<mlua::Value>((ui.clone(), "slowrace", def)).await.unwrap();
+
+                    let echo_fn = lua
+                        .create_async_function(|lua, req: mlua::Table| async move {
+                            let source: String = req.get("source")?;
+                            let mare: mlua::Table = lua.globals().get("mare")?;
+                            let ui_tbl: mlua::Table = mare.get("ui")?;
+                            let code_fn: mlua::Function = ui_tbl.get("Code")?;
+                            code_fn.call::<mlua::Value>((format!("rendered:{source}"), "text"))
+                        })
+                        .unwrap();
+                    let def2 = lua.create_table().unwrap();
+                    def2.set("render", echo_fn).unwrap();
+                    register.call_async::<mlua::Value>((ui, "dual", def2)).await.unwrap();
+                }
+
+                let (c1, s1) = tokio::io::duplex(65536);
+                let (c2, s2) = tokio::io::duplex(65536);
+                let (s1_r, s1_w) = tokio::io::split(s1);
+                let (s2_r, s2_w) = tokio::io::split(s2);
+                let (c1_r, mut c1_w) = tokio::io::split(c1);
+                let (c2_r, mut c2_w) = tokio::io::split(c2);
+                let mut c1_r = BufReader::new(c1_r);
+                let mut c2_r = BufReader::new(c2_r);
+
+                let srv1 = mare_shared::authority::spawn_local(serve(
+                    host.clone(),
+                    s1_r,
+                    s1_w,
+                    true,
+                    std::future::pending(),
+                ));
+                let srv2 = mare_shared::authority::spawn_local(serve(
+                    host.clone(),
+                    s2_r,
+                    s2_w,
+                    true,
+                    std::future::pending(),
+                ));
+
+                rpc_send(&mut c1_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init1 = rpc_read_reply(&mut c1_r, 1).await;
+                let session_id = init1["result"]["session_id"].as_str().unwrap().to_string();
+                rpc_send(&mut c2_w, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let _init2 = rpc_read_reply(&mut c2_r, 1).await;
+
+                // Wrong session_id is rejected with unknown_session.
+                rpc_send(
+                    &mut c1_w,
+                    json!({
+                        "jsonrpc":"2.0","id":2,"method":"ui.markdown_snapshot",
+                        "params":{"session_id":"missing-session-id","id":"shared-doc"}
+                    }),
+                )
+                .await;
+                let bad_sess = rpc_read_reply(&mut c1_r, 2).await;
+                assert_eq!(bad_sess["error"]["data"]["code"], "unknown_session", "{bad_sess}");
+
+                // Concurrent same `id` on both connections: each receives ONLY its own `ui.markdown_changed`.
+                rpc_send(
+                    &mut c1_w,
+                    json!({
+                        "jsonrpc":"2.0","id":3,"method":"ui.markdown_document",
+                        "params":{"session_id":session_id,"id":"shared-doc","source":"```dual\nconn-one\n```"}
+                    }),
+                )
+                .await;
+                rpc_send(
+                    &mut c2_w,
+                    json!({
+                        "jsonrpc":"2.0","id":3,"method":"ui.markdown_document",
+                        "params":{"session_id":session_id,"id":"shared-doc","source":"```dual\nconn-two\n```"}
+                    }),
+                )
+                .await;
+
+                let mut seen1 = Vec::new();
+                let mut id3_1 = None;
+                let mut seen_methods_1 = Vec::new();
+                while seen1.iter().all(|n: &J| n["pending"].as_u64() != Some(0)) {
+                    let mut line = String::new();
+                    tokio::time::timeout(Duration::from_secs(3), c1_r.read_line(&mut line))
+                        .await
+                        .unwrap_or_else(|_| panic!("c1 timed out waiting for ui.markdown_changed; id3={id3_1:?}; methods={seen_methods_1:?}; seen1={seen1:?}"))
+                        .unwrap();
+                    let msg: J = serde_json::from_str(&line).unwrap();
+                    if msg.get("id") == Some(&json!(3)) {
+                        assert!(msg.get("error").is_none(), "c1 id=3 returned error: {msg}");
+                        id3_1 = Some(msg);
+                    } else if msg.get("method").and_then(J::as_str) == Some(methods::MARKDOWN_CHANGED) {
+                        seen1.push(msg["params"].clone());
+                    } else if let Some(m) = msg.get("method").and_then(J::as_str) {
+                        seen_methods_1.push(m.to_string());
+                    }
+                }
+                let mut seen2 = Vec::new();
+                let mut id3_2 = None;
+                let mut seen_methods_2 = Vec::new();
+                while seen2.iter().all(|n: &J| n["pending"].as_u64() != Some(0)) {
+                    let mut line = String::new();
+                    tokio::time::timeout(Duration::from_secs(3), c2_r.read_line(&mut line))
+                        .await
+                        .unwrap_or_else(|_| panic!("c2 timed out waiting for ui.markdown_changed; id3={id3_2:?}; methods={seen_methods_2:?}; seen2={seen2:?}"))
+                        .unwrap();
+                    let msg: J = serde_json::from_str(&line).unwrap();
+                    if msg.get("id") == Some(&json!(3)) {
+                        assert!(msg.get("error").is_none(), "c2 id=3 returned error: {msg}");
+                        id3_2 = Some(msg);
+                    } else if msg.get("method").and_then(J::as_str) == Some(methods::MARKDOWN_CHANGED) {
+                        seen2.push(msg["params"].clone());
+                    } else if let Some(m) = msg.get("method").and_then(J::as_str) {
+                        seen_methods_2.push(m.to_string());
+                    }
+                }
+                assert!(seen1.iter().any(|n| n.to_string().contains("rendered:conn-one")), "conn 1 missed its own notice: {seen1:?}");
+                assert!(seen2.iter().any(|n| n.to_string().contains("rendered:conn-two")), "conn 2 missed its own notice: {seen2:?}");
+                assert!(!seen1.iter().any(|n| n.to_string().contains("conn-two")), "conn 1 received conn 2 notice: {seen1:?}");
+                assert!(!seen2.iter().any(|n| n.to_string().contains("conn-one")), "conn 2 received conn 1 notice: {seen2:?}");
+
+                // Disconnect conn 1 while slow presenter is active -> cancels presenter token and disposes doc.
+                rpc_send(
+                    &mut c1_w,
+                    json!({
+                        "jsonrpc":"2.0","id":4,"method":"ui.markdown_document",
+                        "params":{"session_id":session_id,"id":"cancel-on-eof","source":"```slowrace\nwait-disconnect\n```"}
+                    }),
+                )
+                .await;
+                let _ = rpc_read_reply(&mut c1_r, 4).await;
+                tokio::time::timeout(Duration::from_secs(5), slow_entered.notified()).await.unwrap();
+                drop(c1_w);
+                drop(c1_r);
+                tokio::time::timeout(Duration::from_secs(5), slow_done.notified()).await.unwrap();
+                assert!(slow_cancelled.load(Ordering::SeqCst), "disconnect must cancel active presenter token");
+                tokio::time::timeout(Duration::from_secs(5), srv1).await.unwrap().unwrap();
+
+                rpc_send(&mut c2_w, json!({"jsonrpc":"2.0","id":9,"method":"shutdown","params":{}})).await;
+                let _ = rpc_read_reply(&mut c2_r, 9).await;
+                drop(c2_w);
+                drop(c2_r);
+                tokio::time::timeout(Duration::from_secs(5), srv2).await.unwrap().unwrap();
+                host.shutdown().await;
             })
             .await;
     }

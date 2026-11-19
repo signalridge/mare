@@ -1,5 +1,5 @@
 //! Custom messages (C10): `message.append` / `message.types`, display-only `session.record`
-//! entries and `markdown.transform` wire types.
+//! entries and `ui.transform_markdown` wire types.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

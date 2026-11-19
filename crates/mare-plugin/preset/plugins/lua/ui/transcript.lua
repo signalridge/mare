@@ -42,7 +42,7 @@ return function(D)
 				view.projected = true
 			end
 		end
-		local ok, snapshot = pcall(presentation_service.markdown_document, presentation_service, ctx, key, source, {
+		local ok, snapshot = pcall(D.native_markdown_document, ctx, key, source, {
 			replay = replay == true,
 			base_node = source_node(source),
 			on_update = update,

@@ -1948,3 +1948,39 @@ fn events_list_peer_requires_grant_and_matches_primary() {
     drop(peer);
     allowed_session.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
+    let mut s = session(json!([]), r#"allow = { "ui.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let mut peer = s.peer();
+
+    let presenters = peer.call("ui.list_markdown_presenters", json!({}), |_| json!(null));
+    assert!(presenters.get("error").is_none(), "peer ui.list_markdown_presenters should pass: {presenters}");
+    assert!(presenters["result"]["data"].is_array(), "{presenters}");
+
+    let transformed = peer.call("ui.transform_markdown", json!({ "text": "hello" }), |_| json!(null));
+    assert!(transformed.get("error").is_none(), "peer ui.transform_markdown should pass: {transformed}");
+    assert_eq!(transformed["result"]["text"], "hello");
+
+    let info = s.primary.call("peer.info", json!({}), |_| json!(null));
+    let _ = info;
+    for (method, params) in [
+        ("ui.markdown_document", json!({ "session_id": "s", "id": "d", "source": "x" })),
+        ("ui.markdown_snapshot", json!({ "session_id": "s", "id": "d" })),
+        ("ui.markdown_cancel", json!({ "session_id": "s", "id": "d" })),
+        ("ui.markdown_forget", json!({ "session_id": "s", "id": "d" })),
+    ] {
+        let resp = peer.call(method, params, |_| json!(null));
+        assert_eq!(resp["error"]["data"]["code"], "denied", "primary-only {method} must be denied: {resp}");
+    }
+
+    for lua_only in ["ui.widget", "ui.status"] {
+        let resp = peer.call(lua_only, json!({}), |_| json!(null));
+        assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
+    }
+
+    drop(peer);
+    s.shutdown();
+}

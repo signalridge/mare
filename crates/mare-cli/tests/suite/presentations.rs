@@ -39,7 +39,7 @@ async fn owned_fenced_presenters_snapshot_deduplicate_and_restore_on_dispose() {
                 last_theme = r.theme
                 return shared
             end})
-            local _, first = O.ui:markdown_document("same-id", source, {on_update=watch_doc()})
+            O.ui:markdown_document("same-id", source, {on_update=watch_doc()})
             O.ui:markdown_document("same-id", source.."\ntrailing", {on_update=watch_doc()})
             local current = doc_wait(O, "same-id")
             assert(renders == 2, "unchanged occurrences must retain their work")
@@ -523,14 +523,19 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
 
     let missing_sess = client.call_err("ui.markdown_snapshot", json!({ "id": "document" }));
     assert_eq!(missing_sess["data"]["code"], "invalid_arguments", "{missing_sess}");
-    client.call_err(
+    let bad_vp = client.call_err(
         "ui.markdown_document",
         json!({ "session_id": session_id, "id": "bad", "source": "x", "viewport": { "width": 0 } }),
     );
-    client.call_err(
+    assert_eq!(bad_vp["data"]["code"], "invalid_arguments", "{bad_vp}");
+    let bad_extra = client.call_err(
         "ui.markdown_document",
         json!({ "session_id": session_id, "id": "bad", "source": "x", "extra": true }),
     );
+    assert_eq!(bad_extra["data"]["code"], "invalid_arguments", "{bad_extra}");
+    let bad_id =
+        client.call_err("ui.markdown_document", json!({ "session_id": session_id, "id": "bad\nid", "source": "x" }));
+    assert_eq!(bad_id["data"]["code"], "invalid_arguments", "{bad_id}");
     client.shutdown_and_wait();
 }
 
@@ -888,4 +893,321 @@ mod pty_graphics {
             assert!(rec.size.0 >= rec.size.1, "stale old generation variant leaked: {:?}", rec.size);
         }
     }
+}
+
+fn node_images(
+    node: &mare_shared::ui::Node,
+    out_resources: &mut Vec<mare_shared::image_resource::Reference>,
+    out_bytes: &mut Vec<Vec<u8>>,
+) {
+    use mare_shared::ui::Node;
+    match node {
+        Node::Image { resource, bytes, fallback, .. } => {
+            if let Some(r) = resource {
+                out_resources.push(r.clone());
+            }
+            if let Some(b) = bytes {
+                out_bytes.push(b.to_vec());
+            }
+            if let Some(fb) = fallback {
+                node_images(fb, out_resources, out_bytes);
+            }
+        }
+        Node::PresentedMarkdown { blocks, .. } => {
+            for child in blocks.values() {
+                node_images(child, out_resources, out_bytes);
+            }
+        }
+        Node::Lines(items) | Node::Row(items) => {
+            for item in items {
+                node_images(item, out_resources, out_bytes);
+            }
+        }
+        Node::Indent { child, .. } | Node::Clip { child, .. } | Node::Block { child, .. } => {
+            node_images(child, out_resources, out_bytes);
+        }
+        Node::Split { left, right, .. } => {
+            node_images(left, out_resources, out_bytes);
+            node_images(right, out_resources, out_bytes);
+        }
+        Node::Frames { frames, still, .. } => {
+            for f in frames {
+                node_images(f, out_resources, out_bytes);
+            }
+            node_images(still, out_resources, out_bytes);
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn tui_transcript_keeps_artifact_image_and_bytes_across_cached_updates() {
+    local(async {
+        use mare_shared::ui::{Mode, Node, UiCmd, UiShared};
+        use serde_json::json;
+        let env = TestEnv::new().await;
+        let ui = UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        *ui.caps.write().unwrap() = json!({ "images": "kitty" });
+        let body = format!("lead\n\n```artimg\nbox\n```\n\n```rawimg\nbox\n```\n\n{}DONE", "tail ".repeat(80));
+        let mut opts = env.host().faux(json!([{ "text": body, "delay_ms": 2 }])).opts;
+        opts.mode = Mode::Tui;
+        let h = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+        assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+        expose(&h);
+        exec(
+            &h,
+            r##"
+            local png = mare.crypto.base64_decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAJElEQVR4nGOQ23Lp/0BihlEHjDpg1AGjDhh1wKgDRh0w0A4AALXQRkwBCanJAAAAAElFTkSuQmCC")
+            TEST_CLOSE_RES = mare.ui.image_resolver("b12a-art", function() return png end)
+            TEST_UI = C.cordis:get("ui")
+            TEST_UI:markdown_presenter("artimg", {
+                requires_artifact_images = true,
+                render = function()
+                    return mare.ui.image({ resource = mare.ui.image_resource("b12a-art", "art-k1", 32, 16) })
+                end,
+            })
+            TEST_UI:markdown_presenter("rawimg", {
+                render = function()
+                    return mare.ui.image({ bytes = png })
+                end,
+            })
+            DONE_TX, DONE_RX = mare.task.channel()
+            C.cordis:on("agent/end", function() DONE_TX:send(true) end)
+            "##,
+        )
+        .await;
+
+        while rx.try_recv().is_ok() {}
+        exec(
+            &h,
+            r#"
+            assert(C.cordis:get("agent"):prompt("go"))
+            assert(DONE_RX:recv())
+            "#,
+        )
+        .await;
+
+        let mut last_assistant_node: Option<Node> = None;
+        let mut warnings = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                UiCmd::BlockPush { kind, patch, .. } if kind == "assistant" => {
+                    if let Some(n) = patch.node {
+                        last_assistant_node = Some(n);
+                    }
+                }
+                UiCmd::BlockUpdate { patch, .. } => {
+                    if let Some(n) = patch.node {
+                        last_assistant_node = Some(n);
+                    }
+                }
+                UiCmd::Notify { text, .. } => warnings.push(text),
+                _ => {}
+            }
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("unavailable") || w.contains("resolver_id")),
+            "unexpected presentation error warning: {warnings:?}"
+        );
+        let final_node = last_assistant_node.expect("expected final assistant block node");
+        let mut resources = Vec::new();
+        let mut bytes = Vec::new();
+        node_images(&final_node, &mut resources, &mut bytes);
+        assert!(
+            resources.iter().any(|r| r.key.as_ref() == "art-k1" && r.resolver.id() != 0),
+            "final TUI node lost artifact_image resource: {final_node:?}"
+        );
+        assert!(!bytes.is_empty(), "final TUI node lost inline bytes image after cached update: {final_node:?}");
+        let node_debug = format!("{final_node:?}");
+        assert!(node_debug.contains("DONE"), "final TUI node missed trailing DONE update (likely threw in update): {node_debug}");
+
+        exec(&h, "if TEST_CLOSE_RES then TEST_CLOSE_RES() end").await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn rpc_markdown_snapshot_changed_and_transform_project_registered_secrets() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    const SECRET: &str = "B12A_TOP_SECRET_VALUE_98765";
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let plugins_dir = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("secret-fixture.lua"),
+        format!(
+            "return {{ name = 'secret-fixture', inject = {{ 'ui' }}, apply = function(ctx)\n\
+                mare.projection.register('{SECRET}')\n\
+                ctx.ui:markdown_presenter('secblock', {{\n\
+                    render = function(r)\n\
+                        return mare.ui.Text('node:' .. r.source .. ':{SECRET}')\n\
+                    end\n\
+                }})\n\
+                ctx.ui:markdown_transform(function(text)\n\
+                    return text .. '\\ntransformed:{SECRET}'\n\
+                end)\n\
+            end }}\n"
+        ),
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--no-session", "--yolo", "--model", "faux/echo"], &env, &work);
+    let notifications: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let notes_clone = notifications.clone();
+    client.on_method = Some(Box::new(move |_, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("ui.markdown_changed") {
+            notes_clone.borrow_mut().push(msg["params"].clone());
+            return true;
+        }
+        false
+    }));
+
+    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let session_id = init["session_id"].as_str().unwrap().to_string();
+
+    let initial = client.call(
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "sec-doc",
+            "source": format!("```secblock\nhello {SECRET}\n```")
+        }),
+    );
+    let initial_str = serde_json::to_string(&initial).unwrap();
+    assert!(!initial_str.contains(SECRET), "secret leaked in ui.markdown_document response: {initial_str}");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut settled_snap = client.call("ui.markdown_snapshot", json!({ "session_id": session_id, "id": "sec-doc" }));
+    while settled_snap["pending"].as_u64() != Some(0) && Instant::now() < deadline {
+        if let Some(msg) = client.read_timeout(Duration::from_millis(200)) {
+            client.dispatch(msg);
+        }
+        settled_snap = client.call("ui.markdown_snapshot", json!({ "session_id": session_id, "id": "sec-doc" }));
+    }
+    assert_eq!(settled_snap["pending"], 0, "{settled_snap}");
+    let snap_str = serde_json::to_string(&settled_snap).unwrap();
+    assert!(!snap_str.contains(SECRET), "secret leaked in ui.markdown_snapshot: {snap_str}");
+
+    let notes_str = serde_json::to_string(&*notifications.borrow()).unwrap();
+    assert!(!notifications.borrow().is_empty(), "expected ui.markdown_changed notification");
+    assert!(!notes_str.contains(SECRET), "secret leaked in ui.markdown_changed notification: {notes_str}");
+
+    let transformed = client.call("ui.transform_markdown", json!({ "text": format!("in {SECRET}") }));
+    let transformed_str = serde_json::to_string(&transformed).unwrap();
+    assert!(!transformed_str.contains(SECRET), "secret leaked in ui.transform_markdown: {transformed_str}");
+
+    client.shutdown_and_wait();
+}
+
+#[test]
+fn rpc_omitted_viewport_skips_artifact_presenter_and_path_image_falls_back_gracefully() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let plugins_dir = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("fallback-fixture.lua"),
+        "return { name = 'fallback-fixture', inject = { 'ui' }, apply = function(ctx)\n\
+            ctx.ui:markdown_presenter('artonly', {\n\
+                requires_artifact_images = true,\n\
+                render = function() return mare.ui.Code('should-not-run', 'text') end,\n\
+            })\n\
+            ctx.ui:markdown_presenter('localpath', {\n\
+                render = function() return mare.ui.image({ path = '/tmp/non-transferable.png' }) end,\n\
+            })\n\
+        end }\n",
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([("MARE_HOME".to_string(), home.display().to_string())]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--no-session", "--yolo", "--model", "faux/echo"], &env, &work);
+    let notifications: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let notes_clone = notifications.clone();
+    client.on_method = Some(Box::new(move |_, msg| {
+        if msg.get("method").and_then(Value::as_str) == Some("ui.markdown_changed") {
+            notes_clone.borrow_mut().push(msg["params"].clone());
+            return true;
+        }
+        false
+    }));
+
+    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let session_id = init["session_id"].as_str().unwrap().to_string();
+
+    // 1. Omitted viewport must NOT claim supports_artifact_images on RPC, and image-capable
+    // viewports that omit supports_artifact_images skip `requires_artifact_images` presenters.
+    let omitted_doc = client
+        .call("ui.markdown_document", json!({ "session_id": session_id, "id": "omitted-doc", "source": "plain" }));
+    assert_eq!(omitted_doc["supports_artifact_images"], false, "{omitted_doc}");
+
+    let art_doc = client.call(
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "art-doc",
+            "source": "```artonly\nx\n```",
+            "viewport": { "supports_images": true }
+        }),
+    );
+    assert_eq!(art_doc["supports_artifact_images"], false, "{art_doc}");
+    assert_eq!(art_doc["pending"], 0, "{art_doc}");
+    assert_eq!(art_doc["enhanced"], false, "{art_doc}");
+    assert!(
+        art_doc["diagnostic"].as_str().is_some_and(|d| d.contains("artifact images")),
+        "expected artifact diagnostic: {art_doc}"
+    );
+
+    // 2. Non-transferable local path image must fall back cleanly to source + diagnostic and still notify.
+    client.call(
+        "ui.markdown_document",
+        json!({
+            "session_id": session_id,
+            "id": "path-doc",
+            "source": "```localpath\nkeep-source\n```",
+            "viewport": { "supports_images": true }
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !notifications.borrow().iter().any(|n| n["id"] == "path-doc" && n["pending"] == 0)
+        && Instant::now() < deadline
+    {
+        if let Some(msg) = client.read_timeout(Duration::from_millis(200)) {
+            client.dispatch(msg);
+        }
+    }
+    let path_note = notifications
+        .borrow()
+        .iter()
+        .find(|n| n["id"] == "path-doc" && n["pending"] == 0)
+        .cloned()
+        .expect("expected settled ui.markdown_changed notification even when node_to_wire falls back");
+    assert_eq!(path_note["source"], "```localpath\nkeep-source\n```");
+    assert_eq!(path_note["node"]["blocks"], json!([]));
+    assert!(path_note["diagnostic"].is_string(), "{path_note}");
+
+    client.shutdown_and_wait();
 }
