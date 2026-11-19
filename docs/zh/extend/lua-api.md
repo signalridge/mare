@@ -615,14 +615,14 @@
 | `ctx.ui:editor_config(t)` |  |
 | `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:questions(t)` |  |
-| `ctx.ui:entry_renderer(kind, r)` |  |
-| `ctx.ui:markdown_transform(fn, opts)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
 | `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
 | `ctx.ui:markdown_cancel(id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
 | `ctx.ui:markdown_document(id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
 | `ctx.ui:markdown_forget(id)` | Remove a caller-owned Markdown document and cancel its pending work. |
 | `ctx.ui:markdown_snapshot(id)` | Latest rendered snapshot for a caller-owned Markdown document. |
+| `ctx.ui:register_entry_renderer(kind, opts)` | Register a display-only custom entry renderer owned by the caller. |
+| `ctx.ui:register_markdown_transform(opts)` | Register a Markdown transformer for selected message surfaces, owned by the caller. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 
@@ -648,8 +648,8 @@
 |---|---|
 | `ctx.web:fetch(url, opts)` | Fetch a URL using the currently selected fetch backend under active sandbox limits. |
 | `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by id, each marked `selected` when active. |
-| `ctx.web:register_fetch(backend)` | Register a fetch backend owned by the caller; removed automatically on disposal. |
-| `ctx.web:register_search(backend)` | Register a search backend owned by the caller; removed automatically on disposal. |
+| `ctx.web:register_fetch(opts)` | Register a fetch backend owned by the caller; removed on release or disconnect. |
+| `ctx.web:register_search(opts)` | Register a search backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
 
 ## mare

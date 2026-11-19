@@ -88,6 +88,11 @@ function M.caller_id(caller) end
 ---@return string|nil
 function M.caller_name(caller) end
 
+--- The RPC connection id when `caller` runs on an RPC connection fiber, else nil.
+---@param caller any
+---@return any|nil
+function M.rpc_caller_id(caller) end
+
 --- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; each
 --- call reads the active provider (`ctx:get(name)`) and returns nil once the plugin itself is
 --- unloaded.
@@ -390,5 +395,11 @@ function M.decode_models_envelope(raw, field, id_field, label) end
 ---@param opts? {cursor?: string, limit?: integer}
 ---@return {data: T[], next_cursor?: string}
 function M.paginate(items, opts) end
+
+--- Normalize a custom message or entry renderer result (`nil`/`json.null` -> `nil`, strip nulls, validate node).
+---@param res any
+---@param opts? {wire?: boolean}
+---@return mare.Node|nil
+function M.normalize_render_result(res, opts) end
 
 return M

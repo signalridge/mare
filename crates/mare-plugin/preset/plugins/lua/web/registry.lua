@@ -1,6 +1,8 @@
 -- Provider selection and lifetime follow dsh's web registry (MIT), independently implemented.
 return function(ctx, cfg, svc)
+	local lib = require("mare_lib")
 	local registries = { search = {}, fetch = {} }
+	local conn_counts = {}
 	local service = {}
 	local function registry(kind)
 		return assert(registries[kind], "web kind must be search or fetch")
@@ -80,35 +82,84 @@ return function(ctx, cfg, svc)
 		return found, found and nil or "unavailable"
 	end
 	local function register(kind, caller, backend)
-		assert(
-			type(backend) == "table" and type(backend.id) == "string" and backend.id:match("^[%w_.-]+$"),
-			"web backend requires a valid id"
-		)
-		assert(type(backend[kind]) == "function", "web backend requires " .. kind)
-		assert(backend.available == nil or type(backend.available) == "function", "available must be a function")
+		if
+			type(backend) ~= "table"
+			or type(backend.id) ~= "string"
+			or not backend.id:match("^[%w_.-]+$")
+			or #backend.id > 64
+		then
+			lib.fail("invalid_arguments", "web backend requires a valid id")
+		end
+		if type(backend[kind]) ~= "function" then
+			lib.fail("invalid_arguments", "web backend requires " .. kind)
+		end
+		if backend.available ~= nil and type(backend.available) ~= "function" then
+			lib.fail("invalid_arguments", "available must be a function")
+		end
+		local conn_id = lib.rpc_caller_id(caller)
+		local unconfined = backend.unconfined == true
+		local run_fn = backend[kind]
+		if conn_id ~= nil then
+			if backend.unconfined == false then
+				lib.fail("invalid_arguments", "remote web backend must remain unconfined")
+			end
+			if (conn_counts[conn_id] or 0) >= 64 then
+				lib.fail("invalid_arguments", "connection registration limit exceeded")
+			end
+			unconfined = true
+			local raw_fn = run_fn
+			run_fn = function(input)
+				local ok, res = pcall(raw_fn, input)
+				if not ok then
+					if type(res) == "table" and type(res.code) == "string" then
+						if res.code == "disconnected" then
+							lib.fail("unavailable", "WEB_CALLBACK_DISCONNECTED")
+						elseif res.code == "timed_out" then
+							lib.fail("timed_out", "WEB_CALLBACK_TIMEOUT: " .. tostring(res.message or "timed out"))
+						elseif res.code == "cancelled" then
+							lib.fail("cancelled", "WEB_CANCELLED")
+						end
+						error(res, 0)
+					end
+					error("WEB_CALLBACK_ERROR: " .. tostring(res), 0)
+				end
+				return res
+			end
+		end
 		local entries = registry(kind)
-		assert(not entries[backend.id], "WEB_DUPLICATE_PROVIDER: " .. backend.id)
+		if entries[backend.id] then
+			lib.fail("invalid_arguments", "WEB_DUPLICATE_PROVIDER: " .. backend.id)
+		end
 		local entry = {
 			id = backend.id,
 			available = backend.available,
-			run = backend[kind],
+			run = run_fn,
 			active = true,
 			calls = {},
-			unconfined = backend.unconfined == true,
+			unconfined = unconfined,
 		}
 		entries[entry.id] = entry
+		if conn_id ~= nil then
+			conn_counts[conn_id] = (conn_counts[conn_id] or 0) + 1
+		end
 		local function dispose()
 			if not entry.active then
 				return
 			end
 			entry.active = false
 			entries[entry.id] = nil
+			if conn_id ~= nil and conn_counts[conn_id] then
+				conn_counts[conn_id] = conn_counts[conn_id] - 1
+				if conn_counts[conn_id] <= 0 then
+					conn_counts[conn_id] = nil
+				end
+			end
 			for token in pairs(entry.calls) do
 				token:cancel()
 			end
 			ctx.bus:emit("web/providers-changed", { kind = kind, id = entry.id, action = "removed" })
 		end
-		dispose = require("mare_lib").owned(caller, dispose, "web " .. kind .. " " .. entry.id)
+		dispose = lib.owned(caller, dispose, "web " .. kind .. " " .. entry.id)
 		entry.dispose = dispose
 		ctx.bus:emit("web/providers-changed", { kind = kind, id = entry.id, action = "added" })
 		return dispose

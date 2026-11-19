@@ -2,7 +2,6 @@
 //! dedup and session lookup).
 
 use super::access::ALL_METHODS;
-use super::custom_messages::{register_entry_renderer, register_markdown_transform};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, unregister_tools};
@@ -1228,26 +1227,6 @@ async fn handle(
             };
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
-        }
-        methods::WEB_REGISTER => {
-            let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
-            super::web::register(conn, p).await.map_err(internal)?;
-            Ok(ok())
-        }
-        methods::WEB_UNREGISTER => {
-            let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
-            super::web::unregister(conn, p).await.map_err(internal)?;
-            Ok(ok())
-        }
-        methods::ENTRY_RENDERER => {
-            let ep: proto::EntryRendererParams = params_req(p).map_err(invalid)?;
-            register_entry_renderer(conn, ep).await?;
-            Ok(json!({ "ok": true }))
-        }
-        methods::MARKDOWN_REGISTER_TRANSFORM => {
-            let tp: proto::MarkdownRegisterTransformParams = params(p).map_err(invalid)?;
-            let id = register_markdown_transform(conn, tp).await?;
-            Ok(serde_json::to_value(proto::MarkdownRegisterTransformResult { ok: true, id }).unwrap_or(J::Null))
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;

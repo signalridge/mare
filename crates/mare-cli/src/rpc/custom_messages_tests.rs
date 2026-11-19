@@ -66,20 +66,22 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                             "callback.call" => match msg["params"]["callback"].as_str().unwrap_or("") {
                                 "validate" => json!({ "valid": true }),
                                 "render" => {
-                                    let expanded =
-                                        msg["params"]["arguments"]["opts"]["expanded"].as_bool().unwrap_or(false);
-                                    json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                                    if msg["params"]["arguments"].get("entry").is_some() {
+                                        let expanded =
+                                            msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
+                                        json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                                    } else {
+                                        let expanded =
+                                            msg["params"]["arguments"]["opts"]["expanded"].as_bool().unwrap_or(false);
+                                        json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                                    }
+                                }
+                                "transform" => {
+                                    let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
+                                    json!({ "text": text.replace("RAW", "CLEAN") })
                                 }
                                 _ => json!(null),
                             },
-                            "entry.render" => {
-                                let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
-                                json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
-                            }
-                            "markdown.transform_call" => {
-                                let text = msg["params"]["text"].as_str().unwrap_or("");
-                                json!({ "text": text.replace("RAW", "CLEAN") })
-                            }
                             _ => json!(null),
                         };
                         rpc_send(cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
@@ -95,7 +97,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 "initialize",
                 json!({
                     "protocolVersion": "2.1",
-                    "capabilities": { "callbacks": true, "renderers": true }
+                    "capabilities": { "callbacks": true }
                 }),
                 &mut callbacks,
             )
@@ -122,23 +124,23 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut cr,
                 &mut cw,
                 3,
-                "entry.renderer",
-                json!({ "kind": "disconnect/entry" }),
+                "ui.register_entry_renderer",
+                json!({ "kind": "disconnect/entry", "callbacks": ["render"] }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
+            assert!(reg_entry["result"]["registration_id"].is_string(), "{reg_entry}");
 
             let reg_xform = rpc_call_handling_callbacks(
                 &mut cr,
                 &mut cw,
                 4,
-                "markdown.register_transform",
-                json!({ "messageTypes": ["custom"] }),
+                "ui.register_markdown_transform",
+                json!({ "message_types": ["custom"], "callbacks": ["transform"] }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(reg_xform["result"]["ok"], true, "{reg_xform}");
+            assert!(reg_xform["result"]["registration_id"].is_string(), "{reg_xform}");
 
             let app = rpc_call_handling_callbacks(
                 &mut cr,
@@ -200,8 +202,10 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                             {
                                 callbacks.push(cb_method.to_string());
                                 let result = match cb_method {
-                                    "entry.render" => {
-                                        let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
+                                    "callback.call" if msg["params"]["callback"] == "render" => {
+                                        callbacks.push("callback.call:render".to_string());
+                                        let expanded =
+                                            msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
                                         json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
                                     }
                                     _ => json!(null),
@@ -247,8 +251,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
 
             assert!(callbacks.iter().any(|c| c == "callback.call:validate"), "{callbacks:?}");
             assert!(callbacks.iter().any(|c| c == "callback.call:render"), "{callbacks:?}");
-            assert!(callbacks.iter().any(|c| c == "entry.render"), "{callbacks:?}");
-            assert!(callbacks.iter().any(|c| c == "markdown.transform_call"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "callback.call:transform"), "{callbacks:?}");
 
             // Disconnect the RPC client and wait for the server loop to dispose conn.ctx.
             drop(cw);

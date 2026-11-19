@@ -5541,6 +5541,91 @@
       "type": "object"
     }
   },
+  "ui.register_entry_renderer": {
+    "description": "Register a display-only custom entry renderer owned by the caller.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "render"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "kind",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "ui.register_markdown_transform": {
+    "description": "Register a Markdown transformer for selected message surfaces, owned by the caller.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "message_types": {
+          "items": {
+            "enum": [
+              "user",
+              "assistant",
+              "assistant-thinking",
+              "custom",
+              "summary",
+              "changelog"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "transform"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "type": "object",
+      "required": [
+        "callbacks"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "ui.transform_markdown": {
     "description": "Run registered Markdown transformers for a message surface.",
     "params": {
@@ -5840,6 +5925,90 @@
         "data"
       ],
       "type": "object"
+    }
+  },
+  "web.register_fetch": {
+    "description": "Register a fetch backend owned by the caller; removed on release or disconnect.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "unconfined": {
+          "type": "boolean"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "fetch"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "web.register_search": {
+    "description": "Register a search backend owned by the caller; removed on release or disconnect.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "unconfined": {
+          "type": "boolean"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "search"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "callbacks"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
     }
   },
   "web.search": {

@@ -2,19 +2,18 @@
 
 use crate::{
     AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams,
-    CancelRequestParams, CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EntryRenderParams,
-    EntryRendererParams, EventParams, EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams,
-    FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams,
-    FsWatchResult, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
-    HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult,
-    MarkdownPresentation, MarkdownRegisterTransformParams, MarkdownRegisterTransformResult,
-    MarkdownTransformCallParams, MarkdownTransformResult, McpElicitationParams, McpElicitationResult, Message,
-    ModelsListResult, OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams,
-    PeerInfo, PeerMessageParams, PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult,
-    ProviderRegisterParams, ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams,
-    ProviderUnregisterParams, ProviderUnregisterResult, QueueInputParams, RecordData, RenderCallbackResult,
-    SessionEntriesResult, SessionForkParams, SessionInfo, SessionMessagesResult, SessionNewParams, SessionRecordParams,
-    SessionRecordResult, SessionRecordsParams, SessionResumeParams, SessionRewindParams, StateCompareExchangeRequest,
+    CancelRequestParams, CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
+    EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
+    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, HistoryEvent,
+    HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams, HistorySessionTrace,
+    HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult, MarkdownPresentation,
+    McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult, OptionsGetParams,
+    OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
+    PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams, ProviderRegistration,
+    ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams, ProviderUnregisterResult,
+    QueueInputParams, RecordData, SessionEntriesResult, SessionForkParams, SessionInfo, SessionMessagesResult,
+    SessionNewParams, SessionRecordParams, SessionRecordResult, SessionRecordsParams, SessionResumeParams,
+    SessionRewindParams, StateCompareExchangeRequest,
     StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams,
     ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams,
     ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams,
@@ -171,8 +170,6 @@ pub fn schema() -> Value {
             FS_WATCH: m(s::<FsWatchParams>(), s::<FsWatchResult>()),
             FS_UNWATCH: m(s::<FsUnwatchParams>(), s::<FsUnwatchResult>()),
             UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>()),
-            ENTRY_RENDERER: m(s::<EntryRendererParams>(), s::<OkResult>()),
-            MARKDOWN_REGISTER_TRANSFORM: m(s::<MarkdownRegisterTransformParams>(), s::<MarkdownRegisterTransformResult>()),
         },
         "clientNotifications": {
             TOOL_UPDATE: s::<ToolUpdateParams>(),
@@ -213,8 +210,6 @@ pub fn schema() -> Value {
             UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
             UI_EDITOR: m(s::<UiEditorParams>(), s::<UiEditorResult>()),
             UI_QUESTIONS: m(s::<UiQuestionsParams>(), s::<UiQuestionsResult>()),
-            ENTRY_RENDER: m(s::<EntryRenderParams>(), s::<RenderCallbackResult>()),
-            MARKDOWN_TRANSFORM_CALL: m(s::<MarkdownTransformCallParams>(), s::<MarkdownTransformResult>()),
         },
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
@@ -233,7 +228,6 @@ pub fn schema() -> Value {
             .collect::<serde_json::Map<_, _>>(),
     });
     catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
-    crate::web::extend_schema(&mut catalog);
     catalog_references(&mut catalog, "", "");
     catalog
 }

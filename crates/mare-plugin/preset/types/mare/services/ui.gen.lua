@@ -31,6 +31,17 @@ function M:markdown_forget(id) end
 ---@return mare.MarkdownSnapshot
 function M:markdown_snapshot(id) end
 
+--- Register a display-only custom entry renderer owned by the caller.
+---@param kind string
+---@param opts? {compact?: (fun(entry: table, opts?: { expanded?: boolean }): mare.Node), expanded?: (fun(entry: table, opts?: { expanded?: boolean }): mare.Node), render?: (fun(entry: table, opts?: { expanded?: boolean }): mare.Node)}
+---@return fun() dispose releases this registration
+function M:register_entry_renderer(kind, opts) end
+
+--- Register a Markdown transformer for selected message surfaces, owned by the caller.
+---@param opts? {message_types?: ("user"|"assistant"|"assistant-thinking"|"custom"|"summary"|"changelog")[], transform?: (fun(text: string, ctx?: mare.MarkdownTransformContext): string|{ text: string })}
+---@return fun() dispose releases this registration
+function M:register_markdown_transform(opts) end
+
 --- Run registered Markdown transformers for a message surface.
 ---@param text string
 ---@param opts? {available_width?: integer, is_streaming?: boolean, message_id?: string, message_type?: "user"|"assistant"|"assistant-thinking"|"custom"|"summary"|"changelog", timestamp?: integer}

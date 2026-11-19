@@ -69,12 +69,9 @@ pub mod content;
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
-/// Custom message / session entry / Markdown transform wire types (C10).
-pub mod message;
 /// Outbound peer-client resources and idle subscriptions.
 pub mod peer_client;
 pub mod services;
-pub use message::*;
 
 pub use peer_client::*;
 
@@ -93,8 +90,6 @@ pub mod session_records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
 pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};
-pub mod web;
-pub use web::*;
 /// Session transition wire types.
 pub mod mutation;
 
@@ -407,13 +402,6 @@ pub mod methods {
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
-    pub const WEB_REGISTER: &str = "web.register";
-    pub const WEB_UNREGISTER: &str = "web.unregister";
-    pub const WEB_CALL: &str = "web.call";
-    /// register a host renderer for a display-only custom entry kind
-    pub const ENTRY_RENDERER: &str = "entry.renderer";
-    /// register a host Markdown transformer for selected UI surfaces
-    pub const MARKDOWN_REGISTER_TRANSFORM: &str = "markdown.register_transform";
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_CLIENT_LIST: &str = "peer.client_list";
     pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
@@ -476,10 +464,6 @@ pub mod methods {
     pub const UI_CONFIRM: &str = "ui.confirm";
     pub const UI_EDITOR: &str = "ui.editor";
     pub const UI_QUESTIONS: &str = "ui.questions";
-    /// render a custom session entry registered via `entry.renderer`
-    pub const ENTRY_RENDER: &str = "entry.render";
-    /// invoke a Markdown transformer registered via `markdown.register_transform`
-    pub const MARKDOWN_TRANSFORM_CALL: &str = "markdown.transform_call";
 }
 
 // ---------------------------------------------------------------------------
@@ -538,12 +522,6 @@ pub struct ClientCapabilities {
     /// host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only
     #[serde(default)]
     pub elicitation: bool,
-    /// host answers `web.call` for web search/fetch backends it registers
-    #[serde(default)]
-    pub web: bool,
-    /// host answers `entry.render` and `markdown.transform_call` for renderers/transforms it registers
-    #[serde(default)]
-    pub renderers: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

@@ -16,7 +16,7 @@ function M:kill(opts) end
 function M:resize(opts) end
 
 --- Start a sandboxed piped or PTY child process bound to the caller lifecycle.
----@param opts {command: string[], cwd?: string, env?: table<string, string>, process_id: string, size?: {cols: integer, rows: integer}, tty?: boolean, on_exit?: fun(ev: {process_id: string, exit_code?: integer, output_drain_timed_out?: boolean}), on_output?: (fun(ev: {process_id: string, stream: "stdout"|"stderr"|"pty", data_base64: string}))}
+---@param opts {command: string[], cwd?: string, env?: table<string, string>, process_id: string, size?: {cols: integer, rows: integer}, tty?: boolean, on_exit?: (fun(ev: {process_id: string, exit_code?: integer, output_drain_timed_out?: boolean})), on_output?: (fun(ev: {process_id: string, stream: "stdout"|"stderr"|"pty", data_base64: string}))}
 ---@return {process_id: string}
 function M:spawn(opts) end
 

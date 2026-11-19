@@ -37,20 +37,44 @@ return {
 		errors = {},
 		methods = {
 			register_search = {
-				doc = "Register a search backend owned by the caller; removed automatically on disposal.",
-				expose = "lua",
-				access = "primary",
+				doc = "Register a search backend owned by the caller; removed on release or disconnect.",
+				expose = "both",
+				access = "peer",
 				registration = true,
-				lua = { backend = "mare.WebSearchBackend" },
-				order = { "backend" },
+				params = object({
+					id = { type = "string", minLength = 1, maxLength = 64 },
+					unconfined = boolean,
+				}, { "id" }),
+				order = { "..." },
+				callbacks = {
+					search = {
+						type = "fun(request: table, ctx?: mare.WebCallContext): mare.WebSearchResult",
+						params = object({ request = { type = "object", additionalProperties = true } }, { "request" }),
+						order = { "request" },
+						result = web_search_result,
+					},
+					available = "fun(model?: table): boolean",
+				},
 			},
 			register_fetch = {
-				doc = "Register a fetch backend owned by the caller; removed automatically on disposal.",
-				expose = "lua",
-				access = "primary",
+				doc = "Register a fetch backend owned by the caller; removed on release or disconnect.",
+				expose = "both",
+				access = "peer",
 				registration = true,
-				lua = { backend = "mare.WebFetchBackend" },
-				order = { "backend" },
+				params = object({
+					id = { type = "string", minLength = 1, maxLength = 64 },
+					unconfined = boolean,
+				}, { "id" }),
+				order = { "..." },
+				callbacks = {
+					fetch = {
+						type = "fun(request: table, ctx?: mare.WebCallContext): mare.WebFetchResult",
+						params = object({ request = { type = "object", additionalProperties = true } }, { "request" }),
+						order = { "request" },
+						result = web_fetch_result,
+					},
+					available = "fun(model?: table): boolean",
+				},
 			},
 			list_providers = {
 				doc = "Registered web backends of `kind` sorted by id, each marked `selected` when active.",

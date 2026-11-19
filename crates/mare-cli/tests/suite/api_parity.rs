@@ -120,11 +120,9 @@ const PROTOCOL_LAYER: &[&str] = &[
 const AWAITING_CONTRACT: &[&str] = &[
     "abort",
     "compact",
-    "entry.renderer",
     "follow_up",
     "fs.unwatch",
     "fs.watch",
-    "markdown.register_transform",
     "models.list",
     "peer.client_close",
     "peer.client_connect",
@@ -157,8 +155,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "tools.register",
     "tools.unregister",
     "ui.select.highlight",
-    "web.register",
-    "web.unregister",
 ];
 
 #[test]
@@ -185,14 +181,6 @@ fn rpc_has_no_domain_methods_outside_contracts() {
             "fs watch exemption `{method}` left AWAITING_CONTRACT: drop it here too"
         );
     }
-    // `web.{register,unregister}` stay hand-written until API6 B13b / M7-1.
-    const PENDING_WEB_REGISTRATION_METHODS: &[&str] = &["web.register", "web.unregister"];
-    for method in PENDING_WEB_REGISTRATION_METHODS {
-        assert!(
-            AWAITING_CONTRACT.contains(method),
-            "web exemption `{method}` left AWAITING_CONTRACT: drop it here too"
-        );
-    }
     // B18b-B18d session methods remain in AWAITING_CONTRACT while `contracts/session.lua` covers B18a + SPI.
     const SESSION_REMAINING_BATCHES: &[&str] = &[
         "session.entries",
@@ -216,10 +204,9 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
             // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases;
-            // web.{register,unregister} wait for API6 B13b / M7-1; B18b-d wait for session wave.
+            // B18b-d wait for session wave.
             if *method == "ui.select.highlight"
                 || B8B_FS_WATCH_METHODS.contains(method)
-                || PENDING_WEB_REGISTRATION_METHODS.contains(method)
                 || SESSION_REMAINING_BATCHES.contains(method)
             {
                 continue;
@@ -1449,23 +1436,47 @@ fn web_contract_is_full_and_derived() {
 
     for reg_method in ["register_search", "register_fetch"] {
         let spec = web.methods.get(reg_method).unwrap_or_else(|| panic!("web.{reg_method} missing from contract"));
-        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Lua);
-        assert_eq!(spec.access, mare_kernel::contracts::Access::Primary);
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Both);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Peer);
         assert!(spec.registration);
+        assert!(!spec.remote_callbacks.is_empty(), "web.{reg_method} must declare callback schemas");
     }
 
     let derived_methods = derived();
-    for m in ["web.list_providers", "web.search", "web.fetch"] {
+    for m in ["web.list_providers", "web.search", "web.fetch", "web.register_search", "web.register_fetch"] {
         assert!(derived_methods.contains_key(m), "{m} must be derived from contracts");
     }
-    for old in ["web.providers", "web.selection"] {
+    for old in ["web.providers", "web.selection", "web.register", "web.unregister"] {
         assert!(!derived_methods.contains_key(old), "{old} must not exist in derived contracts");
+    }
+
+    let ui = all.get("ui").expect("ui missing from service contracts");
+    for ui_reg in ["register_entry_renderer", "register_markdown_transform"] {
+        let spec = ui.methods.get(ui_reg).unwrap_or_else(|| panic!("ui.{ui_reg} missing from contract"));
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Both);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Peer);
+        assert!(spec.registration);
+        assert!(!spec.remote_callbacks.is_empty(), "ui.{ui_reg} must declare callback schemas");
+        assert!(derived_methods.contains_key(&format!("ui.{ui_reg}")));
     }
 
     let proto_schema = mare_protocol::schema();
     let proto_methods = proto_schema["methods"].as_object().unwrap();
-    for removed in ["web.providers", "web.selection", "web.search", "web.fetch"] {
+    let proto_callbacks = proto_schema["callbacks"].as_object().unwrap();
+    for removed in [
+        "web.providers",
+        "web.selection",
+        "web.search",
+        "web.fetch",
+        "web.register",
+        "web.unregister",
+        "entry.renderer",
+        "markdown.register_transform",
+    ] {
         assert!(!proto_methods.contains_key(removed), "{removed} must leave mare-protocol schema");
+    }
+    for removed_cb in ["web.call", "entry.render", "markdown.transform_call"] {
+        assert!(!proto_callbacks.contains_key(removed_cb), "{removed_cb} must leave mare-protocol callbacks");
     }
 }
 

@@ -1331,6 +1331,35 @@ function M.caller_name(caller)
 	return ok and type(n) == "string" and n or nil
 end
 
+--- The RPC connection id if `caller` (or an ancestor fiber) belongs to an active RPC connection.
+---@param caller any
+---@return any|nil
+function M.rpc_caller_id(caller)
+	if type(caller) ~= "table" then
+		return nil
+	end
+	local ok, id = pcall(function()
+		local rpc = caller:get("rpc")
+		if not rpc or not rpc.ids then
+			return nil
+		end
+		local f = caller.fiber
+		while f do
+			local conn_id = rpc.ids[f]
+			if conn_id ~= nil then
+				return conn_id
+			end
+			local parent = f.parent and f.parent.fiber
+			if parent == f then
+				break
+			end
+			f = parent
+		end
+		return nil
+	end)
+	return ok and id or nil
+end
+
 --- Follow the optional service `name` (SPEC 3.2, handoff ck2-interface §14.4): set up in `apply`,
 --- returns a getter for the service while it is up, nil otherwise. The getter reads the active
 --- provider on each call (`ctx:get(name)`: strict, only while the provider's fiber is ACTIVE), as
@@ -1668,6 +1697,73 @@ function M.paginate(items, opts)
 	end
 	local next_cursor = end_idx < #items and tostring(end_idx + 1) or nil
 	return { data = mare.json.array(data), next_cursor = next_cursor }
+end
+
+local function strip_json_nulls(value, seen)
+	local json_null = mare.json and mare.json.null
+	if value == nil or (json_null ~= nil and value == json_null) then
+		return nil
+	end
+	if type(value) ~= "table" then
+		return value
+	end
+	seen = seen or {}
+	if seen[value] then
+		error("cyclic render node", 0)
+	end
+	seen[value] = true
+	local out = {}
+	local is_array = mare.json and mare.json.is_array and mare.json.is_array(value)
+	for k, v in pairs(value) do
+		if json_null == nil or v ~= json_null then
+			local cleaned = strip_json_nulls(v, seen)
+			if cleaned ~= nil then
+				out[k] = cleaned
+			end
+		end
+	end
+	seen[value] = nil
+	if is_array and mare.json and mare.json.array then
+		return mare.json.array(out)
+	end
+	return out
+end
+
+--- Normalize a custom message or entry renderer result: unwrap `{node}` / treat `json.null` or `{}`
+--- as `nil`, recursively strip `json.null` optional fields, project secrets, optionally decode wire
+--- images via `node_from_wire`, and validate via `mare.ui.validate_node`.
+function M.normalize_render_result(res, opts)
+	local json_null = mare.json and mare.json.null
+	if res == nil or (json_null ~= nil and res == json_null) then
+		return nil
+	end
+	if type(res) == "table" then
+		if res.node ~= nil then
+			if json_null ~= nil and res.node == json_null then
+				return nil
+			end
+			res = res.node
+		elseif next(res) == nil then
+			return nil
+		end
+	end
+	res = strip_json_nulls(res)
+	if res == nil then
+		return nil
+	end
+	if mare.projection and mare.projection.project then
+		res = mare.projection.project(res, { preserve_invalid = true })
+	end
+	if opts and opts.wire and mare.ui and mare.ui.node_from_wire then
+		res = mare.ui.node_from_wire(res)
+	end
+	if mare.ui and mare.ui.validate_node then
+		local ok, info = mare.ui.validate_node(res)
+		if not ok then
+			error(type(info) == "string" and info or "invalid render node", 0)
+		end
+	end
+	return res
 end
 
 return M

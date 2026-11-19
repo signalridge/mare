@@ -14,26 +14,34 @@ async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
             &h,
             r#"
             local ok, e = pcall(function()
-                U:markdown_transform(function(s) return s end, { message_types = { "bogus" } })
+                U:register_markdown_transform({
+                    transform = function(s) return s end,
+                    message_types = { "bogus" },
+                })
             end)
             assert(not ok, "unknown message_type must fail")
             return tostring(e)
             "#,
         )
         .await;
-        assert!(bad_surface.contains("unknown markdown message_type"), "{bad_surface}");
+        assert!(bad_surface.contains("message_types") && bad_surface.contains("bogus"), "{bad_surface}");
 
         exec(
             &h,
             r#"
             SEEN_CTX = {}
-            REM1 = U:markdown_transform(function(md, ctx)
-                SEEN_CTX[#SEEN_CTX + 1] = ctx
-                return (md:gsub("ANS_TAG", "ANS_OK"):gsub("THINK_TAG", "THINK_OK"):gsub("USER_TAG", "USER_OK"))
-            end) -- default: user, assistant, assistant-thinking
-            REM2 = U:markdown_transform(function(md)
-                return (md:gsub("CUSTOM_TAG", "CUSTOM_OK"))
-            end, { message_types = { "custom", "summary", "changelog" } })
+            REM1 = U:register_markdown_transform({
+                transform = function(md, ctx)
+                    SEEN_CTX[#SEEN_CTX + 1] = ctx
+                    return (md:gsub("ANS_TAG", "ANS_OK"):gsub("THINK_TAG", "THINK_OK"):gsub("USER_TAG", "USER_OK"))
+                end,
+            }) -- default: user, assistant, assistant-thinking
+            REM2 = U:register_markdown_transform({
+                transform = function(md)
+                    return (md:gsub("CUSTOM_TAG", "CUSTOM_OK"))
+                end,
+                message_types = { "custom", "summary", "changelog" },
+            })
             "#,
         )
         .await;

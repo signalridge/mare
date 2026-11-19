@@ -63,7 +63,11 @@ fn luals_type(schema: &Json) -> String {
 fn wrap(t: &str) -> String {
     let has_return =
         t.starts_with("fun(") && t.rsplit_once(')').is_some_and(|(_, tail)| tail.trim_start().starts_with(':'));
-    if t.contains('|') || has_return { format!("({t})") } else { t.to_owned() }
+    if t.contains('|') || has_return || (t.starts_with("fun(") && t.contains("?:")) {
+        format!("({t})")
+    } else {
+        t.to_owned()
+    }
 }
 
 fn object_type(schema: &Json) -> String {

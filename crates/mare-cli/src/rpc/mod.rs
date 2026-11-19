@@ -39,7 +39,6 @@ use mare_protocol::{self as proto, Message, RequestId, methods};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
-mod custom_messages;
 mod dispatch;
 mod forward_approvals;
 mod forward_ui;
@@ -58,7 +57,6 @@ mod services;
 mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
-mod web;
 
 pub use serve::{run, serve, serve_peer};
 
@@ -580,10 +578,6 @@ impl Conn {
             }
             let _ = p.reply.send(Err(error.clone()));
         }
-    }
-
-    async fn call(&self, method: &str, params: J) -> Option<J> {
-        self.call_with_timeout_tagged(method, None, params, Some(self.timeout.get())).await
     }
 
     async fn call_tool(&self, method: &str, call_id: String, params: J) -> Option<J> {

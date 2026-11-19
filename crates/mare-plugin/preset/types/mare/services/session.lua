@@ -403,14 +403,6 @@ function UiService:completion_register(spec) end
 ---@param t {title?: string, questions: mare.UiQuestionItem[], cancel?: mare.Token}
 ---@return mare.UiQuestionsResult|nil, string? error
 function UiService:questions(t) end
----@param kind string
----@param r mare.EntryRenderer|fun(entry: table, opts: {expanded: boolean}): mare.Node
----@return fun() remove
-function UiService:entry_renderer(kind, r) end
----@param fn mare.MarkdownTransformer
----@param opts? {message_types?: mare.MarkdownMessageType[]}
----@return fun() remove
-function UiService:markdown_transform(fn, opts) end
 --- An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending
 --- `order` (ties in registration order) before ui's own routing; the first returning true handles
 --- the event (§14 ordered chains). Withdrawn with the caller.

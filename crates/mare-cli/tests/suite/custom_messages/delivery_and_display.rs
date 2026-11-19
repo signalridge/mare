@@ -139,7 +139,7 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
             C.cordis:on("session/entry", function(ev)
                 table.insert(ENTRY_EVENTS, ev.entry)
             end)
-            U:entry_renderer("milestone/v1", {
+            U:register_entry_renderer("milestone/v1", {
                 compact = function(entry)
                     return ui.Line({ ui.Span("★ " .. tostring(entry.data.label)):hl("MareAccent") })
                 end,
@@ -147,12 +147,16 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
                     return ui.Line({ ui.Span("★ FULL " .. tostring(entry.data.label)):hl("MareAccent") })
                 end,
             })
-            U:entry_renderer("state/hidden", function()
-                return nil
-            end)
-            U:entry_renderer("broken/entry", function()
-                error("boom-entry-render")
-            end)
+            U:register_entry_renderer("state/hidden", {
+                render = function()
+                    return nil
+                end,
+            })
+            U:register_entry_renderer("broken/entry", {
+                render = function()
+                    error("boom-entry-render")
+                end,
+            })
             assert(S:record("milestone/v1", { label = "phase-1" }, { persist = true }))
             assert(S:record("state/hidden", { secret = 42 }, { persist = true }))
             assert(S:record("broken/entry", { x = 1 }, { persist = true }))
@@ -458,7 +462,7 @@ async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_t
                         return ui.Line({ ui.Span(prefix .. (msg.content[1].text or "")):hl("MareAccent") })
                     end,
                 })
-                U:entry_renderer("milestone/exp", {
+                U:register_entry_renderer("milestone/exp", {
                     compact = function(entry)
                         return ui.Line({ ui.Span("★ " .. tostring(entry.data.label)):hl("MareAccent") })
                     end,
@@ -466,7 +470,7 @@ async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_t
                         return ui.Line({ ui.Span("★ FULL " .. tostring(entry.data.label)):hl("MareAccent") })
                     end,
                 })
-                U:entry_renderer("milestone/exp_err", {
+                U:register_entry_renderer("milestone/exp_err", {
                     compact = function(entry)
                         return ui.Line({ ui.Span("COMPACT_SURVIVES " .. tostring(entry.data.label)):hl("MareAccent") })
                     end,
@@ -531,7 +535,7 @@ async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_t
                     return ui.Line({ ui.Span(prefix .. (msg.content[1].text or "")):hl("MareAccent") })
                 end,
             })
-            U:entry_renderer("tui/entry", {
+            U:register_entry_renderer("tui/entry", {
                 compact = function(entry) return ui.Line({ ui.Span("COMPACT_" .. entry.data.v):hl("MareAccent") }) end,
                 expanded = function(entry) return ui.Line({ ui.Span("EXPANDED_" .. entry.data.v):hl("MareAccent") }) end,
             })

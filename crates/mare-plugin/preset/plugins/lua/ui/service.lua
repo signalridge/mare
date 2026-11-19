@@ -113,22 +113,46 @@ return function(D)
 		end, "ui renderer " .. tostring(kind))
 	end
 
-	--- entry_renderer(kind, r) — plugin-scoped mare.ui.entry_renderer
-	function service.entry_renderer(_, caller, kind, r)
-		local remove = U.entry_renderer(kind, r)
-		caller:effect(function()
-			return remove
-		end, "ui entry renderer " .. tostring(kind))
-		return remove
+	--- register_entry_renderer(kind, r) — plugin- and RPC-scoped entry renderer registration
+	function service.register_entry_renderer(_, caller, kind, r)
+		local lib = require("mare_lib")
+		if type(kind) ~= "string" or not kind:match("%S") then
+			lib.fail("invalid_arguments", "entry kind must be a non-empty string")
+		end
+		local target = r
+		if lib.rpc_caller_id(caller) ~= nil then
+			if type(r) ~= "table" or type(r.render) ~= "function" then
+				lib.fail("invalid_arguments", "entry renderer requires render callback")
+			end
+			local cb = r.render
+			target = function(entry, opts)
+				local expanded = type(opts) == "table" and opts.expanded == true or false
+				return lib.normalize_render_result(cb(kind, entry, expanded), { wire = true })
+			end
+		end
+		return lib.owned(caller, U.entry_renderer(kind, target), "ui entry renderer " .. tostring(kind))
 	end
 
-	--- markdown_transform(fn, opts?) — plugin-scoped mare.ui.markdown_transform
-	function service.markdown_transform(_, caller, fn, opts)
-		local remove = U.markdown_transform(fn, opts)
-		caller:effect(function()
-			return remove
-		end, "ui markdown transform")
-		return remove
+	--- register_markdown_transform(opts) — plugin- and RPC-scoped Markdown transform registration
+	function service.register_markdown_transform(_, caller, opts)
+		local lib = require("mare_lib")
+		opts = type(opts) == "table" and opts or {}
+		local fn = opts.transform
+		if type(fn) ~= "function" then
+			lib.fail("invalid_arguments", "`transform` callback is required")
+		end
+		local wrapped = function(text, md_ctx)
+			local out = fn(text, md_ctx)
+			if type(out) == "table" then
+				return out.text
+			end
+			return out
+		end
+		return lib.owned(
+			caller,
+			U.markdown_transform(wrapped, { message_types = opts.message_types }),
+			"ui markdown transform"
+		)
 	end
 
 	--- transform_markdown(text, context?) — run registered markdown transformers
