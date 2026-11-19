@@ -42,36 +42,55 @@ return {
 			end
 		end
 
+		local function to_service_record(record)
+			if type(record) ~= "table" then
+				return record
+			end
+			local out = {}
+			for k, v in pairs(record) do
+				if k == "session_id" then
+					out.subagent_id = v
+				else
+					out[k] = v
+				end
+			end
+			return out
+		end
+
 		lib.service(ctx, "subagent", {
-			spawn = function(_, _, opts)
+			start = function(_, _, opts)
 				require_runtime()
 				local ok, handle_or_err = pcall(mare.subagent.spawn, opts)
 				if not ok then
 					fail_spawn(handle_or_err)
 				end
 				---@cast handle_or_err mare.SubagentHandle
-				return handle_or_err:info()
+				return to_service_record(handle_or_err:info())
 			end,
 			list = function(_, _, opts)
-				local all = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
+				local raw = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
+				local all = {}
+				for i, item in ipairs(raw) do
+					all[i] = to_service_record(item)
+				end
 				return lib.paginate(all, opts)
 			end,
-			get = function(_, _, session_id)
+			get = function(_, _, subagent_id)
 				require_runtime()
-				local info = mare.subagent.get(session_id)
+				local info = mare.subagent.get(subagent_id)
 				if not info then
-					lib.fail("subagent.unknown_subagent", "unknown subagent: " .. tostring(session_id))
+					lib.fail("subagent.unknown_subagent", "unknown subagent: " .. tostring(subagent_id))
 				end
-				return info
+				return to_service_record(info)
 			end,
-			wait = function(_, _, session_id, opts)
+			wait = function(_, _, subagent_id, opts)
 				require_runtime()
 				if type(opts) == "table" and opts.timeout_ms ~= nil then
 					if math.type(opts.timeout_ms) ~= "integer" or opts.timeout_ms < 0 then
 						lib.fail("invalid_arguments", "invalid timeout_ms: must be >= 0")
 					end
 				end
-				local ok, res = pcall(mare.subagent.wait, session_id, opts)
+				local ok, res = pcall(mare.subagent.wait, subagent_id, opts)
 				if not ok then
 					local msg = tostring(res)
 					if msg:find("unknown subagent:", 1, true) then
@@ -81,27 +100,30 @@ return {
 					end
 					error(res, 0)
 				end
-				return res
+				return to_service_record(res)
 			end,
-			steer = function(_, _, session_id, text)
+			steer = function(_, _, subagent_id, text)
 				require_runtime()
-				local ok, delivered = pcall(mare.subagent.steer, session_id, text)
+				local ok, delivered = pcall(mare.subagent.steer, subagent_id, text)
 				if not ok then
 					fail_steer(delivered)
 				end
-				return { delivered = delivered }
+				if not delivered then
+					lib.fail("subagent.steer_rejected", "subagent is already finished: " .. tostring(subagent_id))
+				end
+				return {}
 			end,
-			cancel = function(_, _, session_id)
+			cancel = function(_, _, subagent_id)
 				require_runtime()
-				local ok, cancelled = pcall(mare.subagent.cancel, session_id)
+				local ok, err = pcall(mare.subagent.cancel, subagent_id)
 				if not ok then
-					local msg = tostring(cancelled)
+					local msg = tostring(err)
 					if msg:find("unknown subagent:", 1, true) then
 						lib.fail("subagent.unknown_subagent", msg)
 					end
-					error(cancelled, 0)
+					error(err, 0)
 				end
-				return { cancelled = cancelled }
+				return {}
 			end,
 		})
 		local TAG, TAG_PAT = "subagent-output", "subagent%-output"

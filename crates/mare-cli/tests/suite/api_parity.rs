@@ -1653,7 +1653,7 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
-    const EXEMPT_BOOL_RESULT: &[&str] = &["jobs.kill", "message.append", "subagent.cancel", "subagent.steer"];
+    const EXEMPT_BOOL_RESULT: &[&str] = &["jobs.kill", "message.append"];
     const EXEMPT_NEXT_CURSOR: &[&str] = &["mcp.list_resources", "mcp.list_servers", "web.list_providers"];
     const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
@@ -1684,7 +1684,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "jobs.kill",
         "pkg.remove",
         "session.open_transcript",
-        "subagent.spawn",
         "theme.override",
         "ui.markdown_cancel",
         "ui.markdown_document",
@@ -1694,18 +1693,7 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_STATUS_ENUM: &[&str] = &["jobs.list", "message.append", "session.list", "session.update"];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
-    const EXEMPT_SESSION_SCOPE: &[&str] = &[
-        "jobs.background",
-        "jobs.kill",
-        "jobs.list",
-        "jobs.read",
-        "subagent.cancel",
-        "subagent.get",
-        "subagent.list",
-        "subagent.spawn",
-        "subagent.steer",
-        "subagent.wait",
-    ];
+    const EXEMPT_SESSION_SCOPE: &[&str] = &["jobs.background", "jobs.kill", "jobs.list", "jobs.read"];
     const EXEMPT_LOCAL_ACCESS: &[&str] = &[
         "agent.abort",
         "agent.abort_turn",

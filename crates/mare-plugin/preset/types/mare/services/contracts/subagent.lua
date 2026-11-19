@@ -4,7 +4,7 @@ local S = ...
 local object, string, integer, boolean, page_of = S.object, S.string, S.integer, S.boolean, S.page_of
 local subagent_status = { type = "string", enum = { "running", "completed", "failed", "cancelled" } }
 local subagent_info = object({
-	session_id = { type = "string", description = "Unique session id of the subagent." },
+	subagent_id = { type = "string", description = "Unique identifier (child session id) of the subagent." },
 	name = string,
 	label = string,
 	run_id = string,
@@ -15,32 +15,31 @@ local subagent_info = object({
 	started_at_ms = integer,
 	ended_at_ms = integer,
 	error = string,
-}, { "session_id", "status", "started_at_ms" })
-subagent_info.title = "mare.SubagentInfo"
+}, { "subagent_id", "status", "started_at_ms" })
 local subagent_wait_result = object({
-	session_id = { type = "string", description = "Unique session id of the subagent." },
+	subagent_id = { type = "string", description = "Unique identifier (child session id) of the subagent." },
 	status = subagent_status,
 	timed_out = boolean,
 	text = string,
 	messages = { type = "array", items = { type = "object" } },
 	usage = { type = "object" },
 	error = string,
-}, { "session_id", "status", "timed_out" })
-subagent_wait_result.title = "mare.SubagentWaitResult"
+}, { "subagent_id", "status", "timed_out" })
 return {
 	["subagent"] = {
 		doc = "Isolated child subagents running in host-managed VMs and tasks.",
 		errors = {
-			unknown_subagent = { doc = "no subagent with that session_id or name in this host" },
+			unknown_subagent = { doc = "no subagent with that subagent_id or name in this host" },
 			duplicate_name = { doc = "another subagent already has that name" },
-			spawn_rejected = { doc = "subagent could not be spawned (limit reached, tree closed, or invalid options)" },
-			steer_rejected = { doc = "steering queue for that subagent is full" },
+			spawn_rejected = { doc = "subagent could not be started (limit reached, tree closed, or invalid options)" },
+			steer_rejected = { doc = "steering input was rejected (queue full or subagent already finished)" },
 		},
 		methods = {
-			spawn = {
-				doc = "Spawn an isolated child subagent and return its subagent info.",
+			start = {
+				doc = "Start an isolated child subagent and return its subagent info.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({
 					prompt = string,
 					name = string,
@@ -66,19 +65,21 @@ return {
 				errors = { "duplicate_name", "spawn_rejected" },
 			},
 			list = {
-				doc = "List subagents spawned in this host (optionally paginated by cursor and limit).",
+				doc = "List subagents started in this host (optionally paginated by cursor and limit).",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = S.page_params,
 				order = { "..." },
 				result = page_of(subagent_info),
 			},
 			get = {
-				doc = "Get a subagent by its child session_id (or unique name).",
+				doc = "Get a subagent by its subagent_id (or unique name).",
 				expose = "both",
 				access = "peer",
-				params = object({ session_id = string }, { "session_id" }),
-				order = { "session_id" },
+				scope = "session",
+				params = object({ subagent_id = string }, { "subagent_id" }),
+				order = { "subagent_id" },
 				result = subagent_info,
 				errors = { "unknown_subagent" },
 			},
@@ -86,8 +87,9 @@ return {
 				doc = "Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child).",
 				expose = "both",
 				access = "peer",
-				params = object({ session_id = string, timeout_ms = integer }, { "session_id" }),
-				order = { "session_id", "..." },
+				scope = "session",
+				params = object({ subagent_id = string, timeout_ms = integer }, { "subagent_id" }),
+				order = { "subagent_id", "..." },
 				result = subagent_wait_result,
 				errors = { "unknown_subagent" },
 			},
@@ -95,18 +97,20 @@ return {
 				doc = "Deliver steering input to a running subagent.",
 				expose = "both",
 				access = "peer",
-				params = object({ session_id = string, text = string }, { "session_id", "text" }),
-				order = { "session_id", "text" },
-				result = object({ delivered = boolean }, { "delivered" }),
+				scope = "session",
+				params = object({ subagent_id = string, text = string }, { "subagent_id", "text" }),
+				order = { "subagent_id", "text" },
+				result = object({}),
 				errors = { "unknown_subagent", "steer_rejected" },
 			},
 			cancel = {
 				doc = "Request cancellation of a subagent and its descendants.",
 				expose = "both",
 				access = "peer",
-				params = object({ session_id = string }, { "session_id" }),
-				order = { "session_id" },
-				result = object({ cancelled = boolean }, { "cancelled" }),
+				scope = "session",
+				params = object({ subagent_id = string }, { "subagent_id" }),
+				order = { "subagent_id" },
+				result = object({}),
 				errors = { "unknown_subagent" },
 			},
 		},

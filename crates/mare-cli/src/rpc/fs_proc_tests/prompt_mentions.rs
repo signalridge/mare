@@ -323,7 +323,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                     config: json!({
                         "model": "faux/echo",
                         "permissions": {"preset": "full-access"},
-                        "peer": {"allow": ["subagent.spawn", "subagent.steer", "subagent.wait"]},
+                        "peer": {"allow": ["subagent.start", "subagent.steer", "subagent.wait"]},
                         "plugins": {
                             "provider-faux": {
                                 "script_json": gate_script
@@ -342,36 +342,37 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 let g_task = tokio::task::spawn_local(serve(gate_host.clone(), gsr, gsw, false, std::future::pending()));
                 let (gcr, mut gcw) = tokio::io::split(gc);
                 let mut gcr = BufReader::new(gcr);
-                let _ = call_rpc(&mut gcw, &mut gcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let init = call_rpc(&mut gcw, &mut gcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
                 let fifo_open_path = fifo_path.clone();
                 let fifo_writer_task = tokio::task::spawn_blocking(move || {
                     std::fs::OpenOptions::new().write(true).open(&fifo_open_path)
                 });
 
-                let spawn_res = call_rpc(&mut gcw, &mut gcr, 1, "subagent.spawn", json!({"prompt": "child @secret.txt"})).await;
+                let spawn_res = call_rpc(&mut gcw, &mut gcr, 1, "subagent.start", json!({"session_id": parent_sid, "prompt": "child @secret.txt"})).await;
                 assert!(spawn_res.get("error").is_none(), "{spawn_res}");
-                let subagent_sid = spawn_res["result"]["session_id"].as_str().unwrap().to_string();
+                let subagent_sid = spawn_res["result"]["subagent_id"].as_str().unwrap().to_string();
 
                 let fifo_writer = match tokio::time::timeout(std::time::Duration::from_secs(10), fifo_writer_task).await {
                     Ok(Ok(Ok(f))) => f,
                     other => {
-                        let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": subagent_sid})).await;
+                        let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": parent_sid, "subagent_id": subagent_sid})).await;
                         panic!("steer-gate turn 1 did not open fifo: {other:?}; wait={wait_res}");
                     }
                 };
 
-                let steer_res = call_rpc(&mut gcw, &mut gcr, 2, "subagent.steer", json!({"session_id": subagent_sid, "text": "steered @secret.txt"})).await;
+                let steer_res = call_rpc(&mut gcw, &mut gcr, 2, "subagent.steer", json!({"session_id": parent_sid, "subagent_id": subagent_sid, "text": "steered @secret.txt"})).await;
                 assert!(steer_res.get("error").is_none(), "steer failed: {steer_res}");
-                assert_eq!(steer_res["result"]["delivered"], true, "expected steer delivery: {steer_res}");
+                assert_eq!(steer_res["result"], json!({}), "expected empty steer ack: {steer_res}");
 
                 // Close the write end so `cat gate.fifo` receives EOF and turn 1 completes.
                 drop(fifo_writer);
 
-                let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": subagent_sid})).await;
+                let wait_res = call_rpc(&mut gcw, &mut gcr, 3, "subagent.wait", json!({"session_id": parent_sid, "subagent_id": subagent_sid})).await;
                 assert!(wait_res.get("error").is_none(), "wait failed: {wait_res}");
                 let wait_text = serde_json::to_string(&wait_res).unwrap();
-                assert!(!wait_text.contains("top-secret-body"), "subagent.spawn/steer leaked secret.txt: {wait_text}");
+                assert!(!wait_text.contains("top-secret-body"), "subagent.start/steer leaked secret.txt: {wait_text}");
                 let child_msgs = wait_res["result"]["messages"].as_array().unwrap();
                 assert!(
                     child_msgs.iter().any(|m| {
@@ -382,7 +383,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                     "expected consumed steered message with source=peer: {wait_res}"
                 );
                 let spawn_denied_err =
-                    call_rpc(&mut gcw, &mut gcr, 4, "subagent.cancel", json!({"session_id": subagent_sid})).await;
+                    call_rpc(&mut gcw, &mut gcr, 4, "subagent.cancel", json!({"session_id": parent_sid, "subagent_id": subagent_sid})).await;
                 assert_eq!(
                     spawn_denied_err["error"]["data"]["code"], "denied",
                     "ungranted subagent.cancel must be denied: {spawn_denied_err}"
@@ -392,7 +393,7 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 g_task.await.unwrap();
                 gate_host.shutdown().await;
 
-                // Peer with empty peer.allow is denied on subagent.spawn and subagent.cancel.
+                // Peer with empty peer.allow is denied on subagent.start and subagent.cancel.
                 let bare_host = Host::new(mare_host::HostOptions {
                     cwd: gate_ws.path().to_path_buf(),
                     mode: mare_plugin::Mode::Print,
@@ -409,10 +410,11 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
                 let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
                 let (bcr, mut bcw) = tokio::io::split(bc);
                 let mut bcr = BufReader::new(bcr);
-                let _ = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let binit = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+                let bare_sid = binit["result"]["session_id"].as_str().unwrap().to_string();
                 for (req_id, method, params) in [
-                    (1, "subagent.spawn", json!({"prompt": "denied"})),
-                    (2, "subagent.cancel", json!({"session_id": "any"})),
+                    (1, "subagent.start", json!({"session_id": bare_sid, "prompt": "denied"})),
+                    (2, "subagent.cancel", json!({"session_id": bare_sid, "subagent_id": "any"})),
                 ] {
                     let denied = call_rpc(&mut bcw, &mut bcr, req_id, method, params).await;
                     assert_eq!(denied["error"]["data"]["code"], "denied", "{method} must fail with denied: {denied}");

@@ -5018,38 +5018,39 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "cancelled": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "cancelled"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
   "subagent.get": {
-    "description": "Get a subagent by its child session_id (or unique name).",
+    "description": "Get a subagent by its subagent_id (or unique name).",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
@@ -5078,10 +5079,6 @@
         "seq": {
           "type": "integer"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "started_at_ms": {
           "type": "integer"
         },
@@ -5094,21 +5091,24 @@
           ],
           "type": "string"
         },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        },
         "task": {
           "type": "string"
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "started_at_ms"
       ],
-      "title": "mare.SubagentInfo",
       "type": "object"
     }
   },
   "subagent.list": {
-    "description": "List subagents spawned in this host (optionally paginated by cursor and limit).",
+    "description": "List subagents started in this host (optionally paginated by cursor and limit).",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5118,9 +5118,15 @@
         "limit": {
           "minimum": 1,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -5150,10 +5156,6 @@
               "seq": {
                 "type": "integer"
               },
-              "session_id": {
-                "description": "Unique session id of the subagent.",
-                "type": "string"
-              },
               "started_at_ms": {
                 "type": "integer"
               },
@@ -5166,16 +5168,19 @@
                 ],
                 "type": "string"
               },
+              "subagent_id": {
+                "description": "Unique identifier (child session id) of the subagent.",
+                "type": "string"
+              },
               "task": {
                 "type": "string"
               }
             },
             "required": [
-              "session_id",
+              "subagent_id",
               "status",
               "started_at_ms"
             ],
-            "title": "mare.SubagentInfo",
             "type": "object"
           },
           "type": "array"
@@ -5190,8 +5195,8 @@
       "type": "object"
     }
   },
-  "subagent.spawn": {
-    "description": "Spawn an isolated child subagent and return its subagent info.",
+  "subagent.start": {
+    "description": "Start an isolated child subagent and return its subagent info.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5257,10 +5262,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "prompt"
+        "prompt",
+        "session_id"
       ],
       "type": "object"
     },
@@ -5288,10 +5297,6 @@
         "seq": {
           "type": "integer"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "started_at_ms": {
           "type": "integer"
         },
@@ -5304,16 +5309,19 @@
           ],
           "type": "string"
         },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        },
         "task": {
           "type": "string"
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "started_at_ms"
       ],
-      "title": "mare.SubagentInfo",
       "type": "object"
     }
   },
@@ -5322,29 +5330,26 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "session_id": {
+        "subagent_id": {
           "type": "string"
         },
         "text": {
           "type": "string"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "session_id",
-        "text"
+        "subagent_id",
+        "text",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "delivered": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "delivered"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
@@ -5353,14 +5358,18 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "session_id": {
+        "subagent_id": {
           "type": "string"
         },
         "timeout_ms": {
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
@@ -5377,10 +5386,6 @@
           },
           "type": "array"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "status": {
           "enum": [
             "running",
@@ -5388,6 +5393,10 @@
             "failed",
             "cancelled"
           ],
+          "type": "string"
+        },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
           "type": "string"
         },
         "text": {
@@ -5401,11 +5410,10 @@
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "timed_out"
       ],
-      "title": "mare.SubagentWaitResult",
       "type": "object"
     }
   },

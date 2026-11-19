@@ -11,14 +11,14 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("subagent").expect("subagent contract exists");
     assert!(contract.full, "subagent contract must be full");
 
-    let expected = ["spawn", "list", "get", "wait", "steer", "cancel"];
+    let expected = ["start", "list", "get", "wait", "steer", "cancel"];
     assert_eq!(contract.methods.len(), expected.len(), "unexpected method count: {:?}", contract.methods.keys());
     for name in expected {
         let method = contract.methods.get(name).unwrap_or_else(|| panic!("missing method `{name}`"));
         assert!(method.remote(), "subagent.{name} must be RPC-exposed");
         assert!(method.typed, "subagent.{name} must be typed");
         assert_eq!(method.access_name(), "peer", "subagent.{name} must be peer-grantable");
-        assert_eq!(method.scope_name(), "host", "subagent.{name} must be host-scoped");
+        assert_eq!(method.scope_name(), "session", "subagent.{name} must be session-scoped");
     }
 
     let provider: mlua::Table = lua
@@ -78,38 +78,38 @@ async fn subagent_service_methods_paginate_and_raise_coded_errors() {
             local svc = C.cordis:get("subagent")
             assert(svc, "subagent service must be published")
 
-            local a = svc:spawn({ prompt = "one", name = "alpha" })
-            assert(type(a.session_id) == "string" and a.session_id ~= "")
-            assert(a.id == nil and a.numericId == nil and a.childSessionId == nil)
+            local a = svc:start({ prompt = "one", name = "alpha" })
+            assert(type(a.subagent_id) == "string" and a.subagent_id ~= "")
+            assert(a.id == nil and a.session_id == nil and a.numericId == nil and a.childSessionId == nil)
 
-            local dup_ok, dup_err = pcall(function() return svc:spawn({ prompt = "dup", name = "alpha" }) end)
+            local dup_ok, dup_err = pcall(function() return svc:start({ prompt = "dup", name = "alpha" }) end)
             assert(not dup_ok and dup_err.code == "subagent.duplicate_name", tostring(dup_err))
 
-            local b = svc:spawn({ prompt = "two", name = "beta" })
+            local b = svc:start({ prompt = "two", name = "beta" })
             local page1 = svc:list({ limit = 1 })
             assert(#page1.data == 1 and type(page1.next_cursor) == "string", "expected cursor page")
             local page2 = svc:list({ cursor = page1.next_cursor, limit = 1 })
-            assert(#page2.data == 1 and page1.data[1].session_id ~= page2.data[1].session_id)
+            assert(#page2.data == 1 and page1.data[1].subagent_id ~= page2.data[1].subagent_id)
 
-            local got = svc:get(a.session_id)
-            assert(got.session_id == a.session_id and got.name == "alpha")
+            local got = svc:get(a.subagent_id)
+            assert(got.subagent_id == a.subagent_id and got.name == "alpha")
 
-            local miss_ok, miss_err = pcall(function() return svc:get("missing-session-id") end)
+            local miss_ok, miss_err = pcall(function() return svc:get("missing-subagent-id") end)
             assert(not miss_ok and miss_err.code == "subagent.unknown_subagent", tostring(miss_err))
 
-            local w1 = svc:wait(a.session_id, { timeout_ms = 10000 })
-            local w2 = svc:wait(b.session_id, { timeout_ms = 10000 })
-            assert(w1.session_id == a.session_id and w1.status == "completed" and w1.timed_out == false)
-            assert(w2.session_id == b.session_id and w2.status == "completed")
+            local w1 = svc:wait(a.subagent_id, { timeout_ms = 10000 })
+            local w2 = svc:wait(b.subagent_id, { timeout_ms = 10000 })
+            assert(w1.subagent_id == a.subagent_id and w1.status == "completed" and w1.timed_out == false)
+            assert(w2.subagent_id == b.subagent_id and w2.status == "completed")
 
             local bad_cur_ok, bad_cur_err = pcall(function() return svc:list({ cursor = "1e999" }) end)
             assert(not bad_cur_ok and bad_cur_err.code == "invalid_arguments", tostring(bad_cur_err))
-            local neg_ok, neg_err = pcall(function() return svc:wait(a.session_id, { timeout_ms = -1 }) end)
+            local neg_ok, neg_err = pcall(function() return svc:wait(a.subagent_id, { timeout_ms = -1 }) end)
             assert(not neg_ok and neg_err.code == "invalid_arguments", tostring(neg_err))
-            local steer_done = svc:steer(a.session_id, "too-late")
-            assert(steer_done.delivered == false)
-            local cancel_done = svc:cancel(a.session_id)
-            assert(cancel_done.cancelled == false)
+            local steer_ok, steer_err = pcall(function() return svc:steer(a.subagent_id, "too-late") end)
+            assert(not steer_ok and steer_err.code == "subagent.steer_rejected", tostring(steer_err))
+            local cancel_done = svc:cancel(a.subagent_id)
+            assert(next(cancel_done) == nil)
             return a.name .. ":" .. b.name
             "#,
         )
@@ -149,28 +149,28 @@ async fn subagent_service_cancel_zero_timeout_steer_full_and_identity_by_session
             S:create()
             local parent = S:info()
             assert(parent and parent.id)
-            local child = svc:spawn({ prompt = "hold", name = "held-worker" })
-            local ident = mare.subagent.identity(child.session_id)
-            assert(ident and ident.child_session_id == child.session_id, "identity must accept session_id string")
+            local child = svc:start({ prompt = "hold", name = "held-worker" })
+            local ident = mare.subagent.identity(child.subagent_id)
+            assert(ident and ident.child_session_id == child.subagent_id, "identity must accept subagent_id string")
 
-            local z = svc:wait(child.session_id, { timeout_ms = 0 })
+            local z = svc:wait(child.subagent_id, { timeout_ms = 0 })
             assert(z.timed_out == true and z.status == "running", "zero timeout must return running immediately")
 
-            local rej_ok, rej_err = pcall(function() return svc:spawn({ prompt = "over-cap" }) end)
+            local rej_ok, rej_err = pcall(function() return svc:start({ prompt = "over-cap" }) end)
             assert(not rej_ok and rej_err.code == "subagent.spawn_rejected", tostring(rej_err))
 
             for i = 1, 64 do
-              local s = svc:steer(child.session_id, "s-" .. i)
-              assert(s.delivered == true)
+              local s = svc:steer(child.subagent_id, "s-" .. i)
+              assert(next(s) == nil)
             end
-            local full_ok, full_err = pcall(function() return svc:steer(child.session_id, "overflow") end)
+            local full_ok, full_err = pcall(function() return svc:steer(child.subagent_id, "overflow") end)
             assert(not full_ok and full_err.code == "subagent.steer_rejected", tostring(full_err))
 
-            local c1 = svc:cancel(child.session_id)
-            assert(c1.cancelled == true)
-            local c2 = svc:cancel(child.session_id)
-            assert(c2.cancelled == false)
-            local w = svc:wait(child.session_id, { timeout_ms = 5000 })
+            local c1 = svc:cancel(child.subagent_id)
+            assert(next(c1) == nil)
+            local c2 = svc:cancel(child.subagent_id)
+            assert(next(c2) == nil)
+            local w = svc:wait(child.subagent_id, { timeout_ms = 5000 })
             assert(w.status == "cancelled" or w.status == "completed")
             return "ok"
             "#,
