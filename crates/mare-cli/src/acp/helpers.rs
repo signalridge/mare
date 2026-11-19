@@ -438,6 +438,14 @@ pub(super) async fn config_options(host: &Host) -> Vec<SessionConfigOption> {
             );
         }
     }
+    if let Some(proj) = mare_shared::wire_projection::active_projector(host.lua())
+        && let Ok(mut json) = serde_json::to_value(&out)
+    {
+        proj.project_json(&mut json);
+        if let Ok(projected) = serde_json::from_value(json) {
+            out = projected;
+        }
+    }
     out
 }
 

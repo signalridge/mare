@@ -167,6 +167,12 @@ pub struct Kernel(pub Arc<KernelInner>);
 
 impl Kernel {
     pub fn new(lua: Lua, config: serde_json::Value) -> mlua::Result<Self> {
+        let log = EventLog::new();
+        let extra = mare_protocol::headless::extract_public_extra(&config);
+        if !extra.is_empty() {
+            log.set_public_extra(extra);
+        }
+        log.set_wire_projector_slot(mare_shared::wire_projection::hook_slot(&lua));
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -174,14 +180,7 @@ impl Kernel {
             modules: Mutex::new(Modules::default()),
             state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
             config: Arc::new(Mutex::new(config.clone())),
-            event_log: {
-                let log = EventLog::new();
-                let extra = mare_protocol::headless::extract_public_extra(&config);
-                if !extra.is_empty() {
-                    log.set_public_extra(extra);
-                }
-                log
-            },
+            event_log: log,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),

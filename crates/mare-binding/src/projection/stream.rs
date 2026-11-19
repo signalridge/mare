@@ -28,26 +28,7 @@ impl Stream {
         while !self.pending.is_char_boundary(cut) {
             cut -= 1;
         }
-        let mut consumed = 0;
-        let mut out = String::new();
-        while consumed < cut {
-            let rest = &self.pending[consumed..];
-            let found = self
-                .snapshot
-                .entries
-                .iter()
-                .rev()
-                .filter(|e| rest.starts_with(&e.value))
-                .max_by_key(|e| (e.value.len(), e.active));
-            if let Some(entry) = found {
-                out.push_str(&entry.reference);
-                consumed += entry.value.len();
-            } else {
-                let ch = rest.chars().next().expect("nonempty prefix");
-                out.push(ch);
-                consumed += ch.len_utf8();
-            }
-        }
+        let (out, consumed) = self.snapshot.project_prefix(&self.pending, cut);
         self.pending.drain(..consumed);
         Ok(out)
     }

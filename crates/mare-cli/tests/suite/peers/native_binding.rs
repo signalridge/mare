@@ -271,3 +271,94 @@ fn rpc_client_survives_switch_and_closes_with_rpc_connection() {
     let _ = child.wait();
     receiver.shutdown();
 }
+
+#[tokio::test]
+async fn peer_registry_status_published_and_client_send_project_secrets() {
+    const STATUS_SEC: &str = "PEER_STATUS_SEC_1";
+    const PUB_SEC: &str = "PEER_PUB_SEC_2";
+    const SEND_SEC: &str = "PEER_SEND_SEC_3";
+
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let record = tempfile::NamedTempFile::new().unwrap();
+        let record_path = record.path().to_string_lossy().to_string();
+        let receiver = session_env(
+            json!([]),
+            r#"name = "peer-proj-receiver""#,
+            false,
+            &[("MARE_TEST_INBOUND", &record_path)],
+            &[("capture.lua", CAPTURE)],
+        );
+        let _watch = watchdog(receiver.child.id(), 60);
+
+        // 1. Peer registry non-event fields (`current_status` + `mare.peers.publish`) are projected on disk.
+        let publisher_plugin = format!(
+            r#"return {{
+                name = "status",
+                override = true,
+                provide = {{ "status" }},
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local Status = cordis.class("Status", mare.Service)
+                    function Status:constructor(c) Status.super.constructor(self, c, "status") end
+                    function Status:get()
+                        return {{
+                            state = "idle",
+                            message = "{STATUS_SEC}",
+                            session = {{ id = "s1", path = "/tmp/s1", resume = {{}} }},
+                            cwd = "/tmp",
+                            pid = 1,
+                            seq = 1,
+                        }}
+                    end
+                    KEEP_PEER_PUB_LEASES = {{
+                        mare.projection.register("{STATUS_SEC}"),
+                        mare.projection.register("{PUB_SEC}"),
+                    }}
+                    ctx:plugin(Status)
+                    mare.peers.publish("probe", {{ token = "{PUB_SEC}" }})
+                end
+            }}"#
+        );
+        let publisher =
+            session_env(json!([]), r#"name = "peer-proj-publisher""#, false, &[], &[("status.lua", &publisher_plugin)]);
+        let _pub_watch = watchdog(publisher.child.id(), 60);
+        let reg_text = std::fs::read_to_string(&publisher.json_path).unwrap();
+        assert!(!reg_text.contains(STATUS_SEC), "peer registry status leaked plaintext: {reg_text}");
+        assert!(!reg_text.contains(PUB_SEC), "peer registry plugins leaked plaintext: {reg_text}");
+        assert!(reg_text.matches("[[mare-value:").count() >= 2, "expected projected markers in registry: {reg_text}");
+        publisher.shutdown();
+
+        // 2. `mare.peers.connect():send` projects `text` before crossing the peer socket.
+        let directory = mare_binding::peers::dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("peer_send_probe.lua"),
+            format!(
+                r#"return {{ name = 'peer_send_probe', apply = function(ctx)
+                    KEEP_PEER_SEND_LEASE = mare.projection.register("{SEND_SEC}")
+                    ctx:effect(function()
+                        local client, err = mare.peers.connect('peer-proj-receiver')
+                        assert(client, err and err.message)
+                        mare._proj_peer_client = client
+                        return function() client:close() end
+                    end)
+                end }}"#
+            ),
+        )
+        .unwrap();
+        let host = env.host().user_config(true).build().await;
+        exec(&host, &format!(r#"assert(mare._proj_peer_client:send({{ text = "hi {SEND_SEC}" }}))"#)).await;
+        let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
+        let msg_text = received["text"].as_str().unwrap();
+        assert!(!msg_text.contains(SEND_SEC), "peer send leaked plaintext: {received}");
+        assert!(msg_text.contains("[[mare-value:"), "expected projected peer message: {received}");
+        host.shutdown().await;
+        receiver.shutdown();
+    })
+    .await;
+}

@@ -48,6 +48,16 @@ impl AcpErr {
             Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
         }
     }
+
+    fn project(self, host: &Host) -> Self {
+        let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) else {
+            return self;
+        };
+        match self {
+            Self::InvalidParams(msg) => Self::InvalidParams(proj.project_str(&msg)),
+            Self::Internal(msg) => Self::Internal(proj.project_str(&msg)),
+        }
+    }
 }
 
 struct RestoredSession {
@@ -484,23 +494,27 @@ async fn start_host(
     };
     let host = Host::new(o).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
     if let Err(msg) = crate::report_config_warnings(&host, strict_config) {
+        let err = AcpErr::InvalidParams(msg).project(&host);
         host.shutdown().await;
-        return Err(AcpErr::InvalidParams(msg));
+        return Err(err);
     }
     if let Some(msg) = host.config_error() {
+        let err = AcpErr::Internal(msg).project(&host);
         host.shutdown().await;
-        return Err(AcpErr::Internal(msg));
+        return Err(err);
     }
     crate::report_plugin_warnings(&host);
     if let Err(e) = crate::settle_headless_trust(&host).await {
+        let err = AcpErr::Internal(format!("{e:#}")).project(&host);
         host.shutdown().await;
-        return Err(AcpErr::Internal(format!("{e:#}")));
+        return Err(err);
     }
     if resume.is_some()
         && let Some(err) = crate::headless::resume_error(&host).await
     {
+        let err = AcpErr::InvalidParams(err).project(&host);
         host.shutdown().await;
-        return Err(AcpErr::InvalidParams(err));
+        return Err(err);
     }
     Ok(host)
 }
@@ -523,7 +537,9 @@ impl SessionEntry {
                 // a config mutation reaches the plugin tree: it waits out a reload in progress
                 // (prompts wait in Host::frontend, cancel does not wait)
                 cfg_host.kernel.reload_barrier().await;
-                let res = set_config_option(&cfg_host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
+                let res = set_config_option(&cfg_host, &config_id, &value)
+                    .await
+                    .map_err(|e| AcpErr::InvalidParams(e).project(&cfg_host));
                 let _ = reply.send(res);
             }
         });
@@ -601,8 +617,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         };
                         let cancel = CancellationToken::new();
                         if let Err(e) = approvals::install(&host, &id, &conn, cancel.clone()) {
+                            let err = AcpErr::Internal(e.to_string()).project(&host);
                             host.shutdown().await;
-                            let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                            let _ = reply.send(Err(err));
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
@@ -659,23 +676,30 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
                             continue;
                         }
-                        let updates = if replay {
+                        let mut updates = if replay {
                             match call_service(&host, "agent", "messages", vec![]).await {
                                 Ok(J::Array(msgs)) => messages_to_updates(&msgs),
                                 Ok(_) => Vec::new(),
                                 Err(e) => {
+                                    let err = AcpErr::Internal(e.to_string()).project(&host);
                                     host.shutdown().await;
-                                    let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                    let _ = reply.send(Err(err));
                                     continue;
                                 }
                             }
                         } else {
                             Vec::new()
                         };
+                        if let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) {
+                            for u in &mut updates {
+                                proj.project_json(u);
+                            }
+                        }
                         let cancel = CancellationToken::new();
                         if let Err(e) = approvals::install(&host, &session_id, &conn, cancel.clone()) {
+                            let err = AcpErr::Internal(e.to_string()).project(&host);
                             host.shutdown().await;
-                            let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                            let _ = reply.send(Err(err));
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
@@ -717,9 +741,12 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         async move {
                             let report = host.shutdown_report().await;
                             if report.stop_unconfirmed() {
-                                Err(format!(
-                                    "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
-                                    report.unconfirmed_tasks, report.unconfirmed_trees
+                                Err(mare_shared::wire_projection::project_str(
+                                    host.lua(),
+                                    &format!(
+                                        "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
+                                        report.unconfirmed_tasks, report.unconfirmed_trees
+                                    ),
                                 ))
                             } else {
                                 Ok(())
@@ -766,7 +793,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     if !images.is_empty()
                         && let Err(err) = image_refusal(&host).await
                     {
-                        let _ = reply.send(Err(err));
+                        let _ = reply.send(Err(err.project(&host)));
                         return;
                     }
                     let cursor = host
@@ -812,7 +839,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         Ok(()) => stop,
                         Err(e) => Err(AcpErr::Internal(e)),
                     };
-                    let _ = reply.send(stop);
+                    let _ = reply.send(stop.map_err(|e| e.project(&host)));
                 });
             }
         }

@@ -236,7 +236,7 @@ impl ConsumerSlot {
 struct EventLogState {
     limits: EventLogLimits,
     public_extra: Vec<String>,
-    wire_projector: Option<mare_shared::wire_projection::WireProjector>,
+    wire_projector: mare_shared::wire_projection::WireProjectorSlot,
     epoch_counter: u64,
     session_id: Option<String>,
     session_epoch: String,
@@ -257,7 +257,7 @@ impl Default for EventLogState {
         Self {
             limits: EventLogLimits::default(),
             public_extra: Vec::new(),
-            wire_projector: None,
+            wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
             epoch_counter: 1,
             session_id: None,
             session_epoch: "#1".to_string(),
@@ -287,10 +287,7 @@ fn encode_wire_event(
     let session_id = st.session_id.as_deref();
     let session_epoch = &st.session_epoch;
     let projected_data;
-    let data = if apply_projector
-        && let Some(proj) = st.wire_projector.as_ref()
-        && proj.is_active()
-    {
+    let data = if apply_projector && let Some(proj) = st.wire_projector.active() {
         let mut copy = data.clone();
         proj.project_json(&mut copy);
         projected_data = copy;
@@ -377,6 +374,15 @@ impl EventLog {
 
     pub fn set_public_extra(&self, extra: Vec<String>) {
         self.lock().public_extra = extra;
+    }
+
+    /// Bind a VM-shared projector slot eagerly so pure-Rust `admit_json` calls also project.
+    pub(crate) fn set_wire_projector_slot(&self, slot: mare_shared::wire_projection::WireProjectorSlot) {
+        self.lock().wire_projector = slot;
+    }
+
+    pub fn set_wire_projector(&self, projector: mare_shared::wire_projection::WireProjector) {
+        self.lock().wire_projector.set(projector);
     }
 
     /// Initialize or update session identity at startup (`#1` reused if log is still empty at seq 1).
@@ -471,30 +477,18 @@ impl EventLog {
         record_drop_for_matching_locked(&mut st, event);
     }
 
-    /// Admit an already-projected JSON event into the session log.
+    /// Admit a JSON event into the session log, projecting through the VM wire projector if active.
     ///
     /// Oversized or unencodable events never enter the log and take no `seq`: instead every
     /// matching external stream consumer receives `Dropped { count }`, and `Err` is returned only
     /// on JSON serialization failure so the kernel can record a diagnostic without throwing to
     /// the emitter.
-    pub async fn admit_json(&self, event: &str, payload: Value) -> Result<(), String> {
-        self.admit_json_projected(event, payload, None).await
-    }
-
-    pub async fn admit_json_projected(
-        &self,
-        event: &str,
-        mut payload: Value,
-        projector: Option<mare_shared::wire_projection::WireProjector>,
-    ) -> Result<(), String> {
+    pub async fn admit_json(&self, event: &str, mut payload: Value) -> Result<(), String> {
         if headless::is_process_only(event) {
             return Ok(());
         }
         let encoded = {
             let mut st = self.lock();
-            if st.wire_projector.is_none() && projector.is_some() {
-                st.wire_projector = projector;
-            }
             let public = headless::is_public_with(event, &st.public_extra);
             let mut filter_wants = false;
             let mut headless_required = false;
@@ -516,7 +510,7 @@ impl EventLog {
             let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
             let retain = def.is_some_and(|d| d.retain);
             let ignorable = def.is_some_and(|d| d.ignorable);
-            if let Some(proj) = st.wire_projector.as_ref().filter(|p| p.is_active()) {
+            if let Some(proj) = st.wire_projector.active() {
                 proj.project_json(&mut payload);
             }
             let turn_id = derive_turn_id(&st, event, &payload);
@@ -1138,8 +1132,7 @@ impl Kernel {
                 return;
             }
         };
-        let projector = mare_shared::wire_projection::hook(self.lua());
-        if let Err(err) = self.0.event_log.admit_json_projected(event, payload, projector).await {
+        if let Err(err) = self.0.event_log.admit_json(event, payload).await {
             self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
         }
     }
@@ -1314,25 +1307,30 @@ mod event_log_tests {
             }),
             Arc::new(|s| s.to_owned()),
             Arc::new(|b| b.to_vec()),
+            Arc::new(|| {
+                struct NoopStream;
+                impl mare_shared::wire_projection::ByteStreamProjector for NoopStream {
+                    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+                        chunk.to_vec()
+                    }
+                    fn finish(&mut self) -> Vec<u8> {
+                        Vec::new()
+                    }
+                }
+                Box::new(NoopStream)
+            }),
         );
+        log.set_wire_projector(projector);
         let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
 
         // Inactive: zero projector invocations.
-        log.admit_json_projected("agent/tool-start", serde_json::json!({ "text": "plain" }), Some(projector.clone()))
-            .await
-            .unwrap();
+        log.admit_json("agent/tool-start", serde_json::json!({ "text": "plain" })).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive registry must not invoke projector");
         let _ = cursor.try_recv().unwrap().unwrap();
 
         // Active: both `wire_json` and ACP-consumed `TapEvent.payload` carry the projected value.
         has_entries.store(true, Ordering::Release);
-        log.admit_json_projected(
-            "agent/tool-start",
-            serde_json::json!({ "text": "leak RAW_SECRET_99 here" }),
-            Some(projector),
-        )
-        .await
-        .unwrap();
+        log.admit_json("agent/tool-start", serde_json::json!({ "text": "leak RAW_SECRET_99 here" })).await.unwrap();
         assert!(calls.load(Ordering::SeqCst) >= 1);
         let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
             panic!("expected event");
@@ -1340,5 +1338,66 @@ mod event_log_tests {
         assert!(!event.wire_json.contains("RAW_SECRET_99"));
         assert!(!event.payload.to_string().contains("RAW_SECRET_99"));
         assert_eq!(event.payload["text"], "leak [[mare-value:redacted]] here");
+    }
+
+    #[tokio::test]
+    async fn kernel_binds_projector_slot_eagerly_for_pure_rust_admit_and_pending_retained_flush() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct NoopByteStream;
+        impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
+            fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+                chunk.to_vec()
+            }
+            fn finish(&mut self) -> Vec<u8> {
+                Vec::new()
+            }
+        }
+
+        // Kernel::new before wire_projection::install must still project pure-Rust admit_json calls.
+        let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        mare_shared::wire_projection::install(
+            kernel.lua(),
+            mare_shared::wire_projection::WireProjector::new(
+                Arc::clone(&flag),
+                Arc::new(|val| {
+                    if let Some(obj) = val.as_object_mut()
+                        && let Some(Value::String(s)) = obj.get_mut("message")
+                    {
+                        *s = s.replace("PURE_RUST_SEC", "[[mare-value:rust]]");
+                    }
+                }),
+                Arc::new(|s| s.to_owned()),
+                Arc::new(|b| b.to_vec()),
+                Arc::new(|| Box::new(NoopByteStream)),
+            ),
+        );
+
+        let log = kernel.event_log();
+        log.set_limits(EventLogLimits { capacity: 1, ..EventLogLimits::default() });
+        let (_tap, mut hcursor) = log.open_headless_cursor(Arc::new(|name| {
+            Some(HeadlessSelection { selected: true, required: name == "agent/start" })
+        }));
+
+        // Pin capacity=1 with a required entry so `status/changed` is deferred into `pending_retained`,
+        // then register the secret before draining and committing the retained entry.
+        log.admit_json("agent/start", serde_json::json!({ "turn_id": "t1" })).await.unwrap();
+        log.admit_json("status/changed", serde_json::json!({ "message": "deferred PURE_RUST_SEC" })).await.unwrap();
+        flag.store(true, Ordering::Release);
+        let first = hcursor.recv().await.unwrap();
+        assert!(matches!(first.record, HeadlessRecord::Event(_)));
+
+        // Direct pure-Rust `admit_json` without any prior Lua `tap_event` projects both entries.
+        log.admit_json("status/changed", serde_json::json!({ "message": "direct PURE_RUST_SEC" })).await.unwrap();
+        let flushed = hcursor.recv().await.unwrap();
+        let HeadlessRecord::Event(ev1) = flushed.record else { panic!("expected retained event") };
+        assert!(!ev1.wire_json.contains("PURE_RUST_SEC"), "retained wire leaked: {}", ev1.wire_json);
+        assert!(ev1.wire_json.contains("[[mare-value:rust]]"), "retained wire not projected: {}", ev1.wire_json);
+
+        let direct = hcursor.recv().await.unwrap();
+        let HeadlessRecord::Event(ev2) = direct.record else { panic!("expected direct event") };
+        assert!(!ev2.wire_json.contains("PURE_RUST_SEC"), "direct wire leaked: {}", ev2.wire_json);
+        assert!(ev2.wire_json.contains("[[mare-value:rust]]"), "direct wire not projected: {}", ev2.wire_json);
     }
 }

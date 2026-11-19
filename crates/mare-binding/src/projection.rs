@@ -105,20 +105,20 @@ impl UserData for Lease {
     }
 }
 impl Registry {
-    fn project(&self, input: &str) -> String {
-        if self.entries.is_empty() {
-            return input.to_owned();
-        }
+    /// Project characters up to `cut` (a valid UTF-8 byte boundary in `input`) using full `input`
+    /// for longest-match lookahead. Returns `(projected, consumed_bytes)`.
+    pub(super) fn project_prefix(&self, input: &str, cut: usize) -> (String, usize) {
+        let mut consumed = 0;
         let mut out = String::new();
-        let mut rest = input;
-        while !rest.is_empty() {
+        while consumed < cut {
+            let rest = &input[consumed..];
             // References are opaque; never run literal replacement inside them.
             if rest.starts_with(PREFIX)
                 && let Some(end) = rest.find("]]")
                 && self.entries.iter().any(|e| e.reference == rest[..end + 2])
             {
                 out.push_str(&rest[..end + 2]);
-                rest = &rest[end + 2..];
+                consumed += end + 2;
                 continue;
             }
             let found = self
@@ -129,14 +129,21 @@ impl Registry {
                 .max_by_key(|e| (e.value.len(), e.active));
             if let Some(e) = found {
                 out.push_str(&e.reference);
-                rest = &rest[e.value.len()..];
+                consumed += e.value.len();
             } else {
                 let c = rest.chars().next().expect("nonempty");
                 out.push(c);
-                rest = &rest[c.len_utf8()..];
+                consumed += c.len_utf8();
             }
         }
-        out
+        (out, consumed)
+    }
+
+    fn project(&self, input: &str) -> String {
+        if self.entries.is_empty() {
+            return input.to_owned();
+        }
+        self.project_prefix(input, input.len()).0
     }
     fn restore(&self, input: &str) -> mlua::Result<String> {
         let mut out = String::new();
@@ -423,6 +430,78 @@ pub fn authorize(
     })
 }
 
+struct ByteStream {
+    registry: Arc<Mutex<Registry>>,
+    pending: Vec<u8>,
+}
+
+impl ByteStream {
+    fn take(&mut self, finish: bool) -> Vec<u8> {
+        let Some(snapshot) = snapshot_if_nonempty(&self.registry) else {
+            return std::mem::take(&mut self.pending);
+        };
+        let longest = snapshot.entries.iter().map(|e| e.value.len()).max().unwrap_or(1);
+        let raw_limit =
+            if finish { self.pending.len() } else { self.pending.len().saturating_sub(longest.saturating_sub(1)) };
+        let mut pos = 0usize;
+        let mut consumed = 0usize;
+        let mut out = Vec::new();
+        for chunk in self.pending.utf8_chunks() {
+            if pos >= raw_limit {
+                break;
+            }
+            let valid = chunk.valid();
+            let invalid = chunk.invalid();
+            if !valid.is_empty() {
+                let valid_end = pos + valid.len();
+                if valid_end > raw_limit {
+                    let mut local_cut = raw_limit - pos;
+                    while !valid.is_char_boundary(local_cut) {
+                        local_cut -= 1;
+                    }
+                    let (projected, used) = snapshot.project_prefix(valid, local_cut);
+                    out.extend_from_slice(projected.as_bytes());
+                    consumed = pos + used;
+                    break;
+                }
+                let (projected, used) = snapshot.project_prefix(valid, valid.len());
+                out.extend_from_slice(projected.as_bytes());
+                consumed = pos + used;
+            }
+            let pos_inv = pos + valid.len();
+            if !invalid.is_empty() {
+                let at_end = pos_inv + invalid.len() == self.pending.len();
+                let truncated_utf8 =
+                    !finish && at_end && std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none());
+                if truncated_utf8 || pos_inv >= raw_limit {
+                    break;
+                }
+                out.extend_from_slice(invalid);
+                consumed = pos_inv + invalid.len();
+            }
+            pos = pos_inv + invalid.len();
+        }
+        self.pending.drain(..consumed);
+        out
+    }
+}
+
+impl mare_shared::wire_projection::ByteStreamProjector for ByteStream {
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        self.pending.extend_from_slice(chunk);
+        self.take(false)
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        self.take(true)
+    }
+}
+
+fn snapshot_if_nonempty(reg: &Mutex<Registry>) -> Option<Registry> {
+    let guard = reg.lock().expect("projection registry unavailable");
+    (!guard.entries.is_empty()).then(|| guard.clone())
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let state_val = State::default();
     lua.set_app_data(state_val.clone());
@@ -430,35 +509,22 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let r_json = Arc::clone(&state_val.0);
     let r_str = Arc::clone(&state_val.0);
     let r_bytes = Arc::clone(&state_val.0);
+    let r_stream = Arc::clone(&state_val.0);
     let projector = mare_shared::wire_projection::WireProjector::new(
         has_entries,
         Arc::new(move |value| {
-            let guard = r_json.lock().expect("projection registry unavailable");
-            if guard.entries.is_empty() {
-                return;
-            }
-            let r = guard.clone();
-            drop(guard);
+            let Some(r) = snapshot_if_nonempty(&r_json) else { return };
             JsonProjector(Some(r)).project_json(value);
         }),
-        Arc::new(move |input| {
-            let guard = r_str.lock().expect("projection registry unavailable");
-            if guard.entries.is_empty() {
-                return input.to_owned();
-            }
-            let r = guard.clone();
-            drop(guard);
-            r.project(input)
+        Arc::new(move |input| match snapshot_if_nonempty(&r_str) {
+            Some(r) => r.project(input),
+            None => input.to_owned(),
         }),
-        Arc::new(move |bytes| {
-            let guard = r_bytes.lock().expect("projection registry unavailable");
-            if guard.entries.is_empty() {
-                return bytes.to_vec();
-            }
-            let r = guard.clone();
-            drop(guard);
-            r.project_bytes(bytes)
+        Arc::new(move |bytes| match snapshot_if_nonempty(&r_bytes) {
+            Some(r) => r.project_bytes(bytes),
+            None => bytes.to_vec(),
         }),
+        Arc::new(move || Box::new(ByteStream { registry: Arc::clone(&r_stream), pending: Vec::new() })),
     );
     mare_shared::wire_projection::install(lua, projector);
     let api = lua.create_table()?;
@@ -912,5 +978,46 @@ mod tests {
         )
         .exec()
         .unwrap();
+    }
+
+    #[test]
+    fn byte_stream_handles_every_split_including_utf8_and_invalid_bytes() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.load(
+            r#"
+            KEEP_A = mare.projection.register("FAKE_秘密_secret")
+            KEEP_B = mare.projection.register("FAKE_秘密_secret_long")
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let proj = mare_shared::wire_projection::hook(&lua).unwrap();
+        let input: Vec<u8> =
+            b"prefix FAKE_\xe7\xa7\x98\xe5\xaf\x86_secret_long \xff mid FAKE_\xe7\xa7\x98\xe5\xaf\x86_secret tail"
+                .to_vec();
+        let expected = proj.project_bytes(&input);
+        assert!(!String::from_utf8_lossy(&expected).contains("FAKE_"));
+        assert!(expected.contains(&0xff));
+
+        for split in 0..=input.len() {
+            let mut stream = proj.byte_stream();
+            let mut out = stream.push(&input[..split]);
+            out.extend_from_slice(&stream.push(&input[split..]));
+            out.extend_from_slice(&stream.finish());
+            assert_eq!(out, expected, "split={split}");
+            assert!(stream.finish().is_empty());
+        }
+
+        // Byte-by-byte streaming across every UTF-8 byte boundary also matches whole-buffer output.
+        let mut per_byte = proj.byte_stream();
+        let mut out = Vec::new();
+        for b in &input {
+            out.extend_from_slice(&per_byte.push(std::slice::from_ref(b)));
+        }
+        out.extend_from_slice(&per_byte.finish());
+        assert_eq!(out, expected);
     }
 }

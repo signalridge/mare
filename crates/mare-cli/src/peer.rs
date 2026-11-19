@@ -69,6 +69,15 @@ fn current_status(host: &Host) -> J {
         .unwrap_or(J::Null)
 }
 
+fn write_projected_self(proj: Option<&mare_shared::wire_projection::WireProjector>, entry: &J) -> std::io::Result<()> {
+    if let Some(proj) = proj.filter(|p| p.is_active()) {
+        let mut projected = entry.clone();
+        proj.project_json(&mut projected);
+        return peers::write_self(&projected);
+    }
+    peers::write_self(entry)
+}
+
 /// Admit a connection only from the same OS user (SPEC §5.11): Unix compares the socket's
 /// peer uid (SO_PEERCRED / getpeereid); Windows relies on the pipe's DACL (this user's SID and
 /// SYSTEM only, mare-binding `platform/pipe.rs`).
@@ -119,8 +128,9 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         "status": current_status(host),
     })));
     let mut published = peers::published(host.lua());
+    let projector = mare_shared::wire_projection::hook(host.lua());
     set_plugins(&mut entry.borrow_mut(), &published.borrow_and_update());
-    peers::write_self(&entry.borrow())?;
+    write_projected_self(projector.as_ref(), &entry.borrow())?;
 
     // accept loop: every connection is a secondary RPC frontend with its own ctx
     let h = host.clone();
@@ -184,7 +194,7 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
             if peers::self_entry().is_none() {
                 break; // unregistered (shutting down)
             }
-            if let Err(e) = peers::write_self(&e2.borrow()) {
+            if let Err(e) = write_projected_self(projector.as_ref(), &e2.borrow()) {
                 tracing::warn!("peer registry: {e}");
             }
         }

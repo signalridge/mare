@@ -811,3 +811,155 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     assert!(stdout.contains("\"type\":\"probe/raw\""), "expected probe/raw line in headless --json:\n{stdout}");
     assert!(stdout.contains("[[mare-value:"), "expected projection placeholder in headless --json:\n{stdout}");
 }
+
+#[test]
+fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_error() {
+    use base64::Engine as _;
+
+    const ERR_SEC: &str = "RPC_ERR_SEC_11";
+    const PROC_SEC: &str = "SPLIT_SEC_RET_22";
+    const PLAIN_SEC: &str = "PLAIN_HEADLESS_SEC_33";
+    const RESUME_SEC: &str = "RESUME_ERR_SEC_44";
+
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    let plugins = config.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("exit-paths.lua"),
+        format!(
+            r#"
+            return {{
+                name = "exit-paths",
+                provide = {{ "err_probe" }},
+                contracts = {{
+                    ["err_probe"] = {{
+                        errors = {{ refused = {{ doc = "coded error carrying secret" }} }},
+                        methods = {{
+                            boom = {{
+                                doc = "fail with raw secret",
+                                expose = "both",
+                                errors = {{ "refused" }},
+                                params = {{ type = "object", additionalProperties = false }},
+                                result = {{ type = "null" }},
+                            }},
+                        }},
+                    }},
+                }},
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local lib = require("mare_lib")
+                    local Svc = cordis.class("ErrProbeService", mare.Service)
+                    function Svc:constructor(c)
+                        Svc.super.constructor(self, c, "err_probe")
+                    end
+                    function Svc:boom()
+                        lib.fail("err_probe.refused", "failed {ERR_SEC}")
+                    end
+                    KEEP_LEASES = {{
+                        mare.projection.register("{ERR_SEC}"),
+                        mare.projection.register("{PROC_SEC}"),
+                        mare.projection.register("{PLAIN_SEC}"),
+                        mare.projection.register("{RESUME_SEC}"),
+                    }}
+                    ctx:plugin(Svc)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": format!("reply {PLAIN_SEC}") }])).unwrap())
+        .unwrap();
+
+    // 1. Non-contract RPC error response path (`Conn::send`) + chunk-split `proc_rpc` output.
+    let mut rpc_child = mare_cmd()
+        .args(["--rpc", "--no-session", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(rpc_child.stdout.take().unwrap()), rpc_child.stdin.take().unwrap());
+    assert!(rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null)).get("error").is_none());
+
+    let boom = rpc
+        .call("services.call", json!({ "service": "err_probe", "method": "boom", "arguments": {} }), |_| json!(null));
+    let boom_str = boom.to_string();
+    assert!(boom.get("error").is_some(), "expected error response: {boom}");
+    assert!(!boom_str.contains(ERR_SEC), "RPC error leaked plaintext: {boom}");
+    assert!(boom_str.contains("[[mare-value:"), "expected projection placeholder in RPC error: {boom}");
+
+    let py = "import sys\nsys.stdout.write('marker-0123456789abcdef SPLIT_SEC_')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdout.write('RET_22 done\\n')\nsys.stdout.flush()\n";
+    let spawn_res =
+        rpc.call("process.spawn", json!({ "processHandle": "p-split", "command": ["python3", "-c", py] }), |_| {
+            json!(null)
+        });
+    assert!(spawn_res.get("error").is_none(), "{spawn_res}");
+    let mut combined = String::new();
+    let mut write_id: Option<serde_json::Value> = None;
+    loop {
+        let msg = rpc.read();
+        if msg["method"] == "process/outputDelta" {
+            let b64 = msg["params"]["dataBase64"].as_str().unwrap();
+            let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+            assert!(!decoded.contains(PROC_SEC), "chunk leaked raw secret: {decoded:?}");
+            combined.push_str(&decoded);
+            if write_id.is_none() && combined.contains("marker-") {
+                let req_id = rpc.request(
+                    "process.write",
+                    json!({
+                        "processHandle": "p-split",
+                        "dataBase64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
+                    }),
+                );
+                write_id = Some(json!(req_id));
+            }
+        } else if msg.get("method").is_none() && Some(&msg["id"]) == write_id.as_ref() {
+            assert!(msg.get("error").is_none(), "process.write failed: {msg}");
+        } else if msg["method"] == "process/exited" {
+            assert_eq!(msg["params"]["exitCode"], 0, "{msg}");
+            break;
+        }
+    }
+    assert!(write_id.is_some(), "never observed first chunk before process exited: {combined:?}");
+    assert!(!combined.contains(PROC_SEC), "reconstructed process output leaked secret: {combined:?}");
+    assert!(combined.starts_with("marker-0123456789abcdef [[mare-value:"), "unexpected start: {combined:?}");
+    assert!(combined.ends_with("]] done\n"), "unexpected end: {combined:?}");
+    assert!(rpc.call("shutdown", json!({}), |_| json!(null)).get("error").is_none());
+    assert_eq!(rpc_child.wait().unwrap().code(), Some(0));
+
+    // 2. Plain-text headless (`-p --no-session`) projects `settled.text` without `--json`.
+    let plain_out = mare_cmd()
+        .args(["-p", "--no-session", "--model", "faux/echo", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    assert!(plain_out.status.success(), "{}", String::from_utf8_lossy(&plain_out.stderr));
+    let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
+    assert!(!plain_stdout.contains(PLAIN_SEC), "plain headless leaked secret: {plain_stdout}");
+    assert!(plain_stdout.contains("reply [[mare-value:"), "expected projected plain output: {plain_stdout}");
+
+    // 3. Headless `handle_resume_error` (`--json --resume <missing-secret>`) projects both JSON and stderr.
+    let res_out = mare_cmd()
+        .args(["-p", "--json", "--resume", RESUME_SEC, "--model", "faux/echo", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    assert_eq!(res_out.status.code(), Some(1));
+    let res_stdout = String::from_utf8_lossy(&res_out.stdout);
+    let res_stderr = String::from_utf8_lossy(&res_out.stderr);
+    assert!(!res_stdout.contains(RESUME_SEC), "resume error stdout leaked secret: {res_stdout}");
+    assert!(res_stdout.contains("\"type\":\"turn.failed\""), "missing turn.failed: {res_stdout}");
+    assert!(res_stdout.contains("[[mare-value:"), "expected projected resume error in stdout: {res_stdout}");
+    assert!(!res_stderr.contains(RESUME_SEC), "resume error stderr leaked secret: {res_stderr}");
+    assert!(res_stderr.contains("[[mare-value:"), "expected projected resume error in stderr: {res_stderr}");
+}

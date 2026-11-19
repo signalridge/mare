@@ -2078,3 +2078,105 @@ fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_repor
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_fallback_projects_permission_requests_and_error_responses() {
+    const PERM_SEC: &str = "ACP_NON_EVT_PERM_SEC_33";
+    const ERR_SEC: &str = "ACP_NON_EVT_ERR_SEC_44";
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("acp-non-event-probe.lua"),
+        format!(
+            r#"return {{
+                name = "acp-non-event-probe",
+                inject = {{ "tools", "policy" }},
+                apply = function(ctx)
+                    KEEP_ACP_LEASES = {{
+                        mare.projection.register("{PERM_SEC}"),
+                        mare.projection.register("{ERR_SEC}"),
+                    }}
+                    ctx.tools:register("custom_probe", {{
+                        description = "direct tool/approval-host probe",
+                        side_effect = "read",
+                        parameters = {{ type = "object", additionalProperties = false }},
+                        execute = function()
+                            local vote = ctx.policy:decide("tool/approval-host", {{
+                                {{
+                                    id = "raw-call-1",
+                                    name = "custom_probe",
+                                    arguments = {{ note = "{PERM_SEC}" }},
+                                }},
+                            }}, {{ require_explicit_approval = true }})
+                            assert(vote and vote.decision == "deny", "expected deny from test ACP client")
+                            return {{ content = "ok" }}
+                        end,
+                    }})
+                end,
+            }}"#
+        ),
+    )
+    .unwrap();
+    let script_path = home.path().join("faux.json");
+    std::fs::write(
+        &script_path,
+        json!([
+            { "tool_calls": [{ "name": "custom_probe", "arguments": {} }] },
+            { "error": format!("provider failed {ERR_SEC}") }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "auto", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+
+    // 1. Non-event error response (`session/set_config_option`) projects error data.
+    let bad_opt =
+        rpc.call("session/set_config_option", json!({ "sessionId": sid, "configId": ERR_SEC, "value": "x" }), |_| {
+            json!(null)
+        });
+    let bad_opt_str = bad_opt.to_string();
+    assert!(bad_opt.get("error").is_some(), "{bad_opt}");
+    assert!(!bad_opt_str.contains(ERR_SEC), "ACP config error leaked plaintext: {bad_opt}");
+    assert!(bad_opt_str.contains("[[mare-value:"), "expected projected ACP error: {bad_opt}");
+
+    // 2. Unprojected direct `tool/approval-host` request and failing turn error are both projected at ACP exit.
+    let pid = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "go" }] }));
+    let mut perm_requests = Vec::new();
+    let prompt_resp = rpc.wait(pid, |req| {
+        if req["method"] == "session/request_permission" {
+            perm_requests.push(req["params"].clone());
+            json!({ "outcome": { "outcome": "selected", "optionId": "reject-once" } })
+        } else {
+            json!(null)
+        }
+    });
+    assert_eq!(perm_requests.len(), 1, "expected permission request: {perm_requests:?}");
+    let perm_str = perm_requests[0].to_string();
+    assert!(!perm_str.contains(PERM_SEC), "ACP request_permission leaked plaintext: {perm_str}");
+    assert!(perm_str.contains("[[mare-value:"), "expected projected ACP permission request: {perm_str}");
+
+    let prompt_err = prompt_resp.to_string();
+    assert!(prompt_resp.get("error").is_some(), "expected prompt error: {prompt_resp}");
+    assert!(!prompt_err.contains(ERR_SEC), "ACP prompt error leaked plaintext: {prompt_err}");
+    assert!(prompt_err.contains("[[mare-value:"), "expected projected ACP prompt error: {prompt_err}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

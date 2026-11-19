@@ -515,16 +515,18 @@ impl Kernel {
             self.release_undelivered_registration(name, definition.spec.registration, result).await;
             return Err(err);
         }
-        let result = if definition.spec.registration {
+        let mut result = if definition.spec.registration {
             self.hold_registration(caller, name, result).await?
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
             mare_shared::schema::shape_empty(&mut json, &definition.spec.result);
-            mare_shared::wire_projection::project_json(self.lua(), &mut json);
             json
         };
-        definition.response.validate(&json!({"value":result})).map_err(ServiceCallError::Result)?;
+        definition.response.validate(&json!({"value": result})).map_err(ServiceCallError::Result)?;
+        if !definition.spec.registration {
+            mare_shared::wire_projection::project_json(self.lua(), &mut result);
+        }
         Ok(result)
     }
 
@@ -830,6 +832,102 @@ mod tests {
                     .unwrap_err();
                 assert!(matches!(err, ServiceCallError::Unavailable), "{err}");
                 assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn call_service_export_validates_raw_result_before_projecting_at_exit() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        struct NoopByteStream;
+        impl mare_shared::wire_projection::ByteStreamProjector for NoopByteStream {
+            fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+                chunk.to_vec()
+            }
+            fn finish(&mut self) -> Vec<u8> {
+                Vec::new()
+            }
+        }
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let flag = Arc::new(AtomicBool::new(true));
+                let marker = "[[mare-value:00000000-0000-4000-8000-000000000001]]";
+                mare_shared::wire_projection::install(
+                    k.lua(),
+                    mare_shared::wire_projection::WireProjector::new(
+                        flag,
+                        Arc::new(move |val| {
+                            if let Some(s) = val.get("text").and_then(serde_json::Value::as_str) {
+                                val["text"] = serde_json::Value::String(s.replace("S4", marker));
+                            }
+                        }),
+                        Arc::new(move |s| s.replace("S4", marker)),
+                        Arc::new(|b| b.to_vec()),
+                        Arc::new(|| Box::new(NoopByteStream)),
+                    ),
+                );
+                let caller = k.open_owner("caller", "user").unwrap();
+                let provider = k.open_owner("provider", "user").unwrap();
+                let value: Table = k
+                    .lua()
+                    .load(
+                        r#"return {
+                            short_ok = function() return { text = "S4" } end,
+                            too_long = function() return { text = "WRONG" } end,
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let options: Table = k
+                    .lua()
+                    .load(
+                        r#"{ contract = { methods = {
+                            short_ok = {
+                                doc = "short",
+                                expose = "both",
+                                result = {
+                                    type = "object",
+                                    properties = { text = { type = "string", enum = { "S4" } } },
+                                    required = { "text" },
+                                    additionalProperties = false,
+                                },
+                            },
+                            too_long = {
+                                doc = "long",
+                                expose = "both",
+                                result = {
+                                    type = "object",
+                                    properties = { text = { type = "string", enum = { "S4" } } },
+                                    required = { "text" },
+                                    additionalProperties = false,
+                                },
+                            },
+                        } } }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let admitted = k
+                    .admit_service(provider, "bounded-svc", &Value::Table(value.clone()), Some(options), false)
+                    .unwrap();
+                let _seq = k.register_admitted(provider, "bounded-svc", Value::Table(value), admitted).unwrap();
+
+                // Raw value "S4" passes `enum = { "S4" }` validation before exit projection produces the marker.
+                let out = k
+                    .call_service_export(caller, None, "bounded-svc", "short_ok", json!({}), CancellationToken::new())
+                    .await
+                    .expect("valid raw result must not fail maxLength schema after projection");
+                assert_eq!(out["text"], marker);
+
+                // Genuinely oversized raw value still fails result validation.
+                let err = k
+                    .call_service_export(caller, None, "bounded-svc", "too_long", json!({}), CancellationToken::new())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, ServiceCallError::Result(_)), "{err}");
             })
             .await;
     }

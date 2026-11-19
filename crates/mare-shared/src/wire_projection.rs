@@ -6,7 +6,7 @@
 //! callers skip locking and JSON traversal completely.
 
 use std::sync::{
-    Arc,
+    Arc, RwLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -16,6 +16,42 @@ use serde_json::Value;
 type JsonProjectFn = Arc<dyn Fn(&mut Value) + Send + Sync>;
 type StrProjectFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 type BytesProjectFn = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
+type StreamFactoryFn = Arc<dyn Fn() -> Box<dyn ByteStreamProjector> + Send + Sync>;
+
+/// Bounded stateful byte-stream projector for chunked out-of-process pipes/PTYs.
+pub trait ByteStreamProjector: Send {
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8>;
+    fn finish(&mut self) -> Vec<u8>;
+}
+
+/// Zero-overhead per-stream wrapper that stays dormant until any secret is registered.
+pub struct WireByteStream {
+    projector: Option<WireProjector>,
+    inner: Option<Box<dyn ByteStreamProjector>>,
+}
+
+impl WireByteStream {
+    pub fn new(projector: Option<WireProjector>) -> Self {
+        Self { projector, inner: None }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if let Some(stream) = &mut self.inner {
+            return stream.push(chunk);
+        }
+        if let Some(proj) = self.projector.as_ref().filter(|p| p.is_active()) {
+            let mut stream = (proj.stream_fn)();
+            let out = stream.push(chunk);
+            self.inner = Some(stream);
+            return out;
+        }
+        chunk.to_vec()
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.inner.take().map(|mut s| s.finish()).unwrap_or_default()
+    }
+}
 
 /// VM-local hook registered by `mare-binding` and invoked by kernel/CLI out-of-process boundaries.
 #[derive(Clone)]
@@ -24,6 +60,7 @@ pub struct WireProjector {
     json_fn: JsonProjectFn,
     str_fn: StrProjectFn,
     bytes_fn: BytesProjectFn,
+    stream_fn: StreamFactoryFn,
 }
 
 impl WireProjector {
@@ -32,8 +69,9 @@ impl WireProjector {
         json_fn: JsonProjectFn,
         str_fn: StrProjectFn,
         bytes_fn: BytesProjectFn,
+        stream_fn: StreamFactoryFn,
     ) -> Self {
-        Self { has_entries, json_fn, str_fn, bytes_fn }
+        Self { has_entries, json_fn, str_fn, bytes_fn, stream_fn }
     }
 
     #[inline]
@@ -54,22 +92,56 @@ impl WireProjector {
     pub fn project_bytes(&self, bytes: &[u8]) -> Vec<u8> {
         if self.is_active() { (self.bytes_fn)(bytes) } else { bytes.to_vec() }
     }
+
+    pub fn byte_stream(&self) -> WireByteStream {
+        WireByteStream::new(Some(self.clone()))
+    }
+}
+
+/// Shared slot held by `Kernel` / `EventLog` so pure-Rust events bind eagerly regardless of
+/// `projection::install` vs `Kernel::new` initialization order.
+#[derive(Clone, Default)]
+pub struct WireProjectorSlot(Arc<RwLock<Option<WireProjector>>>);
+
+impl WireProjectorSlot {
+    pub fn set(&self, projector: WireProjector) {
+        *self.0.write().expect("wire projector slot lock") = Some(projector);
+    }
+
+    pub fn get(&self) -> Option<WireProjector> {
+        self.0.read().expect("wire projector slot lock").clone()
+    }
+
+    #[inline]
+    pub fn active(&self) -> Option<WireProjector> {
+        self.0.read().expect("wire projector slot lock").as_ref().filter(|p| p.is_active()).cloned()
+    }
+}
+
+/// Return (or initialize) the VM's shared wire projector slot in `lua.app_data`.
+pub fn hook_slot(lua: &Lua) -> WireProjectorSlot {
+    if let Some(slot) = lua.app_data_ref::<WireProjectorSlot>() {
+        return (*slot).clone();
+    }
+    let slot = WireProjectorSlot::default();
+    lua.set_app_data(slot.clone());
+    slot
 }
 
 /// Register the VM-local wire projector hook in `lua.app_data`.
 pub fn install(lua: &Lua, projector: WireProjector) {
-    lua.set_app_data(projector);
+    hook_slot(lua).set(projector);
 }
 
 /// Clone the VM's projector handle (preserving the zero-cost `is_active` atomic flag).
 pub fn hook(lua: &Lua) -> Option<WireProjector> {
-    lua.app_data_ref::<WireProjector>().map(|p| (*p).clone())
+    lua.app_data_ref::<WireProjectorSlot>().and_then(|slot| slot.get())
 }
 
 /// Return the VM's projector only when sensitive entries are registered; `None` otherwise.
 #[inline]
 pub fn active_projector(lua: &Lua) -> Option<WireProjector> {
-    lua.app_data_ref::<WireProjector>().and_then(|p| p.is_active().then(|| (*p).clone()))
+    lua.app_data_ref::<WireProjectorSlot>().and_then(|slot| slot.active())
 }
 
 /// Project `value` in place if sensitive entries exist in `lua`, or return without locking.
@@ -92,10 +164,25 @@ pub fn project_str(lua: &Lua, input: &str) -> String {
 mod tests {
     use super::*;
 
+    struct TestStream(Vec<u8>);
+    impl ByteStreamProjector for TestStream {
+        fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+            self.0.extend_from_slice(chunk);
+            Vec::new()
+        }
+        fn finish(&mut self) -> Vec<u8> {
+            let s = String::from_utf8_lossy(&self.0).replace("SEC", "[REDACTED]");
+            self.0.clear();
+            s.into_bytes()
+        }
+    }
+
     #[test]
     fn inactive_and_active_wire_projector_hooks_behave_as_expected() {
         let lua = Lua::new();
+        let slot = hook_slot(&lua);
         assert!(hook(&lua).is_none());
+        assert!(slot.active().is_none());
         assert!(active_projector(&lua).is_none());
         let mut plain = serde_json::json!({ "text": "raw" });
         project_json(&lua, &mut plain);
@@ -112,18 +199,27 @@ mod tests {
             }),
             Arc::new(|s| s.replace("SEC", "[REDACTED]")),
             Arc::new(|b| String::from_utf8_lossy(b).replace("SEC", "[REDACTED]").into_bytes()),
+            Arc::new(|| Box::new(TestStream(Vec::new()))),
         );
         install(&lua, proj.clone());
         assert!(hook(&lua).is_some());
         assert!(active_projector(&lua).is_none());
         assert_eq!(proj.project_bytes(b"SEC"), b"SEC");
+        let mut dormant = proj.byte_stream();
+        assert_eq!(dormant.push(b"plain"), b"plain");
+        assert!(dormant.finish().is_empty());
 
         flag.store(true, Ordering::Release);
+        assert!(slot.active().is_some());
         assert!(active_projector(&lua).is_some());
         let mut msg = serde_json::json!({ "text": "keep SEC" });
         project_json(&lua, &mut msg);
         assert_eq!(msg["text"], "keep [REDACTED]");
         assert_eq!(project_str(&lua, "keep SEC"), "keep [REDACTED]");
         assert_eq!(proj.project_bytes(b"keep SEC"), b"keep [REDACTED]");
+        let mut active_stream = proj.byte_stream();
+        assert!(active_stream.push(b"SE").is_empty());
+        assert!(active_stream.push(b"C").is_empty());
+        assert_eq!(active_stream.finish(), b"[REDACTED]");
     }
 }

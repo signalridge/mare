@@ -125,16 +125,47 @@ impl ProcEntry {
     }
 }
 
-fn emit_delta(conn: &Conn, handle: &str, stream: proto::ProcessOutputStream, bytes: &[u8]) {
+fn emit_delta_bytes(conn: &Conn, handle: &str, stream: proto::ProcessOutputStream, bytes: &[u8]) {
     if bytes.is_empty() || conn.closed.get() {
         return;
     }
-    let data_base64 = match mare_shared::wire_projection::active_projector(conn.host.lua()) {
-        Some(proj) => STANDARD.encode(proj.project_bytes(bytes)),
-        None => STANDARD.encode(bytes),
+    let note = proto::ProcessOutputDeltaNotification {
+        process_handle: handle.to_string(),
+        stream,
+        data_base64: STANDARD.encode(bytes),
     };
-    let note = proto::ProcessOutputDeltaNotification { process_handle: handle.to_string(), stream, data_base64 };
     conn.notify(methods::PROCESS_OUTPUT_DELTA, serde_json::to_value(note).unwrap_or(J::Null));
+}
+
+struct StreamEmitter {
+    conn: Rc<Conn>,
+    handle: String,
+    stream: proto::ProcessOutputStream,
+    projector: mare_shared::wire_projection::WireByteStream,
+}
+
+impl StreamEmitter {
+    fn new(conn: Rc<Conn>, handle: String, stream: proto::ProcessOutputStream) -> Self {
+        let projector =
+            mare_shared::wire_projection::WireByteStream::new(mare_shared::wire_projection::hook(conn.host.lua()));
+        Self { conn, handle, stream, projector }
+    }
+
+    fn emit(&mut self, bytes: &[u8]) {
+        let projected = self.projector.push(bytes);
+        emit_delta_bytes(&self.conn, &self.handle, self.stream, &projected);
+    }
+
+    fn finish(&mut self) {
+        let tail = self.projector.finish();
+        emit_delta_bytes(&self.conn, &self.handle, self.stream, &tail);
+    }
+}
+
+impl Drop for StreamEmitter {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 fn emit_exited(conn: &Conn, handle: &str, exit_code: Option<i32>, output_drain_timed_out: bool) {
@@ -207,13 +238,15 @@ async fn pump_pipe(
     stream: proto::ProcessOutputStream,
     mut reader: impl tokio::io::AsyncRead + Unpin,
 ) {
+    let mut emitter = StreamEmitter::new(conn, handle, stream);
     let mut buf = vec![0u8; 8192];
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => emit_delta(&conn, &handle, stream, &buf[..n]),
+            Ok(n) => emitter.emit(&buf[..n]),
         }
     }
+    emitter.finish();
 }
 
 pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
@@ -265,9 +298,11 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
         let task = tokio::task::spawn_local(async move {
             #[cfg(test)]
             let _guard = ProcDropGuard::new();
+            let mut emitter = StreamEmitter::new(p_conn.clone(), p_handle.clone(), proto::ProcessOutputStream::Pty);
             while let Some(chunk) = pty_task.read_chunk().await {
-                emit_delta(&p_conn, &p_handle, proto::ProcessOutputStream::Pty, &chunk);
+                emitter.emit(&chunk);
             }
+            emitter.finish();
             let mut exit_code = pty_task.try_wait().ok().flatten().map(|c| c as i32);
             if exit_code.is_none() {
                 for _ in 0..100 {

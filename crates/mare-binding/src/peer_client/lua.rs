@@ -66,7 +66,8 @@ impl UserData for PeerClient {
                 #[serde(default)]
                 queue_only: bool,
             }
-            let value = lua_to_json(&lua, Value::Table(params))?;
+            let mut value = lua_to_json(&lua, Value::Table(params))?;
+            mare_shared::wire_projection::project_json(&lua, &mut value);
             let params: Params = serde_json::from_value(value).map_err(mlua::Error::external)?;
             output(&lua, this.send(params.text, params.notify_when_idle, params.queue_only, options(&opts)?).await)
         });
