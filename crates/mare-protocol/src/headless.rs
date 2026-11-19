@@ -54,6 +54,7 @@ pub const PROCESS_ONLY: &[&str] = &[
     "provider/event",
     "provider/request",
     "provider/transport",
+    "session/deleted",
     "tool/authorized",
     "ui/markdown-changed",
 ];

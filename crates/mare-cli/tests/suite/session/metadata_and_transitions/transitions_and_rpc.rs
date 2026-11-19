@@ -78,32 +78,37 @@ async fn session_metadata_public_apis_return_version_leaf_and_errors() {
             local info = C.cordis:get("session"):info()
             local first_user_id = C.cordis:get("session"):entries()[1].id
 
-            local ren, rerr = C.cordis:get("session"):rename('renamed-session')
-            assert(ren and ren.id == info.id and ren.generation == info.generation and ren.name == 'renamed-session' and ren.leaf == info.leaf, rerr)
+            local ren = C.cordis:get("session"):update('renamed-session')
+            assert(ren and ren.session_id == info.id and ren.name == 'renamed-session' and ren.leaf_id == info.leaf)
             assert(C.cordis:get("session"):info().name == 'renamed-session')
 
-            local lbl, lerr = C.cordis:get("session"):label('checkpoint-1')
-            assert(lbl and lbl.id == info.id and lbl.generation == info.generation and lbl.leaf == info.leaf and lbl.label == 'checkpoint-1', lerr)
+            local lbl = C.cordis:get("session"):label_item('checkpoint-1')
+            assert(lbl and lbl.item_id == info.leaf and lbl.label == 'checkpoint-1')
 
-            local _, bad_lbl = C.cordis:get("session"):label('nope', { target = 'missing-entry-id' })
-            assert(bad_lbl and tostring(bad_lbl):find('no such session entry', 1, true), tostring(bad_lbl))
+            local ok_bad, bad_lbl = pcall(function()
+                return C.cordis:get("session"):label_item('nope', { item_id = 'missing-entry-id' })
+            end)
+            assert(not ok_bad and tostring(bad_lbl):find('no such session entry', 1, true), tostring(bad_lbl))
 
             local rew, rwerr = C.cordis:get("session"):rewind(first_user_id)
             assert(rew and rew.id == info.id and rew.generation == info.generation and rew.leaf == first_user_id, rwerr)
 
-            local arch, aerr = C.cordis:get("session"):archive()
-            assert(arch and arch.archived_id == info.id and arch.id ~= info.id and arch.generation ~= info.generation, aerr)
-            local archived_id = arch.archived_id
-            local archived_path = arch.archived_path
+            C.cordis:get("session"):new()
+            local arch = C.cordis:get("session"):archive(info.id)
+            assert(type(arch) == 'table' and next(arch) == nil)
+            local archived_id = info.id
+            local archived_path = info.path
 
-            local unarch, uerr = C.cordis:get("session"):unarchive(archived_id)
-            assert(unarch and unarch.id == archived_id and unarch.archived == false, uerr)
+            local unarch = C.cordis:get("session"):unarchive(archived_id)
+            assert(type(unarch) == 'table' and next(unarch) == nil)
 
-            local del, derr = C.cordis:get("session"):delete(archived_id)
-            assert(del and del.deleted_id == archived_id and not mare.fs.exists(archived_path), derr)
+            local del = C.cordis:get("session"):delete(archived_id)
+            assert(type(del) == 'table' and next(del) == nil and not mare.fs.exists(archived_path))
 
-            local _, missing_err = C.cordis:get("session"):delete('nonexistent-session-id')
-            assert(missing_err and tostring(missing_err):find('no session matches', 1, true), tostring(missing_err))
+            local ok_missing, missing_err = pcall(function()
+                return C.cordis:get("session"):delete('nonexistent-session-id')
+            end)
+            assert(not ok_missing and tostring(missing_err):find('no session matches', 1, true), tostring(missing_err))
         "#,
         )
         .await;
@@ -362,8 +367,9 @@ fn rpc_session_metadata_and_transition_parity() {
     let init = rpc.call("initialize", json!({}), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
-        "session.rename",
-        "session.label",
+        "session.list",
+        "session.update",
+        "session.label_item",
         "session.archive",
         "session.unarchive",
         "session.delete",
@@ -374,31 +380,31 @@ fn rpc_session_metadata_and_transition_parity() {
     }
 
     let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["id"].as_str().unwrap().to_string();
     let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
-    let ren = rpc.call("session.rename", json!({ "name": "rpc-renamed" }), |_| json!(null));
+    let ren = rpc.call("session.update", json!({ "session_id": s1_id, "name": "rpc-renamed" }), |_| json!(null));
     assert_eq!(ren["result"]["name"], "rpc-renamed", "{ren}");
-    assert!(ren["result"]["generation"].is_string(), "{ren}");
+    assert_eq!(ren["result"]["session_id"], s1_id, "{ren}");
 
-    let lbl = rpc.call("session.label", json!({ "label": "tag-1" }), |_| json!(null));
+    let lbl = rpc.call("session.label_item", json!({ "session_id": s1_id, "label": "tag-1" }), |_| json!(null));
     assert_eq!(lbl["result"]["label"], "tag-1", "{lbl}");
-    assert!(lbl["result"]["leaf"].is_string(), "{lbl}");
+    assert!(lbl["result"]["item_id"].is_string(), "{lbl}");
 
     let rew = rpc.call("session.rewind", json!({ "beforeEntry": Value::Null }), |_| json!(null));
     assert!(rew.get("error").is_none(), "{rew}");
     assert!(rew["result"]["leaf"].is_null(), "{rew}");
 
-    let arch = rpc.call("session.archive", json!({}), |_| json!(null));
-    assert_eq!(arch["result"]["archived_id"], s1["id"], "{arch}");
-    assert_ne!(arch["result"]["id"], s1["id"], "{arch}");
+    let _s2 = rpc.call("session.new", json!({}), |_| json!(null));
+    let arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(arch["result"], json!({}), "{arch}");
 
-    let unarch = rpc.call("session.unarchive", json!({ "session": s1["id"] }), |_| json!(null));
-    assert_eq!(unarch["result"]["id"], s1["id"], "{unarch}");
-    assert_eq!(unarch["result"]["archived"], false, "{unarch}");
+    let unarch = rpc.call("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(unarch["result"], json!({}), "{unarch}");
 
-    let del = rpc.call("session.delete", json!({ "session": s1["id"] }), |_| json!(null));
-    assert_eq!(del["result"]["deleted_id"], s1["id"], "{del}");
+    let del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(del["result"], json!({}), "{del}");
 
     let cur = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
     let tr = rpc.call(
@@ -503,16 +509,14 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
     let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
-    // Archiving the current session switches via session.new and then annotates the old session.
-    // It must not cancel itself when session/changed rotates the old session cancel token.
-    let arch = rpc.call("session.archive", json!({}), |_| json!(null));
-    assert!(arch.get("error").is_none(), "session.archive self-cancelled: {arch}");
-    assert_eq!(arch["result"]["archived_id"], s1["id"], "{arch}");
-    assert_ne!(arch["result"]["id"], s1["id"], "{arch}");
+    // Switch explicitly and verify archiving an inactive session + transition with records work cleanly.
+    let s2 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let arch = rpc.call("session.archive", json!({ "session_id": s1["id"] }), |_| json!(null));
+    assert_eq!(arch["result"], json!({}), "session.archive failed: {arch}");
 
     // Transitioning with records and initial input switches via session.new, writes records,
     // and runs the initial turn. It must not cancel itself on session/changed.
-    let cur = arch["result"].clone();
+    let cur = s2;
     let tr = rpc.call(
         "session.transition",
         json!({
@@ -532,4 +536,201 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
     let _ = rpc.call("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
+    use std::{io::BufReader, process::Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for removed in ["session.rename", "session.label"] {
+        assert!(!caps.iter().any(|m| m == removed), "legacy {removed} still advertised");
+        let err = rpc.call(removed, json!({}), |_| json!(null));
+        assert_eq!(err["error"]["code"], -32601, "legacy {removed} must be -32601: {err}");
+    }
+    for spi in [
+        "session.persist_message",
+        "session.record_tool_state",
+        "session.record_request",
+        "session.record_request_end",
+        "session.record_request_aborted",
+    ] {
+        assert!(!caps.iter().any(|m| m == spi), "SPI {spi} must not be advertised over RPC");
+        let err = rpc.call(spi, json!({}), |_| json!(null));
+        assert_eq!(err["error"]["code"], -32601, "SPI {spi} must not be exposed over RPC: {err}");
+    }
+    for present in [
+        "session.list",
+        "session.update",
+        "session.label_item",
+        "session.archive",
+        "session.unarchive",
+        "session.delete",
+    ] {
+        assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities");
+    }
+
+    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["id"].as_str().unwrap().to_string();
+    assert!(rpc.call("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
+
+    // session.update validates session_id, expected_revision, and returns Session.
+    let updated = rpc.call(
+        "session.update",
+        json!({ "session_id": s1_id, "name": "renamed-v1", "expected_revision": 0 }),
+        |_| json!(null),
+    );
+    assert!(updated.get("error").is_none(), "{updated}");
+    assert_eq!(updated["result"]["session_id"], s1_id, "{updated}");
+    assert_eq!(updated["result"]["name"], "renamed-v1", "{updated}");
+    assert_eq!(updated["result"]["loaded"], true, "{updated}");
+    let stale_rev =
+        rpc.call("session.update", json!({ "session_id": s1_id, "name": "stale", "expected_revision": 0 }), |_| {
+            json!(null)
+        });
+    assert_eq!(stale_rev["error"]["data"]["code"], "session.revision_conflict", "{stale_rev}");
+    let bad_sess =
+        rpc.call("session.update", json!({ "session_id": "nonexistent-session", "name": "nope" }), |_| json!(null));
+    assert_eq!(bad_sess["error"]["data"]["code"], "unknown_session", "{bad_sess}");
+
+    // session.label_item sets and clears labels on current leaf or item_id.
+    let lbl = rpc.call("session.label_item", json!({ "session_id": s1_id, "label": "pin-1" }), |_| json!(null));
+    assert!(lbl.get("error").is_none(), "{lbl}");
+    let item_id = lbl["result"]["item_id"].as_str().unwrap().to_string();
+    assert_eq!(lbl["result"]["label"], "pin-1", "{lbl}");
+    let cleared =
+        rpc.call("session.label_item", json!({ "session_id": s1_id, "item_id": item_id, "label": "" }), |_| {
+            json!(null)
+        });
+    assert!(cleared.get("error").is_none(), "{cleared}");
+    assert_eq!(cleared["result"]["item_id"], item_id, "{cleared}");
+    assert!(cleared["result"].get("label").is_none(), "cleared label should be omitted: {cleared}");
+
+    // session.archive/delete refuse the currently open session rather than implicitly switching.
+    let arch_cur = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(arch_cur["error"]["data"]["code"], "session.active_session", "{arch_cur}");
+    let del_cur = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(del_cur["error"]["data"]["code"], "session.active_session", "{del_cur}");
+
+    // Switch to a second session explicitly, then list/archive/unarchive/delete s1 via {session_id} -> {}.
+    let s2 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s2_id = s2["id"].as_str().unwrap().to_string();
+    assert!(rpc.call("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
+
+    let listed = rpc.call("session.list", json!({}), |_| json!(null));
+    let data = listed["result"]["data"].as_array().expect("session.list must return { data }");
+    assert_eq!(data.len(), 2, "{listed}");
+    let loaded_only = rpc.call("session.list", json!({ "loaded": true }), |_| json!(null));
+    let loaded_rows = loaded_only["result"]["data"].as_array().unwrap();
+    assert_eq!(loaded_rows.len(), 1, "{loaded_only}");
+    assert_eq!(loaded_rows[0]["session_id"], s2_id, "{loaded_only}");
+
+    let bad_limit = rpc.call("session.list", json!({ "limit": 0 }), |_| json!(null));
+    assert_eq!(bad_limit["error"]["data"]["code"], "invalid_arguments", "{bad_limit}");
+
+    let arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(arch["result"], json!({}), "{arch}");
+    // Active session stayed s2 (no implicit switch).
+    let still_loaded = rpc.call("session.list", json!({ "loaded": true }), |_| json!(null));
+    assert_eq!(still_loaded["result"]["data"][0]["session_id"], s2_id, "{still_loaded}");
+
+    let unarch = rpc.call("session.unarchive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(unarch["result"], json!({}), "{unarch}");
+
+    let del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(del["result"], json!({}), "{del}");
+    let after_del = rpc.call("session.list", json!({}), |_| json!(null));
+    let after_rows = after_del["result"]["data"].as_array().unwrap();
+    assert!(after_rows.iter().all(|r| r["session_id"] != s1_id), "{after_del}");
+
+    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn tui_slash_archive_and_delete_explicitly_switch_without_implicit_service_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "one" }, { "text": "two" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+
+        assert_eq!(h.prompt("first", json!({})).await.unwrap()["text"], "one");
+        let (first_id, first_path): (String, String) =
+            eval(&h, "local i = C.cordis:get('session'):info(); return i.id, i.path").await;
+
+        // Direct session:archive(active_id) refuses instead of switching implicitly.
+        let (arch_ok, arch_code, stayed_same): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local S = C.cordis:get("session")
+            local before = S:info()
+            local ok, err = pcall(S.archive, S, before.id)
+            local after = S:info()
+            return ok, type(err) == "table" and tostring(err.code) or tostring(err), after.id == before.id
+            "#,
+        )
+        .await;
+        assert!(!arch_ok && arch_code == "session.active_session" && stayed_same, "{arch_code}");
+
+        // TUI `/archive` explicitly switches to a new session and archives the old one.
+        exec(&h, "C.cordis:get('commands'):run('/archive')").await;
+        let (second_id, first_archived_rows): (String, usize) = eval(
+            &h,
+            &format!(
+                r#"
+                local i = C.cordis:get("session"):info()
+                local rows = mare.store.index_read({{ id = {first_id:?}, archived = true }})
+                return i.id, #rows
+                "#
+            ),
+        )
+        .await;
+        assert_ne!(second_id, first_id, "TUI /archive must explicitly switch to a new session");
+        assert_eq!(first_archived_rows, 1, "TUI /archive must archive the prior session");
+        assert!(std::fs::read_to_string(&first_path).unwrap().contains("\"type\":\"archive\""));
+
+        // TUI `/delete` explicitly switches to a new session and deletes the prior one.
+        assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "two");
+        let (before_del_id, before_del_path): (String, String) =
+            eval(&h, "local i = C.cordis:get('session'):info(); return i.id, i.path").await;
+        assert_eq!(before_del_id, second_id);
+
+        let (third_id, cleared): (String, bool) = eval(
+            &h,
+            r#"
+            local tx, rx = mare.task.channel()
+            local cleared = false
+            mare.ui.confirm = function() return true end
+            mare.ui.clear = function() cleared = true end
+            mare.ui.notify = function(msg)
+                if tostring(msg):find("Deleted session", 1, true) then tx:send(true) end
+            end
+            C.cordis:get("commands"):run("/delete")
+            rx:recv()
+            return C.cordis:get("session"):info().id, cleared
+            "#,
+        )
+        .await;
+        assert_ne!(third_id, before_del_id, "TUI /delete must explicitly switch to a new session");
+        assert!(cleared, "TUI /delete must clear the UI");
+        assert!(!std::path::Path::new(&before_del_path).exists(), "deleted session file must be removed");
+
+        h.shutdown().await;
+    })
+    .await
 }

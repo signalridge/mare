@@ -12,6 +12,8 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
             local r = C.cordis:get("agent"):prompt('save me before archive', {})
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
+            local last_notice = ""
+            mare.ui.notify = function(msg) last_notice = tostring(msg) end
 
             local block = true
             C.cordis:get("policy"):voter('session/before-switch', function()
@@ -21,18 +23,16 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
                 return { decision = 'allow' }
             end)
 
-            local res, err = C.cordis:get("session"):archive()
-            assert(res == nil, 'rejected archive switch must fail')
+            C.cordis:get("commands"):run('/archive')
+            local err = last_notice
             local after_reject = C.cordis:get("session"):info()
             assert(after_reject.id == before.id and after_reject.path == before.path, 'session must stay active on rejection')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
             assert(#archived_rows == 0, 'rejected archive must not mark index archived')
 
             block = false
-            local ok_res, ok_err = C.cordis:get("session"):archive()
-            assert(ok_res ~= nil, tostring(ok_err))
-            assert(ok_res.archived_id == before.id and ok_res.archived_path == before.path)
-            assert(C.cordis:get("session"):info().id ~= before.id)
+            C.cordis:get("commands"):run('/archive')
+            assert(C.cordis:get("session"):info().id ~= before.id, last_notice)
             local archived_now = mare.store.index_read({ id = before.id, archived = true })
             return before.path, tostring(err), #archived_now == 1
         "#,
@@ -63,6 +63,16 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
             local r = C.cordis:get("agent"):prompt('keep me across rollback', {})
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
+            local tx, rx = mare.task.channel()
+            local notices = {}
+            mare.ui.notify = function(msg)
+                local s = tostring(msg)
+                notices[#notices + 1] = s
+                if s:find('Session not', 1, true) then
+                    tx:send(s)
+                end
+            end
+            mare.ui.confirm = function() return true end
 
             -- Deny resume switches (which a naive session.load rollback would hit),
             -- and allow toggling denial of new switches to verify archive rejection.
@@ -77,11 +87,10 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
                 return { decision = 'allow' }
             end)
 
-            -- If session.new is rejected before close_file, current-session archive
-            -- must fail cleanly with zero archive records written.
-            local arch_res, arch_err = C.cordis:get("session"):archive()
+            -- If session.new is rejected before close_file, /archive must fail cleanly with zero archive records written.
+            C.cordis:get("commands"):run('/archive')
+            local arch_err = notices[#notices] or ''
             block_new = false
-            assert(arch_res == nil, 'archive must fail when switch is rejected')
             local after_arch = C.cordis:get("session"):info()
             assert(after_arch.id == before.id and after_arch.path == before.path, 'archive failure must keep active session')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
@@ -91,9 +100,9 @@ async fn archive_and_delete_rollback_bypass_before_switch_policy() {
             mare.store.delete = function()
                 return nil, 'injected delete failure'
             end
-            local del_res, del_err = C.cordis:get("session"):delete()
+            C.cordis:get("commands"):run('/delete')
+            local del_err = rx:recv()
             mare.store.delete = orig_delete
-            assert(del_res == nil, 'delete must fail when store.delete fails')
             local after_del = C.cordis:get("session"):info()
             assert(after_del.id == before.id and after_del.path == before.path, 'delete rollback must restore session')
 
@@ -148,8 +157,9 @@ async fn archive_rejects_concurrent_switch_during_before_switch_policy() {
                 return { decision = 'allow' }
             end)
 
-            local res, aerr = C.cordis:get("session"):archive()
-            assert(res == nil, 'archive must reject when session changed during before-switch')
+            local aerr = ''
+            mare.ui.notify = function(msg) aerr = tostring(msg) end
+            C.cordis:get("commands"):run('/archive')
             local active = C.cordis:get("session"):info()
             assert(active.id == info_b.id and active.path == info_b.path, 'session B must remain active')
             return info_a.path, info_b.path, tostring(aerr)
@@ -210,8 +220,9 @@ async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_recor
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
 
-            local arch_res, arch_err = C.cordis:get("session"):archive()
-            assert(arch_res == nil, 'archive must fail when close_file extra_entries append fails')
+            local arch_err = ''
+            mare.ui.notify = function(msg) arch_err = tostring(msg) end
+            C.cordis:get("commands"):run('/archive')
             local after_arch = C.cordis:get("session"):info()
             assert(after_arch.id == before.id and after_arch.path == before.path, 'failed archive must keep session id/path')
             local archived_rows = mare.store.index_read({ id = before.id, archived = true })
@@ -268,7 +279,8 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
             cf:close()
             mare.store.index_append({ path = child_path })
 
-            local res, err = C.cordis:get("session"):archive()
+            C.cordis:get("session"):new()
+            local res, err = C.cordis:get("session"):archive(s.id)
             assert(res, tostring(err))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = true })
             local ures, uerr = C.cordis:get("session"):unarchive(s.id)
@@ -342,25 +354,27 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
                 return orig_open(path, opts)
             end
 
-            local res, err = C.cordis:get("session"):archive()
-            assert(res ~= nil, "parent archive must still return result table on child failure")
+            local sess = C.cordis:get("session")
+            sess:new()
+            local ok_a, err = pcall(sess.archive, sess, s.id)
+            assert(not ok_a and type(err) == "table" and err.code == "session.partial_failure", tostring(err))
             local ok_arch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = true })
 
-            local ures, uerr = C.cordis:get("session"):unarchive(s.id)
+            local ok_u, uerr = pcall(sess.unarchive, sess, s.id)
             mare.store.open = orig_open
-            assert(ures ~= nil, "parent unarchive must still return result table on child failure")
+            assert(not ok_u and type(uerr) == "table" and uerr.code == "session.partial_failure", tostring(uerr))
             local ok_unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = false })
 
-            local af = type(res.failed_children) == "table" and res.failed_children[1] or {}
-            local uf = type(ures.failed_children) == "table" and ures.failed_children[1] or {}
-            return res.partial == true,
+            local af = type(err.data) == "table" and type(err.data.failed_children) == "table" and err.data.failed_children[1] or {}
+            local uf = type(uerr.data) == "table" and type(uerr.data.failed_children) == "table" and uerr.data.failed_children[1] or {}
+            return err.code == "session.partial_failure",
                 tostring(af.id or ""),
                 tostring(af.error or ""),
-                tostring(err or ""),
+                tostring(err.message or err or ""),
                 #ok_arch_rows == 1,
-                ures.partial == true,
+                uerr.code == "session.partial_failure",
                 tostring(uf.id or ""),
-                tostring(uerr or ""),
+                tostring(uerr.message or uerr or ""),
                 #ok_unarch_rows == 1
             "#,
         )
@@ -417,7 +431,8 @@ async fn archive_and_unarchive_cascade_to_real_unindexed_subagent_session() {
             assert(not waited.timed_out, "child agent timed out")
             assert(waited.status == "completed", "child status: " .. tostring(waited.status))
 
-            local ares, aerr = C.cordis:get("session"):archive()
+            C.cordis:get("session"):new()
+            local ares, aerr = C.cordis:get("session"):archive(pinfo.id)
             assert(ares, tostring(aerr))
             local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = pinfo.id, archived = true })
 
@@ -483,16 +498,20 @@ async fn archive_reports_partial_failure_when_index_reconcile_fails_or_is_incomp
                 return orig_reconcile()
             end
 
-            local r1, e1 = C.cordis:get("session"):archive({ session = "p-throw" })
+            local sess = C.cordis:get("session")
+            local ok1, e1 = pcall(sess.archive, sess, "p-throw")
             mode = "failed"
-            local r2, e2 = C.cordis:get("session"):archive({ session = "p-failed" })
+            local ok2, e2 = pcall(sess.archive, sess, "p-failed")
             mode = "pending"
-            local r3, e3 = C.cordis:get("session"):archive({ session = "p-pending" })
+            local ok3, e3 = pcall(sess.archive, sess, "p-pending")
             mare.store.index_reconcile = orig_reconcile
 
-            return r1 and r1.partial == true, tostring(e1),
-                r2 and r2.partial == true, tostring(e2),
-                r3 and r3.partial == true, tostring(e3)
+            local function is_partial(ok, e)
+                return not ok and type(e) == "table" and e.code == "session.partial_failure"
+            end
+            return is_partial(ok1, e1), tostring(type(e1) == "table" and e1.message or e1),
+                is_partial(ok2, e2), tostring(type(e2) == "table" and e2.message or e2),
+                is_partial(ok3, e3), tostring(type(e3) == "table" and e3.message or e3)
             "#,
         )
         .await;

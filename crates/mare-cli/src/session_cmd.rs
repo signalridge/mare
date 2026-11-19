@@ -154,7 +154,7 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
         return Ok(0);
     }
 
-    let entries = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let entries = list.get("data").and_then(J::as_array).map(Vec::as_slice).unwrap_or(&[]);
     if entries.is_empty() {
         return Ok(0);
     }
@@ -163,25 +163,23 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
         by_key
             .values()
             .map(|r| r.id.as_str())
-            .chain(entries.iter().filter_map(|e| e.pointer("/header/id").and_then(J::as_str))),
+            .chain(entries.iter().filter_map(|e| e.get("session_id").and_then(J::as_str))),
     );
     for entry in entries {
-        let id = entry.pointer("/header/id").and_then(J::as_str).unwrap_or("");
+        let id = entry.get("session_id").and_then(J::as_str).unwrap_or("");
         let path = entry.get("path").and_then(J::as_str).unwrap_or("");
         let row = (!id.is_empty()).then(|| by_key.get(id)).flatten().or_else(|| by_key.get(path));
         let short: &str = short_ids.get(id).map(String::as_str).unwrap_or("-");
-        let updated_ms =
-            entry.get("mtime").and_then(J::as_f64).map(|v| v as i64).or_else(|| row.map(|r| r.updated_at)).unwrap_or(0);
+        let updated_ms = entry.get("updated_at").and_then(J::as_i64).or_else(|| row.map(|r| r.updated_at)).unwrap_or(0);
         let updated = format_updated_ms(updated_ms);
         let title = row
             .and_then(|r| r.title.as_deref().or(r.preview.as_deref()))
-            .or_else(|| entry.pointer("/header/name").and_then(J::as_str))
+            .or_else(|| entry.get("name").and_then(J::as_str))
             .map(mare_store::index::normalize_title)
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "(untitled)".to_string());
         if all {
-            let entry_cwd =
-                entry.pointer("/header/cwd").and_then(J::as_str).or_else(|| row.map(|r| r.cwd.as_str())).unwrap_or("");
+            let entry_cwd = entry.get("cwd").and_then(J::as_str).or_else(|| row.map(|r| r.cwd.as_str())).unwrap_or("");
             if entry_cwd.is_empty() {
                 println!("{short}  {updated}  {title}");
             } else {
@@ -210,9 +208,8 @@ async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result
 async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
     let target = session.to_string();
     with_resolved_session(cwd, session, false, |host, path| async move {
-        let out = call_service(&host, "session", "archive", vec![json!({ "session": path })]).await?;
-        let id = out.get("archived_id").and_then(J::as_str).unwrap_or(&target);
-        println!("archived {id}");
+        let _ = call_service(&host, "session", "archive", vec![J::String(path)]).await?;
+        println!("archived {target}");
         Ok(0)
     })
     .await
@@ -221,9 +218,8 @@ async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
 async fn session_unarchive(cwd: &Path, session: &str) -> Result<i32> {
     let target = session.to_string();
     with_resolved_session(cwd, session, true, |host, path| async move {
-        let out = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
-        let id = out.get("id").and_then(J::as_str).unwrap_or(&target);
-        println!("unarchived {id}");
+        let _ = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
+        println!("unarchived {target}");
         Ok(0)
     })
     .await
@@ -255,9 +251,8 @@ async fn session_delete(cwd: &Path, session: &str, yes: bool) -> Result<i32> {
         if let Some(code) = confirm_delete(&target, yes)? {
             return Ok(code);
         }
-        let out = call_service(&host, "session", "delete", vec![J::String(path)]).await?;
-        let id = out.get("deleted_id").and_then(J::as_str).unwrap_or(&target);
-        println!("deleted {id}");
+        let _ = call_service(&host, "session", "delete", vec![J::String(path)]).await?;
+        println!("deleted {target}");
         Ok(0)
     })
     .await

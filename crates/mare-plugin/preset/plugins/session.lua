@@ -74,6 +74,7 @@ return {
 			operations = {}, -- stable request_id -> committed generic operation receipt
 			leaf = nil,
 			name = nil,
+			name_revision = 0,
 			ids = setmetatable({}, { __mode = "k" }), -- message table -> entry id
 		}
 		local disabled = mare.args and mare.args.no_session or mare.mode == "child"
@@ -140,7 +141,7 @@ return {
 		D.snapshots = require("session.snapshots")(D)
 		D.pickers = require("session.pickers")(D)
 		D.rewind = require("session.rewind")(D)
-		require("session.metadata")(D)
+		D.metadata = require("session.metadata")(D)
 		require("session.startup")(D)
 		-- ctx:service can expose this implementation directly, without a service proxy.
 		-- Refuse its mutating methods before they change in-memory state or policy.
@@ -168,6 +169,11 @@ return {
 			record_request = true,
 			record_request_end = true,
 			record_request_aborted = true,
+			update = true,
+			label_item = true,
+			archive = true,
+			unarchive = true,
+			delete = true,
 		}
 		for name, method in pairs(session) do
 			if type(method) == "function" and not diagnostic[name] then

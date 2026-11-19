@@ -76,6 +76,15 @@ return {
 			leaf = function()
 				return nil
 			end,
+			entry_id = function()
+				return nil
+			end,
+			id_of = function()
+				return nil
+			end,
+			file_changes = function()
+				return {}
+			end,
 			path_to = function()
 				return {}
 			end,
@@ -85,20 +94,20 @@ return {
 			set_name = function()
 				return true
 			end,
-			rename = function()
-				return cur
+			update = function()
+				return { session_id = cur.id, cwd = mare.cwd, loaded = true, created_at = 0, updated_at = 0 }
 			end,
-			label = function()
-				return cur
+			label_item = function()
+				return { item_id = "e1" }
 			end,
 			archive = function()
-				return cur
+				return {}
 			end,
-			unarchive = function(_, id)
-				return { id = id, archived = false }
+			unarchive = function()
+				return {}
 			end,
-			delete = function(_, id)
-				return { deleted_id = id }
+			delete = function()
+				return {}
 			end,
 			rewind = function()
 				return cur

@@ -184,11 +184,9 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
     let turn = first["result"]["turnId"].clone();
     assert!(turn.is_string(), "{first}");
 
-    // nothing is saved without a session file, so both delete forms fail without deleting
-    let del_current = c.call("session.delete", json!({}), |_| json!(null));
-    assert!(del_current["result"]["deleted_id"].is_null(), "{del_current}");
-    let del_target = c.call("session.delete", json!({ "session": sid }), |_| json!(null));
-    assert!(del_target["result"]["deleted_id"].is_null(), "{del_target}");
+    // nothing is saved without a session file, so delete fails without deleting receipts
+    let del_target = c.call("session.delete", json!({ "session_id": sid }), |_| json!(null));
+    assert!(del_target.get("error").is_some(), "{del_target}");
 
     let again = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
     assert_eq!(again["result"]["turnId"], turn, "{again}");

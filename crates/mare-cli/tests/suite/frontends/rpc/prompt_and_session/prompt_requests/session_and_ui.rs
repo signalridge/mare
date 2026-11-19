@@ -68,21 +68,36 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       new = function() open("stub-") end,
       list = function()
         local out = {}
-        for i, s in ipairs(all) do out[i] = { id = s.id, path = s.path } end
-        return out
+        for i, s in ipairs(all) do
+          out[i] = {
+            session_id = s.id,
+            cwd = mare.cwd,
+            path = s.path,
+            loaded = (s.id == cur.id),
+            created_at = 0,
+            updated_at = 0,
+          }
+        end
+        return { data = out }
       end,
       load = function(_, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
       fork = function() open("fork-") end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
       leaf = function() return "e1" end,
+      entry_id = function() return nil end,
+      id_of = function() return nil end,
+      file_changes = function() return {} end,
       path_to = function() return {} end,
       set_leaf = function() return true end,
       set_name = function() return true end,
-      rename = function(_, name) cur.name = name; return { id = cur.id, path = cur.path, name = cur.name } end,
-      label = function() return { id = cur.id, path = cur.path } end,
-      archive = function() open("stub-"); return { id = cur.id, path = cur.path } end,
-      unarchive = function(_, id) return { id = id, archived = false } end,
-      delete = function(_, id) return { deleted_id = id } end,
+      update = function(_, name)
+        cur.name = name
+        return { session_id = cur.id, name = cur.name, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
+      label_item = function() return { item_id = "e1" } end,
+      archive = function() return {} end,
+      unarchive = function() return {} end,
+      delete = function() return {} end,
       rewind = function() return { id = cur.id, path = cur.path, leaf = "e1" } end,
       rewind_conversation = function() return true end,
       transition = function() return { status = "rejected", error = "unsupported" } end,
@@ -121,7 +136,8 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     let new = c.call("session.new", json!({}), |_| json!(null));
     assert_eq!(new["result"]["id"], "stub-2", "{new}");
     let list = c.call("session.list", json!({}), |_| json!(null));
-    let ids: Vec<&str> = list["result"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
+    let ids: Vec<&str> =
+        list["result"]["data"].as_array().into_iter().flatten().filter_map(|s| s["session_id"].as_str()).collect();
     assert_eq!(ids, ["stub-1", "stub-2"], "{list}");
     let resumed = c.call("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
     assert_eq!(resumed["result"]["id"], "stub-1", "{resumed}");

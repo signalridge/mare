@@ -60,7 +60,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  function S:constructor(c) S.super.constructor(self, c, 'session') end
                  for _, name in ipairs({
                    'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'new', 'load',
-                   'set_leaf', 'set_name', 'rename', 'label', 'archive', 'unarchive', 'delete',
+                   'set_leaf', 'set_name', 'update', 'label_item', 'archive', 'unarchive', 'delete',
                    'rewind', 'rewind_conversation', 'fork', 'commit', 'append_compaction', 'append_prune',
                  }) do
                    S[name] = function() return true end
@@ -69,7 +69,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  function S:entries() return {} end
                  function S:path_to() return {} end
                  function S:children() return {} end
-                 function S:list() return {} end
+                 function S:list() return { data = {} } end
                  function S:info() return cur end
                  function S:available() return true end
                  function S:switching() return false end
@@ -924,9 +924,9 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
                 local ok_leaf, err_leaf = sess:set_leaf(non_tree_id)
                 assert(not ok_leaf and tostring(err_leaf):find("no such session entry", 1, true),
                     "live set_leaf must reject non-tree id " .. tostring(non_tree_id))
-                local ok_lbl, err_lbl = sess:label("x", { target = non_tree_id })
+                local ok_lbl, err_lbl = pcall(sess.label_item, sess, "x", { item_id = non_tree_id })
                 assert(not ok_lbl and tostring(err_lbl):find("no such session entry", 1, true),
-                    "live label must reject non-tree id " .. tostring(non_tree_id))
+                    "live label_item must reject non-tree id " .. tostring(non_tree_id))
             end
 
             -- Stale owner raises M8 stale_session across both persist_message and record_tool_state

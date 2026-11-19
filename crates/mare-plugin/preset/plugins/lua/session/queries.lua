@@ -62,14 +62,90 @@ return function(D)
 	function session.entry_id(_, _, msg)
 		return S.ids[msg]
 	end
+	function D.session_snapshot(opts)
+		local snap = {
+			session_id = opts.session_id,
+			cwd = opts.cwd,
+			loaded = opts.loaded == true,
+			archived = opts.archived == true,
+			created_at = math.floor(tonumber(opts.created_at) or 0),
+			updated_at = math.floor(tonumber(opts.updated_at) or tonumber(opts.created_at) or 0),
+		}
+		if type(opts.name) == "string" then
+			snap.name = opts.name
+		end
+		if type(opts.path) == "string" and opts.path ~= "" then
+			snap.path = opts.path
+		end
+		if type(opts.parent_session_id) == "string" and opts.parent_session_id ~= "" then
+			snap.parent_session_id = opts.parent_session_id
+		end
+		if type(opts.leaf_id) == "string" and opts.leaf_id ~= "" then
+			snap.leaf_id = opts.leaf_id
+		end
+		if opts.status == "idle" or opts.status == "busy" then
+			snap.status = opts.status
+		end
+		if opts.ephemeral ~= nil then
+			snap.ephemeral = opts.ephemeral == true
+		end
+		return snap
+	end
+
+	function D.current_session_snapshot()
+		local archived = false
+		local idx_updated
+		if S.path then
+			local ok, rows = pcall(mare.store.index_read, { scope = "all", archived = "any", id = S.id })
+			if ok and type(rows) == "table" and rows[1] then
+				archived = rows[1].archived == true
+				idx_updated = rows[1].updated
+			end
+		end
+		local created = tonumber(S.created) or mare.task.now()
+		return D.session_snapshot({
+			session_id = S.id,
+			name = S.name,
+			cwd = mare.cwd,
+			path = S.path,
+			parent_session_id = S.parent_session,
+			leaf_id = S.leaf,
+			loaded = true,
+			status = (ctx.agent and ctx.agent:busy()) and "busy" or "idle",
+			ephemeral = disabled == true,
+			archived = archived,
+			created_at = created,
+			updated_at = tonumber(idx_updated) or math.max(created, mare.task.now()),
+		})
+	end
+
 	function session.list(_, _, opts)
-		local all = type(opts) == "table" and opts.all == true or false
-		local archived = type(opts) == "table" and opts.archived == true or false
-		local limit = type(opts) == "table"
-				and type(opts.limit) == "number"
-				and opts.limit >= 1
-				and math.floor(opts.limit)
-			or nil
+		local lib = require("mare_lib")
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.list options must be a table")
+		end
+		opts = opts or {}
+		local all = opts.all == true
+		local archived = opts.archived == true
+		local cwd_filter = opts.cwd
+		if cwd_filter ~= nil and (type(cwd_filter) ~= "string" or cwd_filter == "") then
+			lib.fail("invalid_arguments", "cwd must be a non-empty string")
+		end
+		local parent_filter = opts.parent_session_id
+		if parent_filter ~= nil and (type(parent_filter) ~= "string" or parent_filter == "") then
+			lib.fail("invalid_arguments", "parent_session_id must be a non-empty string")
+		end
+		local loaded_filter = opts.loaded
+		if loaded_filter ~= nil and type(loaded_filter) ~= "boolean" then
+			lib.fail("invalid_arguments", "loaded must be a boolean")
+		end
+		local limit
+		if opts.limit ~= nil then
+			if type(opts.limit) ~= "number" or opts.limit < 1 or opts.limit % 1 ~= 0 then
+				lib.fail("invalid_arguments", "limit must be a positive integer")
+			end
+			limit = opts.limit
+		end
 		local warnings = {}
 		local function listed(path)
 			local rows, unsupported = mare.store.list(path)
@@ -84,7 +160,9 @@ return function(D)
 			end
 		end
 		local out
-		if all then
+		if cwd_filter and not all then
+			out = listed(mare.store.dir(cwd_filter))
+		elseif all then
 			out = {}
 			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
 				if d.kind == "dir" then
@@ -99,32 +177,66 @@ return function(D)
 		else
 			out = listed(dir)
 		end
-		local archived_ids, archived_paths = {}, {}
-		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = true, kind = "any" })
+		local idx_by_id, idx_by_path = {}, {}
+		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
 		if aok and type(arows) == "table" then
 			for _, r in ipairs(arows) do
 				if type(r.id) == "string" and r.id ~= "" then
-					archived_ids[r.id] = true
+					idx_by_id[r.id] = r
 				end
 				if type(r.path) == "string" and r.path ~= "" then
-					archived_paths[r.path] = true
+					idx_by_path[r.path] = r
 				end
 			end
 		end
 		local filtered = {}
 		for _, row in ipairs(out) do
-			local id = type(row.header) == "table" and row.header.id
-			local is_arch = (type(id) == "string" and archived_ids[id] == true)
-				or (type(row.path) == "string" and archived_paths[row.path] == true)
-			if is_arch == archived then
-				filtered[#filtered + 1] = row
+			local hdr = type(row.header) == "table" and row.header or {}
+			local idx = (type(hdr.id) == "string" and idx_by_id[hdr.id])
+				or (type(row.path) == "string" and idx_by_path[row.path])
+			local sid = (type(hdr.id) == "string" and hdr.id ~= "" and hdr.id) or (idx and idx.id) or ""
+			local is_loaded = S.id ~= nil and sid ~= "" and sid == S.id
+			local is_arch = (idx and idx.archived == true) or false
+			local parent_id = (type(hdr.parent_session) == "string" and hdr.parent_session ~= "" and hdr.parent_session)
+				or (idx and type(idx.parent_session) == "string" and idx.parent_session ~= "" and idx.parent_session)
+				or nil
+			local row_cwd = (type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd)
+				or (idx and type(idx.cwd) == "string" and idx.cwd ~= "" and idx.cwd)
+				or cwd_filter
+				or mare.cwd
+			if
+				is_arch == archived
+				and (parent_filter == nil or parent_id == parent_filter)
+				and (loaded_filter == nil or is_loaded == loaded_filter)
+				and (not (all and cwd_filter) or row_cwd == cwd_filter)
+			then
+				local name = (is_loaded and S.name)
+					or (idx and type(idx.title) == "string" and idx.title ~= "" and idx.title)
+					or (type(hdr.name) == "string" and hdr.name ~= "" and hdr.name)
+					or nil
+				local created = tonumber(hdr.created) or (idx and tonumber(idx.created)) or tonumber(row.mtime) or 0
+				local updated = (idx and tonumber(idx.updated)) or tonumber(row.mtime) or created
+				filtered[#filtered + 1] = D.session_snapshot({
+					session_id = sid,
+					name = name,
+					cwd = row_cwd,
+					path = row.path,
+					parent_session_id = parent_id,
+					leaf_id = is_loaded and S.leaf or nil,
+					loaded = is_loaded,
+					status = is_loaded and ((ctx.agent and ctx.agent:busy()) and "busy" or "idle") or nil,
+					ephemeral = is_loaded and (disabled == true) or nil,
+					archived = is_arch,
+					created_at = created,
+					updated_at = updated,
+				})
 				if limit and #filtered >= limit then
 					break
 				end
 			end
 		end
 		announce()
-		return mare.json.array(filtered)
+		return { data = mare.json.array(filtered) }
 	end
 	--- id_of(msg) -> the session entry id of a message in the current context (nil when unknown)
 	function session.id_of(_, _, msg)

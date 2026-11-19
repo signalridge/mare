@@ -93,7 +93,7 @@ fn disable_peer_bytecode_cache(home: &Path) {
 
 /// `plugins`: (file name, source) pairs installed as user plugins before the host starts.
 fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugins: &[(&str, &str)]) -> Session {
-    session_env_fixture(script, peer, ui, env, plugins, false)
+    session_env_args(script, peer, ui, env, plugins, false, true)
 }
 fn session_env_fixture(
     script: Value,
@@ -102,6 +102,20 @@ fn session_env_fixture(
     env: &[(&str, &str)],
     plugins: &[(&str, &str)],
     privacy: bool,
+) -> Session {
+    session_env_args(script, peer, ui, env, plugins, privacy, true)
+}
+fn session_persisted(script: Value, peer: &str) -> Session {
+    session_env_args(script, peer, false, &[], &[], false, false)
+}
+fn session_env_args(
+    script: Value,
+    peer: &str,
+    ui: bool,
+    env: &[(&str, &str)],
+    plugins: &[(&str, &str)],
+    privacy: bool,
+    ephemeral: bool,
 ) -> Session {
     let home = tempfile::tempdir().unwrap();
     disable_peer_bytecode_cache(home.path());
@@ -122,8 +136,12 @@ fn session_env_fixture(
     if privacy {
         approval_privacy_fixture(home.path());
     }
+    let mut args = vec!["--rpc", "--peer", "--yolo", "--model", "faux/echo"];
+    if ephemeral {
+        args.push("--no-session");
+    }
     let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
+        .args(&args)
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .envs(env.iter().copied())
@@ -1610,8 +1628,9 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
         let mut s = session(json!([]), grant);
         seed_ambiguous_sessions(&s);
         let archived =
-            s.primary
-                .call("session.archive", json!({ "session": "efef3333-0000-0000-0000-000000000003" }), |_| json!(null));
+            s.primary.call("session.archive", json!({ "session_id": "efef3333-0000-0000-0000-000000000003" }), |_| {
+                json!(null)
+            });
         assert!(archived.get("error").is_none(), "{archived}");
         let mut c = s.peer();
 
@@ -1980,6 +1999,46 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
         let resp = peer.call(lua_only, json!({}), |_| json!(null));
         assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
     }
+
+    drop(peer);
+    s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_session_list_and_primary_session_mutations() {
+    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let p_res = s.primary.call("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
+    assert!(p_res.get("error").is_none(), "{p_res}");
+
+    let primary_list = s.primary.call("session.list", json!({}), |_| json!(null));
+    let sid = primary_list["result"]["data"][0]["session_id"]
+        .as_str()
+        .expect("primary session.list must include { data: [{ session_id }] }")
+        .to_string();
+
+    let mut peer = s.peer();
+    let peer_list = peer.call("session.list", json!({}), |_| json!(null));
+    assert!(peer_list.get("error").is_none(), "peer must be allowed session.list: {peer_list}");
+    assert_eq!(peer_list["result"], primary_list["result"]);
+
+    for (method, params) in [
+        ("session.update", json!({ "session_id": sid, "name": "hijack" })),
+        ("session.label_item", json!({ "session_id": sid, "label": "hijack" })),
+        ("session.archive", json!({ "session_id": sid })),
+        ("session.unarchive", json!({ "session_id": sid })),
+        ("session.delete", json!({ "session_id": sid })),
+    ] {
+        let denied = peer.call(method, params, |_| json!(null));
+        assert_eq!(
+            denied["error"]["data"]["code"], "denied",
+            "primary-only {method} must be refused to peer even under session.*: {denied}"
+        );
+    }
+
+    let spi = peer.call("session.persist_message", json!({ "message": {} }), |_| json!(null));
+    assert_eq!(spi["error"]["code"], -32601, "SPI method must stay non-RPC: {spi}");
 
     drop(peer);
     s.shutdown();

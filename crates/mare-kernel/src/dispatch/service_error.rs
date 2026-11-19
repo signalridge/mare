@@ -152,10 +152,17 @@ pub(crate) fn settle_error(
         Value::Error(error) => match ServiceCallError::from(*error) {
             // a value from Rust: a remote implementation's JSON is checked as it was sent
             ServiceCallError::Coded(value) => check(service, declared, value, false),
-            ServiceCallError::Internal { detail, .. } => Err(detail),
+            ServiceCallError::Internal { detail, .. } => match mare_shared::lua_error::recall_error(lua, &detail) {
+                Some(table) => from_table(lua, &table).and_then(|value| check(service, declared, value, true)),
+                None => Err(detail),
+            },
             other => Ok(other),
         },
         Value::Table(table) => from_table(lua, &table).and_then(|value| check(service, declared, value, true)),
+        Value::String(text) => match mare_shared::lua_error::recall_error(lua, &text.to_string_lossy()) {
+            Some(table) => from_table(lua, &table).and_then(|value| check(service, declared, value, true)),
+            None => Err(text.to_string_lossy()),
+        },
         other => Err(other.to_string().unwrap_or_else(|_| format!("a {} error value", other.type_name()))),
     };
     checked.unwrap_or_else(|why| internal(&label, &why))

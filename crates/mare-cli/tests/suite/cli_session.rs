@@ -48,12 +48,13 @@ impl Sessions {
     fn list(&self, cwd: &Path, options: &[&str]) -> Vec<Value> {
         let mut args = vec!["session", "list", "--json"];
         args.extend_from_slice(options);
-        serde_json::from_str(&self.ok(cwd, &args)).unwrap()
+        let val: Value = serde_json::from_str(&self.ok(cwd, &args)).unwrap();
+        val["data"].as_array().cloned().unwrap_or_default()
     }
 }
 
 fn ids(rows: &[Value]) -> Vec<&str> {
-    rows.iter().map(|row| row["header"]["id"].as_str().unwrap()).collect()
+    rows.iter().map(|row| row["session_id"].as_str().unwrap()).collect()
 }
 
 #[test]
@@ -111,17 +112,17 @@ fn cli_session_list_json_matches_rpc_session_list() {
     let init = rpc.call("initialize", json!({"capabilities": {}}), |_| Value::Null);
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
     let result = rpc.call("session.list", json!({}), |_| Value::Null);
-    assert_eq!(Value::Array(cli), result["result"], "{result}");
+    assert_eq!(Value::Array(cli), result["result"]["data"], "{result}");
 
     let limited = rpc.call("session.list", json!({"limit": 1}), |_| Value::Null);
-    assert_eq!(limited["result"].as_array().unwrap().len(), 1, "{limited}");
+    assert_eq!(limited["result"]["data"].as_array().unwrap().len(), 1, "{limited}");
 
     s.ok(&s.work, &["session", "archive", &id]);
     let active_after = rpc.call("session.list", json!({}), |_| Value::Null);
-    assert!(!active_after["result"].to_string().contains(&id), "{active_after}");
+    assert!(!active_after["result"]["data"].to_string().contains(&id), "{active_after}");
     let archived = rpc.call("session.list", json!({"archived": true}), |_| Value::Null);
-    assert!(archived["result"].to_string().contains(&id), "{archived}");
-    assert_eq!(Value::Array(s.list(&s.work, &["--archived"])), archived["result"], "{archived}");
+    assert!(archived["result"]["data"].to_string().contains(&id), "{archived}");
+    assert_eq!(Value::Array(s.list(&s.work, &["--archived"])), archived["result"]["data"], "{archived}");
 
     drop(rpc);
     let _ = child.kill();

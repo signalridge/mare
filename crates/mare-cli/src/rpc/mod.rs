@@ -205,7 +205,7 @@ struct Conn {
     idle_subscriptions: RefCell<std::collections::HashSet<String>>,
     idle_retired: RefCell<std::collections::HashSet<String>>,
     peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
-    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`, `session.delete`)
+    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
     session_id: RefCell<Option<String>>,
     /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
     active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,

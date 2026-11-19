@@ -161,18 +161,13 @@ const AWAITING_CONTRACT: &[&str] = &[
     "sandbox.start",
     "sandbox.status",
     "sandbox.wait",
-    "session.archive",
-    "session.delete",
     "session.entries",
     "session.fork",
-    "session.label",
-    "session.list",
     "session.messages",
     "session.new",
     "session.read_event",
     "session.record",
     "session.records",
-    "session.rename",
     "session.resume",
     "session.rewind",
     "session.search_events",
@@ -180,7 +175,6 @@ const AWAITING_CONTRACT: &[&str] = &[
     "session.trace_event",
     "session.trace_session",
     "session.transition",
-    "session.unarchive",
     "state.get",
     "steer",
     "tools.register",
@@ -222,13 +216,34 @@ fn rpc_has_no_domain_methods_outside_contracts() {
             "web exemption `{method}` left AWAITING_CONTRACT: drop it here too"
         );
     }
+    // B18b-B18d session methods remain in AWAITING_CONTRACT while `contracts/session.lua` covers B18a + SPI.
+    const SESSION_REMAINING_BATCHES: &[&str] = &[
+        "session.entries",
+        "session.fork",
+        "session.messages",
+        "session.new",
+        "session.read_event",
+        "session.record",
+        "session.records",
+        "session.resume",
+        "session.rewind",
+        "session.search_events",
+        "session.search_sessions",
+        "session.trace_event",
+        "session.trace_session",
+        "session.transition",
+    ];
+    for method in SESSION_REMAINING_BATCHES {
+        assert!(AWAITING_CONTRACT.contains(method), "session method `{method}` left AWAITING_CONTRACT");
+    }
     for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
         for method in &protocol {
             // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases;
-            // web.{register,unregister} wait for API6 B13b / M7-1.
+            // web.{register,unregister} wait for API6 B13b / M7-1; B18b-d wait for session wave.
             if *method == "ui.select.highlight"
                 || B8B_FS_WATCH_METHODS.contains(method)
                 || PENDING_WEB_REGISTRATION_METHODS.contains(method)
+                || SESSION_REMAINING_BATCHES.contains(method)
             {
                 continue;
             }

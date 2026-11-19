@@ -234,6 +234,7 @@ return function(D)
 				S.labels[e.target] = e.label ~= "" and e.label or nil
 			elseif e.type == "name" then
 				S.name = e.name
+				S.name_revision = (S.name_revision or 0) + 1
 			elseif e.type == "leaf" then
 				S.leaf = e.target
 			elseif e.type == "custom" and e.kind == "sandbox/mode" then

@@ -1,14 +1,15 @@
 -- session.metadata: public session metadata and lifecycle mutation APIs
--- (rename, label, archive, unarchive, delete, rewind);
+-- (update, label_item, archive, unarchive, delete, rewind);
 -- part of the `session` plugin (plugins/session.lua), loaded during apply.
 return function(D)
 	local ctx, S, session = D.ctx, D.S, D.session
 	local add = D.store.add
 	local index_update = D.history.index_update
+	local lib = require("mare_lib")
 
 	local function resolve_any(arg)
 		if type(arg) ~= "string" or arg == "" then
-			return nil, "session id or path is required"
+			return nil, "session_id must be a non-empty string", "invalid_arguments"
 		end
 		if mare.fs.exists(arg) then
 			local resolved = mare.fs.resolve(arg)
@@ -33,9 +34,17 @@ return function(D)
 		if #hits == 1 then
 			return { id = hits[1].id, path = hits[1].path }
 		elseif #hits > 1 then
-			return nil, ("session id %q is ambiguous (%d matches)"):format(arg, #hits)
+			return nil, ("session id %q is ambiguous (%d matches)"):format(arg, #hits), "invalid_arguments"
 		end
-		return nil, ("no session matches %q"):format(arg)
+		return nil, ("no session matches %q"):format(arg), "unknown_session"
+	end
+
+	local function resolve_target(arg)
+		local target, rerr, err_kind = resolve_any(arg)
+		if not target then
+			lib.fail(err_kind or "unknown_session", rerr or "unknown session")
+		end
+		return target
 	end
 
 	local function is_current(target)
@@ -123,17 +132,24 @@ return function(D)
 		return failures
 	end
 
-	local function with_child_failures(res, failures, verb)
-		if #failures == 0 then
-			return res
-		end
-		res.partial = true
-		res.failed_children = failures
+	local function format_child_failures(failures, verb)
 		local parts = {}
 		for _, f in ipairs(failures) do
 			parts[#parts + 1] = ("%s (%s)"):format(tostring(f.id or f.path or "?"), tostring(f.error))
 		end
-		return res, ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
+		return ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
+	end
+
+	local function lock_or_persist_code(err)
+		local msg = tostring(err)
+		if
+			msg:find("open in another window", 1, true)
+			or msg:find("session locked", 1, true)
+			or msg:find("already open in this process", 1, true)
+		then
+			return "busy"
+		end
+		return "persist_failed"
 	end
 
 	local function delete_files(path, id)
@@ -148,184 +164,113 @@ return function(D)
 		return true
 	end
 
-	function session.rename(_, _, name, opts)
+	function session.update(_, _, name, opts)
 		if type(name) ~= "string" then
-			return nil, "session name must be a string"
+			lib.fail("invalid_arguments", "session name must be a string")
 		end
-		local target_arg = type(opts) == "table" and opts.session or nil
-		if target_arg ~= nil then
-			local target, rerr = resolve_any(target_arg)
-			if not target then
-				return nil, rerr
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.update options must be a table")
+		end
+		local expected = opts and opts.expected_revision
+		if expected ~= nil then
+			if type(expected) ~= "number" or expected < 0 or expected % 1 ~= 0 then
+				lib.fail("invalid_arguments", "expected_revision must be a non-negative integer")
 			end
-			if not is_current(target) then
-				local ok, err = annotate(target.path, { type = "name", name = name })
-				if not ok then
-					return nil, err
-				end
-				return { id = target.id, path = target.path, name = name }
+			local current_rev = S.name_revision or 0
+			if current_rev ~= expected then
+				lib.fail(
+					"session.revision_conflict",
+					("session revision %d does not match expected_revision %d"):format(current_rev, expected)
+				)
 			end
 		end
 		local ok, err = session.set_name(session, ctx, name)
 		if not ok then
-			return nil, err
+			lib.fail("persist_failed", tostring(err))
 		end
-		return { id = S.id, generation = S.generation, path = S.path, name = S.name, leaf = S.leaf }
+		return D.current_session_snapshot()
 	end
 
-	function session.label(_, _, label, opts)
-		if label ~= nil and type(label) ~= "string" then
-			return nil, "label must be a string"
+	function session.label_item(_, _, label, opts)
+		if type(label) ~= "string" then
+			lib.fail("invalid_arguments", "label must be a string")
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.label_item options must be a table")
+		end
+		if opts and opts.item_id ~= nil and (type(opts.item_id) ~= "string" or opts.item_id == "") then
+			lib.fail("invalid_arguments", "item_id must be a non-empty string")
 		end
 		if ctx.agent and ctx.agent:busy() then
-			return nil, "a turn is running — interrupt it first"
+			lib.fail("busy", "a turn is running — interrupt it first")
 		end
-		local target = (type(opts) == "table" and opts.target) or S.leaf
+		local target = (opts and opts.item_id) or S.leaf
 		if not target then
-			return nil, "nothing to label yet"
+			lib.fail("session.unknown_entry", "nothing to label yet")
 		end
 		if not S.entries[target] then
-			return nil, "no such session entry: " .. tostring(target)
+			lib.fail("session.unknown_entry", "no such session entry: " .. tostring(target))
 		end
-		local text = label or ""
-		local ok, err = add({ type = "label", target = target, label = text, timestamp = mare.task.now() })
+		local ok, err = add({ type = "label", target = target, label = label, timestamp = mare.task.now() })
 		if not ok then
-			return nil, "session write failed: " .. tostring(err)
+			lib.fail("persist_failed", "session write failed: " .. tostring(err))
 		end
-		S.labels[target] = text ~= "" and text or nil
+		S.labels[target] = label ~= "" and label or nil
 		index_update()
 		return {
-			id = S.id,
-			generation = S.generation,
-			path = S.path,
-			leaf = S.leaf,
-			target = target,
+			item_id = target,
 			label = S.labels[target],
 		}
 	end
 
-	function session.archive(_, _, opts)
+	function session.archive(_, _, session_id)
+		local target = resolve_target(session_id)
+		if is_current(target) then
+			lib.fail("session.active_session", "cannot archive the active session; switch away or close it first")
+		end
 		local ts = mare.task.now()
-		local target_arg = type(opts) == "table" and opts.session or nil
-		if target_arg ~= nil then
-			local target, rerr = resolve_any(target_arg)
-			if not target then
-				return nil, rerr
-			end
-			if not is_current(target) then
-				local ok, err = annotate(target.path, { type = "archive", archived = true, timestamp = ts })
-				if not ok then
-					return nil, err
-				end
-				local failures = archive_children(target.id, true, ts)
-				return with_child_failures({
-					archived_id = target.id,
-					archived_path = target.path,
-					id = S.id,
-					generation = S.generation,
-					path = S.path,
-					leaf = S.leaf,
-				}, failures, "archived")
-			end
+		local ok, err = annotate(target.path, { type = "archive", archived = true, timestamp = ts })
+		if not ok then
+			lib.fail(lock_or_persist_code(err), tostring(err))
 		end
-		if not S.path or not mare.fs.exists(S.path) or not S.file then
-			return nil, "nothing saved to archive"
+		local failures = archive_children(target.id, true, ts)
+		if #failures > 0 then
+			lib.fail("session.partial_failure", format_child_failures(failures, "archived"), {
+				failed_children = failures,
+			})
 		end
-		if ctx.agent and ctx.agent:busy() then
-			return nil, "a turn is running — interrupt it first"
-		end
-		local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
-		local switched, serr = pcall(D.lifecycle.new_session, {
-			expected_session = {
-				id = prev_id,
-				generation = prev_generation,
-				path = prev_path,
-				file = prev_file,
-			},
-			close_entries = {
-				{ type = "archive", archived = true, timestamp = ts },
-			},
-		})
-		if not switched then
-			return nil, tostring(serr)
-		end
-		local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
-		if not iok then
-			mare.log("warn", "session index not updated: " .. tostring(ierr))
-		end
-		local failures = archive_children(prev_id, true, ts)
-		return with_child_failures({
-			archived_id = prev_id,
-			archived_path = prev_path,
-			id = S.id,
-			generation = S.generation,
-			path = S.path,
-			leaf = S.leaf,
-		}, failures, "archived")
+		return {}
 	end
 
-	function session.unarchive(_, _, target_arg)
-		local target, rerr = resolve_any(target_arg)
-		if not target then
-			return nil, rerr
-		end
+	function session.unarchive(_, _, session_id)
+		local target = resolve_target(session_id)
 		local ts = mare.task.now()
 		local ok, err = annotate(target.path, { type = "archive", archived = false, timestamp = ts })
 		if not ok then
-			return nil, err
+			lib.fail(lock_or_persist_code(err), tostring(err))
 		end
 		local failures = archive_children(target.id, false, ts)
-		return with_child_failures({ id = target.id, path = target.path, archived = false }, failures, "unarchived")
+		if #failures > 0 then
+			lib.fail("session.partial_failure", format_child_failures(failures, "unarchived"), {
+				failed_children = failures,
+			})
+		end
+		return {}
 	end
 
-	function session.delete(_, _, target_arg)
-		if target_arg ~= nil then
-			local target, rerr = resolve_any(target_arg)
-			if not target then
-				return nil, rerr
-			end
-			if not is_current(target) then
-				local ok, err = delete_files(target.path, target.id)
-				if not ok then
-					return nil, tostring(err)
-				end
-				return {
-					deleted_id = target.id,
-					deleted_path = target.path,
-					id = S.id,
-					generation = S.generation,
-					path = S.path,
-					leaf = S.leaf,
-				}
-			end
+	function session.delete(_, _, session_id)
+		local target = resolve_target(session_id)
+		if is_current(target) then
+			lib.fail("session.active_session", "cannot delete the active session; switch away or close it first")
 		end
-		if not S.path or not mare.fs.exists(S.path) then
-			return nil, "nothing saved to delete"
-		end
-		if ctx.agent and ctx.agent:busy() then
-			return nil, "a turn is running — interrupt it first"
-		end
-		local prev_id, prev_path = S.id, S.path
-		local switched, serr = pcall(session.new, session, ctx)
-		if not switched then
-			return nil, tostring(serr)
-		end
-		local ok, err = delete_files(prev_path, prev_id)
+		local ok, err = delete_files(target.path, target.id)
 		if not ok then
-			local rok, rerr = pcall(D.lifecycle.load_file, prev_path, nil, { skip_policy = true })
-			if not rok then
-				return nil, ("%s (rollback failed: %s)"):format(tostring(err), tostring(rerr))
-			end
-			return nil, tostring(err)
+			lib.fail(lock_or_persist_code(err), tostring(err))
 		end
-		return {
-			deleted_id = prev_id,
-			deleted_path = prev_path,
-			id = S.id,
-			generation = S.generation,
-			path = S.path,
-			leaf = S.leaf,
-		}
+		if type(target.id) == "string" and target.id ~= "" then
+			ctx.bus:emit("session/deleted", { session_id = target.id, path = target.path })
+		end
+		return {}
 	end
 
 	function session.rewind(_, _, before, opts)
@@ -355,5 +300,9 @@ return function(D)
 		}
 	end
 
-	return {}
+	return {
+		archive_children = archive_children,
+		delete_files = delete_files,
+		format_child_failures = format_child_failures,
+	}
 end

@@ -183,7 +183,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     );
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), |_| json!(null));
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     if stdin_eof {
         let LineRpc { r, .. } = rpc;
         drop(input);
@@ -273,7 +273,7 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let accepted = rpc.call("prompt", json!({"text":"return these bytes","attachments":[image]}), |_| json!(null));
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), |_| json!(null));
-    let path = std::path::PathBuf::from(sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap());
+    let path = std::path::PathBuf::from(sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap());
     let backup = path.with_extension("saved");
     std::fs::rename(&path, &backup).unwrap();
     std::fs::write(&path, b"replaced journal identity").unwrap();

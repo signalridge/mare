@@ -229,6 +229,32 @@ async fn serve_inner<R, W>(
         {
             tracing::warn!("rpc markdown-changed listener: {error}");
         }
+        let del_conn = Rc::downgrade(&conn);
+        if let Ok(on_deleted) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
+            if let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload)
+                && let Some(sid) = ev.get("session_id").and_then(J::as_str)
+            {
+                super::dispatch::remove_prompt_requests_session(sid);
+                if let Some(conn) = del_conn.upgrade() {
+                    if conn.session_id.borrow().as_deref() == Some(sid) {
+                        *conn.session_id.borrow_mut() = None;
+                    }
+                    if conn
+                        .subscriptions
+                        .borrow_mut()
+                        .remove(&mare_kernel::SessionTarget::Exact(sid.to_string()))
+                        .is_some()
+                    {
+                        conn.host.kernel.taps_changed();
+                    }
+                }
+            }
+            Ok(())
+        }) && let Err(error) =
+            conn.host.kernel.host_on(&ctx, conn.ctx_id, "session/deleted", on_deleted, mare_kernel::HostOn::default())
+        {
+            tracing::warn!("rpc session/deleted listener: {error}");
+        }
     }
 
     // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
@@ -1244,11 +1270,12 @@ pub(super) mod tests {
                                         for _, name in ipairs({
                                             "record", "records", "set_sandbox_mode", "available", "switching",
                                             "child", "children", "short_id", "open_transcript", "entries",
-                                            "path_to", "leaf", "load", "set_leaf", "set_name", "rename",
-                                            "label", "archive", "unarchive", "delete", "rewind",
-                                            "rewind_conversation", "fork", "list", "commit", "append_compaction",
-                                            "append_prune", "transition", "persist_message", "record_tool_state",
-                                            "record_request", "record_request_end", "record_request_aborted",
+                                            "path_to", "leaf", "entry_id", "id_of", "file_changes", "load",
+                                            "set_leaf", "set_name", "update", "label_item", "archive",
+                                            "unarchive", "delete", "rewind", "rewind_conversation", "fork",
+                                            "list", "commit", "append_compaction", "append_prune", "transition",
+                                            "persist_message", "record_tool_state", "record_request",
+                                            "record_request_end", "record_request_aborted",
                                         }) do
                                             Session[name] = function() end
                                         end

@@ -1,6 +1,20 @@
 ---@meta _
 -- LuaLS definitions: the session, status, context, commands, compact, usage and ui services, and the system-prompt section (split out of the former types/mare/services.lua; entry: types/mare.lua)
 
+---@class mare.Session
+---@field session_id string
+---@field name? string
+---@field cwd string
+---@field path? string
+---@field parent_session_id? string
+---@field leaf_id? string
+---@field loaded boolean
+---@field status? "idle"|"busy"
+---@field ephemeral? boolean
+---@field archived? boolean
+---@field created_at integer
+---@field updated_at integer
+
 ---@class mare.SessionService
 local SessionService = {}
 --- A plugin's own record ({type="custom", kind, data}); outside the message tree.
@@ -91,32 +105,28 @@ function SessionService:new() end
 ---@param id string|nil
 ---@return table[]|nil context, string? err
 function SessionService:set_leaf(id) end
+--- The session entry id of a message in the current context (nil when unknown).
+---@param msg mare.Message
+---@return string|nil
+function SessionService:entry_id(msg) end
+--- Record one tool execution state marker for nested / sandbox orchestrators.
+---@param call table
+---@param state "prepared"|"started"|"completed"
+---@param info table
+---@param owner? {id?: string, generation?: string}
+---@return boolean|nil ok, string? err
+function SessionService:tool_state(call, state, info, owner) end
+--- Alias for `entry_id`: the session entry id of a message in the current context.
+---@param msg mare.Message
+---@return string|nil
+function SessionService:id_of(msg) end
+--- Files edited by tools in this session (`old`/`new` content or false when absent).
+---@return {path: string, old: string|false, new: string|false}[]
+function SessionService:file_changes() end
 --- Written before it takes effect (kept for the first write when there's no file yet).
 ---@param name string
 ---@return boolean|nil ok, string? err
 function SessionService:set_name(name) end
---- Rename the current session (or another session via `opts.session`) and return its identity/version/leaf.
----@param name string
----@param opts? {session?: string}
----@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err
-function SessionService:rename(name, opts) end
---- Set or clear a label on `opts.target` (default: current leaf) and return updated version/leaf metadata.
----@param label string
----@param opts? {target?: string}
----@return {id?: string, generation?: string, path?: string, leaf?: string, target?: string, label?: string}|nil, string? err
-function SessionService:label(label, opts) end
---- Archive the current session (switching to a new one) or another session via `opts.session`.
----@param opts? {session?: string}
----@return {archived_id?: string, archived_path?: string, id?: string, generation?: string, path?: string, leaf?: string, partial?: boolean, failed_children?: {id?: string, path?: string, error: string}[]}|nil, string? err
-function SessionService:archive(opts) end
---- Unarchive a session by id (prefix) or path.
----@param session string
----@return {id?: string, path?: string, archived: boolean, partial?: boolean, failed_children?: {id?: string, path?: string, error: string}[]}|nil, string? err
-function SessionService:unarchive(session) end
---- Delete a session by id (prefix) or path (default: current session, switching to a new one first).
----@param session? string
----@return {deleted_id?: string, deleted_path?: string, id?: string, generation?: string, path?: string, leaf?: string}|nil, string? err
-function SessionService:delete(session) end
 --- Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata.
 ---@param before string|false|nil
 ---@param opts? {text?: string, summarize?: boolean}
@@ -136,9 +146,6 @@ function SessionService:fork(before_id, keep_all, opts) end
 ---@param opts? {text?: string, summarize?: boolean}
 ---@return boolean|nil ok, string? err, {rewound?: boolean, leaf?: string, summarize_error?: string}? detail
 function SessionService:rewind_conversation(before, opts) end
----@param opts? { all?: boolean, archived?: boolean, limit?: integer }
----@return table[]
-function SessionService:list(opts) end
 
 ---@class mare.ContextService
 local ContextService = {}

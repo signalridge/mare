@@ -1086,17 +1086,17 @@ Controlled script request; capabilities are existing tool names, never executabl
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionArchiveResult`
+結果: `object`
 
 #### `session.delete`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionDeleteResult`
+結果: `object`
 
 #### `session.entries`
 
@@ -1113,24 +1113,38 @@ Controlled script request; capabilities are existing tool names, never executabl
 
 結果: `SessionInfo`
 
-#### `session.label`
+#### `session.label_item`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `item_id` | `string` |  |  |
 | `label` | `string` | はい |  |
-| `target` | `string \| null` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionLabelResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `item_id` | `string` | はい |  |
+| `label` | `string` |  |  |
 
 #### `session.list`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
-| `archived` | `boolean` |  | archived sessions instead of active ones (default `false`) |
-| `limit` | `integer \| null` |  | maximum number of sessions to return |
+| `all` | `boolean` |  |  |
+| `archived` | `boolean` |  |  |
+| `cwd` | `string` |  |  |
+| `limit` | `integer` |  |  |
+| `loaded` | `boolean` |  |  |
+| `parent_session_id` | `string` |  |  |
 
-結果: `object[]`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.Session[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.messages`
 
@@ -1184,15 +1198,6 @@ Read custom records of `kind` for the expected session owner.
 | `generation` | `string` | はい |  |
 
 結果: `Array_of_RecordData`
-
-#### `session.rename`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string` | はい |  |
-| `session` | `string \| null` |  |  |
-
-結果: `SessionInfo`
 
 #### `session.resume`
 
@@ -1277,9 +1282,19 @@ Read custom records of `kind` for the expected session owner.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionUnarchiveResult`
+結果: `object`
+
+#### `session.update`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `expected_revision` | `integer` |  |  |
+| `name` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.Session`
 
 ### `shutdown`
 
@@ -2347,6 +2362,7 @@ checked against its result schema.
 | `unsupported` | `-32000` | no backend or model supports the requested capability |
 | `unsupported_version` | `-32000` | the protocol major version is not supported |
 | `request_id_conflict` | `-32000` | a request id was reused with different content |
+| `persist_failed` | `-32000` | durable session persistence failed |
 | `invalid_namespace` | `-32000` | the state namespace name is not valid |
 | `invalid_value` | `-32000` | the state value is not valid |
 | `read_only` | `-32000` | the state namespace is read-only here |

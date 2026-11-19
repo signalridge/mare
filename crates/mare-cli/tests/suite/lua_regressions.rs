@@ -190,9 +190,11 @@ fn lz133_archive_rollback_on_write_failure() {
     let plugin = r#"
 return {
 	name = "repro",
-	inject = { "session", "agent" },
+	inject = { "session", "agent", "commands" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
+			local notices = {}
+			mare.ui.notify = function(msg) notices[#notices + 1] = tostring(msg) end
 			local orig_open = mare.store.open
 			mare.store.open = function(path, opts)
 				local f = orig_open(path, opts)
@@ -223,11 +225,12 @@ return {
 			mare.store.open = orig_open
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
-			local res, err = ctx.session:archive()
+			ctx.commands:run("/archive")
 			local after = ctx.session:info()
+			local last_notice = notices[#notices] or ""
 			mare.fs.write("__OUT_PATH__", mare.json.encode({
-				res_nil = res == nil,
-				err = tostring(err),
+				res_nil = last_notice:find("Not archived:", 1, true) ~= nil,
+				err = last_notice,
 				same_id = after.id == before.id,
 				same_path = after.path == before.path,
 			}))
@@ -246,9 +249,11 @@ fn lz161_archive_rollback_bypasses_before_switch_policy() {
     let plugin = r#"
 return {
 	name = "repro",
-	inject = { "session", "agent" , "policy"},
+	inject = { "session", "agent", "policy", "commands" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
+			local notices = {}
+			mare.ui.notify = function(msg) notices[#notices + 1] = tostring(msg) end
 			local orig_open = mare.store.open
 			mare.store.open = function(path, opts)
 				local f = orig_open(path, opts)
@@ -285,12 +290,13 @@ return {
 				end
 				return { decision = "allow" }
 			end)
-			local res, err = ctx.session:archive()
+			ctx.commands:run("/archive")
 			local after = ctx.session:info()
+			local err = notices[#notices] or ""
 			mare.fs.write("__OUT_PATH__", mare.json.encode({
-				res_nil = res == nil,
-				err = tostring(err),
-				no_rollback_err = not tostring(err):find("rollback failed", 1, true),
+				res_nil = err:find("Not archived:", 1, true) ~= nil,
+				err = err,
+				no_rollback_err = not err:find("rollback failed", 1, true),
 				same_id = after.id == before.id,
 				same_path = after.path == before.path,
 			}))

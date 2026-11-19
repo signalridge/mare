@@ -15,6 +15,7 @@ return function(D)
 			return nil, "session write failed: " .. tostring(err)
 		end
 		S.name = name
+		S.name_revision = (S.name_revision or 0) + 1
 		index_update()
 		ctx.bus:emit("session/named", { name = name })
 		return true

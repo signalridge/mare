@@ -676,6 +676,7 @@ fn track_active_session(conn: &Conn, info: &J) {
     }
 }
 
+#[cfg(test)]
 fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>>, res: &J) {
     // only a real delete clears receipts, keyed by the id the service reports as deleted; a
     // failed delete (`nil, err` -> null) keeps them so a retried prompt stays idempotent
@@ -688,15 +689,6 @@ fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>
     }
     if let Some(new_id) = res.get("id").and_then(J::as_str) {
         *active_session.borrow_mut() = Some(new_id.to_string());
-    }
-}
-
-fn cleanup_deleted_session_state(conn: &Conn, res: &J) {
-    clear_deleted_session_prompt_requests(&conn.session_id, res);
-    if let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str)
-        && conn.subscriptions.borrow_mut().remove(&mare_kernel::SessionTarget::Exact(deleted_id.to_string())).is_some()
-    {
-        conn.host.kernel.taps_changed();
     }
 }
 
@@ -917,7 +909,7 @@ async fn handle(
             let path = resolve_session(host, &sp.session, conn.primary, false).await.map_err(|e| match e
                 .downcast_ref::<SelectorError>()
             {
-                Some(err) if conn.allowed(methods::SESSION_LIST) => invalid(err.detail.clone()),
+                Some(err) if super::services::permits(conn, "session", "list") => invalid(err.detail.clone()),
                 Some(err) => invalid(err.plain.clone()),
                 None => internal(e),
             })?;
@@ -936,20 +928,6 @@ async fn handle(
             let info = super::committed_session_info(host).await?;
             finish_session_switch(conn, host, &info, fp.subscribe, activations);
             Ok(info)
-        }
-        methods::SESSION_LIST => {
-            let lp: proto::SessionListParams = params(p).map_err(invalid)?;
-            if lp.limit == Some(0) {
-                return Err(invalid("limit must be a positive integer".into()));
-            }
-            call_service(
-                host,
-                "session",
-                "list",
-                vec![json!({ "all": lp.all, "archived": lp.archived, "limit": lp.limit })],
-            )
-            .await
-            .map_err(internal)
         }
         methods::SESSION_SEARCH_SESSIONS
         | methods::SESSION_SEARCH_EVENTS
@@ -1029,32 +1007,6 @@ async fn handle(
                 opts["defer"] = J::Bool(true);
             }
             super::call_service_committing(host, "session", "transition", vec![input.spec, opts]).await
-        }
-        methods::SESSION_RENAME => {
-            let rp: proto::SessionRenameParams = params_req(p).map_err(invalid)?;
-            let opts = rp.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            super::call_service_scoped(host, "session", "rename", vec![J::String(rp.name), opts], true).await
-        }
-        methods::SESSION_LABEL => {
-            let lp: proto::SessionLabelParams = params_req(p).map_err(invalid)?;
-            let opts = lp.target.map(|t| json!({ "target": t })).unwrap_or(J::Null);
-            super::call_service_scoped(host, "session", "label", vec![J::String(lp.label), opts], true).await
-        }
-        methods::SESSION_ARCHIVE => {
-            let ap: proto::SessionArchiveParams = params(p).map_err(invalid)?;
-            let opts = ap.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            super::call_service_committing(host, "session", "archive", vec![opts]).await
-        }
-        methods::SESSION_UNARCHIVE => {
-            let up: proto::SessionUnarchiveParams = params_req(p).map_err(invalid)?;
-            super::call_service_committing(host, "session", "unarchive", vec![J::String(up.session)]).await
-        }
-        methods::SESSION_DELETE => {
-            let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
-            let arg = dp.session.map(J::String).unwrap_or(J::Null);
-            let res = super::call_service_committing(host, "session", "delete", vec![arg]).await?;
-            cleanup_deleted_session_state(conn, &res);
-            Ok(res)
         }
         methods::SESSION_REWIND => {
             let rp: proto::SessionRewindParams = params(p).map_err(invalid)?;

@@ -962,7 +962,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "description": "Session description (`session.new` / `resume` / `fork` results).",
         "type": "object",
         "properties": {
           "id": {
@@ -1026,7 +1026,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "description": "Session description (`session.new` / `resume` / `fork` results).",
         "type": "object",
         "properties": {
           "id": {
@@ -1091,7 +1091,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "description": "Session description (`session.new` / `resume` / `fork` results).",
         "type": "object",
         "properties": {
           "id": {
@@ -1127,40 +1127,6 @@
               "null"
             ]
           }
-        }
-      }
-    },
-    "session.list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionListParams",
-        "type": "object",
-        "properties": {
-          "all": {
-            "description": "every project instead of the current working directory",
-            "type": "boolean",
-            "default": false
-          },
-          "archived": {
-            "description": "archived sessions instead of active ones",
-            "type": "boolean",
-            "default": false
-          },
-          "limit": {
-            "description": "maximum number of sessions to return",
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          }
-        }
-      },
-      "result": {
-        "type": "array",
-        "items": {
-          "type": "object"
         }
       }
     },
@@ -2481,312 +2447,6 @@
         }
       }
     },
-    "session.rename": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionRenameParams",
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "session": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "generation": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      }
-    },
-    "session.label": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionLabelParams",
-        "type": "object",
-        "properties": {
-          "label": {
-            "type": "string"
-          },
-          "target": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "label"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionLabelResult",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "generation": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "target": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "label": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      }
-    },
-    "session.archive": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionArchiveParams",
-        "type": "object",
-        "properties": {
-          "session": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionArchiveResult",
-        "type": "object",
-        "properties": {
-          "archived_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "archived_path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "generation": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      }
-    },
-    "session.unarchive": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionUnarchiveParams",
-        "type": "object",
-        "properties": {
-          "session": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "session"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionUnarchiveResult",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "archived": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "archived"
-        ]
-      }
-    },
-    "session.delete": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionDeleteParams",
-        "type": "object",
-        "properties": {
-          "session": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionDeleteResult",
-        "type": "object",
-        "properties": {
-          "deleted_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "deleted_path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "generation": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        }
-      }
-    },
     "session.rewind": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2816,7 +2476,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "description": "Session description (`session.new` / `resume` / `fork` results).",
         "type": "object",
         "properties": {
           "id": {
@@ -16695,6 +16355,10 @@
     "request_id_conflict": {
       "number": -32000,
       "meaning": "a request id was reused with different content"
+    },
+    "persist_failed": {
+      "number": -32000,
+      "meaning": "durable session persistence failed"
     },
     "invalid_namespace": {
       "number": -32000,

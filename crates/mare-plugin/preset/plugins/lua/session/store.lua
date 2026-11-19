@@ -158,6 +158,7 @@ return function(D)
 		-- a new or loaded session ends a startup -c / --resume failure (the TUI unblocks)
 		S.resume_error = nil
 		S.file, S.path, S.entries, S.known_ids, S.list, S.leaf, S.name = nil, nil, {}, {}, {}, nil, nil
+		S.name_revision = 0
 		S.step_boundary = nil
 		S.labels = {}
 		S.tool_states = {}

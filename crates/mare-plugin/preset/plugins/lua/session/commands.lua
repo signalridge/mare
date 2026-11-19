@@ -381,14 +381,36 @@ return function(D)
 				ctx.agent:abort()
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
-			local res, err = session.archive(session, ctx)
-			if not res then
-				ui.notify("Not archived: " .. tostring(err), "warning")
+			local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
+			local ts = mare.task.now()
+			-- Explicitly switch away under the same lock (`close_entries` writes archive before release)
+			-- since `session.archive` is a host index operation with no implicit switch.
+			local switched, serr = pcall(D.lifecycle.new_session, {
+				expected_session = {
+					id = prev_id,
+					generation = prev_generation,
+					path = prev_path,
+					file = prev_file,
+				},
+				close_entries = {
+					{ type = "archive", archived = true, timestamp = ts },
+				},
+			})
+			if not switched then
+				ui.notify("Not archived: " .. tostring(serr), "warning")
 				return
 			end
+			local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
+			if not iok then
+				mare.log("warn", "session index not updated: " .. tostring(ierr))
+			end
+			local failures = D.metadata.archive_children(prev_id, true, ts)
 			ui.clear()
-			if err then
-				ui.notify("Archived " .. name .. " (" .. tostring(err) .. ")", "warning")
+			if #failures > 0 then
+				ui.notify(
+					"Archived " .. name .. " (" .. D.metadata.format_child_failures(failures, "archived") .. ")",
+					"warning"
+				)
 			else
 				ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
 			end
@@ -411,11 +433,14 @@ return function(D)
 						if not ui.confirm(("Delete session file %q permanently?"):format(path), false) then
 							return
 						end
-						local deleted, err = delete_files(path, nil)
+						local deleted, err = pcall(session.delete, session, ctx, path)
 						if deleted then
 							ui.notify("Deleted session file " .. path)
 						else
-							ui.notify("Session not fully deleted: " .. tostring(err), "warning")
+							ui.notify(
+								"Session not fully deleted: " .. tostring(type(err) == "table" and err.message or err),
+								"warning"
+							)
 						end
 						return
 					end
@@ -431,15 +456,28 @@ return function(D)
 				if ctx.agent:busy() then
 					ctx.agent:abort()
 				end
-				-- switch first: nothing may write the old file while it is being deleted
-				session.new(session, ctx)
-				ui.clear()
-				-- the session and everything that belongs to it (SPEC §3.6 part four)
-				local ok, err = delete_files(p, id)
+				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove
+				-- an open session journal while this process holds its lock.
+				local switched, serr = pcall(session.new, session, ctx)
+				if not switched then
+					ui.notify("Session not deleted: " .. tostring(serr), "warning")
+					return
+				end
+				local ok, err = pcall(session.delete, session, ctx, id or p)
 				if ok then
+					ui.clear()
 					ui.notify("Deleted session")
 				else
-					ui.notify("Session not fully deleted: " .. tostring(err), "warning")
+					local msg = tostring(type(err) == "table" and err.message or err)
+					local rok, rerr = pcall(D.lifecycle.load_file, p, nil, { skip_policy = true })
+					if not rok then
+						ui.notify(
+							"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
+							"warning"
+						)
+					else
+						ui.notify("Session not fully deleted: " .. msg, "warning")
+					end
 				end
 			end)
 		end,

@@ -48,6 +48,9 @@ function SessionSpi:record_request_end(opts) end
 ---@param opts {request_id: string, attempt?: integer, durable?: boolean, id?: string, session_id?: string, generation?: string}
 ---@return string|{status: "read_only", id?: string}
 function SessionSpi:record_request_aborted(opts) end
+--- Ensure the parent session header exists before recording sub-agent transcripts.
+---@return boolean|nil ok, string? err
+function SessionSpi:prepare_children() end
 
 ---@class mare.host.RequestLease
 local HostRequestLease = {}

@@ -1,9 +1,15 @@
 -- Helper functions for session/lifecycle.lua's load_opened flow.
 local M = {}
 
+local function one_line_err(err)
+	local s = tostring(err)
+	s = s:match("^(.-)\nstack traceback:") or s
+	return (s:gsub("[\r\n]+", " "))
+end
+
 --- Prompt or fail when opening a locked or corrupt session file that could not be opened directly.
 function M.resolve_unopened_mode(D, path, known, f)
-	local msg = tostring(f)
+	local msg = one_line_err(f)
 	local here = msg:find("session is already open in this process", 1, true) ~= nil
 	local locked = here or msg:find("session locked", 1, true) ~= nil
 	local corrupt = msg:find("session file is corrupt", 1, true) ~= nil

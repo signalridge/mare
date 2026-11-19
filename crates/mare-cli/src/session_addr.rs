@@ -204,7 +204,13 @@ fn resolve_session_from_index_rows(rows: &[mare_store::index::Row], s: &str, inc
 fn resolve_session_from_service_entries(entries: &[J], s: &str, include_archived: bool) -> Result<String> {
     resolve_session_candidates(
         entries.iter().map(|e| {
-            let id = e.get("id").or_else(|| e.pointer("/header/id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = e
+                .get("session_id")
+                .or_else(|| e.get("id"))
+                .or_else(|| e.pointer("/header/id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let path = e.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let title = e
                 .get("title")
@@ -245,15 +251,18 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
         Some((ref name, mare_kernel::Origin::Builtin)) if name == "session"
     );
     if !is_builtin {
-        let mut entries = match crate::rpc::call_service(host, "session", "list", vec![json!({ "all": true })]).await? {
+        let extract = |val: J| match val {
+            J::Object(mut obj) => obj.remove("data").and_then(|d| d.as_array().cloned()).unwrap_or_default(),
             J::Array(a) => a,
             _ => vec![],
         };
-        if include_archived
-            && let J::Array(archived) =
+        let mut entries =
+            extract(crate::rpc::call_service(host, "session", "list", vec![json!({ "all": true })]).await?);
+        if include_archived {
+            let archived = extract(
                 crate::rpc::call_service(host, "session", "list", vec![json!({ "all": true, "archived": true })])
-                    .await?
-        {
+                    .await?,
+            );
             let mut seen: BTreeSet<String> =
                 entries.iter().filter_map(|e| e.get("path").and_then(J::as_str).map(str::to_owned)).collect();
             for entry in archived {

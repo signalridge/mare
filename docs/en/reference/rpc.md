@@ -1086,17 +1086,17 @@ Result: `UnregisterResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionArchiveResult`
+Result: `object`
 
 #### `session.delete`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionDeleteResult`
+Result: `object`
 
 #### `session.entries`
 
@@ -1113,24 +1113,38 @@ Result: `SessionEntriesResult`
 
 Result: `SessionInfo`
 
-#### `session.label`
+#### `session.label_item`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `item_id` | `string` |  |  |
 | `label` | `string` | yes |  |
-| `target` | `string \| null` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionLabelResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `item_id` | `string` | yes |  |
+| `label` | `string` |  |  |
 
 #### `session.list`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
-| `archived` | `boolean` |  | archived sessions instead of active ones (default `false`) |
-| `limit` | `integer \| null` |  | maximum number of sessions to return |
+| `all` | `boolean` |  |  |
+| `archived` | `boolean` |  |  |
+| `cwd` | `string` |  |  |
+| `limit` | `integer` |  |  |
+| `loaded` | `boolean` |  |  |
+| `parent_session_id` | `string` |  |  |
 
-Result: `object[]`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.Session[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.messages`
 
@@ -1184,15 +1198,6 @@ Read custom records of `kind` for the expected session owner.
 | `generation` | `string` | yes |  |
 
 Result: `Array_of_RecordData`
-
-#### `session.rename`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `session` | `string \| null` |  |  |
-
-Result: `SessionInfo`
 
 #### `session.resume`
 
@@ -1277,9 +1282,19 @@ Result: `TransitionReceipt`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
-Result: `SessionUnarchiveResult`
+Result: `object`
+
+#### `session.update`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `expected_revision` | `integer` |  |  |
+| `name` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.Session`
 
 ### `shutdown`
 
@@ -2347,6 +2362,7 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `unsupported` | `-32000` | no backend or model supports the requested capability |
 | `unsupported_version` | `-32000` | the protocol major version is not supported |
 | `request_id_conflict` | `-32000` | a request id was reused with different content |
+| `persist_failed` | `-32000` | durable session persistence failed |
 | `invalid_namespace` | `-32000` | the state namespace name is not valid |
 | `invalid_value` | `-32000` | the state value is not valid |
 | `read_only` | `-32000` | the state namespace is read-only here |

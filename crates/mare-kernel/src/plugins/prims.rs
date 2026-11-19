@@ -153,6 +153,54 @@ impl Kernel {
     }
 }
 
+type OwnerEnterFut = std::pin::Pin<Box<dyn std::future::Future<Output = mlua::Result<MultiValue>>>>;
+type OwnerEnterSlot = std::rc::Rc<std::cell::RefCell<Option<OwnerEnterFut>>>;
+
+struct OwnerEnterGuard {
+    slot: OwnerEnterSlot,
+}
+
+impl mlua::UserData for OwnerEnterGuard {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(mlua::MetaMethod::Close, |_, this, _: Value| {
+            if let Ok(mut guard) = this.slot.try_borrow_mut() {
+                drop(guard.take());
+            }
+            Ok(())
+        });
+    }
+}
+
+struct OwnerEnterPending {
+    slot: OwnerEnterSlot,
+}
+
+impl mlua::UserData for OwnerEnterPending {}
+
+struct OwnerEnterFuture {
+    slot: OwnerEnterSlot,
+}
+
+impl std::future::Future for OwnerEnterFuture {
+    type Output = mlua::Result<MultiValue>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        let mut guard = self.slot.borrow_mut();
+        match guard.as_mut() {
+            Some(fut) => fut.as_mut().poll(cx),
+            None => std::task::Poll::Ready(Err(mlua::Error::runtime("owner enter cancelled"))),
+        }
+    }
+}
+
+impl Drop for OwnerEnterFuture {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.try_borrow_mut() {
+            drop(guard.take());
+        }
+    }
+}
+
 fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let w = weak.clone();
@@ -169,12 +217,30 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
         })?,
     )?;
     t.set("current", lua.create_function(|_, ()| Ok(current_owner()))?)?;
-    t.set(
-        "enter",
-        lua.create_async_function(|lua, (id, f, args): (u64, Function, MultiValue)| async move {
-            in_owner(Some(id), mare_shared::lua::call_async::<MultiValue>(&lua, &f, args)).await
-        })?,
-    )?;
+    let start = lua.create_function(|lua, (id, f, args): (u64, Function, MultiValue)| {
+        let context = mare_shared::exec_ctx::current(lua);
+        let scoped = mare_shared::exec_ctx::scoped_call(lua, context, f, args)?;
+        let slot: OwnerEnterSlot =
+            std::rc::Rc::new(std::cell::RefCell::new(Some(Box::pin(in_owner(Some(id), scoped)))));
+        Ok((OwnerEnterGuard { slot: slot.clone() }, OwnerEnterPending { slot }))
+    })?;
+    let poll = lua.create_async_function(|_, pending: mlua::AnyUserData| {
+        let slot = pending.borrow::<OwnerEnterPending>().map(|p| p.slot.clone());
+        async move { OwnerEnterFuture { slot: slot? }.await }
+    })?;
+    // A `<close>` guard on the caller's Lua frame drops the inner ScopedFuture immediately when
+    // an enclosing user coroutine closes, before GC collects the suspended AsyncPoll frame.
+    let enter: Function = lua
+        .load(
+            r#"local start, poll = ...
+            return function(id, f, ...)
+                local guard <close>, pending = start(id, f, ...)
+                return poll(pending)
+            end"#,
+        )
+        .set_name("=prims.owner.enter")
+        .call((start, poll))?;
+    t.set("enter", enter)?;
     Ok(t)
 }
 

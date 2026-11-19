@@ -24,6 +24,7 @@ pub const CORE: &[(&str, &str)] = &[
     ("unsupported", "no backend or model supports the requested capability"),
     ("unsupported_version", "the protocol major version is not supported"),
     ("request_id_conflict", "a request id was reused with different content"),
+    ("persist_failed", "durable session persistence failed"),
     // the state namespace (mare-protocol StateErrorCode)
     ("invalid_namespace", "the state namespace name is not valid"),
     ("invalid_value", "the state value is not valid"),

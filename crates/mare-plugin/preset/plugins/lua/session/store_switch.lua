@@ -260,6 +260,12 @@ local function verify_agent_revision(st, agent, rev)
 	end
 end
 
+local function one_line_err(err)
+	local s = tostring(err)
+	s = s:match("^(.-)\nstack traceback:") or s
+	return (s:gsub("[\r\n]+", " "))
+end
+
 local function activate_and_adopt(st, lease, snapshot, rev, messages, agent)
 	local target = snapshot.file
 	local activated, activation_err = pcall(session_guard, function()
@@ -274,8 +280,8 @@ local function activate_and_adopt(st, lease, snapshot, rev, messages, agent)
 		end
 		error(
 			"target journal activation failed: "
-				.. tostring(activation_err)
-				.. (not restored and "; previous journal restore failed: " .. tostring(restore_err) or ""),
+				.. one_line_err(activation_err)
+				.. (not restored and "; previous journal restore failed: " .. one_line_err(restore_err) or ""),
 			0
 		)
 	end
@@ -349,9 +355,9 @@ local function retire_deferred_old(st, lease, deferred_old)
 			end
 		end
 		local err = not marked and marker_err or retire_err
-		local message = "session publication failed: old session close failed: " .. tostring(err)
+		local message = "session publication failed: old session close failed: " .. one_line_err(err)
 		if fallback_error then
-			message = message .. "; fallback discard failed: " .. tostring(fallback_error)
+			message = message .. "; fallback discard failed: " .. one_line_err(fallback_error)
 		end
 		poison(message)
 		error(message, 0)

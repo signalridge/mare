@@ -343,18 +343,12 @@ pub mod methods {
     pub const SESSION_NEW: &str = "session.new";
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
-    pub const SESSION_LIST: &str = "session.list";
     pub const SESSION_SEARCH_SESSIONS: &str = "session.search_sessions";
     pub const SESSION_SEARCH_EVENTS: &str = "session.search_events";
     pub const SESSION_READ_EVENT: &str = "session.read_event";
     pub const SESSION_TRACE_SESSION: &str = "session.trace_session";
     pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
     pub const SESSION_TRANSITION: &str = "session.transition";
-    pub const SESSION_RENAME: &str = "session.rename";
-    pub const SESSION_LABEL: &str = "session.label";
-    pub const SESSION_ARCHIVE: &str = "session.archive";
-    pub const SESSION_UNARCHIVE: &str = "session.unarchive";
-    pub const SESSION_DELETE: &str = "session.delete";
     pub const SESSION_REWIND: &str = "session.rewind";
     pub const PROMPT: &str = "prompt";
     pub const PROMPT_TRY: &str = "prompt.try";
@@ -630,22 +624,7 @@ pub struct SessionForkParams {
     pub subscribe: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionListParams {
-    /// every project instead of the current working directory
-    #[serde(default)]
-    pub all: bool,
-    /// archived sessions instead of active ones
-    #[serde(default)]
-    pub archived: bool,
-    /// maximum number of sessions to return
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<usize>,
-}
-
-/// Session description (`session.new` / `resume` / `fork` results, `session.list` items carry
-/// whatever the session index records).
+/// Session description (`session.new` / `resume` / `fork` results).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
@@ -658,101 +637,6 @@ pub struct SessionInfo {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaf: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRenameParams {
-    pub name: String,
-    #[serde(default)]
-    pub session: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLabelParams {
-    pub label: String,
-    #[serde(default)]
-    pub target: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLabelResult {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub generation: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub leaf: Option<String>,
-    #[serde(default)]
-    pub target: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionArchiveParams {
-    #[serde(default)]
-    pub session: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct SessionArchiveResult {
-    #[serde(default)]
-    pub archived_id: Option<String>,
-    #[serde(default)]
-    pub archived_path: Option<String>,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub generation: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub leaf: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionUnarchiveParams {
-    pub session: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionUnarchiveResult {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    pub archived: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionDeleteParams {
-    #[serde(default)]
-    pub session: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct SessionDeleteResult {
-    #[serde(default)]
-    pub deleted_id: Option<String>,
-    #[serde(default)]
-    pub deleted_path: Option<String>,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub generation: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
     pub leaf: Option<String>,
 }
 

@@ -81,9 +81,10 @@ return {{
     assert!(target_prompt.get("error").is_none(), "{target_prompt}");
 
     let list = rpc1.call("session.list", json!({}), |_| json!(null));
-    let target_entry = list["result"].as_array().and_then(|a| a.first()).expect("target session in list");
-    let target_id = target_entry["id"]
+    let target_entry = list["result"]["data"].as_array().and_then(|a| a.first()).expect("target session in list");
+    let target_id = target_entry["session_id"]
         .as_str()
+        .or_else(|| target_entry["id"].as_str())
         .or_else(|| target_entry["header"]["id"].as_str())
         .unwrap_or_else(|| panic!("missing target id in {target_entry}"))
         .to_string();

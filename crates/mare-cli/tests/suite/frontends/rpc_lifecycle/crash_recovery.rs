@@ -44,7 +44,7 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     );
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":allow(&held)}));
     let boundary = loop {
         let frame = rpc.read();
@@ -209,7 +209,7 @@ return {{
     );
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     // armed after the prompt's own agent/queue: the next one is the abort's commit
     std::fs::write(home.path().join("arm"), "").unwrap();
     let abort_req = rpc.request("abort", json!({"requestId":"abort-req-1"}));
@@ -313,7 +313,7 @@ return {{
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");
     let sessions = rpc.call("session.list", json!({}), allow);
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
 
     let attach_req = rpc.request(
         "prompt",
@@ -396,7 +396,7 @@ return {{
     let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
     assert!(seed["error"].is_null(), "{seed}");
     let sessions = rpc.call("session.list", json!({}), allow);
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     let held = hold_turn_at_request_ready(&mut rpc, "hold turn", allow);
     std::fs::write(home.path().join("arm"), "").unwrap();
     let queue_req = rpc.request(
@@ -492,7 +492,7 @@ return {{
     );
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
-    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
 
     let abort_req = rpc.request("abort", json!({"requestId":"abort-rollback-1"}));
     let empty_table =

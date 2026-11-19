@@ -397,18 +397,18 @@ return function(deps)
 			ui.notify("Not archived: session service unavailable", "warning")
 			return false
 		end
-		local res, err = sess.archive(sess, ctx, { session = s.id or s.path })
-		if not res then
-			ui.notify("Not archived: " .. tostring(err), "warning")
-			return false
-		end
+		local ok, err = pcall(sess.archive, sess, ctx, s.id or s.path)
 		local label = s.title or s.preview or short_id(s.id) or "?"
-		if res.partial then
-			ui.notify("Archived " .. label .. " (" .. tostring(err) .. ")", "warning")
-		else
+		if ok then
 			ui.notify("Archived " .. label)
+			return true
 		end
-		return true
+		if type(err) == "table" and err.code == "session.partial_failure" then
+			ui.notify("Archived " .. label .. " (" .. tostring(err.message or err) .. ")", "warning")
+			return true
+		end
+		ui.notify("Not archived: " .. tostring(type(err) == "table" and err.message or err), "warning")
+		return false
 	end
 
 	--- archived sessions (`/archive`) of this project, or of all — from the index
@@ -431,17 +431,17 @@ return function(deps)
 			ui.notify("Not unarchived: session service unavailable", "warning")
 			return
 		end
-		local res, err = sess.unarchive(sess, ctx, s.id or s.path)
-		if not res then
-			ui.notify("Not unarchived: " .. tostring(err), "warning")
+		local ok, err = pcall(sess.unarchive, sess, ctx, s.id or s.path)
+		local label = s.title or s.preview or s.path
+		if ok then
+			ui.notify("Unarchived " .. label)
 			return
 		end
-		local label = s.title or s.preview or s.path
-		if res.partial then
-			ui.notify("Unarchived " .. label .. " (" .. tostring(err) .. ")", "warning")
-		else
-			ui.notify("Unarchived " .. label)
+		if type(err) == "table" and err.code == "session.partial_failure" then
+			ui.notify("Unarchived " .. label .. " (" .. tostring(err.message or err) .. ")", "warning")
+			return
 		end
+		ui.notify("Not unarchived: " .. tostring(type(err) == "table" and err.message or err), "warning")
 	end
 
 	local function pick_archived(all)

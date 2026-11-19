@@ -25,7 +25,7 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let id1 = s1["result"]["id"].as_str().unwrap().to_string();
     let p1 = c.call("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    let r1 = c.call("session.rename", json!({ "name": "Alpha-Work" }), |_| json!(null));
+    let r1 = c.call("session.update", json!({ "session_id": id1, "name": "Alpha-Work" }), |_| json!(null));
     assert_eq!(r1["result"]["name"], "Alpha-Work", "{r1}");
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
@@ -33,7 +33,7 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let id2 = s2["result"]["id"].as_str().unwrap().to_string();
     let p2 = c.call("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
-    let r2 = c.call("session.rename", json!({ "name": "Beta-Work" }), |_| json!(null));
+    let r2 = c.call("session.update", json!({ "session_id": id2, "name": "Beta-Work" }), |_| json!(null));
     assert_eq!(r2["result"]["name"], "Beta-Work", "{r2}");
 
     // Path substring must NOT match (e.g., "sessions" or ".jsonl" or parent dir slug).
@@ -52,7 +52,9 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     assert_eq!(by_name["result"]["id"], id1, "{by_name}");
 
     // Ambiguous name must be rejected with a clear error.
-    let r2_dup = c.call("session.rename", json!({ "name": "alpha-work", "session": id2 }), |_| json!(null));
+    let back_for_rename = c.call("session.resume", json!({ "session": id2 }), |_| json!(null));
+    assert_eq!(back_for_rename["result"]["id"], id2, "{back_for_rename}");
+    let r2_dup = c.call("session.update", json!({ "session_id": id2, "name": "alpha-work" }), |_| json!(null));
     assert!(r2_dup.get("error").is_none(), "{r2_dup}");
     let amb_name = c.call("session.resume", json!({ "session": "alpha-work" }), |_| json!(null));
     let amb_msg = amb_name["error"]["message"].as_str().unwrap_or_default().to_string();
@@ -114,19 +116,39 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       short_id = function(_, id) return id end,
       open_transcript = function() end,
       new = function() return cur end,
-      list = function() return all end,
+      list = function()
+        local out = {}
+        for i, s in ipairs(all) do
+          out[i] = {
+            session_id = s.id,
+            name = s.title,
+            cwd = mare.cwd,
+            path = s.path,
+            loaded = (s.id == cur.id),
+            created_at = 0,
+            updated_at = 0,
+          }
+        end
+        return { data = out }
+      end,
       load = function(_, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
       fork = function() return cur end,
       entries = function() return {} end,
       leaf = function() return nil end,
+      entry_id = function() return nil end,
+      id_of = function() return nil end,
+      file_changes = function() return {} end,
       path_to = function() return {} end,
       set_leaf = function() return true end,
       set_name = function() return true end,
-      rename = function() return cur end,
-      label = function() return cur end,
-      archive = function() return cur end,
-      unarchive = function(_, id) return { id = id, archived = false } end,
-      delete = function(_, id) return { deleted_id = id } end,
+      update = function(_, name)
+        cur.title = name
+        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
+      label_item = function() return { item_id = "e1" } end,
+      archive = function() return {} end,
+      unarchive = function() return {} end,
+      delete = function() return {} end,
       rewind = function() return cur end,
       rewind_conversation = function() return true end,
       transition = function() return { status = "rejected", error = "unsupported" } end,
@@ -207,12 +229,12 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let s1 = c.call("session.new", json!({}), |_| json!(null));
     let id1 = s1["result"]["id"].as_str().unwrap().to_string();
     assert!(c.call("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
-    c.call("session.rename", json!({ "name": "release  plan" }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id1, "name": "release  plan" }), |_| json!(null));
 
     let s2 = c.call("session.new", json!({}), |_| json!(null));
     let id2 = s2["result"]["id"].as_str().unwrap().to_string();
     assert!(c.call("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
-    c.call("session.rename", json!({ "name": "release plan" }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id2, "name": "release plan" }), |_| json!(null));
 
     let amb_ws = c.call("session.resume", json!({ "session": "release plan" }), |_| json!(null));
     let amb_ws_msg = amb_ws["error"]["message"].as_str().unwrap_or_default().to_string();
@@ -222,8 +244,10 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let prefix_160 = "x".repeat(160);
     let long_a = format!("{prefix_160}-one");
     let long_b = format!("{prefix_160}-two");
-    c.call("session.rename", json!({ "name": long_a, "session": id1 }), |_| json!(null));
-    c.call("session.rename", json!({ "name": long_b, "session": id2 }), |_| json!(null));
+    c.call("session.resume", json!({ "session": id1 }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id1, "name": long_a }), |_| json!(null));
+    c.call("session.resume", json!({ "session": id2 }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id2, "name": long_b }), |_| json!(null));
 
     let amb_trunc = c.call("session.resume", json!({ "session": long_a }), |_| json!(null));
     let amb_trunc_msg = amb_trunc["error"]["message"].as_str().unwrap_or_default().to_string();
@@ -233,17 +257,18 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let s3 = c.call("session.new", json!({}), |_| json!(null));
     let id3 = s3["result"]["id"].as_str().unwrap().to_string();
     assert!(c.call("prompt", json!({ "text": "hi 3", "wait": true }), |_| json!(null)).get("error").is_none());
-    c.call("session.rename", json!({ "name": "archived-target" }), |_| json!(null));
-    let arch = c.call("session.archive", json!({}), |_| json!(null));
-    assert_eq!(arch["result"]["archived_id"], id3, "{arch}");
+    c.call("session.update", json!({ "session_id": id3, "name": "archived-target" }), |_| json!(null));
+
+    // Archived session whose name overlaps its own unique id prefix is still rejected.
+    let s4 = c.call("session.new", json!({}), |_| json!(null));
+    let id4 = s4["result"]["id"].as_str().unwrap().to_string();
+    let arch = c.call("session.archive", json!({ "session_id": id3 }), |_| json!(null));
+    assert_eq!(arch["result"], json!({}), "{arch}");
 
     let arch_err = c.call("session.resume", json!({ "session": "archived-target" }), |_| json!(null));
     let arch_msg = arch_err["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(arch_msg.contains("archived"), "{arch_err}");
 
-    // Archived session whose name overlaps its own unique id prefix is still rejected.
-    let s4 = c.call("session.new", json!({}), |_| json!(null));
-    let id4 = s4["result"]["id"].as_str().unwrap().to_string();
     let max_shared = [id1.as_str(), id2.as_str(), id3.as_str()]
         .into_iter()
         .map(|other| id4.chars().zip(other.chars()).take_while(|(a, b)| a == b).count())
@@ -251,10 +276,11 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
         .unwrap_or(0);
     let prefix4: String = id4.chars().take(max_shared + 1).collect();
     assert!(c.call("prompt", json!({ "text": "hi 4", "wait": true }), |_| json!(null)).get("error").is_none());
-    let ren4 = c.call("session.rename", json!({ "name": prefix4 }), |_| json!(null));
+    let ren4 = c.call("session.update", json!({ "session_id": id4, "name": prefix4 }), |_| json!(null));
     assert_eq!(ren4["result"]["name"], prefix4, "{ren4}");
-    let arch4 = c.call("session.archive", json!({}), |_| json!(null));
-    assert_eq!(arch4["result"]["archived_id"], id4, "{arch4}");
+    c.call("session.new", json!({}), |_| json!(null));
+    let arch4 = c.call("session.archive", json!({ "session_id": id4 }), |_| json!(null));
+    assert_eq!(arch4["result"], json!({}), "{arch4}");
     let by_prefix4 = c.call("session.resume", json!({ "session": prefix4 }), |_| json!(null));
     let arch4_msg = by_prefix4["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(arch4_msg.contains("archived"), "{by_prefix4}");
@@ -288,13 +314,13 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     let s1 = c.call("session.new", json!({}), |_| json!(null));
     let id1 = s1["result"]["id"].as_str().unwrap().to_string();
     assert!(c.call("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
-    let r1 = c.call("session.rename", json!({ "name": "beta" }), |_| json!(null));
+    let r1 = c.call("session.update", json!({ "session_id": id1, "name": "beta" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
     let s2 = c.call("session.new", json!({}), |_| json!(null));
     let id2 = s2["result"]["id"].as_str().unwrap().to_string();
     assert!(c.call("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
-    c.call("session.rename", json!({ "name": "beta" }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id2, "name": "beta" }), |_| json!(null));
 
     // Switch away to a fresh session so session 1 is not locked, then append an unterminated
     // trailing line changing its name to "alpha" (without trailing newline).
@@ -310,7 +336,9 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     assert!(amb_msg.contains("matches 2 sessions"), "{amb}");
 
     // Rename session 2 away, and append truncated UTF-8 bytes to session 1's incomplete tail.
-    c.call("session.rename", json!({ "name": "gamma", "session": id2 }), |_| json!(null));
+    c.call("session.resume", json!({ "session": id2 }), |_| json!(null));
+    c.call("session.update", json!({ "session_id": id2, "name": "gamma" }), |_| json!(null));
+    c.call("session.new", json!({}), |_| json!(null));
     let mut f1 = std::fs::OpenOptions::new().append(true).open(&path1).unwrap();
     f1.write_all(b"\xe3\x81").unwrap();
     f1.flush().unwrap();
@@ -459,7 +487,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     let id1 = s1["result"]["id"].as_str().unwrap().to_string();
     let p1 = primary.call("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    let r1 = primary.call("session.rename", json!({ "name": "Peer-Target" }), |_| json!(null));
+    let r1 = primary.call("session.update", json!({ "session_id": id1, "name": "Peer-Target" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
     let _s2 = primary.call("session.new", json!({}), |_| json!(null));

@@ -388,10 +388,16 @@ Defined in `types/mare/services/extras.lua`.
 
 ## ctx.session
 
-Defined in `types/mare/services/session.lua`.
+Defined in `types/mare/services/session.gen.lua`, `types/mare/services/session.lua`.
 
 | | |
 |---|---|
+| `ctx.session:archive(session_id)` | Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:delete(session_id)` | Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
+| `ctx.session:list(opts)` | List saved sessions in the index, newest first. |
+| `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 | `ctx.session:record(kind, data, opts)` | A plugin's own record ({type="custom", kind, data}); outside the message tree. When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before returning, and refuses disabled, read-only or unstable sessions. |
 | `ctx.session:records(kind, opts)` |  |
 | `ctx.session:commit_step(record, messages, opts)` | Commit one model step's `agent/step-state` record and its validated context disclosure messages atomically (used by the agent's step participants). |
@@ -409,16 +415,14 @@ Defined in `types/mare/services/session.lua`.
 | `ctx.session:load(path)` |  |
 | `ctx.session:new()` |  |
 | `ctx.session:set_leaf(id)` | Move the leaf to an entry of this session (nil: before the first message). Moves only once the move is written; an unknown id is an error. |
+| `ctx.session:entry_id(msg)` | The session entry id of a message in the current context (nil when unknown). |
+| `ctx.session:tool_state(call, state, info, owner)` | Record one tool execution state marker for nested / sandbox orchestrators. |
+| `ctx.session:id_of(msg)` | Alias for `entry_id`: the session entry id of a message in the current context. |
+| `ctx.session:file_changes()` | Files edited by tools in this session (`old`/`new` content or false when absent). |
 | `ctx.session:set_name(name)` | Written before it takes effect (kept for the first write when there's no file yet). |
-| `ctx.session:rename(name, opts)` | Rename the current session (or another session via `opts.session`) and return its identity/version/leaf. |
-| `ctx.session:label(label, opts)` | Set or clear a label on `opts.target` (default: current leaf) and return updated version/leaf metadata. |
-| `ctx.session:archive(opts)` | Archive the current session (switching to a new one) or another session via `opts.session`. |
-| `ctx.session:unarchive(session)` | Unarchive a session by id (prefix) or path. |
-| `ctx.session:delete(session)` | Delete a session by id (prefix) or path (default: current session, switching to a new one first). |
 | `ctx.session:rewind(before, opts)` | Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata. |
 | `ctx.session:fork(before_id, keep_all, opts)` | New session with the path before `before_id` (or the whole current path with `keep_all`), with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` / `opts.name`: the new session's id and name (--fork-session --session-id / --name). |
 | `ctx.session:rewind_conversation(before, opts)` | Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a draft is there, and with `summarize` carry a summary of what was left onto the new position (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs. |
-| `ctx.session:list(opts)` |  |
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. Agent providers must reject prompt/continue and defer notification wakes during this interval. An indeterminate failure requires a new host/VM; plugin reload does not clear it. |
 | `ctx.session:commit(batch, opts)` | Atomically append accepted user messages and the complete remaining identified inbox. |
 | `ctx.session:append_compaction(summary, first_kept_msg, tokens_before, details, extra)` | Record a compaction entry and return the updated context. |

@@ -1086,17 +1086,17 @@ Controlled script request; capabilities are existing tool names, never executabl
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionArchiveResult`
+结果: `object`
 
 #### `session.delete`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session` | `string \| null` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionDeleteResult`
+结果: `object`
 
 #### `session.entries`
 
@@ -1113,24 +1113,38 @@ Controlled script request; capabilities are existing tool names, never executabl
 
 结果: `SessionInfo`
 
-#### `session.label`
+#### `session.label_item`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `item_id` | `string` |  |  |
 | `label` | `string` | 是 |  |
-| `target` | `string \| null` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionLabelResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `item_id` | `string` | 是 |  |
+| `label` | `string` |  |  |
 
 #### `session.list`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
-| `archived` | `boolean` |  | archived sessions instead of active ones (default `false`) |
-| `limit` | `integer \| null` |  | maximum number of sessions to return |
+| `all` | `boolean` |  |  |
+| `archived` | `boolean` |  |  |
+| `cwd` | `string` |  |  |
+| `limit` | `integer` |  |  |
+| `loaded` | `boolean` |  |  |
+| `parent_session_id` | `string` |  |  |
 
-结果: `object[]`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.Session[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `session.messages`
 
@@ -1184,15 +1198,6 @@ Read custom records of `kind` for the expected session owner.
 | `generation` | `string` | 是 |  |
 
 结果: `Array_of_RecordData`
-
-#### `session.rename`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `session` | `string \| null` |  |  |
-
-结果: `SessionInfo`
 
 #### `session.resume`
 
@@ -1277,9 +1282,19 @@ Read custom records of `kind` for the expected session owner.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionUnarchiveResult`
+结果: `object`
+
+#### `session.update`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `expected_revision` | `integer` |  |  |
+| `name` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.Session`
 
 ### `shutdown`
 
@@ -2347,6 +2362,7 @@ checked against its result schema.
 | `unsupported` | `-32000` | no backend or model supports the requested capability |
 | `unsupported_version` | `-32000` | the protocol major version is not supported |
 | `request_id_conflict` | `-32000` | a request id was reused with different content |
+| `persist_failed` | `-32000` | durable session persistence failed |
 | `invalid_namespace` | `-32000` | the state namespace name is not valid |
 | `invalid_value` | `-32000` | the state value is not valid |
 | `read_only` | `-32000` | the state namespace is read-only here |
