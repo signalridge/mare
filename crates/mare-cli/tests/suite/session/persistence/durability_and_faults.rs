@@ -62,7 +62,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                    'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'create', 'close', 'load',
                    'set_leaf', 'set_name', 'update', 'label_item', 'archive', 'unarchive', 'delete',
                    'search', 'search_items', 'get_item', 'trace', 'trace_item',
-                   'rewind', 'rewind_conversation', 'fork', 'commit', 'append_compaction', 'append_prune',
+                   'rewind', 'rewind_conversation', 'fork', 'snapshot', 'snapshot_context', 'commit', 'append_compaction', 'append_prune',
                  }) do
                    S[name] = function() return true end
                  end

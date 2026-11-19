@@ -1040,10 +1040,12 @@ async fn handle(
                 }
             })?;
             let replayed = reply.get("replayed").and_then(J::as_bool) == Some(true);
+            let side_only = reply.get("side_only").and_then(J::as_bool) == Some(true);
             if let Some(obj) = reply.as_object_mut() {
                 obj.remove("replayed");
+                obj.remove("side_only");
             }
-            if !replayed {
+            if !replayed && !side_only {
                 conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
                 conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
             }

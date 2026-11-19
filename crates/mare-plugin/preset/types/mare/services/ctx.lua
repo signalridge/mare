@@ -21,6 +21,7 @@
 ---@field jobs mare.JobsService
 ---@field fs mare.FsService
 ---@field context mare.ContextService
+---@field conversations mare.ConversationsService
 ---@field approvals mare.ApprovalsService
 ---@field baseline mare.BaselineService
 ---@field permissions mare.PermissionsService
@@ -67,6 +68,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "commands"): mare.CommandsService|nil
 ---@overload fun(self: mare.Ctx, name: "compact"): mare.CompactService|nil
 ---@overload fun(self: mare.Ctx, name: "context"): mare.ContextService|nil
+---@overload fun(self: mare.Ctx, name: "conversations"): mare.ConversationsService|nil
 ---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
 ---@overload fun(self: mare.Ctx, name: "fs"): mare.FsService|nil
 ---@overload fun(self: mare.Ctx, name: "hooks"): mare.HooksService|nil

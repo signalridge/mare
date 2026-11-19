@@ -51,6 +51,11 @@ function SessionSpi:record_request_aborted(opts) end
 --- Ensure the parent session header exists before recording sub-agent transcripts.
 ---@return boolean|nil ok, string? err
 function SessionSpi:prepare_children() end
+--- Build an authoritative normalized SES-FORK snapshot context without modifying or switching the source session.
+---@async
+---@param opts? {session_id?: string, before_item_id?: string, model?: string, effort?: string, allow_memory?: boolean}
+---@return {session_id: string, leaf_id?: string, messages: mare.Message[], model?: string, effort?: string, name?: string, cwd: string, path?: string, persisted: boolean, source_count: integer}
+function SessionSpi:snapshot_context(opts) end
 
 ---@class mare.host.RequestLease
 local HostRequestLease = {}

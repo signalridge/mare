@@ -165,6 +165,7 @@ return {
 		errors = {
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_entry = { doc = "no session entry with that id in the active session" },
+			no_history = { doc = "the source session has no persisted history to snapshot" },
 			active_session = { doc = "the target session is currently active; switch away or close it first" },
 			partial_failure = {
 				doc = "the parent session changed, but one or more child agent sessions failed",
@@ -230,12 +231,30 @@ return {
 					session_id = string,
 					before_item_id = string,
 					name = string,
+					model = string,
+					effort = string,
+					switch = boolean,
 					request_id = string,
 					subscribe = boolean,
 				}, { "session_id" }),
 				order = { "..." },
 				result = session_snapshot,
-				errors = { "unknown_entry" },
+				errors = { "unknown_entry", "no_history" },
+			},
+			snapshot = {
+				doc = "Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.",
+				expose = "both",
+				params = object({
+					session_id = string,
+					before_item_id = string,
+					name = string,
+					model = string,
+					effort = string,
+					request_id = string,
+				}, { "session_id" }),
+				order = { "..." },
+				result = session_snapshot,
+				errors = { "unknown_entry", "no_history" },
 			},
 			close = {
 				doc = "Unload the active session runtime and release its lock without exiting the host.",
@@ -434,6 +453,11 @@ return {
 				scope = "host",
 				baseline = true,
 				poisoned = "allow",
+			},
+			snapshot_context = {
+				doc = "Build a normalized SES-FORK context snapshot without switching or modifying the source session.",
+				expose = "spi",
+				access = "peer",
 			},
 			-- Internal Lua-only methods (not exposed over RPC):
 			-- `record` and `transition` stay primary-only (SPEC §5.8.1); read-only queries and

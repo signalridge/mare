@@ -49,6 +49,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/rewind [turn]` | Restore files to before a turn (/rewind [turn]) |  |
 | `/session` | Show session info (/session id copies the id) |  |
 | `/show-thinking` | Toggle showing full thinking instead of “Thought for N s” |  |
+| `/side` | Open or control an ephemeral side conversation (/side [&lt;question&gt; \| back \| close]) |  |
 | `/skills` | Browse skills; Enter loads one |  |
 | `/status` | Show version, model, session and working directory |  |
 | `/statusline` | Choose the status bar's segments (saved) |  |

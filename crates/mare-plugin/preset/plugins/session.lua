@@ -142,6 +142,7 @@ return {
 		require("session.children")(D)
 		require("session.compaction")(D)
 		D.fork = require("session.fork")(D)
+		D.fork_snapshot = require("session.fork_snapshot")(D)
 		require("session.recorder")(D)
 		require("session.tool_state")(D)
 		D.lifecycle = require("session.lifecycle")(D)
@@ -185,6 +186,7 @@ return {
 			create = true,
 			load = true,
 			fork = true,
+			snapshot = true,
 			close = true,
 			rewind = true,
 			add_record = true,

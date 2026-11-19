@@ -146,6 +146,18 @@
 | `ctx.context:expand_template(body, args)` | Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, `${@:N:L}`; `args` is split shell-style. |
 | `ctx.context:invalidate()` |  |
 
+## ctx.conversations
+
+定義元 `types/mare/services/conversations.lua`.
+
+| | |
+|---|---|
+| `ctx.conversations:start(opts)` |  |
+| `ctx.conversations:send(text, opts)` |  |
+| `ctx.conversations:info()` |  |
+| `ctx.conversations:close()` |  |
+| `ctx.conversations:toggle()` |  |
+
 ## ctx.copy
 
 定義元 `types/mare/services/extras.lua`.
@@ -439,6 +451,7 @@
 | `ctx.session:rewind(opts)` | Move the active session leaf back before an item (optionally summarizing or restoring files). |
 | `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |
 | `ctx.session:search_items(opts)` | Search matching entries inside one session under workspace policy. |
+| `ctx.session:snapshot(opts)` | Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns. |
 | `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
 | `ctx.session:trace_item(opts)` | Trace compaction surface and replacement links for one session entry. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |

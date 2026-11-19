@@ -87,7 +87,7 @@ return function(D)
 
 	-- Build a fork entirely off the live state. The source may itself be an
 	-- uncommitted read-only or damaged-session snapshot.
-	local function prepare_fork(source, before_id, keep_all, opts)
+	local function build_snapshot_state(source, before_id, keep_all, opts)
 		opts = opts or {}
 		if
 			opts.id
@@ -211,6 +211,12 @@ return function(D)
 		end
 		local history = require("session.history")({ ctx = ctx, S = snapshot, disabled = D.disabled, store = D.store })
 		history.apply_entries(entries)
+		snapshot.msg_count, snapshot.preview = count, preview
+		return snapshot, history
+	end
+
+	local function prepare_fork(source, before_id, keep_all, opts)
+		local snapshot, history = build_snapshot_state(source, before_id, keep_all, opts)
 		if snapshot.leaf then
 			history.apply_entries({
 				{
@@ -224,7 +230,6 @@ return function(D)
 				},
 			})
 		end
-		snapshot.msg_count, snapshot.preview = count, preview
 		return snapshot, history.context_for(snapshot.leaf)
 	end
 	D.prepare_fork = prepare_fork
@@ -435,10 +440,13 @@ return function(D)
 	end
 
 	local fork_receipts = {}
-	function session.fork(_, _, opts)
+	function session.fork(self_svc, caller, opts)
 		local lib = require("mare_lib")
 		if type(opts) ~= "table" or type(opts.session_id) ~= "string" or opts.session_id == "" then
 			lib.fail("invalid_arguments", "session.fork requires { session_id = string }")
+		end
+		if opts.switch ~= nil and type(opts.switch) ~= "boolean" then
+			lib.fail("invalid_arguments", "switch must be a boolean")
 		end
 		if opts.before_item_id ~= nil and (type(opts.before_item_id) ~= "string" or opts.before_item_id == "") then
 			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
@@ -448,6 +456,19 @@ return function(D)
 		end
 		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
 			lib.fail("invalid_arguments", "subscribe must be a boolean")
+		end
+		if opts.switch == false then
+			return session.snapshot(self_svc, caller, {
+				session_id = opts.session_id,
+				before_item_id = opts.before_item_id,
+				name = opts.name,
+				model = opts.model,
+				effort = opts.effort,
+				request_id = opts.request_id,
+			})
+		end
+		if opts.model ~= nil or opts.effort ~= nil then
+			lib.fail("invalid_arguments", "model/effort overrides require switch = false or session.snapshot")
 		end
 		local req_id = opts.request_id
 		local req_fp
@@ -522,5 +543,5 @@ return function(D)
 		return snap
 	end
 
-	return { fork_at = fork_at }
+	return { fork_at = fork_at, build_snapshot_state = build_snapshot_state }
 end
