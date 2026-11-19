@@ -973,6 +973,47 @@ async fn m9_w1_w2_chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("SelectRow select closed", |s| !s.contains("PickRow")).await;
 
+        // Default SelectRow renders headers + detail rows via Lua without returning nil for lines items.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.SelectRow:render(item)
+                if item.header then
+                    return mare.ui.Line({ mare.ui.Span(item.label or ""):hl("MareDim") })
+                end
+                local spans = { mare.ui.Span(item.label or "") }
+                if item.detail and item.detail ~= "" then
+                    spans[#spans + 1] = mare.ui.Span("  ")
+                    spans[#spans + 1] = mare.ui.Span(item.detail):hl("MareMuted")
+                end
+                return mare.ui.Line(spans)
+            end
+            mare.task.spawn(function()
+                SEL_ROW_PRE = mare.ui.select({
+                    title = "PickPre",
+                    items = {
+                        { label = "Group", header = true },
+                        { label = "needle-row", detail = "extra-match-tail" },
+                        { label = "card-item", lines = { mare.ui.Line("PreRenderedCard") } },
+                    },
+                })
+            end)
+            "#,
+        )
+        .await;
+        t.until("SelectRow default + pre-rendered card", |s| {
+            s.contains("Group") && s.contains("needle-row") && s.contains("PreRenderedCard")
+        })
+        .await;
+        t.vt.type_str("tail");
+        t.until("SelectRow filter keeps matching detail row", |s| {
+            s.contains("needle-row") && !s.contains("PreRenderedCard")
+        })
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("SelectRow PickPre closed", |s| !s.contains("PickPre")).await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return SEL_ROW_PRE").await, Some(2));
+
         exec(
             &t.vt.host,
             r#"

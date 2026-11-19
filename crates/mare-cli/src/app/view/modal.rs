@@ -234,22 +234,19 @@ impl App {
                 .enumerate()
                 .map(|(vis_idx, &i)| {
                     let it = &items[i];
+                    if !it.lines.is_empty() {
+                        return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
+                    }
                     if let Some(lines) = self.select_row_lines(it, i, vis_idx == selected, filter, inner, theme, frame)
                     {
                         return lines;
                     }
-                    if it.header {
-                        return vec![Line::styled(it.label.clone(), theme.fg("MareDim"))];
-                    }
-                    if !it.lines.is_empty() {
-                        return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
-                    }
-                    let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
+                    let mut raw = it.label.clone();
                     if let Some(d) = &it.detail {
-                        l.push(Span::styled("  ", Style::new()));
-                        l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
+                        raw.push_str("  ");
+                        raw.push_str(d);
                     }
-                    vec![l]
+                    mare_tui::fallback::render(&mare_tui::fallback::Fallback::lines(vec![Line::raw(raw)]), inner, theme)
                 })
                 .collect();
             let n = rows.len();

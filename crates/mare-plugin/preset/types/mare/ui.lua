@@ -822,7 +822,7 @@ function ui.InputModal:frame(s) end
 ---@field header_style mare.StyleName
 ---@field detail_style mare.StyleName
 ui.SelectRow = {}
----@param item {label: string, detail?: string, header: boolean, selected: boolean, filter: string, index: integer, has_lines: boolean}
+---@param item {label: string, detail?: string, header: boolean, selected: boolean, filter: string, index: integer}
 ---@return mare.Node|nil
 function ui.SelectRow:render(item) end
 

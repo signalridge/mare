@@ -513,8 +513,8 @@ impl App {
             "{}|{}|{}|{}|{}|{}|{:?}|{}",
             mare_shared::style::theme_gen(),
             inner,
+            index,
             item.header,
-            !item.lines.is_empty(),
             selected,
             item.label,
             item.detail,
@@ -530,7 +530,6 @@ impl App {
             "selected": selected,
             "filter": filter,
             "index": index + 1,
-            "has_lines": !item.lines.is_empty(),
         });
         let lines = self.lua_component("SelectRow", "render", &[props]).and_then(|v| {
             let node = match mare_binding::ui::node_from(theme, v) {
@@ -540,7 +539,9 @@ impl App {
                     return None;
                 }
             };
-            let out = render_node(&node, inner, theme, frame);
+            // Let `frame::list_items` truncate single-line rows after filter highlighting.
+            let render_w = if matches!(node, mare_shared::ui::Node::Line(_)) { usize::MAX } else { inner };
+            let out = render_node(&node, render_w, theme, frame);
             if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
                 self.record_component_failure("SelectRow", "render", "returned empty node");
                 return None;
@@ -554,8 +555,10 @@ impl App {
             }
         });
         let mut cache = self.component_caches.select_row.borrow_mut();
-        if cache.len() > 512 {
-            cache.clear();
+        if cache.len() >= 512
+            && let Some(evict) = cache.keys().next().cloned()
+        {
+            cache.remove(&evict);
         }
         cache.insert(key, lines.clone());
         lines

@@ -822,14 +822,11 @@ function ui.InputModal:frame(s)
 end
 
 --- SelectRow: single item row inside Select/Help lists (M9-W2).
---- render(item) -> Node|nil, item = { label, detail?, header, selected, filter, index, has_lines }
+--- render(item) -> Node|nil, item = { label, detail?, header, selected, filter, index }
 ui.SelectRow = { header_style = "MareDim", detail_style = "MareMuted" }
 function ui.SelectRow:render(item)
 	if item.header then
 		return ui.Line({ ui.Span(item.label or ""):hl(self.header_style) })
-	end
-	if item.has_lines then
-		return nil
 	end
 	local spans = { ui.Span(item.label or "") }
 	if item.detail and item.detail ~= "" then
