@@ -379,6 +379,11 @@ pub fn process_path(lua: &Lua, target: &str) -> mlua::Result<PathBuf> {
     Ok(std::env::current_dir().map_err(rt_err)?.join(path))
 }
 
+fn denied_err(lua: &Lua, message: String) -> mlua::Error {
+    let message = if exec_ctx::is_ephemeral(lua) { format!("ephemeral-read-only: {message}") } else { message };
+    mlua::Error::external(mare_shared::errors::Coded { code: "denied", message })
+}
+
 /// Like [`check`] with a context captured earlier (use across `.await`: after a suspension
 /// the "current thread" is no longer the caller).
 pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result<()> {
@@ -391,7 +396,7 @@ pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result
                 "network" => format!("sandbox: network access to {what} denied under {} mode", a.policy.level.as_str()),
                 _ => format!("sandbox: {op} {what} denied {}", a.policy.denied_marker()),
             };
-            Err(rt_err(msg))
+            Err(denied_err(lua, msg))
         }
     }
 }
@@ -402,7 +407,10 @@ pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result
 pub fn deny_network(lua: &Lua, a: &Active, host: &str, reason: &str) -> mlua::Error {
     let d = crate::ossandbox::Denial { kind: "network", path: None, host: Some(host.to_string()) };
     record(lua, a, &d, "network");
-    rt_err(format!("sandbox: network access to {host} denied under {} mode: {reason}", a.policy.level.as_str()))
+    denied_err(
+        lua,
+        format!("sandbox: network access to {host} denied under {} mode: {reason}", a.policy.level.as_str()),
+    )
 }
 
 /// Check every path of a multi-path operation (rename, apply_patch) before touching any.

@@ -737,3 +737,50 @@ return {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+// Reproduces mare-plugins tests/session-search-rpc.py:152-161: filesystem writes and network
+// requests rejected inside `query.call`'s ephemeral-read-only sandbox must surface as Coded
+// `denied` instead of being redacted to RPC `-32603` (`internal`).
+#[test]
+fn query_call_sandbox_denials_surface_as_coded_denied_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, mut c) = spawn_query_probe_rpc(
+        dir.path(),
+        r#"
+return {
+	name = "query-rpc-probe",
+	inject = { "query" },
+	apply = function(ctx)
+		ctx.query:register("probe-sandbox", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.write"] = function(req)
+					mare.fs.write(req.path, "blocked")
+					return {}
+				end,
+				["probe.network"] = function(req)
+					mare.http.request({ url = req.url, method = "GET" })
+					return {}
+				end,
+			},
+		})
+	end,
+}
+"#,
+    );
+
+    let forbidden = dir.path().join("work/query-must-not-write.txt");
+    for (operation, arguments) in [
+        ("probe.write", json!({ "path": forbidden })),
+        ("probe.network", json!({ "url": "http://127.0.0.1:9/no-network" })),
+    ] {
+        let resp = c.call("query.call", json!({ "operation": operation, "arguments": arguments }), |_| json!(null));
+        assert_eq!(resp["error"]["data"]["code"], json!("denied"), "{operation}: {resp}");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(msg.contains("denied") && msg.contains("ephemeral-read-only"), "{operation}: {resp}");
+    }
+    assert!(!forbidden.exists(), "forbidden write must not create file");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
