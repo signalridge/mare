@@ -248,6 +248,19 @@ return function(D)
 		})
 	end
 
+	local APPROVAL_RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
+	local function exceeds_ceiling(name, ceiling)
+		if not (name and ceiling and RANK[name] and RANK[ceiling]) then
+			return false
+		end
+		if RANK[name] > RANK[ceiling] then
+			return true
+		end
+		local like_rank = APPROVAL_RANK[LIKE[name] or name] or RANK[LIKE[name] or name] or 0
+		local ceiling_like_rank = APPROVAL_RANK[LIKE[ceiling] or ceiling] or RANK[LIKE[ceiling] or ceiling] or 0
+		return like_rank > ceiling_like_rank
+	end
+
 	--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool,
 	--- session = the session service to apply the sandbox through (restore: the active one)}
 	local function set_preset(name, opts)
@@ -260,7 +273,7 @@ return function(D)
 		end
 		-- sub-agents inherit the parent's preset and may only be stricter
 		local ceiling = child and mare.args and mare.args.permission_ceiling
-		if ceiling and RANK[ceiling] and RANK[name] > RANK[ceiling] then
+		if ceiling and exceeds_ceiling(name, ceiling) then
 			return nil, ("a sub-agent can't widen permissions beyond %s"):format(ceiling)
 		end
 		-- first switch to full access: confirm once (interactive switches only)
@@ -365,5 +378,6 @@ return function(D)
 		emit = emit,
 		set_preset = set_preset,
 		initial_preset = initial_preset,
+		exceeds_ceiling = exceeds_ceiling,
 	}
 end

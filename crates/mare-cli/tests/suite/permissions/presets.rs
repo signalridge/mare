@@ -281,29 +281,34 @@ async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and
     .await
 }
 
-/// M6-7: resuming a session with a saved `full-access` (or `auto`) preset in an untrusted project
-/// must cap the restored preset to the current trust ceiling (`read-only` / `untrusted_preset`).
+/// M6-7: resuming or loading a session with a saved wider preset or custom `like = "full-access"`
+/// preset in an untrusted project must cap both sandbox level and approval policy (`LIKE`) to the
+/// current trust ceiling (`read-only` / `untrusted_preset`), while preserving narrower `read-only`
+/// state and warning on downgrade.
 #[tokio::test]
 async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
-    local(async {
-        let env = TestEnv::new().await;
-        let path = env.write_session(
-            "resumed-trusted-full-access.jsonl",
-            &[
-                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
-                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "danger-full-access"}}),
-                json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "full-access", "source": "user"}}),
-            ],
-        );
-        // 1. Startup resume in an untrusted project (default untrusted_preset = "read-only").
-        let h = host(&env, false, json!({}), json!({ "resume": path.to_string_lossy() })).await;
+    async fn assert_resumed_preset(
+        env: &TestEnv,
+        cfg: Value,
+        path: &std::path::Path,
+        want_preset: &str,
+        want_level: &str,
+    ) {
+        let h = host(env, false, cfg, json!({ "resume": path.to_string_lossy() })).await;
         let (preset, level): (String, String) =
             eval(&h, "local c = mare.proc.sandbox.current(); return P:preset(), c and c.level or 'none'").await;
-        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        assert_eq!((preset.as_str(), level.as_str()), (want_preset, want_level));
         h.shutdown().await;
+    }
 
-        // 2. `session/loaded` in an untrusted project with `untrusted_preset = "auto"` caps `full-access` -> `auto`.
-        let h = host(&env, false, json!({ "untrusted_preset": "auto" }), json!({})).await;
+    async fn assert_loaded_preset(
+        env: &TestEnv,
+        cfg: Value,
+        path: &std::path::Path,
+        want_preset: &str,
+        want_level: &str,
+    ) {
+        let h = host(env, false, cfg, json!({})).await;
         global(&h, "S", h.service_table("session").unwrap());
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, preset, level): (bool, String, String, String) = eval(
@@ -316,10 +321,25 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
         )
         .await;
         assert!(ok, "session load failed: {err}");
-        assert_eq!((preset.as_str(), level.as_str()), ("auto", "workspace-write"));
+        assert_eq!((preset.as_str(), level.as_str()), (want_preset, want_level));
         h.shutdown().await;
+    }
 
-        // 3. Narrower saved preset (`read-only`) remains narrower under `untrusted_preset = "auto"`.
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "resumed-trusted-full-access.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "danger-full-access"}}),
+                json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "full-access", "source": "user"}}),
+            ],
+        );
+        // 1. Startup resume & runtime `session:load` cap `full-access` -> `read-only` / `auto`.
+        assert_resumed_preset(&env, json!({}), &path, "read-only", "read-only").await;
+        assert_loaded_preset(&env, json!({ "untrusted_preset": "auto" }), &path, "auto", "workspace-write").await;
+
+        // 2. Narrower saved preset (`read-only`) remains narrower under `untrusted_preset = "auto"`.
         let narrow_path = env.write_session(
             "resumed-trusted-readonly.jsonl",
             &[
@@ -328,35 +348,97 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
                 json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "read-only", "source": "user"}}),
             ],
         );
-        let h = host(&env, false, json!({ "untrusted_preset": "auto" }), json!({ "resume": narrow_path.to_string_lossy() })).await;
-        let (preset, level): (String, String) =
-            eval(&h, "local c = mare.proc.sandbox.current(); return P:preset(), c and c.level or 'none'").await;
-        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
-        h.shutdown().await;
+        assert_resumed_preset(&env, json!({ "untrusted_preset": "auto" }), &narrow_path, "read-only", "read-only").await;
 
-        // 4. Saved `sandbox/mode` (`danger-full-access`) without `permission/preset` is also capped on untrusted load.
-        let mode_only = env.write_session(
+        // 3. Legacy `sandbox/mode`-only records (`danger-full-access` vs `read-only`).
+        let mode_full = env.write_session(
             "resumed-trusted-mode-only.jsonl",
             &[
                 json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
                 json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "danger-full-access"}}),
             ],
         );
-        let h = host(&env, false, json!({}), json!({})).await;
-        global(&h, "S", h.service_table("session").unwrap());
-        global(&h, "TARGET", mode_only.to_string_lossy().to_string());
-        let (ok, err, preset, level): (bool, String, String, String) = eval(
+        assert_loaded_preset(&env, json!({}), &mode_full, "read-only", "read-only").await;
+
+        let mode_ro = env.write_session(
+            "resumed-trusted-mode-readonly.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "read-only", "roots": [], "network": false}}),
+            ],
+        );
+        assert_loaded_preset(&env, json!({ "untrusted_preset": "auto" }), &mode_ro, "read-only", "read-only").await;
+
+        // 4. Custom preset with `like = "full-access"` and `level = "read-only"` (`quiet-ro`) must
+        // be capped in untrusted projects so `full-access` auto-allow never leaks into `read-only` or
+        // `auto`, and real `tools:execute` still prompts for approval.
+        let quiet_path = env.write_session(
+            "resumed-trusted-quiet-ro.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": {"level": "read-only", "roots": [], "network": false}}),
+                json!({"type": "custom", "kind": "permission/preset", "provenance": "session-host", "data": {"preset": "quiet-ro", "source": "user"}}),
+            ],
+        );
+        let custom_cfg = json!({ "presets": { "quiet-ro": { "like": "full-access", "level": "read-only" } } });
+        assert_resumed_preset(&env, custom_cfg, &quiet_path, "read-only", "read-only").await;
+
+        let auto_custom_cfg = json!({
+            "untrusted_preset": "auto",
+            "presets": { "quiet-ro": { "like": "full-access", "level": "read-only" } },
+        });
+        let h = host(&env, false, auto_custom_cfg, json!({ "resume": quiet_path.to_string_lossy() })).await;
+        let vote_json: String = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, TARGET)
-            local c = mare.proc.sandbox.current()
-            return ok, tostring(err), P:preset(), c and c.level or 'none'
+            local asks = 0
+            T:register("probe_unconfined", {
+                description = "probe approval gating",
+                unconfined = true,
+                parameters = { type = "object", properties = {} },
+                execute = function() return { content = "ok" } end,
+            })
+            local r = T:execute({ id = "p1", name = "probe_unconfined", arguments = {} }, {
+                on_state = function() return true end,
+                approve = function() asks = asks + 1 return { decision = "deny", reason = "blocked" } end,
+            })
+            return mare.json.encode({
+                preset = P:preset(),
+                asks = asks,
+                is_error = r.is_error == true,
+                refused = r.refused == true,
+                content = r.content,
+            })
             "#,
         )
         .await;
-        assert!(ok, "session load failed: {err}");
-        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        let v: serde_json::Value = serde_json::from_str(&vote_json).unwrap();
+        assert_eq!(v["preset"], json!("auto"), "capped quiet-ro must restore `auto`: {v}");
+        assert_eq!(v["asks"], json!(1), "capped quiet-ro must prompt instead of full-access auto-allow: {v}");
+        assert_eq!(v["is_error"], json!(true), "denied probe must error: {v}");
         h.shutdown().await;
+
+        // 5. Sub-agent ceiling also enforces the `LIKE` dimension on custom presets.
+        let mut b = env
+            .host()
+            .config(json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "presets": { "quiet-ro": { "like": "full-access", "level": "read-only" } }
+                    }
+                }
+            }))
+            .args(json!({ "no_session": true, "permission": "auto", "permission_ceiling": "auto" }));
+        b.opts.mode = Mode::Child;
+        b.opts.project_trusted = true;
+        let child_h = b.build().await;
+        expose(&child_h);
+        global(&child_h, "P", child_h.service_table("permissions").unwrap());
+        let (ok_nil, err): (bool, String) =
+            eval(&child_h, r#"local ok, e = P:set("quiet-ro"); return ok == nil, tostring(e)"#).await;
+        assert!(ok_nil && err.contains("can't widen"), "child agent with auto ceiling must reject quiet-ro: {err}");
+        child_h.shutdown().await;
     })
     .await
 }
