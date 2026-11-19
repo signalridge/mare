@@ -1654,9 +1654,6 @@ fn contract_vocabulary_and_shape_invariants() {
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &[
-        "cells.cancel",
-        "cells.start",
-        "cells.wait",
         "jobs.kill",
         "message.append",
         "subagent.cancel",
@@ -1717,8 +1714,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_snapshot",
     ];
     const EXEMPT_STATUS_ENUM: &[&str] = &[
-        "cells.start",
-        "cells.wait",
         "jobs.list",
         "message.append",
         "session.list",
@@ -1728,16 +1723,9 @@ fn contract_vocabulary_and_shape_invariants() {
         "terminal.read",
         "terminal.send",
     ];
-    const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["cells.busy", "proc.busy", "proc.invalid_arguments"];
+    const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[
-        "cells.cancel",
-        "cells.catalog",
-        "cells.list",
-        "cells.reset",
-        "cells.start",
-        "cells.status",
-        "cells.wait",
         "jobs.background",
         "jobs.kill",
         "jobs.list",

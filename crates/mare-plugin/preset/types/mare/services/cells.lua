@@ -12,10 +12,8 @@
 
 ---@class mare.CellResult
 ---@field cell_id string
----@field status "running"|"completed"|"failed"|"terminated"
+---@field status "running"|"completed"|"failed"|"cancelled"
 ---@field content any[]
 ---@field result? any
 ---@field error? string
----@field cancelled boolean
----@field is_error boolean
 ---@field stop_unconfirmed? boolean

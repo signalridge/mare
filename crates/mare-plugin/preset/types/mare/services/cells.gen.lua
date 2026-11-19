@@ -7,7 +7,7 @@ local M = {}
 
 --- Cancel an active cell owned by this caller.
 ---@param cell_id string
----@return {cancelled: boolean}
+---@return table
 function M:cancel(cell_id) end
 
 --- Discover tools currently callable from code cells, including the MCP codemode tier.
@@ -17,7 +17,7 @@ function M:catalog(opts) end
 
 --- List cells owned by this caller.
 ---@param opts? {cursor?: string, limit?: integer}
----@return {data: ({cell_id: string, status: "running"|"completed"})[], next_cursor?: string}
+---@return {data: ({cell_id: string, status: "running"|"completed"|"failed"|"cancelled"})[], next_cursor?: string}
 function M:list(opts) end
 
 --- Cancel active cells owned by this caller and release caller-owned retained VM state.

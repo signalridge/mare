@@ -34,6 +34,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 struct Session {
     child: Child,
     primary: Primary,
+    session_id: String,
     json_path: PathBuf,
     sock: PathBuf,
     /// keeps MARE_HOME alive for the session
@@ -160,8 +161,9 @@ fn session_env_args(
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut primary = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    primary.call("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
-    Session { child, primary, json_path, sock, _home: home }
+    let init = primary.call("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
+    let session_id = init["result"]["session_id"].as_str().unwrap_or_default().to_owned();
+    Session { child, primary, session_id, json_path, sock, _home: home }
 }
 
 /// Connect to the session's peer endpoint.
@@ -674,26 +676,28 @@ end }"#;
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
     let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
     let _wd = watchdog(s.child.id(), 60);
+    let sid = s.session_id.clone();
     let started = s.primary.call(
         "cells.start",
-        json!({ "cell_id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yield_time_ms": 1000 }),
+        json!({ "session_id": sid, "cell_id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yield_time_ms": 1000 }),
         |_| json!(null),
     );
     assert_eq!(started["result"]["status"], "running", "{started}");
     let mut b = s.peer_with(json!({}));
-    let peer_wait = b.call("cells.wait", json!({ "cell_id": "cell-a", "yield_time_ms": 200 }), |_| json!(null));
+    let peer_wait =
+        b.call("cells.wait", json!({ "session_id": sid, "cell_id": "cell-a", "yield_time_ms": 200 }), |_| json!(null));
     assert_eq!(peer_wait["error"]["data"]["code"], "cells.unknown_cell", "{peer_wait}");
-    let peer_cancel = b.call("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
+    let peer_cancel = b.call("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" }), |_| json!(null));
     assert_eq!(peer_cancel["error"]["data"]["code"], "cells.unknown_cell", "{peer_cancel}");
-    let reset = b.call("cells.reset", json!({}), |_| json!(null));
+    let reset = b.call("cells.reset", json!({ "session_id": sid }), |_| json!(null));
     assert!(reset.get("error").is_none(), "{reset}");
-    let listed = s.primary.call("cells.list", json!({}), |_| json!(null));
+    let listed = s.primary.call("cells.list", json!({ "session_id": sid }), |_| json!(null));
     let cells = listed["result"]["data"].as_array().cloned().unwrap_or_default();
     assert!(
         cells.iter().any(|c| c["cell_id"] == "cell-a" && c["status"] == "running"),
         "the peer's reset cleared the primary's cell: {listed}"
     );
-    s.primary.call("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
+    s.primary.call("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" }), |_| json!(null));
     drop(b);
     s.shutdown();
 }
@@ -703,6 +707,7 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
 fn a_peers_disconnected_cell_reaps_its_child_process() {
     let mut s = session(json!([]), r#"allow = { "cells.start", "cells.list" }"#);
     let _wd = watchdog(s.child.id(), 60);
+    let sid = s.session_id.clone();
     let pid_file = s._home.path().join("cell-child.pid");
     let code = format!(
         "return tools.bash({{ command = {} }})",
@@ -712,6 +717,7 @@ fn a_peers_disconnected_cell_reaps_its_child_process() {
     let started = peer.call(
         "cells.start",
         json!({
+            "session_id": sid,
             "cell_id": "peer-proc",
             "code": code,
             "capabilities": ["bash"],
@@ -736,7 +742,7 @@ fn a_peers_disconnected_cell_reaps_its_child_process() {
     assert!(proc_dir.exists(), "cell child process {child_pid} should be running");
 
     // Primary must not see peer's cell.
-    let primary_list = s.primary.call("cells.list", json!({}), |_| json!(null));
+    let primary_list = s.primary.call("cells.list", json!({ "session_id": sid }), |_| json!(null));
     assert_eq!(primary_list["result"]["data"], json!([]), "{primary_list}");
 
     // Drop peer connection without cancel/reset: owned cleanup must kill & reap child_pid.
@@ -750,7 +756,7 @@ fn a_peers_disconnected_cell_reaps_its_child_process() {
         std::thread::yield_now();
     }
 
-    let primary_status = s.primary.call("cells.status", json!({}), |_| json!(null));
+    let primary_status = s.primary.call("cells.status", json!({ "session_id": sid }), |_| json!(null));
     assert!(primary_status.get("error").is_none(), "{primary_status}");
     s.shutdown();
 }
@@ -760,17 +766,18 @@ fn a_peer_without_cells_grant_cannot_call_cells() {
     let s = session(json!([]), r#"allow = { "cells.list" }"#);
     let _wd = watchdog(s.child.id(), 60);
     let mut peer = s.peer_with(json!({}));
+    let sid = s.session_id.clone();
 
-    let listed = peer.call("cells.list", json!({}), |_| json!(null));
+    let listed = peer.call("cells.list", json!({ "session_id": sid }), |_| json!(null));
     assert!(listed.get("error").is_none(), "granted cells.list should succeed: {listed}");
 
     for (method, params) in [
-        ("cells.start", json!({ "code": "return 1" })),
-        ("cells.wait", json!({ "cell_id": "x" })),
-        ("cells.cancel", json!({ "cell_id": "x" })),
-        ("cells.reset", json!({})),
-        ("cells.status", json!({})),
-        ("cells.catalog", json!({})),
+        ("cells.start", json!({ "session_id": sid, "code": "return 1" })),
+        ("cells.wait", json!({ "session_id": sid, "cell_id": "x" })),
+        ("cells.cancel", json!({ "session_id": sid, "cell_id": "x" })),
+        ("cells.reset", json!({ "session_id": sid })),
+        ("cells.status", json!({ "session_id": sid })),
+        ("cells.catalog", json!({ "session_id": sid })),
     ] {
         let res = peer.call(method, params, |_| json!(null));
         assert_eq!(res["error"]["data"]["code"], "denied", "{method} must be denied without grant: {res}");

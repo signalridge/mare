@@ -3,22 +3,20 @@
 local S = ...
 local object, integer, string, boolean, page_of = S.object, S.integer, S.string, S.boolean, S.page_of
 
-local cell_status = { type = "string", enum = { "running", "completed", "failed", "terminated" } }
+local cell_status = { type = "string", enum = { "running", "completed", "failed", "cancelled" } }
 local cell_result = object({
 	cell_id = string,
 	status = cell_status,
 	content = { type = "array", items = {} },
 	result = {},
 	error = string,
-	cancelled = boolean,
-	is_error = boolean,
 	stop_unconfirmed = boolean,
-}, { "cell_id", "status", "content", "cancelled", "is_error" })
+}, { "cell_id", "status", "content" })
 cell_result.title = "mare.CellResult"
 
 local cell_summary = object({
 	cell_id = string,
-	status = { type = "string", enum = { "running", "completed" } },
+	status = cell_status,
 }, { "cell_id", "status" })
 
 local catalog_entry = object({
@@ -45,7 +43,6 @@ return {
 			unknown_cell = { doc = "no cell with that cell_id belongs to this caller" },
 			duplicate_cell = { doc = "a cell with that cell_id is already active for this caller" },
 			cell_limit_reached = { doc = "active cell limit reached; wait for or terminate an existing cell" },
-			busy = { doc = "the caller's cell environment is resetting or a retained VM is already busy" },
 			stop_unconfirmed = { doc = "active cell cancellation or retained worker cleanup did not confirm in time" },
 		},
 		methods = {
@@ -53,6 +50,7 @@ return {
 				doc = "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({
 					code = string,
 					cell_id = string,
@@ -65,12 +63,13 @@ return {
 				order = { "code", "..." },
 				callbacks = { cancel = "fun(): mare.Token|nil", wait_cancel = "fun(): mare.Token|nil" },
 				result = cell_result,
-				errors = { "duplicate_cell", "cell_limit_reached", "busy" },
+				errors = { "duplicate_cell", "cell_limit_reached" },
 			},
 			wait = {
 				doc = "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({
 					cell_id = string,
 					yield_time_ms = integer,
@@ -86,15 +85,17 @@ return {
 				doc = "Cancel an active cell owned by this caller.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({ cell_id = string }, { "cell_id" }),
 				order = { "cell_id" },
-				result = object({ cancelled = boolean }, { "cancelled" }),
+				result = object({}),
 				errors = { "unknown_cell" },
 			},
 			list = {
 				doc = "List cells owned by this caller.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = S.page_params,
 				order = { "..." },
 				result = page_of(cell_summary),
@@ -103,19 +104,22 @@ return {
 				doc = "Status of the caller's cell environment.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				result = status_result,
 			},
 			reset = {
 				doc = "Cancel active cells owned by this caller and release caller-owned retained VM state.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				result = object({}),
-				errors = { "busy", "stop_unconfirmed" },
+				errors = { "stop_unconfirmed" },
 			},
 			catalog = {
 				doc = "Discover tools currently callable from code cells, including the MCP codemode tier.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = S.page_params,
 				order = { "..." },
 				result = page_of(catalog_entry),
