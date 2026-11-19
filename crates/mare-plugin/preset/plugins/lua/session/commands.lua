@@ -7,13 +7,12 @@ return function(D)
 	local path_to, abandoned_messages, ensure_full, index_update =
 		D.history.path_to, D.history.abandoned_messages, D.history.ensure_full, D.history.index_update
 	local load_file = D.lifecycle.load_file
-	local own_prompt, refuse_busy, search_sessions, resolve_resume, pick_session, delete_files =
+	local own_prompt, refuse_busy, search_sessions, resolve_resume, pick_session =
 		D.pickers.own_prompt,
 		D.pickers.refuse_busy,
 		D.pickers.search_sessions,
 		D.pickers.resolve_resume,
-		D.pickers.pick_session,
-		D.pickers.delete_files
+		D.pickers.pick_session
 	local summarize_branch, user_text, when, rewind_to, undoable =
 		D.rewind.summarize_branch, D.rewind.user_text, D.rewind.when, D.rewind.rewind_to, D.rewind.undoable
 
@@ -463,7 +462,7 @@ return function(D)
 					ui.notify("Session not deleted: " .. tostring(serr), "warning")
 					return
 				end
-				local ok, err = pcall(session.delete, session, ctx, id or p)
+				local ok, err = pcall(session.delete, session, ctx, p or id)
 				if ok then
 					ui.clear()
 					ui.notify("Deleted session")

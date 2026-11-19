@@ -139,6 +139,24 @@ return function(D)
 		if loaded_filter ~= nil and type(loaded_filter) ~= "boolean" then
 			lib.fail("invalid_arguments", "loaded must be a boolean")
 		end
+		local unrestricted = mare.contracts.permitted("session", "update")
+		local function normalize_cwd(p)
+			local r = mare.fs.resolve(p)
+			return (#r > 1 and r:gsub("[/\\]+$", "")) or r
+		end
+		local resolved_host_cwd = normalize_cwd(mare.cwd)
+		local resolved_cwd_filter = cwd_filter and normalize_cwd(cwd_filter) or nil
+		if not unrestricted then
+			if all then
+				lib.fail("denied", "restricted callers cannot list sessions across projects")
+			end
+			if
+				resolved_cwd_filter ~= nil
+				and (mare.store.dir(resolved_cwd_filter) ~= dir or resolved_cwd_filter ~= resolved_host_cwd)
+			then
+				lib.fail("denied", "restricted callers cannot list sessions outside the current project")
+			end
+		end
 		local limit
 		if opts.limit ~= nil then
 			if type(opts.limit) ~= "number" or opts.limit < 1 or opts.limit % 1 ~= 0 then
@@ -160,8 +178,8 @@ return function(D)
 			end
 		end
 		local out
-		if cwd_filter and not all then
-			out = listed(mare.store.dir(cwd_filter))
+		if resolved_cwd_filter and not all then
+			out = listed(mare.store.dir(resolved_cwd_filter))
 		elseif all then
 			out = {}
 			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
@@ -208,7 +226,8 @@ return function(D)
 				is_arch == archived
 				and (parent_filter == nil or parent_id == parent_filter)
 				and (loaded_filter == nil or is_loaded == loaded_filter)
-				and (not (all and cwd_filter) or row_cwd == cwd_filter)
+				and (unrestricted or normalize_cwd(row_cwd) == resolved_host_cwd)
+				and (not resolved_cwd_filter or normalize_cwd(row_cwd) == resolved_cwd_filter)
 			then
 				local name = (is_loaded and S.name)
 					or (idx and type(idx.title) == "string" and idx.title ~= "" and idx.title)

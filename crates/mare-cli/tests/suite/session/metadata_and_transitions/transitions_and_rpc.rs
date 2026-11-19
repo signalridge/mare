@@ -567,6 +567,7 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         "session.record_request",
         "session.record_request_end",
         "session.record_request_aborted",
+        "session.prepare_children",
     ] {
         assert!(!caps.iter().any(|m| m == spi), "SPI {spi} must not be advertised over RPC");
         let err = rpc.call(spi, json!({}), |_| json!(null));
@@ -633,6 +634,39 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     let listed = rpc.call("session.list", json!({}), |_| json!(null));
     let data = listed["result"]["data"].as_array().expect("session.list must return { data }");
     assert_eq!(data.len(), 2, "{listed}");
+    let s1_row = data.iter().find(|r| r["session_id"] == s1_id).unwrap();
+    assert_eq!(s1_row["name"], "renamed-v1", "session.list must reflect session.update name: {listed}");
+    let s1_path = s1_row["path"].as_str().unwrap().to_string();
+
+    let cwd_filtered = rpc.call("session.list", json!({ "cwd": work.to_string_lossy() }), |_| json!(null));
+    assert_eq!(cwd_filtered["result"]["data"].as_array().unwrap().len(), 2, "{cwd_filtered}");
+    let other_cwd_filtered =
+        rpc.call("session.list", json!({ "cwd": home.path().join("absent-dir").to_string_lossy() }), |_| json!(null));
+    assert_eq!(other_cwd_filtered["result"]["data"].as_array().unwrap().len(), 0, "{other_cwd_filtered}");
+    let parent_filtered = rpc.call("session.list", json!({ "parent_session_id": s1_id }), |_| json!(null));
+    assert_eq!(parent_filtered["result"]["data"].as_array().unwrap().len(), 0, "{parent_filtered}");
+
+    // Another process holding the lock on s1 causes session.archive/delete to return `"busy"`.
+    let mut lock_child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo", "--resume", &s1_path])
+        .env("MARE_HOME", home.path())
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lock_rpc =
+        LineRpc::new(BufReader::new(lock_child.stdout.take().unwrap()), lock_child.stdin.take().unwrap());
+    assert!(lock_rpc.call("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    let locked_arch = rpc.call("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(locked_arch["error"]["data"]["code"], "busy", "{locked_arch}");
+    let locked_del = rpc.call("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(locked_del["error"]["data"]["code"], "busy", "{locked_del}");
+    let _ = lock_rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(lock_rpc);
+    assert!(lock_child.wait().unwrap().success());
+
     let loaded_only = rpc.call("session.list", json!({ "loaded": true }), |_| json!(null));
     let loaded_rows = loaded_only["result"]["data"].as_array().unwrap();
     assert_eq!(loaded_rows.len(), 1, "{loaded_only}");

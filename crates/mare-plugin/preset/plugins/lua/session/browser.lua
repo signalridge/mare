@@ -3,6 +3,7 @@
 return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
+	local delete_files, annotate = deps.delete_files, deps.annotate
 	local refresh = deps.refresh
 	local cfg = deps.cfg or {}
 	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
@@ -161,21 +162,6 @@ return function(deps)
 		return nil, ("no session matches %q"):format(arg)
 	end
 
-	--- delete a session file and everything that belongs to it, under its lock (refused while
-	--- another process has it open), then its index row — never a rebuild (Codex
-	--- delete_thread.rs)
-	local function delete_files(path, id)
-		local ok, err = mare.store.delete(path)
-		if not ok and not tostring(err):find("session file not found", 1, true) then
-			return nil, err
-		end
-		local tok, terr = pcall(mare.store.index_append, { id = id, path = path, deleted = true })
-		if not tok then
-			mare.log("warn", "session index row not removed: " .. tostring(terr))
-		end
-		return true
-	end
-
 	local function delete_session(s)
 		if
 			not ui.confirm(("Delete session %q? This cannot be undone."):format(s.title or s.preview or s.id), false)
@@ -188,29 +174,6 @@ return function(deps)
 			return false
 		end
 		ui.notify("Deleted session " .. (short_id(s.id) or "?"))
-		return true
-	end
-
-	--- append an entry to a session that isn't open here (rename / unarchive from a picker),
-	--- then catch its index row up: the session file stays the source of truth, so a session
-	--- open in another process (its lock held) is refused — never an index-only edit
-	local function annotate(path, entry)
-		local okf, f = pcall(mare.store.open, path, { existing = true, auxiliary = true })
-		if not okf then
-			if tostring(f):find("session locked", 1, true) then
-				return nil, "the session is open in another window"
-			end
-			return nil, tostring(f)
-		end
-		local ok, err = pcall(f.append, f, entry, { sync = true })
-		pcall(f.close, f)
-		if not ok then
-			return nil, tostring(err)
-		end
-		local iok, ierr = pcall(mare.store.index_append, { path = path })
-		if not iok then
-			mare.log("warn", "session index not updated: " .. tostring(ierr))
-		end
 		return true
 	end
 
@@ -612,7 +575,6 @@ return function(deps)
 		relative_time = relative_time,
 		index_list = index_list,
 		resolve_resume = resolve_resume,
-		delete_files = delete_files,
 		refuse_busy = refuse_busy,
 		pick_session = pick_session,
 		search_sessions = search_sessions,

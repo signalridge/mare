@@ -328,6 +328,7 @@ return function(D)
 		S.labels, S.model_recs, S.prunes, S.tool_states =
 			source.labels, source.model_recs, source.prunes, source.tool_states
 		S.operations = source.operations or {}
+		S.name, S.name_revision = source.name, source.name_revision
 		S.leaf = leaf
 		S.partial = false
 	end

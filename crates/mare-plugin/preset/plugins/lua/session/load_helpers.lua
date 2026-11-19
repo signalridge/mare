@@ -6,6 +6,7 @@ local function one_line_err(err)
 	s = s:match("^(.-)\nstack traceback:") or s
 	return (s:gsub("[\r\n]+", " "))
 end
+M.one_line_err = one_line_err
 
 --- Prompt or fail when opening a locked or corrupt session file that could not be opened directly.
 function M.resolve_unopened_mode(D, path, known, f)

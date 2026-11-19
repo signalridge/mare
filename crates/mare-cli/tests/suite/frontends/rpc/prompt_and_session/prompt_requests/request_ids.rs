@@ -194,3 +194,67 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+/// Deleting an unindexed session by path resolves header `id` and emits `session/deleted`.
+#[test]
+fn session_delete_by_path_resolves_header_id_when_unindexed() {
+    let home = tempfile::tempdir().unwrap();
+    let marker = home.path().join("deleted-event.txt");
+    let plugin_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("del_probe.lua"),
+        format!(
+            r#"return {{ name = "del-probe", inject = {{ "bus" }}, apply = function(ctx)
+                ctx:on("session/deleted", function(ev)
+                    mare.fs.write({:?}, tostring(ev.session_id or ""))
+                end)
+            end }}"#,
+            marker.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let s1 = c.call("session.new", json!({}), |_| json!(null));
+    let s1_id = s1["result"]["id"].as_str().unwrap().to_string();
+    assert!(
+        c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-s1" }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+    let s1_path =
+        c.call("session.list", json!({}), |_| json!(null))["result"]["data"][0]["path"].as_str().unwrap().to_string();
+
+    let s2 = c.call("session.new", json!({}), |_| json!(null));
+    assert_ne!(s2["result"]["id"].as_str().unwrap(), s1_id);
+
+    // Drop the SQLite index so `resolve_any(s1_path)` exercises the unindexed file-header path.
+    let index_db = home.path().join("state/sessions/index.sqlite");
+    if index_db.exists() {
+        std::fs::remove_file(&index_db).unwrap();
+    }
+
+    let del = c.call("session.delete", json!({ "session_id": s1_path }), |_| json!(null));
+    assert_eq!(del["result"], json!({}), "{del}");
+    assert!(!std::path::Path::new(&s1_path).exists(), "session file must be removed");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap_or_default(),
+        s1_id,
+        "session.delete by unindexed path must emit session/deleted with header id"
+    );
+}

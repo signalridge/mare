@@ -2396,6 +2396,79 @@ pub(super) mod tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_session_only() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let tmp = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                let info = rpc_read_reply(&mut cr, 2).await;
+                let sid = info["result"]["id"].as_str().unwrap().to_string();
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hello-del","wait":true,"requestId":"r-del-ev"}}),
+                )
+                .await;
+                let reply = rpc_read_reply(&mut cr, 3).await;
+                assert!(reply["result"]["turnId"].is_string(), "{reply}");
+                assert!(dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_some());
+
+                dispatch::insert_prompt_request_for_test("other-session-keep", "r-other", "c", json!({"turnId":"t2"}));
+                host.lua()
+                    .load(format!(
+                        r#"C.cordis:get("bus"):emit("session/deleted", {{ session_id = {sid:?} }})"#,
+                    ))
+                    .exec_async()
+                    .await
+                    .unwrap();
+
+                assert!(
+                    dispatch::get_prompt_request_for_test(&sid, "r-del-ev").is_none(),
+                    "session/deleted listener in serve.rs must clear deleted session receipts"
+                );
+                assert!(
+                    dispatch::get_prompt_request_for_test("other-session-keep", "r-other").is_some(),
+                    "session/deleted for one session must not clear another session's receipts"
+                );
+                dispatch::remove_prompt_requests_session("other-session-keep");
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr, 4).await;
+                drop(cw);
+                drop(cr);
+                tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+                host.shutdown().await;
+            })
+            .await;
+    }
 }
 
 /// The top-level members of an incoming line, in order and with duplicates kept.

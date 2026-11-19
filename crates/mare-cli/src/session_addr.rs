@@ -204,17 +204,10 @@ fn resolve_session_from_index_rows(rows: &[mare_store::index::Row], s: &str, inc
 fn resolve_session_from_service_entries(entries: &[J], s: &str, include_archived: bool) -> Result<String> {
     resolve_session_candidates(
         entries.iter().map(|e| {
-            let id = e
-                .get("session_id")
-                .or_else(|| e.get("id"))
-                .or_else(|| e.pointer("/header/id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let id = e.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let path = e.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let title = e
-                .get("title")
-                .or_else(|| e.get("name"))
+                .get("name")
                 .and_then(|v| v.as_str())
                 .filter(|t| !t.is_empty())
                 .map(mare_store::index::normalize_title);
@@ -253,7 +246,6 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
     if !is_builtin {
         let extract = |val: J| match val {
             J::Object(mut obj) => obj.remove("data").and_then(|d| d.as_array().cloned()).unwrap_or_default(),
-            J::Array(a) => a,
             _ => vec![],
         };
         let mut entries =
@@ -300,11 +292,11 @@ mod tests {
     #[test]
     fn resolve_session_from_entries_matches_id_prefix_and_name_and_rejects_ambiguity() {
         let entries = vec![
-            json!({ "id": "aaaa1111-0000-0000-0000-000000000001", "path": "/s/one.jsonl", "title": "bbbb2222-0000-0000-0000-000000000002" }),
-            json!({ "id": "bbbb2222-0000-0000-0000-000000000002", "path": "/s/two.jsonl", "title": "Alpha" }),
-            json!({ "id": "aaaa9999-0000-0000-0000-000000000003", "path": "/s/three.jsonl", "name": "alpha" }),
-            json!({ "id": "cccc3333-0000-0000-0000-000000000004", "path": "/s/four.jsonl", "title": "old-work", "archived": true }),
-            json!({ "id": "dddd4444-0000-0000-0000-000000000005", "path": "/s/five.jsonl", "title": "dddd4444", "archived": true }),
+            json!({ "session_id": "aaaa1111-0000-0000-0000-000000000001", "path": "/s/one.jsonl", "name": "bbbb2222-0000-0000-0000-000000000002" }),
+            json!({ "session_id": "bbbb2222-0000-0000-0000-000000000002", "path": "/s/two.jsonl", "name": "Alpha" }),
+            json!({ "session_id": "aaaa9999-0000-0000-0000-000000000003", "path": "/s/three.jsonl", "name": "alpha" }),
+            json!({ "session_id": "cccc3333-0000-0000-0000-000000000004", "path": "/s/four.jsonl", "name": "old-work", "archived": true }),
+            json!({ "session_id": "dddd4444-0000-0000-0000-000000000005", "path": "/s/five.jsonl", "name": "dddd4444", "archived": true }),
         ];
 
         // Exact id wins over colliding title on entry 0.

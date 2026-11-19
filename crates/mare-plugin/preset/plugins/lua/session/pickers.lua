@@ -57,7 +57,12 @@ return function(D)
 				switching = function()
 					return D.store.switching()
 				end,
-				session = session,
+				delete_files = function(...)
+					return D.metadata.delete_files(...)
+				end,
+				annotate = function(...)
+					return D.metadata.annotate(...)
+				end,
 			})
 		end
 		return browser
@@ -70,9 +75,6 @@ return function(D)
 	end
 	local function resolve_resume(...)
 		return session_browser().resolve_resume(...)
-	end
-	local function delete_files(...)
-		return session_browser().delete_files(...)
 	end
 	local function refuse_busy(...)
 		return session_browser().refuse_busy(...)
@@ -110,7 +112,6 @@ return function(D)
 		relative_time = relative_time,
 		index_list = index_list,
 		resolve_resume = resolve_resume,
-		delete_files = delete_files,
 		refuse_busy = refuse_busy,
 		pick_session = pick_session,
 		search_sessions = search_sessions,

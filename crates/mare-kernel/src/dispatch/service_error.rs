@@ -283,4 +283,61 @@ mod tests {
         let clamped_non_cordis = settle_error(&lua, "reg", "add", &declared, Value::Table(non_cordis));
         assert_eq!(clamped_non_cordis.code(), "internal");
     }
+
+    #[test]
+    fn settle_error_recalls_mare_error_across_internal_and_string_boundaries() {
+        let lua = Lua::new();
+        let mut declared = BTreeMap::new();
+        declared.insert("active_session".to_owned(), ErrorSpec { doc: "active".to_owned(), data: None });
+
+        let err_tbl =
+            mare_shared::lua_error::error_value(&lua, "session.active_session", "still open", Value::Nil).unwrap();
+        let printed: String = lua.load("return tostring(...)").call(err_tbl).unwrap();
+        let from_err = Value::Error(Box::new(mlua::Error::external(ServiceCallError::Internal {
+            label: "boundary".to_owned(),
+            detail: format!("runtime error: {printed}\nstack traceback:\n\there"),
+        })));
+        let settled_err = settle_error(&lua, "session", "delete", &declared, from_err);
+        assert_eq!(settled_err.code(), "session.active_session");
+        assert_eq!(settled_err.message(), "still open");
+
+        let core_tbl = mare_shared::lua_error::error_value(&lua, "unknown_session", "missing", Value::Nil).unwrap();
+        let core_printed: String = lua.load("return tostring(...)").call(core_tbl).unwrap();
+        let settled_str = settle_error(
+            &lua,
+            "session",
+            "delete",
+            &declared,
+            Value::String(lua.create_string(&core_printed).unwrap()),
+        );
+        assert_eq!(settled_str.code(), "unknown_session");
+        assert_eq!(settled_str.message(), "missing");
+
+        // Recalled errors with "internal" or undeclared code must still clamp to `internal`.
+        let internal_tbl = mare_shared::lua_error::error_value(&lua, "internal", "secret detail", Value::Nil).unwrap();
+        let internal_printed: String = lua.load("return tostring(...)").call(internal_tbl).unwrap();
+        let clamped_internal = settle_error(
+            &lua,
+            "session",
+            "delete",
+            &declared,
+            Value::Error(Box::new(mlua::Error::external(ServiceCallError::Internal {
+                label: "boundary".to_owned(),
+                detail: internal_printed,
+            }))),
+        );
+        assert_eq!(clamped_internal.code(), "internal");
+
+        let undeclared_tbl =
+            mare_shared::lua_error::error_value(&lua, "session.undeclared_code", "bad", Value::Nil).unwrap();
+        let undeclared_printed: String = lua.load("return tostring(...)").call(undeclared_tbl).unwrap();
+        let clamped_undeclared = settle_error(
+            &lua,
+            "session",
+            "delete",
+            &declared,
+            Value::String(lua.create_string(&undeclared_printed).unwrap()),
+        );
+        assert_eq!(clamped_undeclared.code(), "internal");
+    }
 }

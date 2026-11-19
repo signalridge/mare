@@ -2043,3 +2043,77 @@ fn peer_session_list_and_primary_session_mutations() {
     drop(peer);
     s.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
+    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let p_res = s.primary.call("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
+    assert!(p_res.get("error").is_none(), "{p_res}");
+
+    let work_dir = s._home.path().join("work");
+    let other_dir = s._home.path().join("other-project");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_faux = s._home.path().join("other-faux.json");
+    std::fs::write(&other_faux, "[]").unwrap();
+    let mut other_child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", s._home.path())
+        .env("MARE_FAUX_SCRIPT", &other_faux)
+        .current_dir(&other_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut other_rpc =
+        LineRpc::new(BufReader::new(other_child.stdout.take().unwrap()), other_child.stdin.take().unwrap());
+    assert!(other_rpc.call("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    assert!(
+        other_rpc
+            .call("prompt", json!({ "text": "other-proj-secret", "wait": true }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+    let other_listed = other_rpc.call("session.list", json!({}), |_| json!(null));
+    let other_sid = other_listed["result"]["data"][0]["session_id"].as_str().unwrap().to_string();
+    let _ = other_rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(other_rpc);
+    assert!(other_child.wait().unwrap().success());
+
+    let primary_all = s.primary.call("session.list", json!({ "all": true }), |_| json!(null));
+    let all_rows = primary_all["result"]["data"].as_array().unwrap();
+    assert!(
+        all_rows.iter().any(|r| r["session_id"] == other_sid),
+        "primary all=true sees other project: {primary_all}"
+    );
+
+    let primary_other = s.primary.call("session.list", json!({ "cwd": other_dir.to_string_lossy() }), |_| json!(null));
+    let other_rows = primary_other["result"]["data"].as_array().unwrap();
+    assert_eq!(other_rows.len(), 1, "{primary_other}");
+    assert_eq!(other_rows[0]["session_id"], other_sid, "{primary_other}");
+
+    let mut peer = s.peer();
+    let peer_default = peer.call("session.list", json!({}), |_| json!(null));
+    assert!(peer_default.get("error").is_none(), "{peer_default}");
+    let default_rows = peer_default["result"]["data"].as_array().unwrap();
+    assert_eq!(default_rows.len(), 1, "{peer_default}");
+    assert_ne!(default_rows[0]["session_id"], other_sid, "{peer_default}");
+
+    let peer_same_cwd = peer.call("session.list", json!({ "cwd": work_dir.to_string_lossy() }), |_| json!(null));
+    assert!(peer_same_cwd.get("error").is_none(), "peer must be allowed same-project cwd: {peer_same_cwd}");
+    assert_eq!(peer_same_cwd["result"], peer_default["result"]);
+
+    let peer_all = peer.call("session.list", json!({ "all": true }), |_| json!(null));
+    assert_eq!(peer_all["error"]["data"]["code"], "denied", "peer session.list(all=true) must be denied: {peer_all}");
+
+    let peer_other_cwd = peer.call("session.list", json!({ "cwd": other_dir.to_string_lossy() }), |_| json!(null));
+    assert_eq!(
+        peer_other_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=other_project) must be denied: {peer_other_cwd}"
+    );
+
+    drop(peer);
+    s.shutdown();
+}

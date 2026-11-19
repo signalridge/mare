@@ -600,4 +600,56 @@ mod tests {
         assert!(inside.is_some());
         assert_eq!(outside, None);
     }
+
+    #[tokio::test]
+    async fn owner_enter_closes_inner_scoped_future_synchronously_on_coroutine_close() {
+        let k = kernel_with_prims();
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let n_wait = notify.clone();
+        let wait_forever = k
+            .lua()
+            .create_async_function(move |_, ()| {
+                let n = n_wait.clone();
+                async move {
+                    n.notified().await;
+                    Ok(())
+                }
+            })
+            .unwrap();
+        k.lua().globals().set("wait_forever", wait_forever).unwrap();
+
+        let closed_before_gc: bool = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                local closed = false
+                local co = coroutine.create(function()
+                    return prims.owner.enter(id, function()
+                        local guard <close> = setmetatable({}, {
+                            __close = function() closed = true end,
+                        })
+                        return wait_forever()
+                    end)
+                end)
+                local ok = coroutine.resume(co)
+                assert(ok and coroutine.status(co) == "suspended")
+                assert(not closed)
+                coroutine.close(co)
+                return closed
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(closed_before_gc, "coroutine.close must drop prims.owner.enter future before GC");
+
+        // Polling OwnerEnterFuture after slot cleared yields "owner enter cancelled".
+        let slot: OwnerEnterSlot = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::pin(async {
+            std::future::pending::<mlua::Result<MultiValue>>().await
+        }))));
+        let _ = slot.borrow_mut().take();
+        let err = OwnerEnterFuture { slot }.await.unwrap_err().to_string();
+        assert!(err.contains("owner enter cancelled"), "{err}");
+    }
 }

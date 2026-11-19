@@ -676,22 +676,6 @@ fn track_active_session(conn: &Conn, info: &J) {
     }
 }
 
-#[cfg(test)]
-fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>>, res: &J) {
-    // only a real delete clears receipts, keyed by the id the service reports as deleted; a
-    // failed delete (`nil, err` -> null) keeps them so a retried prompt stays idempotent
-    let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str) else {
-        return;
-    };
-    remove_prompt_requests_session(deleted_id);
-    if active_session.borrow().as_deref() == Some(deleted_id) {
-        *active_session.borrow_mut() = None;
-    }
-    if let Some(new_id) = res.get("id").and_then(J::as_str) {
-        *active_session.borrow_mut() = Some(new_id.to_string());
-    }
-}
-
 fn finish_session_switch(
     conn: &Rc<Conn>,
     host: &Arc<Host>,
@@ -1949,34 +1933,6 @@ mod tests {
             assert_eq!(cache.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
             cache.remove_session("lz225-active");
         });
-    }
-
-    #[test]
-    fn prompt_request_cache_session_delete_clears_only_deleted_session() {
-        let s_del = "lz225-del-current";
-        let s_other = "lz225-del-other";
-        let s_next = "lz225-del-next";
-        insert_prompt_request_for_test(s_del, "r1", "c1", json!({"turn": 1}));
-        insert_prompt_request_for_test(s_other, "r1", "c2", json!({"turn": 2}));
-
-        let active = RefCell::new(Some(s_del.to_string()));
-        clear_deleted_session_prompt_requests(&active, &json!({"deleted_id": s_del, "id": s_next}));
-
-        assert_eq!(active.borrow().as_deref(), Some(s_next));
-        assert!(get_prompt_request_for_test(s_del, "r1").is_none(), "deleted session cache must be cleared");
-        assert!(get_prompt_request_for_test(s_other, "r1").is_some(), "other session cache must remain intact");
-
-        // Deleting a non-current session by path/target also resolves via `deleted_id` without disturbing active.
-        clear_deleted_session_prompt_requests(&active, &json!({"deleted_id": s_other, "id": s_next}));
-        assert_eq!(active.borrow().as_deref(), Some(s_next));
-        assert!(get_prompt_request_for_test(s_other, "r1").is_none());
-
-        // A failed delete (`nil, err` reaches here as null) clears nothing and keeps the active id.
-        insert_prompt_request_for_test(s_next, "r1", "c3", json!({"turn": 3}));
-        clear_deleted_session_prompt_requests(&active, &J::Null);
-        assert_eq!(active.borrow().as_deref(), Some(s_next));
-        assert!(get_prompt_request_for_test(s_next, "r1").is_some(), "failed delete must keep receipts");
-        PROMPT_REQUESTS.with(|m| m.borrow_mut().remove_session(s_next));
     }
 
     #[test]

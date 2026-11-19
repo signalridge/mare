@@ -19,7 +19,14 @@ return function(D)
 					return { id = row.id, path = row.path }
 				end
 			end
-			return { id = (S.path == resolved or S.path == arg) and S.id or nil, path = resolved }
+			local id = (S.path == resolved or S.path == arg) and S.id or nil
+			if not id then
+				local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved)
+				if ok_rc and type(rc) == "table" and type(rc.header) == "table" and type(rc.header.id) == "string" then
+					id = rc.header.id
+				end
+			end
+			return { id = id, path = resolved }
 		end
 		local rows = mare.store.index_read({ scope = "all", archived = "any" })
 		local hits = {}
@@ -301,6 +308,7 @@ return function(D)
 	end
 
 	return {
+		annotate = annotate,
 		archive_children = archive_children,
 		delete_files = delete_files,
 		format_child_failures = format_child_failures,

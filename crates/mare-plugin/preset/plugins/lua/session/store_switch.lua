@@ -5,6 +5,7 @@ local session_guard, poison, poison_reason, session_spawn =
 	mare.task.publish, mare.task.fail_session, mare.task.session_error, mare.task.spawn_completion
 local call_sync = mare.task.call_sync
 local table_revision = require("mare_lib.table_revision")
+local one_line_err = require("session.load_helpers").one_line_err
 
 local function turn_active(st)
 	return st.turns_in_flight > 0 or st.ctx.agent:busy()
@@ -258,12 +259,6 @@ local function verify_agent_revision(st, agent, rev)
 	if not valid then
 		require("mare_lib").fail("stale_session", "Cannot switch sessions: agent context changed")
 	end
-end
-
-local function one_line_err(err)
-	local s = tostring(err)
-	s = s:match("^(.-)\nstack traceback:") or s
-	return (s:gsub("[\r\n]+", " "))
 end
 
 local function activate_and_adopt(st, lease, snapshot, rev, messages, agent)
