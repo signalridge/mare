@@ -6,6 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::style::{Line, Span, Theme};
 
@@ -688,72 +689,110 @@ impl UiShared {
         match &op {
             EditorSyncOp::SetText(t) => {
                 snap.text = t.clone();
-                snap.empty = t.is_empty();
-                let row = t.matches('\n').count();
-                let col = t.rsplit('\n').next().map_or(0, str::len);
-                snap.cursor = (row, col);
-                snap.selection = None;
-                snap.anchor = None;
-                snap.head = None;
+                snap.cursor = headless_byte_to_pos(&snap.text, snap.text.len());
+                headless_clear_selection(&mut snap);
             }
             EditorSyncOp::SetCursor { row, col } => {
-                let lines: Vec<&str> = snap.text.split('\n').collect();
-                let r = (*row).min(lines.len().saturating_sub(1));
-                let mut c = (*col).min(lines.get(r).map_or(0, |l| l.len()));
-                if let Some(line) = lines.get(r) {
-                    while c > 0 && !line.is_char_boundary(c) {
-                        c -= 1;
-                    }
-                }
-                snap.cursor = (r, c);
-                snap.selection = None;
-                snap.anchor = None;
-                snap.head = None;
+                snap.cursor = headless_clamp_pos(&snap.text, *row, *col);
+                headless_clear_selection(&mut snap);
             }
             EditorSyncOp::SetSelection { anchor, head } => {
-                snap.anchor = *anchor;
-                snap.head = *head;
-                if let (Some(a), Some(h)) = (anchor, head) {
+                if let (Some((ar, ac)), Some((hr, hc))) = (anchor, head) {
+                    let a = headless_clamp_pos(&snap.text, *ar, *ac);
+                    let h = headless_clamp_pos(&snap.text, *hr, *hc);
+                    snap.anchor = Some(a);
+                    snap.head = Some(h);
+                    snap.cursor = h;
                     if a != h {
-                        snap.selection = Some(if a <= h { (*a, *h) } else { (*h, *a) });
-                        snap.cursor = *h;
+                        let (start, end) = if a <= h { (a, h) } else { (h, a) };
+                        let b_start = headless_pos_to_byte(&snap.text, start);
+                        let b_end = headless_pos_to_byte(&snap.text, end);
+                        snap.selection = Some((start, end));
+                        snap.selected_text = Some(snap.text[b_start..b_end].to_string());
                     } else {
                         snap.selection = None;
+                        snap.selected_text = None;
                     }
                 } else {
-                    snap.selection = None;
+                    headless_clear_selection(&mut snap);
                 }
-                snap.selected_text = None;
             }
             EditorSyncOp::Insert(text) => {
-                snap.text.push_str(text);
-                snap.empty = snap.text.is_empty();
-                let row = snap.text.matches('\n').count();
-                let col = snap.text.rsplit('\n').next().map_or(0, str::len);
-                snap.cursor = (row, col);
-                snap.selection = None;
-                snap.anchor = None;
-                snap.head = None;
+                let (b_start, b_end) = headless_selection_bytes(&snap);
+                headless_splice(&mut snap, b_start, b_end, text);
             }
-            EditorSyncOp::Replace { start: _, end: _, text } => {
-                if snap.text.is_empty() {
-                    snap.text = text.clone();
-                } else {
-                    snap.text.push_str(text);
-                }
-                snap.empty = snap.text.is_empty();
-                let row = snap.text.matches('\n').count();
-                let col = snap.text.rsplit('\n').next().map_or(0, str::len);
-                snap.cursor = (row, col);
-                snap.selection = None;
-                snap.anchor = None;
-                snap.head = None;
+            EditorSyncOp::Replace { start, end, text } => {
+                let (b_start, b_end) = match (start, end) {
+                    (Some((sr, sc)), Some((er, ec))) => {
+                        let a = headless_clamp_pos(&snap.text, *sr, *sc);
+                        let b = headless_clamp_pos(&snap.text, *er, *ec);
+                        let (from, to) = if a <= b { (a, b) } else { (b, a) };
+                        (headless_pos_to_byte(&snap.text, from), headless_pos_to_byte(&snap.text, to))
+                    }
+                    _ => headless_selection_bytes(&snap),
+                };
+                headless_splice(&mut snap, b_start, b_end, text);
             }
         }
+        snap.empty = snap.text.is_empty();
         snap.revision += 1;
         let out = snap.clone();
         drop(snap);
         self.send(UiCmd::EditorOp(op));
         out
     }
+}
+
+fn headless_clamp_pos(text: &str, row: usize, col: usize) -> (usize, usize) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let r = row.min(lines.len().saturating_sub(1));
+    let line = lines.get(r).copied().unwrap_or("");
+    let clamped = col.min(line.len());
+    if clamped == line.len() {
+        return (r, clamped);
+    }
+    let snapped = line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i);
+    (r, snapped)
+}
+
+fn headless_pos_to_byte(text: &str, (row, col): (usize, usize)) -> usize {
+    let mut offset = 0;
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx == row {
+            return offset + col.min(line.len());
+        }
+        offset += line.len() + 1;
+    }
+    text.len()
+}
+
+fn headless_byte_to_pos(text: &str, byte_idx: usize) -> (usize, usize) {
+    let clamped = byte_idx.min(text.len());
+    let prefix = &text[..clamped];
+    let row = prefix.matches('\n').count();
+    let col = prefix.rsplit('\n').next().map_or(0, str::len);
+    (row, col)
+}
+
+fn headless_clear_selection(snap: &mut EditorStateSnapshot) {
+    snap.selection = None;
+    snap.anchor = None;
+    snap.head = None;
+    snap.selected_text = None;
+}
+
+fn headless_selection_bytes(snap: &EditorStateSnapshot) -> (usize, usize) {
+    if let Some((start, end)) = snap.selection {
+        (headless_pos_to_byte(&snap.text, start), headless_pos_to_byte(&snap.text, end))
+    } else {
+        let p = headless_pos_to_byte(&snap.text, snap.cursor);
+        (p, p)
+    }
+}
+
+fn headless_splice(snap: &mut EditorStateSnapshot, start_byte: usize, end_byte: usize, text: &str) {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    snap.text.replace_range(start_byte..end_byte, &normalized);
+    snap.cursor = headless_byte_to_pos(&snap.text, start_byte + normalized.len());
+    headless_clear_selection(snap);
 }

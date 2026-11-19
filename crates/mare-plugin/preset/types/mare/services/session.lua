@@ -277,8 +277,8 @@ function UiService:key(key, fn, desc) end
 function UiService:action(name, fn, opts) end
 --- A plugin-scoped keymap subcontext (`mare.keymap.context`), removed when the plugin is disposed.
 ---@param name string
----@param opts {parent: mare.KeyContext}
----@return {name: string, remove: fun(self?)}
+---@param opts {parent: mare.KeyContext, swallow_printable?: boolean, active?: boolean}
+---@return {name: string, remove: fun(self?), set_active: (fun(self_or_active: any, active?: boolean): boolean), is_active: (fun(): boolean)}
 function UiService:context(name, opts) end
 --- Emit a durable, reflowable titled markdown card in the transcript.
 --- When `spec.persist` is true, confirms owner-bound durable `session:record` persistence
@@ -362,22 +362,30 @@ function UiService:editor(t) end
 ---@param text string
 ---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 function UiService:set_editor(text, opts) end
+--- Current raw editor input text (including leading `!`/`!!` in shell mode).
 ---@return string
 function UiService:get_editor() end
+--- Full editor state snapshot (`text`, `cursor`, `selection`, `empty`, `revision`).
 ---@return mare.EditorState
 function UiService:editor_state() end
+--- Current editor cursor position (`0-based {row, col}`, byte offset aligned to grapheme boundaries).
 ---@return mare.EditorPos
 function UiService:editor_cursor() end
+--- Move the editor cursor to `(row, col)` (or `{row, col}`), clamped to valid grapheme boundaries, and clear selection.
 ---@param row integer|mare.EditorPos
 ---@param col? integer
 function UiService:set_editor_cursor(row, col) end
+--- Active editor selection `{start, end, anchor, head, text}`, or `nil` when collapsed.
 ---@return mare.EditorSelection|nil
 function UiService:editor_selection() end
+--- Set `{anchor, head}` editor selection or pass `nil` to clear it.
 ---@param anchor? mare.EditorPos|{anchor?: mare.EditorPos, head?: mare.EditorPos}
 ---@param head? mare.EditorPos
 function UiService:set_editor_selection(anchor, head) end
+--- Insert `text` at the current cursor (replacing any active selection) as an undoable edit.
 ---@param text string
 function UiService:editor_insert(text) end
+--- Replace `range` (`{start, end}` or `nil` for selection/cursor) with `text` as an undoable edit.
 ---@param range? mare.EditorRange
 ---@param text string
 function UiService:editor_replace(range, text) end
@@ -385,6 +393,7 @@ function UiService:editor_replace(range, text) end
 function UiService:editor_hint(text) end
 ---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: string, shell?: table|false}
 function UiService:editor_config(t) end
+--- Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose.
 ---@param spec mare.CompletionSource
 ---@return fun() release
 function UiService:completion_register(spec) end

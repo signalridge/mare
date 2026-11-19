@@ -41,9 +41,11 @@ impl SharedEditor {
 
     fn build_snapshot(&self, editor: &Editor, mark_lua_change: bool) -> EditorStateSnapshot {
         let text = editor.raw_text();
-        let cursor = editor.cursor();
-        let selection = editor.selection();
-        let endpoints = editor.selection_endpoints();
+        let shell_shift = editor.shell_level() as usize;
+        let shift_out = |(r, c): (usize, usize)| (r, if r == 0 { c + shell_shift } else { c });
+        let cursor = shift_out(editor.cursor());
+        let selection = editor.selection().map(|(a, b)| (shift_out(a), shift_out(b)));
+        let endpoints = editor.selection_endpoints().map(|(a, b)| (shift_out(a), shift_out(b)));
         let selected_text = editor.selected_text();
         let empty = editor.is_empty();
         let key: LastSnapshotKey = (text.clone(), cursor, selection);
@@ -77,12 +79,21 @@ impl EditorBridge for SharedEditor {
     fn apply(&self, op: EditorSyncOp) -> Result<EditorStateSnapshot, String> {
         let mut editor = self.editor.lock().unwrap();
         let text_before = editor.raw_text();
+        let shell_shift = editor.shell_level() as usize;
+        let shift_in = |(r, c): (usize, usize)| (r, if r == 0 { c.saturating_sub(shell_shift) } else { c });
         match op {
             EditorSyncOp::SetText(t) => editor.set_text(&t),
-            EditorSyncOp::SetCursor { row, col } => editor.set_cursor(row, col),
-            EditorSyncOp::SetSelection { anchor, head } => editor.set_selection(anchor, head),
+            EditorSyncOp::SetCursor { row, col } => {
+                let (r, c) = shift_in((row, col));
+                editor.set_cursor(r, c);
+            }
+            EditorSyncOp::SetSelection { anchor, head } => {
+                editor.set_selection(anchor.map(shift_in), head.map(shift_in));
+            }
             EditorSyncOp::Insert(t) => editor.insert_at_cursor(&t),
-            EditorSyncOp::Replace { start, end, text } => editor.replace_range(start, end, &text),
+            EditorSyncOp::Replace { start, end, text } => {
+                editor.replace_range(start.map(shift_in), end.map(shift_in), &text);
+            }
         }
         let text_changed = editor.raw_text() != text_before;
         Ok(self.build_snapshot(&editor, text_changed))

@@ -305,7 +305,7 @@ fn handle_app_msg(app: &mut App, msg: AppMsg) {
         }
         AppMsg::Caps(caps) => app.apply_caps(caps),
         AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
-        AppMsg::Completions(seq, items) => app.completion.apply(seq, items),
+        AppMsg::Completions(seq, items) => app.apply_completions(seq, items),
     }
 }
 

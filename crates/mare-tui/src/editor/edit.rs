@@ -366,7 +366,7 @@ impl Editor {
             return (r, clamped);
         }
         let snapped = line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i);
-        (r, snapped)
+        (r, self.snap_out_of_token(r, snapped))
     }
 
     /// Move cursor to `(row, byte_col)` clamped to a grapheme boundary and clear selection.

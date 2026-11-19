@@ -9,15 +9,7 @@ use mare_shared::bindings::{CORE_ACTIONS, Entry, When};
 use mare_shared::style::Color;
 use mare_shared::ui::{EditorStateSnapshot, EditorSyncOp};
 
-use super::{UiCmd, UiShared, style_from};
-
-fn non_neg_index(v: Value, label: &str) -> mlua::Result<usize> {
-    match v {
-        Value::Integer(n) if n >= 0 => Ok(n as usize),
-        Value::Number(n) if n.is_finite() && n >= 0.0 && n.fract() == 0.0 => Ok(n as usize),
-        _ => Err(mlua::Error::runtime(format!("{label}: expected a non-negative integer"))),
-    }
-}
+use super::{UiCmd, UiShared, non_neg_int, style_from};
 
 fn pos_to_table(lua: &Lua, (row, col): (usize, usize)) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -37,7 +29,7 @@ fn parse_pos(v: &Value, label: &str) -> mlua::Result<(usize, usize)> {
     } else {
         (row_val, col_val)
     };
-    Ok((non_neg_index(r, label)?, non_neg_index(c, label)?))
+    Ok((non_neg_int(r, label)?, non_neg_int(c, label)?))
 }
 
 fn selection_to_value(lua: &Lua, snap: &EditorStateSnapshot) -> mlua::Result<Value> {
@@ -182,12 +174,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 .map(|v| lua.from_value(v))
                 .transpose()?
                 .unwrap_or_default();
-            if !keep_draft
-                && !prepend
-                && images.is_empty()
-                && image_markers.is_empty()
-                && s.editor_bridge.read().unwrap().is_some()
-            {
+            if !keep_draft && !prepend && images.is_empty() && image_markers.is_empty() {
                 s.apply_editor_op(EditorSyncOp::SetText(text)).map_err(mlua::Error::runtime)?;
                 return Ok(());
             }
@@ -212,7 +199,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let (row, col) = match (&first, second) {
                 (Value::Table(_), None) => parse_pos(&first, "mare.ui.set_editor_cursor")?,
                 (_, Some(c)) => {
-                    (non_neg_index(first, "mare.ui.set_editor_cursor")?, non_neg_index(c, "mare.ui.set_editor_cursor")?)
+                    (non_neg_int(first, "mare.ui.set_editor_cursor")?, non_neg_int(c, "mare.ui.set_editor_cursor")?)
                 }
                 _ => {
                     return Err(mlua::Error::runtime("mare.ui.set_editor_cursor: expected (row, col) or { row, col }"));
@@ -239,6 +226,11 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     let a: Value = t.get("anchor")?;
                     let h: Value = t.get("head")?;
                     if a.is_nil() && h.is_nil() {
+                        if t.pairs::<Value, Value>().next().is_some() {
+                            return Err(mlua::Error::runtime(
+                                "mare.ui.set_editor_selection: table must provide anchor/head or be empty",
+                            ));
+                        }
                         (None, None)
                     } else {
                         (
@@ -410,8 +402,6 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             })
         })?,
     )?;
-    // _keymap_context(name, parent?, opts?) — registers a plugin subcontext (`parent` string, with
-    // optional `{ swallow_printable = bool, active = bool }`) or removes it and its descendants
     // _keymap_context(name, parent?, opts?) — registers a plugin subcontext (`parent` string, with
     // optional `{ swallow_printable = bool, active = bool }`), removes it and its descendants
     // (`parent` nil), or queries/toggles activation when `parent` is a table `{ active? = bool }`.

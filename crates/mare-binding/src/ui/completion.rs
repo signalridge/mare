@@ -16,6 +16,8 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use mare_shared::lua::call_async;
 use mare_shared::ui::{CompletionSourceMeta, UiCmd, UiShared};
 
+use super::non_neg_int;
+
 const DEFAULT_TIMEOUT_MS: u64 = 1000;
 const CALLBACKS_REG_KEY: &str = "mare.ui.completion.callbacks";
 
@@ -43,12 +45,10 @@ fn parse_triggers(v: Value) -> mlua::Result<Vec<String>> {
 }
 
 fn non_neg_usize(v: Value, field: &str) -> mlua::Result<Option<usize>> {
-    match v {
-        Value::Nil => Ok(None),
-        Value::Integer(n) if n >= 0 => Ok(Some(n as usize)),
-        Value::Number(n) if n.is_finite() && n >= 0.0 => Ok(Some(n as usize)),
-        _ => Err(mlua::Error::runtime(format!("mare.ui.completion.register: {field} must be a non-negative integer"))),
+    if matches!(v, Value::Nil) {
+        return Ok(None);
     }
+    non_neg_int(v, &format!("mare.ui.completion.register: {field}")).map(Some)
 }
 
 fn score_offset_i32(v: Value) -> mlua::Result<i32> {
@@ -85,25 +85,28 @@ pub async fn run_source(
     let Ok(Value::Table(entry)) = callbacks.get::<Value>(meta.id) else {
         return Vec::new();
     };
-    match entry.get::<Value>("enabled") {
-        Ok(Value::Boolean(false)) => return Vec::new(),
-        Ok(Value::Function(enabled_fn)) => {
-            let ok = match call_async::<Value>(lua, &enabled_fn, ev.clone()).await {
-                Ok(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
-                Err(_) => false,
-            };
-            if !ok {
-                return Vec::new();
+    let budget = Duration::from_millis(meta.timeout_ms.max(1));
+    let timed = tokio::time::timeout(budget, async {
+        match entry.get::<Value>("enabled") {
+            Ok(Value::Boolean(false)) => return None,
+            Ok(Value::Function(enabled_fn)) => {
+                let ok = match call_async::<Value>(lua, &enabled_fn, ev.clone()).await {
+                    Ok(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
+                    Err(_) => false,
+                };
+                if !ok {
+                    return None;
+                }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let Ok(complete_fn) = entry.get::<Function>("complete") else {
-        return Vec::new();
-    };
-    let fut = call_async::<Value>(lua, &complete_fn, ev);
-    let timed = tokio::time::timeout(Duration::from_millis(meta.timeout_ms.max(1)), fut).await;
-    let Ok(Ok(Value::Table(list))) = timed else {
+        let Ok(complete_fn) = entry.get::<Function>("complete") else {
+            return None;
+        };
+        call_async::<Value>(lua, &complete_fn, ev).await.ok()
+    })
+    .await;
+    let Ok(Some(Value::Table(list))) = timed else {
         return Vec::new();
     };
     // Drop candidates immediately if the source was released while in-flight.
@@ -123,6 +126,34 @@ pub async fn run_source(
         out.push((item_score + f64::from(meta.score_offset), t));
     }
     out
+}
+
+/// Filter matching registered sources, run them concurrently, and return ranked `(source_id, item)`.
+pub async fn collect_ranked(
+    lua: &Lua,
+    shared: &Arc<UiShared>,
+    ev: &Value,
+    token: &str,
+    force: bool,
+) -> Vec<(u64, Table)> {
+    let matching: Vec<CompletionSourceMeta> =
+        shared.completion_sources.read().unwrap().iter().filter(|m| source_matches(m, token, force)).cloned().collect();
+    if matching.is_empty() {
+        return Vec::new();
+    }
+    let futs = matching.iter().map(|m| async move {
+        let entries = run_source(lua, shared, m, ev.clone()).await;
+        (m.id, entries)
+    });
+    let per_source = join_all(futs).await;
+    let mut ranked: Vec<(f64, usize, u64, Table)> = Vec::new();
+    for (source_id, list) in per_source {
+        for (score, tbl) in list {
+            ranked.push((score, ranked.len(), source_id, tbl));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.into_iter().map(|(_, _, sid, tbl)| (sid, tbl)).collect()
 }
 
 pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Result<()> {
@@ -200,25 +231,9 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             async move {
                 let token = ev.get::<Option<String>>("token")?.unwrap_or_default();
                 let force = ev.get::<Option<bool>>("force")?.unwrap_or(true);
-                let matching: Vec<CompletionSourceMeta> = s
-                    .completion_sources
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .filter(|m| source_matches(m, &token, force))
-                    .cloned()
-                    .collect();
-                let futs = matching.iter().map(|m| run_source(&lua, &s, m, Value::Table(ev.clone())));
-                let per_source = join_all(futs).await;
-                let mut ranked: Vec<(f64, usize, Table)> = Vec::new();
-                for list in per_source {
-                    for (score, tbl) in list {
-                        ranked.push((score, ranked.len(), tbl));
-                    }
-                }
-                ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                let ranked = collect_ranked(&lua, &s, &Value::Table(ev), &token, force).await;
                 let out = lua.create_table()?;
-                for (i, (_, _, tbl)) in ranked.into_iter().enumerate() {
+                for (i, (_, tbl)) in ranked.into_iter().enumerate() {
                     out.set(i + 1, tbl)?;
                 }
                 Ok(Value::Table(out))

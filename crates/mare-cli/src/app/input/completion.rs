@@ -1,8 +1,6 @@
 //! Completion: concurrent multi-source scheduling (`mare.ui.completion.register`) and popup accept.
 
-use futures_util::future::join_all;
-use mare_binding::ui::completion::{run_source, source_matches};
-use mare_shared::ui::CompletionSourceMeta;
+use mare_binding::ui::completion::{collect_ranked, source_matches};
 
 use crate::app::*;
 
@@ -74,16 +72,8 @@ impl App {
             let start = if row == 0 { start + ed.shell_level() as usize } else { start };
             (start, token, row, ed.raw_text())
         };
-        let matching: Vec<CompletionSourceMeta> = self
-            .ui
-            .completion_sources
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|src| source_matches(src, &token, force))
-            .cloned()
-            .collect();
-        if matching.is_empty() {
+        let has_match = self.ui.completion_sources.read().unwrap().iter().any(|src| source_matches(src, &token, force));
+        if !has_match {
             self.completion.invalidate();
             return;
         }
@@ -100,44 +90,34 @@ impl App {
         });
         tokio::task::spawn_local(async move {
             let lua = h.lua();
-            let mut per_source_futs = Vec::with_capacity(matching.len());
-            for meta in &matching {
-                let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
-                let ui_ref = ui.clone();
-                per_source_futs.push(async move {
-                    let results = run_source(lua, &ui_ref, meta, ev).await;
-                    (meta.id, results)
+            let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
+            let ranked = collect_ranked(lua, &ui, &ev, &token, force).await;
+            let mut items = Vec::with_capacity(ranked.len());
+            for (source_id, t) in ranked {
+                let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
+                let label = s("label").unwrap_or_default();
+                let insert = s("insert").unwrap_or_else(|| label.clone());
+                let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
+                items.push(CompletionItem {
+                    source_id,
+                    icon: s("icon"),
+                    style: s("style"),
+                    label,
+                    insert,
+                    detail: s("detail"),
+                    hint: s("hint"),
+                    auto_execute,
                 });
             }
-            let per_source = join_all(per_source_futs).await;
-            let mut ranked: Vec<(f64, usize, CompletionItem)> = Vec::new();
-            for (source_id, entries) in per_source {
-                for (score, t) in entries {
-                    let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
-                    let label = s("label").unwrap_or_default();
-                    let insert = s("insert").unwrap_or_else(|| label.clone());
-                    let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
-                    let ord = ranked.len();
-                    ranked.push((
-                        score,
-                        ord,
-                        CompletionItem {
-                            source_id,
-                            icon: s("icon"),
-                            style: s("style"),
-                            label,
-                            insert,
-                            detail: s("detail"),
-                            hint: s("hint"),
-                            auto_execute,
-                        },
-                    ));
-                }
-            }
-            ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            let items = ranked.into_iter().map(|(_, _, item)| item).collect();
             let _ = tx.send(AppMsg::Completions(seq, items));
         });
+    }
+
+    pub(in crate::app) fn apply_completions(&mut self, seq: u64, mut items: Vec<CompletionItem>) {
+        let active = self.ui.completion_sources.read().unwrap();
+        items.retain(|it| active.iter().any(|s| s.id == it.source_id));
+        drop(active);
+        self.completion.apply(seq, items);
     }
 
     pub(super) fn accept_completion(&mut self, c: Completion) {

@@ -129,7 +129,7 @@ impl Vt {
                 }
                 AppMsg::Caps(caps) => self.app.apply_caps(caps),
                 AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),
-                AppMsg::Completions(seq, items) => self.app.completion.apply(seq, items),
+                AppMsg::Completions(seq, items) => self.app.apply_completions(seq, items),
             }
         }
     }

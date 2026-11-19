@@ -17,7 +17,7 @@ impl App {
             // decide — interrupt the running work, or the double-Esc /undo picker when idle
             "interrupt" => {
                 if self.completion.is_open() {
-                    self.completion.popup = None;
+                    self.completion.invalidate();
                 } else if self.working.is_none() && matches!(self.ed().raw_text().trim(), "!" | "!!") {
                     self.ed().clear();
                 } else {
@@ -322,7 +322,7 @@ impl App {
             return;
         }
         if self.completion.is_open() {
-            self.completion.popup = None;
+            self.completion.invalidate();
             return;
         }
         if self.select.active() {

@@ -278,9 +278,13 @@ impl Keymap {
     /// Replace active subcontexts from another `Keymap` snapshot (for immediate post-Lua sync).
     pub fn sync_from(&mut self, other: &Self) {
         for (name, def) in &other.contexts {
-            if !def.core && !self.contexts.contains_key(name) {
-                self.contexts.insert(name.clone(), def.clone());
-                self.maps.entry(name.clone()).or_default();
+            if !def.core {
+                if let Some(existing) = self.contexts.get_mut(name) {
+                    existing.swallow_printable = def.swallow_printable;
+                } else {
+                    self.contexts.insert(name.clone(), def.clone());
+                    self.maps.entry(name.clone()).or_default();
+                }
             }
         }
         self.contexts.retain(|k, def| def.core || other.contexts.contains_key(k));

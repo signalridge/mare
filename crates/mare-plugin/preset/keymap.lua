@@ -356,7 +356,12 @@ function mare.keymap.context(name, opts)
 		if handle._removed then
 			return false
 		end
-		local on = first == handle and second or first
+		local on
+		if first == handle then
+			on = second
+		else
+			on = first
+		end
 		return raw_keymap_context(name, { active = on == true })
 	end
 	function handle.is_active()

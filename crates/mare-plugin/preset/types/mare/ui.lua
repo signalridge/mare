@@ -478,6 +478,8 @@ function ui.transcript_close(title) end
 ---@field style? string
 ---@field auto_execute? boolean
 ---@field score? number
+---@field source? string
+---@field source_id? integer
 
 ---@class mare.CompletionContext
 ---@field token string

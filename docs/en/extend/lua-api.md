@@ -603,8 +603,17 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:width()` |  |
 | `ctx.ui:editor(t)` |  |
 | `ctx.ui:set_editor(text, opts)` |  |
+| `ctx.ui:get_editor()` | Current raw editor input text (including leading `!`/`!!` in shell mode). |
+| `ctx.ui:editor_state()` | Full editor state snapshot (`text`, `cursor`, `selection`, `empty`, `revision`). |
+| `ctx.ui:editor_cursor()` | Current editor cursor position (`0-based {row, col}`, byte offset aligned to grapheme boundaries). |
+| `ctx.ui:set_editor_cursor(row, col)` | Move the editor cursor to `(row, col)` (or `{row, col}`), clamped to valid grapheme boundaries, and clear selection. |
+| `ctx.ui:editor_selection()` | Active editor selection `{start, end, anchor, head, text}`, or `nil` when collapsed. |
+| `ctx.ui:set_editor_selection(anchor, head)` | Set `{anchor, head}` editor selection or pass `nil` to clear it. |
+| `ctx.ui:editor_insert(text)` | Insert `text` at the current cursor (replacing any active selection) as an undoable edit. |
+| `ctx.ui:editor_replace(range, text)` | Replace `range` (`{start, end}` or `nil` for selection/cursor) with `text` as an undoable edit. |
 | `ctx.ui:editor_hint(text)` |  |
 | `ctx.ui:editor_config(t)` |  |
+| `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:questions(t)` |  |
 | `ctx.ui:entry_renderer(kind, r)` |  |
 | `ctx.ui:markdown_transform(fn, opts)` |  |

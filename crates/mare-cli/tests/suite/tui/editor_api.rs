@@ -440,3 +440,161 @@ mare.ui.completion.register({
     })
     .await
 }
+
+#[tokio::test]
+async fn swallow_printable_restores_on_plugin_dispose_and_grapheme_shell_token_clamp_holds() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            SWALLOW_P = C.cordis:plugin({
+                name = "swallow-owner",
+                inject = { "ui" },
+                apply = function(ctx)
+                    local c = ctx.ui:context("editor.vim_own", { parent = "editor", swallow_printable = true, active = true })
+                    SWALLOW_CTX = c
+                end,
+            })
+        "#,
+        )
+        .await;
+        t.until_vt("swallow context active", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return SWALLOW_CTX ~= nil and SWALLOW_CTX:is_active()"))
+                .unwrap_or(false)
+        })
+        .await;
+
+        t.vt.type_str("abc");
+        t.step().await;
+        assert_eq!(eval::<String>(&t.vt.host, "return mare.ui.get_editor()").await, "");
+
+        // Disposing the owning plugin restores normal typing immediately.
+        exec(&t.vt.host, "SWALLOW_P:dispose()").await;
+        t.until_vt("swallow owner disposed", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return not SWALLOW_CTX:is_active()"))
+                .unwrap_or(false)
+        })
+        .await;
+        t.vt.type_str("ok");
+        t.until("normal typing restored after dispose", |s| s.contains("ok")).await;
+
+        // Multi-codepoint grapheme cluster clamping (`界ﾞ`, Thai combining `ก้`) + shell `!` coordinate alignment.
+        let (c_half, c_thai, shell_col, shell_after): (usize, usize, usize, String) = eval(
+            &t.vt.host,
+            r#"
+            mare.ui.set_editor("界ﾞ")
+            -- `界ﾞ` is 6 UTF-8 bytes (1 grapheme cluster); byte 4 lies between `界` and `ﾞ`.
+            mare.ui.set_editor_cursor(0, 4)
+            local c1 = mare.ui.editor_cursor().col
+            mare.ui.set_editor("ก้x")
+            -- `ก้` is 6 UTF-8 bytes (2 codepoints, 1 cluster); byte 3 lies before combining mark.
+            mare.ui.set_editor_cursor(0, 3)
+            local c2 = mare.ui.editor_cursor().col
+            mare.ui.set_editor("!ls")
+            local st = mare.ui.editor_state()
+            mare.ui.editor_replace({ start = { row = 0, col = 1 }, ["end"] = { row = 0, col = 3 } }, "pwd")
+            return c1, c2, st.cursor.col, mare.ui.get_editor()
+        "#,
+        )
+        .await;
+        assert_eq!(c_half, 0);
+        assert_eq!(c_thai, 0);
+        assert_eq!(shell_col, 3);
+        assert_eq!(shell_after, "!pwd");
+
+        // Atomic paste token snapping via `clamp_pos` when calling `set_editor_cursor` inside placeholder.
+        let pasted = (1..=12).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
+        t.vt.paste(&pasted);
+        t.until("paste placeholder shown", |s| s.contains("[Pasted text")).await;
+        let snapped_col: usize = eval(
+            &t.vt.host,
+            r#"
+            local text = mare.ui.get_editor()
+            local idx = text:find("Pasted text")
+            mare.ui.set_editor_cursor(0, idx)
+            return mare.ui.editor_cursor().col
+        "#,
+        )
+        .await;
+        let placeholder_start: usize = eval(&t.vt.host, "return (mare.ui.get_editor():find('%[Pasted text')) - 1").await;
+        assert_eq!(snapped_col, placeholder_start);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completion_error_isolation_path_tab_and_unicode_scalar_min_prefix() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("alpha_file.txt"), "hello").unwrap();
+        let dir = env.cwd.join("my dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("笔记.txt"), "hi").unwrap();
+
+        let mut t = Term::in_env(env, json!([]), json!({}), json!({}), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r##"
+            mare.ui.completion.register({
+                name = "broken_complete",
+                triggers = { "#" },
+                min_prefix = 1,
+                complete = function() error("boom complete") end,
+            })
+            mare.ui.completion.register({
+                name = "broken_enabled",
+                triggers = { "#" },
+                min_prefix = 1,
+                enabled = function() error("boom enabled") end,
+                complete = function() return { { label = "#never", insert = "#never" } } end,
+            })
+            mare.ui.completion.register({
+                name = "slow_enabled",
+                triggers = { "#" },
+                min_prefix = 1,
+                timeout_ms = 20,
+                enabled = function() mare.task.sleep(500) return true end,
+                complete = function() return { { label = "#slow", insert = "#slow" } } end,
+            })
+            mare.ui.completion.register({
+                name = "healthy_unicode",
+                triggers = { "#" },
+                min_prefix = 1,
+                complete = function() return { { label = "#你好ok", insert = "#你好ok " } } end,
+            })
+        "##,
+        )
+        .await;
+
+        // With only `#`, `min_prefix = 1` does not fire; typing `#你` (1 scalar, 3 bytes) completes via healthy source
+        // even though sibling sources throw or time out inside `enabled`/`complete`.
+        t.vt.type_str("#");
+        t.step().await;
+        assert!(!t.screen().contains("#你好ok"));
+
+        t.vt.type_str("你");
+        t.until("healthy source overrides errors and slow enabled", |s| {
+            s.contains("#你好ok") && !s.contains("#never") && !s.contains("#slow")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+
+        // Migrated Tab path completion (`./al...` -> `./alpha_file.txt`)
+        t.vt.type_str("check ./al");
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("tab path completion shown", |s| s.contains("./alpha_file.txt")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("tab path completion inserts ./alpha_file.txt", |s| s.contains("check ./alpha_file.txt")).await;
+
+        // Migrated `@` quoted path completion with space + CJK filename (`@"my dir/笔记"`)
+        t.vt.type_str(" @\"my dir/笔");
+        t.until("quoted CJK+space path completion shown", |s| s.contains("@\"my dir/笔记.txt\"")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("quoted CJK+space path inserted", |s| s.contains("check ./alpha_file.txt @\"my dir/笔记.txt\"")).await;
+    })
+    .await
+}

@@ -281,7 +281,14 @@ fn editor_state_and_completion_registry_apis_validate_and_track_state() {
         ui.set_editor_selection({ row = 0, col = 0 }, { row = 0, col = 0 })
         ui.set_editor_selection(nil)
         ui.editor_insert("abc")
+        assert(ui.get_editor() == "abc", "expected 'abc', got " .. tostring(ui.get_editor()))
         ui.editor_replace({ start = { row = 0, col = 0 }, ["end"] = { row = 0, col = 1 } }, "A")
+        assert(ui.get_editor() == "Abc", "expected 'Abc', got " .. tostring(ui.get_editor()))
+        ui.set_editor_selection({ row = 0, col = 1 }, { row = 0, col = 3 })
+        assert(ui.editor_selection().text == "bc")
+        ui.editor_insert("YZ")
+        assert(ui.get_editor() == "AYZ", "expected 'AYZ', got " .. tostring(ui.get_editor()))
+        assert(not pcall(ui.set_editor_selection, { start = { row = 0, col = 0 }, ["end"] = { row = 0, col = 1 } }))
         assert(not pcall(ui.set_editor_cursor, -1, 0))
 
         -- M9-ED2 swallow_printable context option & activation

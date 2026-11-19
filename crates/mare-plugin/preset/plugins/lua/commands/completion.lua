@@ -6,9 +6,6 @@ local M = {}
 
 local function complete_commands(ctx, commands, ev)
 	local tok = ev.token or ""
-	if ev.start ~= 0 or string.sub(tok, 1, 1) ~= "/" or ev.line_index ~= 0 then
-		return nil
-	end
 	local items = {}
 	local running = avail.busy(ctx)
 	for _, d in ipairs(commands:list().data) do
@@ -75,14 +72,8 @@ end
 
 local function complete_paths(ev)
 	local tok = ev.token or ""
-	if ev.start == 0 and ev.line_index == 0 then
+	if tok == "" then
 		return nil
-	end
-	if not (string.find(tok, "/", 1, true) or string.find(tok, "^~") or string.find(tok, "^%.")) then
-		return nil
-	end
-	if string.sub(tok, 1, 1) == "@" then
-		return nil -- file-ref owns @mentions
 	end
 	local dir, base = string.match(tok, "^(.*/)([^/]*)$")
 	if not dir then

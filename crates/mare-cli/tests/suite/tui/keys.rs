@@ -1066,7 +1066,7 @@ async fn text_keys_follow_rebinds_in_the_input_and_the_dialog() {
 #[tokio::test]
 async fn editor_keys_beat_text_keys() {
     local(async {
-        let mut t = Term::new(json!([{ "text": "zzzzzzzz", "delay_ms": 20 }]), 100, 30).await;
+        let mut t = Term::new(json!([{ "text": "z".repeat(4000), "delay_ms": 20 }]), 100, 30).await;
         expose(&t.vt.host);
 
         t.vt.type_str("ab");

@@ -19,6 +19,15 @@ pub(crate) use crate::ui_node::{line_value, spans_from};
 pub use crate::ui_node::{node_from, style_from};
 pub(crate) use modals::{parse_cancel, wait_input, wait_select};
 
+/// Parse a non-negative integer Lua number/integer (rejecting negative, fractional, or NaN values).
+pub(super) fn non_neg_int(v: Value, context: &str) -> mlua::Result<usize> {
+    match v {
+        Value::Integer(n) if n >= 0 => Ok(n as usize),
+        Value::Number(n) if n.is_finite() && n >= 0.0 && n.fract() == 0.0 => Ok(n as usize),
+        _ => Err(mlua::Error::runtime(format!("{context}: expected a non-negative integer"))),
+    }
+}
+
 /// Render a Lua UI node (`ui.Line`, `ui.Markdown`, string, etc.) to plain text for RPC forwarding.
 pub fn render_node_text(shared: &UiShared, v: Value, width: usize) -> mlua::Result<String> {
     let theme = shared.theme.read().unwrap().clone();
