@@ -104,6 +104,10 @@ pub(in crate::app) struct StatusSegment {
     pub(super) has_anim: bool,
 }
 
+pub(in crate::app) type NoticeCardCache =
+    std::cell::RefCell<Option<(u64, std::collections::HashMap<String, Option<Vec<Line>>>)>>;
+pub(in crate::app) type WhichKeyCache = std::cell::RefCell<Option<(String, Option<(Vec<Line>, usize)>)>>;
+
 struct App {
     /// the info overlay's last scroll position with its last line on screen (set when drawn),
     /// so scrolling past the end doesn't pile up key presses to come back
@@ -196,9 +200,7 @@ struct App {
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
     confirm_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     confirm_has_anim: std::cell::Cell<bool>,
-    /// components that already emitted a failure notice (notify once per component failure)
-    failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
-    component_notices: std::cell::RefCell<Vec<String>>,
+    component_caches: Box<view::lua_components::ComponentCaches>,
     /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
     select: SelectMode,
     /// validated stacked region layout (`ui.layout`, M9 §1.1 / U10)

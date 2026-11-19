@@ -699,6 +699,146 @@ function ui.Editor:apply()
 	})
 end
 
+--- EditorChrome: per-frame input box styling/decoration (SPEC §6.3.1, M9-W2).
+--- render(s) -> { prompt?, prompt_style?, placeholder?, placeholder_style?, border? }
+ui.EditorChrome = { prompt_style = "accent", placeholder_style = "dim" }
+function ui.EditorChrome:render(s)
+	return {
+		prompt = s.prompt,
+		prompt_style = self.prompt_style,
+		placeholder = s.placeholder,
+		placeholder_style = self.placeholder_style,
+		border = s.border,
+	}
+end
+
+--- NoticeCard: rounded notification card in the transcript / live area (M9-W1).
+--- render(p) -> Node, p = { text, level, icon, title, style, width, is_first, max_rows }
+ui.NoticeCard = { error_title = "Error", warn_title = "Warning", success_title = "Done", info_title = "Info" }
+function ui.NoticeCard:render(p)
+	local title = p.title
+	if not title then
+		if p.level == "error" then
+			title = self.error_title
+		elseif p.level == "warning" or p.level == "warn" then
+			title = self.warn_title
+		elseif p.level == "success" then
+			title = self.success_title
+		else
+			title = self.info_title
+		end
+	end
+	local text = tostring(p.text or "")
+	local rows = {}
+	local pos = 1
+	while pos <= #text and #rows < 4 do
+		local nl = text:find("\n", pos, true)
+		local chunk = nl and text:sub(pos, nl - 1) or text:sub(pos)
+		chunk = chunk:gsub("\r$", ""):gsub("\t", "    ")
+		rows[#rows + 1] = ui.Paragraph(chunk)
+		if not nl then
+			break
+		end
+		pos = nl + 1
+	end
+	return ui.Block(ui.Lines(rows), {
+		title = { ui.Span((p.icon or "") .. " " .. title):hl(p.style) },
+		border_style = p.style,
+	})
+end
+
+--- CompletionPopup: completion menu popup (M9-W1).
+--- render(p) -> Node, p = { title, items, selected, total, width, height, commands }
+ui.CompletionPopup = { border = "MareBorder", commands_title = "Commands", files_title = "Files" }
+function ui.CompletionPopup:render(p)
+	local rows = {}
+	for _, it in ipairs(p.items or {}) do
+		local spans = {}
+		if it.icon then
+			spans[#spans + 1] = ui.Span(it.icon .. " "):hl(it.style)
+		end
+		spans[#spans + 1] = ui.Span(it.label or ""):hl(it.style)
+		if it.hint then
+			spans[#spans + 1] = ui.Span(" " .. it.hint):hl("MareHint")
+		end
+		if it.detail then
+			spans[#spans + 1] = ui.Span("  " .. it.detail):hl("MareMuted")
+		end
+		rows[#rows + 1] = ui.Line(spans)
+	end
+	local title = p.title or (p.commands and self.commands_title or self.files_title)
+	return ui.Block(ui.List(rows, { selected = p.selected, focused = true, height = p.height }), {
+		title = { ui.Span(title):hl("MareTitle") },
+		footer = tostring(p.selected) .. " of " .. tostring(p.total),
+		border_style = self.border,
+	})
+end
+
+--- WhichKey: prefix continuation popup (M9-W1).
+--- render(p) -> Node, p = { prefix, bindings = { {key, action}, ... }, width }
+ui.WhichKey = {
+	border = "MareBorderActive",
+	title_style = "MareTitle",
+	key_style = "MareKeyHint",
+	action_style = "MareMuted",
+}
+function ui.WhichKey:render(p)
+	local rows = {}
+	for _, b in ipairs(p.bindings or {}) do
+		rows[#rows + 1] = ui.Line({
+			ui.Span(string.format("%-8s", b.key or "")):hl(self.key_style),
+			ui.Span(b.action or ""):hl(self.action_style),
+		})
+	end
+	return ui.Block(ui.Lines(rows), {
+		title = { ui.Span(p.prefix or ""):hl(self.title_style) },
+		border_style = self.border,
+	})
+end
+
+--- HelpModal: keymap help modal frame (M9-W2).
+ui.HelpModal = {}
+function ui.HelpModal:frame(s)
+	return ui.Select:frame(s)
+end
+
+--- InfoModal: read-only overlay modal frame (M9-W2).
+ui.InfoModal = { border = "MareBorderActive", title_style = "MareTitle", footer_style = "MareDim" }
+function ui.InfoModal:frame(s)
+	return {
+		title = ui.Line({ ui.Span(s.title or ""):hl(self.title_style) }),
+		border = self.border,
+		footer_style = self.footer_style,
+	}
+end
+
+--- InputModal: single-line / prompt input modal frame (M9-W2).
+ui.InputModal = { border = "MareBorderActive", title_style = "MareTitle" }
+function ui.InputModal:frame(s)
+	return {
+		title = ui.Line({ ui.Span(s.title or ""):hl(self.title_style) }),
+		border = self.border,
+	}
+end
+
+--- SelectRow: single item row inside Select/Help lists (M9-W2).
+--- render(item) -> Node|nil, item = { label, detail?, header, selected, filter, index, has_lines }
+ui.SelectRow = { header_style = "MareDim", detail_style = "MareMuted" }
+function ui.SelectRow:render(item)
+	if item.header then
+		return ui.Line({ ui.Span(item.label or ""):hl(self.header_style) })
+	end
+	if item.has_lines then
+		return nil
+	end
+	local spans = { ui.Span(item.label or "") }
+	if item.detail and item.detail ~= "" then
+		spans[#spans + 1] = ui.Span("  ")
+		spans[#spans + 1] = ui.Span(item.detail):hl(self.detail_style)
+	end
+	return ui.Line(spans)
+end
+
 ---------------------------------------------------------------------------
 -- replaceable UI functions (vim.ui-style). select/input/notify are core functions on this
 -- table; confirm is built on select. Replace any of them and every caller uses yours.

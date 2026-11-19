@@ -6,7 +6,7 @@ impl Editor {
     pub fn render(&self, width: usize, theme: &Theme, opts: &EditorRenderOpts) -> EditorRender {
         let width = width.max(8);
         let border = theme.fg(opts.border_color.as_deref().unwrap_or("border"));
-        let accent = theme.fg("accent");
+        let accent = theme.fg(opts.prompt_style.as_deref().unwrap_or("accent"));
         // the box follows `mare.o.border` like every other panel (rounded by default)
         let set = crate::frame::BorderSet::named(&theme.border);
         let (left, right) = (format!("{} ", set.v), format!(" {}", set.v));
@@ -35,7 +35,7 @@ impl Editor {
         top.push_str(set.tr, border);
         lines.push(top);
 
-        let placeholder_style = theme.fg("dim");
+        let placeholder_style = theme.fg(opts.placeholder_style.as_deref().unwrap_or("dim"));
         let token_style = theme.fg("muted");
         let sel_style = theme.style("MareSelection");
         let selection = self.selection();

@@ -16,10 +16,7 @@
       "crates/mare-cli/src/app/view/ui_cmd.rs"
     ],
     "modal_variants": [
-      "Select",
-      "Help",
-      "Input",
-      "Info"
+      "Select"
     ],
     "render_fns": [
       "crates/mare-cli/src/app/view/block.rs:prefix_lines",

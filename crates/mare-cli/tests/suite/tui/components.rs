@@ -730,3 +730,265 @@ async fn short_transcript_defers_overflowing_notice_until_height_restored() {
     })
     .await;
 }
+
+/// M9-W1: `NoticeCard`, `CompletionPopup`, and `WhichKey` render via `mare.ui.<Comp>:render`
+/// and fall back cleanly via `Fallback::{Frame, Choice, Lines}` on error/nil while staying operable.
+#[tokio::test]
+async fn m9_w1_w2_overlay_widgets_use_lua_and_fallback_cleanly() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.dismiss_notices();
+
+        // 1. NoticeCard customization -> error fallback + notify once.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.NoticeCard:render(p)
+                return mare.ui.Block(
+                    mare.ui.Lines({ mare.ui.Line("[NC-LUA] " .. p.text) }),
+                    { title = p.icon .. " " .. p.title, border_style = p.style }
+                )
+            end
+            mare.ui.notify("custom notice", "warning")
+            "#,
+        )
+        .await;
+        t.until("NoticeCard custom Lua render", |s| s.contains("[NC-LUA] custom notice")).await;
+        t.vt.dismiss_notices();
+
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.NoticeCard:render(_p) error("boom notice") end
+            mare.ui.notify("fallback notice", "info")
+            "#,
+        )
+        .await;
+        t.until("NoticeCard fallback renders text and failure notice", |s| {
+            s.contains("fallback notice") && s.contains("NoticeCard:render failed")
+        })
+        .await;
+        t.vt.dismiss_notices();
+
+        // 2. CompletionPopup customization -> error fallback still completes on Tab.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.CompletionPopup:render(p)
+                local rows = {}
+                for _, it in ipairs(p.items) do
+                    rows[#rows + 1] = mare.ui.Line("[CMP-LUA] " .. it.label)
+                end
+                return mare.ui.Block(
+                    mare.ui.List(rows, { selected = p.selected, focused = true, height = p.height }),
+                    { title = p.title, footer = tostring(p.selected) .. " of " .. tostring(p.total), border_style = "MareBorder" }
+                )
+            end
+            "#,
+        )
+        .await;
+        t.vt.type_str("/");
+        t.until("CompletionPopup custom Lua render", |s| s.contains("[CMP-LUA] /")).await;
+
+        exec(&t.vt.host, r#"function mare.ui.CompletionPopup:render(_p) error("boom cmp") end"#).await;
+        t.vt.type_str("he");
+        t.until("CompletionPopup fallback still lists /help and notifies once", |s| {
+            s.contains("/help") && s.contains("CompletionPopup:render") && s.contains("failed")
+        })
+        .await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("CompletionPopup fallback remains operable on Tab", |s| s.contains("/help ")).await;
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.vt.dismiss_notices();
+
+        // 3. WhichKey customization -> error fallback still dispatches prefix continuation.
+        exec(
+            &t.vt.host,
+            r#"
+            WK_HIT = false
+            mare.keymap.set("editor", "<C-x>a", function() WK_HIT = true end, { desc = "wk probe" })
+            function mare.ui.WhichKey:render(p)
+                local rows = { mare.ui.Line("[WK-LUA] " .. p.prefix) }
+                for _, b in ipairs(p.bindings) do
+                    rows[#rows + 1] = mare.ui.Line(b.key .. " -> " .. b.action)
+                end
+                return mare.ui.Block(mare.ui.Lines(rows), { title = p.prefix, border_style = "MareBorderActive" })
+            end
+            "#,
+        )
+        .await;
+        t.step().await;
+        t.ctrl('x');
+        t.until("WhichKey custom Lua render", |s| s.contains("[WK-LUA]")).await;
+        t.ctrl('c');
+        t.step().await;
+
+        exec(&t.vt.host, r#"function mare.ui.WhichKey:render(_p) error("boom wk") end"#).await;
+        t.ctrl('x');
+        t.until("WhichKey fallback renders bindings", |s| s.contains("(lua function)")).await;
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.until("WhichKey failure notice shown after prefix", |s| {
+            s.contains("WhichKey:render") && s.contains("failed")
+        })
+        .await;
+        assert!(eval::<bool>(&t.vt.host, "return WK_HIT == true").await, "WhichKey prefix sequence stays operable");
+    })
+    .await;
+}
+
+/// M9-W2: `HelpModal`, `InputModal`, `InfoModal`, `EditorChrome`, and `SelectRow` open to Lua
+/// and fall back cleanly while preserving editing, modal dismissal, and list selection.
+#[tokio::test]
+async fn m9_w1_w2_chrome_modal_and_row_widgets_use_lua_and_fallback_cleanly() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.dismiss_notices();
+
+        // 1. HelpModal:frame customization & fallback.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.HelpModal:frame(s)
+                local f = mare.ui.Select:frame(s)
+                f.title = mare.ui.Line("[HELP-LUA]")
+                return f
+            end
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("HelpModal custom Lua frame", |s| s.contains("[HELP-LUA]")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("help closed", |s| !s.contains("[HELP-LUA]")).await;
+
+        exec(&t.vt.host, r#"function mare.ui.HelpModal:frame(_s) error("boom help") end"#).await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("HelpModal fallback operable", |s| s.contains("Keys")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("help fallback closed and deferred notice shown", |s| {
+            !s.contains("ctrl+d") && s.contains("HelpModal:frame") && s.contains("failed")
+        })
+        .await;
+        t.vt.dismiss_notices();
+
+        // 2. InfoModal:frame customization & fallback.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.InfoModal:frame(_s)
+                return { title = mare.ui.Line("[INFO-LUA]"), border = "MareBorderActive", footer_style = "MareDim" }
+            end
+            mare.ui.overlay("Doc", "info body line")
+            "#,
+        )
+        .await;
+        t.until("InfoModal custom Lua frame", |s| s.contains("[INFO-LUA]") && s.contains("info body line")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("InfoModal closed", |s| !s.contains("[INFO-LUA]")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.InfoModal:frame(_s) error("boom info") end
+            mare.ui.overlay("DocFb", "fallback info body")
+            "#,
+        )
+        .await;
+        t.until("InfoModal fallback operable", |s| s.contains("DocFb") && s.contains("fallback info body")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("InfoModal fallback closed and notice shown", |s| {
+            !s.contains("fallback info body") && s.contains("InfoModal:frame") && s.contains("failed")
+        })
+        .await;
+        t.vt.dismiss_notices();
+
+        // 3. InputModal:frame customization & fallback still returns entered text.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.InputModal:frame(_s)
+                return { title = mare.ui.Line("[INP-LUA]"), border = "MareBorderActive" }
+            end
+            mare.task.spawn(function() INP_R1 = mare.ui.input({ title = "Prompt1", default = "one" }) end)
+            "#,
+        )
+        .await;
+        t.until("InputModal custom Lua frame", |s| s.contains("[INP-LUA]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("InputModal closed", |s| !s.contains("[INP-LUA]")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return INP_R1").await.as_deref(), Some("one"));
+
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.InputModal:frame(_s) error("boom inp") end
+            mare.task.spawn(function() INP_R2 = mare.ui.input({ title = "PromptFb", default = "two" }) end)
+            "#,
+        )
+        .await;
+        t.until("InputModal fallback operable", |s| s.contains("PromptFb") && s.contains("two")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("InputModal fallback closed and notice shown", |s| {
+            !s.contains("PromptFb") && s.contains("InputModal:frame") && s.contains("failed")
+        })
+        .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return INP_R2").await.as_deref(), Some("two"));
+        t.vt.dismiss_notices();
+
+        // 4. EditorChrome:render customization & fallback preserves typing.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.EditorChrome:render(s)
+                return { prompt = "[ED-LUA] ", placeholder = s.placeholder, border = s.border }
+            end
+            "#,
+        )
+        .await;
+        t.vt.type_str("x");
+        t.until("EditorChrome custom Lua prompt", |s| s.contains("[ED-LUA] x")).await;
+        exec(&t.vt.host, r#"function mare.ui.EditorChrome:render(_s) error("boom ed") end"#).await;
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+        t.vt.type_str("typed-fb");
+        t.until("EditorChrome fallback keeps typing and notifies once", |s| {
+            s.contains("typed-fb") && s.contains("EditorChrome:render") && s.contains("failed")
+        })
+        .await;
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.vt.dismiss_notices();
+
+        // 5. SelectRow:render customization & fallback preserves Down/Enter item selection.
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.SelectRow:render(item)
+                return mare.ui.Line("[ROW-LUA] " .. item.label)
+            end
+            mare.task.spawn(function() SEL_ROW_R1 = mare.ui.select({ title = "PickRow", items = { "alpha", "beta" } }) end)
+            "#,
+        )
+        .await;
+        t.until("SelectRow custom Lua render", |s| s.contains("[ROW-LUA] alpha")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("SelectRow select closed", |s| !s.contains("PickRow")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.SelectRow:render(_item) error("boom row") end
+            mare.task.spawn(function() SEL_ROW_R2 = mare.ui.select({ title = "PickRowFb", items = { "alpha", "beta" } }) end)
+            "#,
+        )
+        .await;
+        t.until("SelectRow fallback renders rows", |s| s.contains("PickRowFb") && s.contains("alpha")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("SelectRow fallback closed and notice shown", |s| {
+            !s.contains("PickRowFb") && s.contains("SelectRow:render") && s.contains("failed")
+        })
+        .await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return SEL_ROW_R2").await, Some(2));
+    })
+    .await;
+}

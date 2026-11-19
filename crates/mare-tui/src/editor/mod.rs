@@ -47,11 +47,22 @@ pub struct EditorRenderOpts {
     pub max_height: usize,
     /// Theme slot (or color literal) for the border; defaults to "border".
     pub border_color: Option<String>,
+    /// Theme slot for the prompt prefix; defaults to "accent".
+    pub prompt_style: Option<String>,
+    /// Theme slot for the placeholder text; defaults to "dim".
+    pub placeholder_style: Option<String>,
 }
 
 impl Default for EditorRenderOpts {
     fn default() -> Self {
-        Self { prompt: "❯ ".into(), placeholder: String::new(), max_height: 10, border_color: None }
+        Self {
+            prompt: "❯ ".into(),
+            placeholder: String::new(),
+            max_height: 10,
+            border_color: None,
+            prompt_style: None,
+            placeholder_style: None,
+        }
     }
 }
 

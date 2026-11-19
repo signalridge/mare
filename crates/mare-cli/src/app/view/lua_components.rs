@@ -16,9 +16,40 @@ pub(in crate::app) struct SelectFrame {
     pub(super) preview_border: String,
 }
 
+#[derive(Clone)]
+pub(in crate::app) struct EditorChromeSpec {
+    pub(super) prompt: String,
+    pub(super) prompt_style: Option<String>,
+    pub(super) placeholder: String,
+    pub(super) placeholder_style: Option<String>,
+    pub(super) border: Option<String>,
+}
+
+#[derive(Clone)]
+pub(in crate::app) struct ModalFrameSpec {
+    pub(super) title: Vec<Span>,
+    pub(super) border: String,
+    pub(super) footer_style: String,
+    pub(super) search: Vec<Span>,
+    pub(super) cursor: Vec<Span>,
+    pub(super) empty: Line,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct ComponentCaches {
+    pub(super) notice_card: NoticeCardCache,
+    pub(super) completion_popup: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
+    pub(super) which_key: WhichKeyCache,
+    pub(super) editor_chrome: std::cell::RefCell<Option<(String, Option<EditorChromeSpec>)>>,
+    pub(super) select_row: std::cell::RefCell<std::collections::HashMap<String, Option<Vec<Line>>>>,
+    pub(super) modal_frame: std::cell::RefCell<Option<(String, Option<ModalFrameSpec>)>>,
+    pub(super) failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
+    pub(super) component_notices: std::cell::RefCell<Vec<String>>,
+}
+
 /// The value cached for `key`, or `make()`'s (cached too, a failure included, so a broken
 /// component costs one call per input change, not one per frame).
-fn cached<T: Clone>(
+pub(super) fn cached<T: Clone>(
     cell: &std::cell::RefCell<Option<(String, Option<T>)>>,
     key: String,
     make: impl FnOnce() -> Option<T>,
@@ -34,7 +65,7 @@ fn cached<T: Clone>(
 }
 
 /// The spans of a one-line node (a Line or Span from Lua).
-fn node_spans(n: Node) -> Vec<Span> {
+pub(super) fn node_spans(n: Node) -> Vec<Span> {
     match n {
         Node::Line(l) => l.spans,
         Node::Paragraph { line, .. } => line.spans,
@@ -47,7 +78,7 @@ impl App {
     /// Call a Lua shell component: `mare.ui.<comp>:<method>(args…)` (SPEC §6.3.1: the key hint
     /// line, tabs, select / confirm popups are Lua components; Lua describes, the core draws).
     /// `None` when it's missing or fails (logged): the caller draws its built-in default.
-    fn lua_component(&self, comp: &str, method: &str, args: &[serde_json::Value]) -> Option<mlua::Value> {
+    pub(super) fn lua_component(&self, comp: &str, method: &str, args: &[serde_json::Value]) -> Option<mlua::Value> {
         let lua = self.host.lua();
         let call = || -> mlua::Result<mlua::Value> {
             let ui: mlua::Table = lua.globals().get::<mlua::Table>("mare")?.get("ui")?;
@@ -70,19 +101,19 @@ impl App {
         }
     }
 
-    fn clear_component_failure(&self, comp: &str, method: &str) {
-        self.failed_components.borrow_mut().remove(&(comp.to_string(), method.to_string()));
+    pub(super) fn clear_component_failure(&self, comp: &str, method: &str) {
+        self.component_caches.failed_components.borrow_mut().remove(&(comp.to_string(), method.to_string()));
     }
 
-    fn record_component_failure(&self, comp: &str, method: &str, err: &str) {
+    pub(super) fn record_component_failure(&self, comp: &str, method: &str, err: &str) {
         tracing::warn!("mare.ui.{comp}:{method}: {err}");
-        if self.failed_components.borrow_mut().insert((comp.to_string(), method.to_string())) {
-            self.component_notices.borrow_mut().push(format!("mare.ui.{comp}:{method} failed: {err}"));
+        if self.component_caches.failed_components.borrow_mut().insert((comp.to_string(), method.to_string())) {
+            self.component_caches.component_notices.borrow_mut().push(format!("mare.ui.{comp}:{method} failed: {err}"));
         }
     }
 
     pub(super) fn flush_component_notices(&mut self) {
-        let mut msgs = self.component_notices.borrow_mut();
+        let mut msgs = self.component_caches.component_notices.borrow_mut();
         for msg in msgs.drain(..) {
             self.notices.push((msg, "warning".into(), Instant::now()));
         }
@@ -247,5 +278,286 @@ impl App {
         self.confirm_has_anim.set(node.as_ref().is_some_and(Node::has_animation));
         let node = node?;
         Some(render_node(&node, pop_w, theme, frame))
+    }
+
+    /// Notice card through `mare.ui.NoticeCard:render(p)` (M9-W1), cached per theme generation.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn notice_card_lines(
+        &self,
+        text: &str,
+        level: &str,
+        icon: &str,
+        title: &str,
+        style: &str,
+        is_first: bool,
+        card_w: usize,
+        max_rows: usize,
+        theme: &Theme,
+        frame: usize,
+    ) -> Option<Vec<Line>> {
+        let theme_generation = mare_shared::style::theme_gen();
+        let key = format!("{card_w}|{max_rows}|{is_first}|{style}|{icon}|{title}|{level}|{text}");
+        {
+            let cache = self.component_caches.notice_card.borrow();
+            if let Some((g, map)) = cache.as_ref()
+                && *g == theme_generation
+                && let Some(cached) = map.get(&key)
+            {
+                return cached.clone();
+            }
+        }
+        let props = serde_json::json!({
+            "text": text,
+            "level": level,
+            "icon": icon,
+            "title": title,
+            "style": style,
+            "width": card_w,
+            "is_first": is_first,
+            "max_rows": max_rows,
+        });
+        let mut lines = self.lua_component("NoticeCard", "render", &[props]).and_then(|v| {
+            let node = match mare_binding::ui::node_from(theme, v) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.record_component_failure("NoticeCard", "render", &e.to_string());
+                    return None;
+                }
+            };
+            let out = render_node(&node, card_w, theme, frame);
+            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
+                self.record_component_failure("NoticeCard", "render", "returned empty node");
+                return None;
+            }
+            self.clear_component_failure("NoticeCard", "render");
+            Some(out)
+        });
+        if let Some(ref mut box_lines) = lines
+            && box_lines.len() > max_rows + 2
+            && let Some(bottom) = box_lines.pop()
+        {
+            box_lines.truncate(max_rows + 1);
+            box_lines.push(bottom);
+        }
+        let mut cache = self.component_caches.notice_card.borrow_mut();
+        if cache.as_ref().is_none_or(|(g, _)| *g != theme_generation) {
+            *cache = Some((theme_generation, std::collections::HashMap::new()));
+        }
+        if let Some((_, map)) = cache.as_mut() {
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(key, lines.clone());
+        }
+        lines
+    }
+
+    /// Completion popup through `mare.ui.CompletionPopup:render(p)` (M9-W1).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn completion_popup_lines(
+        &self,
+        title: &str,
+        commands: bool,
+        items: &[serde_json::Value],
+        selected: usize,
+        cw: usize,
+        height: usize,
+        max_height: Option<usize>,
+        theme: &Theme,
+        frame: usize,
+    ) -> Option<Vec<Line>> {
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            mare_shared::style::theme_gen(),
+            cw,
+            height,
+            max_height.unwrap_or(0),
+            selected,
+            commands,
+            title,
+            serde_json::Value::Array(items.to_vec())
+        );
+        let props = serde_json::json!({
+            "title": title,
+            "items": items,
+            "selected": selected + 1,
+            "total": items.len(),
+            "width": cw,
+            "height": height,
+            "commands": commands,
+        });
+        if let Some((k, v)) = self.component_caches.completion_popup.borrow().as_ref()
+            && *k == key
+        {
+            return v.clone();
+        }
+        let val = self.lua_component("CompletionPopup", "render", &[props]).and_then(|v| {
+            let node = match mare_binding::ui::node_from(theme, v) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.record_component_failure("CompletionPopup", "render", &e.to_string());
+                    return None;
+                }
+            };
+            let mut out = render_node(&node, cw, theme, frame);
+            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
+                self.record_component_failure("CompletionPopup", "render", "returned empty node");
+                return None;
+            }
+            self.clear_component_failure("CompletionPopup", "render");
+            if let Some(mh) = max_height {
+                out.truncate(mh);
+            }
+            Some(out)
+        });
+        *self.component_caches.completion_popup.borrow_mut() = Some((key, val.clone()));
+        val
+    }
+
+    /// Which-key popup through `mare.ui.WhichKey:render(p)` (M9-W1).
+    pub(super) fn which_key_lines(
+        &self,
+        prefix: &str,
+        bindings: &[(String, String)],
+        pop_w: usize,
+        theme: &Theme,
+        frame: usize,
+    ) -> Option<(Vec<Line>, usize)> {
+        let key = format!("{}|{pop_w}|{prefix}|{bindings:?}", mare_shared::style::theme_gen());
+        if let Some((k, v)) = self.component_caches.which_key.borrow().as_ref()
+            && *k == key
+        {
+            return v.clone();
+        }
+        let entries: Vec<serde_json::Value> = bindings
+            .iter()
+            .map(|(k, a)| {
+                let act = if a.starts_with("fn:") { "(lua function)" } else { a.as_str() };
+                serde_json::json!({ "key": k, "action": act })
+            })
+            .collect();
+        let props = serde_json::json!({ "prefix": prefix, "bindings": entries, "width": pop_w });
+        let lines = self.lua_component("WhichKey", "render", &[props]).and_then(|v| {
+            let node = match mare_binding::ui::node_from(theme, v) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.record_component_failure("WhichKey", "render", &e.to_string());
+                    return None;
+                }
+            };
+            let out = render_node(&node, pop_w, theme, frame);
+            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
+                self.record_component_failure("WhichKey", "render", "returned empty node");
+                return None;
+            }
+            self.clear_component_failure("WhichKey", "render");
+            Some(out)
+        });
+        let res = lines.map(|l| (l, pop_w));
+        *self.component_caches.which_key.borrow_mut() = Some((key, res.clone()));
+        res
+    }
+
+    /// Editor input chrome through `mare.ui.EditorChrome:render(s)` (M9-W2).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn editor_chrome_opts(
+        &self,
+        prompt: &str,
+        placeholder: &str,
+        border: Option<&str>,
+        shell: u8,
+        working: bool,
+        empty: bool,
+    ) -> Option<EditorChromeSpec> {
+        let key =
+            format!("{}|{shell}|{working}|{empty}|{prompt}|{placeholder}|{border:?}", mare_shared::style::theme_gen());
+        cached(&self.component_caches.editor_chrome, key, || {
+            let props = serde_json::json!({
+                "prompt": prompt,
+                "placeholder": placeholder,
+                "border": border,
+                "shell": shell,
+                "working": working,
+                "empty": empty,
+            });
+            let v = self.lua_component("EditorChrome", "render", &[props])?;
+            let mlua::Value::Table(t) = v else {
+                self.record_component_failure("EditorChrome", "render", "expected table");
+                return None;
+            };
+            self.clear_component_failure("EditorChrome", "render");
+            let get_opt_str = |k: &str| t.get::<Option<String>>(k).ok().flatten();
+            Some(EditorChromeSpec {
+                prompt: get_opt_str("prompt").unwrap_or_else(|| prompt.to_string()),
+                prompt_style: get_opt_str("prompt_style"),
+                placeholder: get_opt_str("placeholder").unwrap_or_else(|| placeholder.to_string()),
+                placeholder_style: get_opt_str("placeholder_style"),
+                border: get_opt_str("border").or_else(|| border.map(str::to_string)),
+            })
+        })
+    }
+
+    /// Single list row through `mare.ui.SelectRow:render(item)` (M9-W2).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_row_lines(
+        &self,
+        item: &SelectItem,
+        index: usize,
+        selected: bool,
+        filter: &str,
+        inner: usize,
+        theme: &Theme,
+        frame: usize,
+    ) -> Option<Vec<Line>> {
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{:?}|{}",
+            mare_shared::style::theme_gen(),
+            inner,
+            item.header,
+            !item.lines.is_empty(),
+            selected,
+            item.label,
+            item.detail,
+            filter
+        );
+        if let Some(cached) = self.component_caches.select_row.borrow().get(&key) {
+            return cached.clone();
+        }
+        let props = serde_json::json!({
+            "label": item.label,
+            "detail": item.detail,
+            "header": item.header,
+            "selected": selected,
+            "filter": filter,
+            "index": index + 1,
+            "has_lines": !item.lines.is_empty(),
+        });
+        let lines = self.lua_component("SelectRow", "render", &[props]).and_then(|v| {
+            let node = match mare_binding::ui::node_from(theme, v) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.record_component_failure("SelectRow", "render", &e.to_string());
+                    return None;
+                }
+            };
+            let out = render_node(&node, inner, theme, frame);
+            if out.is_empty() || out.iter().all(|l| l.spans.is_empty()) {
+                self.record_component_failure("SelectRow", "render", "returned empty node");
+                return None;
+            }
+            self.clear_component_failure("SelectRow", "render");
+            let hl = theme.style("MareAccent").bold();
+            if filter.is_empty() {
+                Some(out)
+            } else {
+                Some(out.into_iter().map(|l| frame::highlight_line(&l, filter, hl)).collect())
+            }
+        });
+        let mut cache = self.component_caches.select_row.borrow_mut();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.insert(key, lines.clone());
+        lines
     }
 }
