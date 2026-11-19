@@ -684,7 +684,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `content` | `string \| any[]` | 是 |  |
-| `delivery` | `object` |  |  |
+| `delivery` | `{ deliver_as?: "steer" \| "follow_up" \| "next_turn", trigger_turn?: boolean, wait?: boolean }` |  |  |
 | `details` | `any` |  |  |
 | `display` | `boolean` |  |  |
 | `request_id` | `string` |  |  |
@@ -692,13 +692,26 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `type` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `message` | `object` | 是 |  |
+| `ok` | `boolean` | 是 |  |
+| `result` | `object` |  |  |
+| `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | 是 |  |
 
 #### `message.list_types`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ type: string }[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -707,7 +720,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `type` | `string` | 是 |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 ### models
 

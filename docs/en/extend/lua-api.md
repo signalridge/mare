@@ -47,7 +47,7 @@ Defined in `types/mare/services/agent.gen.lua`, `types/mare/services/agent.lua`.
 | `ctx.agent:interrupted()` | True when the context ends mid-turn and the loop can resume via continue(). |
 | `ctx.agent:set_pending_request(rec, opts)` | Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts the attempt (persisted first) and retries with the same request id — TUI automatically after a backoff, other frontends on `continue`; past `request_retries` it stays interrupted. `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted. |
 | `ctx.agent:pending_request()` | The interrupted request a resume will retry, if any. |
-| `ctx.agent:append(msg)` |  |
+| `ctx.agent:append(msg, opts)` |  |
 | `ctx.agent:queue_custom(msg, mode)` |  |
 | `ctx.agent:continue(opts)` |  |
 | `ctx.agent:state()` |  |

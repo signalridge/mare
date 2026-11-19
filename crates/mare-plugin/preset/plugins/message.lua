@@ -8,6 +8,17 @@ return {
 	apply = function(ctx)
 		local lib = require("mare_lib")
 		local stacks = {} -- custom_type -> list of spec entries
+		local volatile_receipts = {} -- gen_key -> { request_id -> { fingerprint, result } }
+
+		local function fail_invalid(msg)
+			lib.fail("invalid_arguments", msg)
+		end
+
+		local function assert_valid(cond, msg)
+			if not cond then
+				fail_invalid(msg)
+			end
+		end
 
 		local function wrap_render(fn)
 			if fn == nil then
@@ -15,12 +26,24 @@ return {
 			end
 			return function(msg, opts)
 				local res = fn(msg, opts)
+				if res == nil or res == mare.json.null then
+					return nil
+				end
 				if type(res) == "table" then
 					if res.node ~= nil then
-						return res.node
-					end
-					if next(res) == nil then
+						if res.node == mare.json.null then
+							return nil
+						end
+						res = res.node
+					elseif next(res) == nil then
 						return nil
+					end
+				end
+				res = mare.projection.project(res, { preserve_invalid = true })
+				if mare.ui and mare.ui.validate_node then
+					local ok, info = mare.ui.validate_node(res)
+					if not ok then
+						error(tostring(info or "invalid render node"), 0)
 					end
 				end
 				return res
@@ -31,17 +54,17 @@ return {
 			if spec == nil then
 				spec = {}
 			end
-			assert(type(spec) == "table", "message type spec must be a table")
+			assert_valid(type(spec) == "table", "message type spec must be a table")
 			local validate = spec.validate
 			if validate ~= nil then
-				assert(type(validate) == "function", "message type validate must be a function")
+				assert_valid(type(validate) == "function", "message type validate must be a function")
 			end
 			local render = spec.render
 			local compact = spec.compact or render
 			local expanded = spec.expanded or render or compact
 			for k, fn in pairs({ render = render, compact = compact, expanded = expanded }) do
 				if fn ~= nil then
-					assert(type(fn) == "function", ("message type %s must be a function"):format(k))
+					assert_valid(type(fn) == "function", ("message type %s must be a function"):format(k))
 				end
 			end
 			return {
@@ -56,26 +79,29 @@ return {
 			if type(content) == "string" then
 				return mare.json.array({ { type = "text", text = content } })
 			end
-			assert(type(content) == "table", "custom message content must be a string or content block array")
+			assert_valid(type(content) == "table", "custom message content must be a string or content block array")
 			local out, count = {}, 0
 			for k in pairs(content) do
 				count = count + 1
-				assert(
+				assert_valid(
 					type(k) == "number" and k % 1 == 0 and k >= 1 and k <= #content,
 					"content blocks must be a dense array"
 				)
 			end
-			assert(count == #content, "content blocks must be a dense array")
+			assert_valid(count == #content, "content blocks must be a dense array")
 			for _, b in ipairs(content) do
-				assert(type(b) == "table" and type(b.type) == "string", "invalid content block")
+				assert_valid(type(b) == "table" and type(b.type) == "string", "invalid content block")
 				if b.type == "text" then
-					assert(type(b.text) == "string", "text block requires string text")
+					assert_valid(type(b.text) == "string", "text block requires string text")
 					out[#out + 1] = { type = "text", text = b.text }
 				elseif b.type == "image" then
-					assert(type(b.data) == "string" and type(b.mime) == "string", "image block requires data and mime")
+					assert_valid(
+						type(b.data) == "string" and type(b.mime) == "string",
+						"image block requires data and mime"
+					)
 					out[#out + 1] = { type = "image", data = b.data, mime = b.mime }
 				else
-					error("unsupported custom message content block type: " .. tostring(b.type), 0)
+					fail_invalid("unsupported custom message content block type: " .. tostring(b.type))
 				end
 			end
 			return mare.json.array(out)
@@ -85,22 +111,16 @@ return {
 			if delivery == nil then
 				return {}
 			end
-			if type(delivery) == "string" then
-				delivery = { deliver_as = delivery }
-			end
-			assert(type(delivery) == "table", "delivery options must be a table or string")
-			local as_kind = delivery.deliver_as or delivery.deliverAs
+			assert_valid(type(delivery) == "table", "delivery options must be a table")
+			local as_kind = delivery.deliver_as
 			if as_kind ~= nil then
-				assert(
+				assert_valid(
 					as_kind == "steer" or as_kind == "follow_up" or as_kind == "next_turn",
 					"invalid deliver_as: " .. tostring(as_kind)
 				)
 			end
 			local trigger = delivery.trigger_turn
-			if trigger == nil then
-				trigger = delivery.triggerTurn
-			end
-			assert(trigger == nil or type(trigger) == "boolean", "trigger_turn must be a boolean")
+			assert_valid(trigger == nil or type(trigger) == "boolean", "trigger_turn must be a boolean")
 			return {
 				deliver_as = as_kind,
 				trigger_turn = trigger == true,
@@ -167,13 +187,6 @@ return {
 			return { data = out }
 		end
 
-		local function copy_value(v)
-			if type(v) ~= "table" then
-				return v
-			end
-			return mare.json.decode(mare.json.encode(v))
-		end
-
 		local function validate_message(spec, custom_type, msg)
 			if not (spec and spec.validate) then
 				return
@@ -194,27 +207,31 @@ return {
 		end
 
 		function service.append(_, _, opts)
-			if type(opts) ~= "table" then
-				lib.fail("invalid_arguments", "message.append requires an arguments table")
-			end
-			local custom_type = opts.type or opts.custom_type
-			if type(custom_type) ~= "string" or not custom_type:match("%S") then
-				lib.fail("invalid_arguments", "custom message type must be a non-empty string")
-			end
-			if opts.display ~= nil and type(opts.display) ~= "boolean" then
-				lib.fail("invalid_arguments", "custom message display must be a boolean")
-			end
+			assert_valid(type(opts) == "table", "message.append requires an arguments table")
+			local custom_type = opts.type
+			assert_valid(
+				type(custom_type) == "string" and custom_type:match("%S"),
+				"custom message type must be a non-empty string"
+			)
+			assert_valid(
+				opts.display == nil or type(opts.display) == "boolean",
+				"custom message display must be a boolean"
+			)
 			local request_id = opts.request_id
 			if request_id ~= nil then
-				if type(request_id) ~= "string" or request_id == "" or #request_id > 512 then
-					lib.fail("invalid_arguments", "request_id must be a non-empty string up to 512 bytes")
-				end
+				assert_valid(
+					type(request_id) == "string" and request_id ~= "" and #request_id <= 512,
+					"request_id must be a non-empty string up to 512 bytes"
+				)
 			end
 			local d = normalize_delivery(opts.delivery)
 			local blocks = normalize_blocks(opts.content)
 			local display = opts.display ~= false
 
 			local session = ctx:get("session")
+			local info = session and session.info and session:info() or nil
+			local gen_key = info and info.id and info.generation and (info.id .. "\0" .. tostring(info.generation))
+				or nil
 			local claim, identity
 			local committed = false
 			if request_id and session and session.claim_operation then
@@ -238,7 +255,21 @@ return {
 					lib.fail("cancelled", tostring(err))
 				end
 				if claim.status == "replayed" then
-					local replayed = copy_value((claim.receipt and claim.receipt.result) or {})
+					local replayed = (claim.receipt and claim.receipt.result) or {}
+					replayed.duplicate = true
+					return replayed
+				end
+				local volatile = gen_key and volatile_receipts[gen_key] and volatile_receipts[gen_key][request_id]
+				if volatile then
+					local release_claim = claim
+					claim = nil
+					if release_claim then
+						session:release_operation(release_claim, "volatile request replay")
+					end
+					if volatile.fingerprint ~= identity.fingerprint then
+						lib.fail("request_id_conflict", "operation request_id conflicts with its volatile input")
+					end
+					local replayed = lib.copy_deep(volatile.result)
 					replayed.duplicate = true
 					return replayed
 				end
@@ -270,63 +301,94 @@ return {
 				timestamp = opts.timestamp or mare.task.now(),
 			}
 
+			local can_persist_receipt = claim ~= nil
+				and identity ~= nil
+				and session ~= nil
+				and session.commit ~= nil
+				and not (info and info.readonly)
+			local function make_operation(result)
+				if not can_persist_receipt then
+					return nil
+				end
+				return {
+					request_id = identity.request_id,
+					kind = identity.kind,
+					fingerprint = identity.fingerprint,
+					claim_id = claim.claim_id,
+					result = result,
+				}
+			end
+
 			local res
 			if d.deliver_as == "next_turn" then
 				ctx.agent:queue_custom(canonical, "next_turn")
 				res = { ok = true, status = "queued", message = canonical }
+				if request_id and identity and gen_key then
+					volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
+					volatile_receipts[gen_key][request_id] = {
+						fingerprint = identity.fingerprint,
+						result = lib.copy_deep(res),
+					}
+				end
 			elseif ctx.agent:busy() then
 				if d.deliver_as == "steer" or (d.deliver_as ~= "follow_up" and d.trigger_turn) then
-					ctx.agent:steer(summary_text(canonical), { custom_message = canonical })
 					res = { ok = true, status = "queued", message = canonical }
+					ctx.agent:steer(summary_text(canonical), {
+						custom_message = canonical,
+						operation = make_operation(res),
+					})
+					committed = can_persist_receipt
 				elseif d.deliver_as == "follow_up" then
-					ctx.agent:follow_up(summary_text(canonical), { custom_message = canonical })
 					res = { ok = true, status = "queued", message = canonical }
+					ctx.agent:follow_up(summary_text(canonical), {
+						custom_message = canonical,
+						operation = make_operation(res),
+					})
+					committed = can_persist_receipt
 				else
 					ctx.agent:queue_custom(canonical, "pending")
 					res = { ok = true, status = "deferred", message = canonical }
+					if request_id and identity and gen_key then
+						volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
+						volatile_receipts[gen_key][request_id] = {
+							fingerprint = identity.fingerprint,
+							result = lib.copy_deep(res),
+						}
+					end
 				end
-			else
+			elseif d.trigger_turn and d.wait then
 				local saved, err = ctx.agent:append(canonical)
 				if not saved then
 					error(tostring(err or "failed to append custom message"), 0)
 				end
-				if d.trigger_turn then
-					if d.wait then
-						local run_res = ctx.agent:continue()
-						res = { ok = true, status = "triggered", message = canonical, result = run_res }
-					else
-						ctx:spawn(function()
-							ctx.agent:continue()
-						end)
-						res = { ok = true, status = "triggered", message = canonical }
+				local run_res = ctx.agent:continue()
+				res = { ok = true, status = "triggered", message = canonical, result = run_res }
+				local op = make_operation(res)
+				if op then
+					local ok_commit, cerr = ctx.agent:append(nil, { operation = op })
+					if not ok_commit then
+						error(tostring(cerr or "failed to commit message.append operation receipt"), 0)
 					end
-				else
-					res = { ok = true, status = "appended", message = canonical }
+					committed = true
+				end
+			else
+				res = {
+					ok = true,
+					status = d.trigger_turn and "triggered" or "appended",
+					message = canonical,
+				}
+				local saved, err = ctx.agent:append(canonical, { operation = make_operation(res) })
+				if not saved then
+					error(tostring(err or "failed to append custom message"), 0)
+				end
+				committed = can_persist_receipt
+				if d.trigger_turn then
+					ctx:spawn(function()
+						ctx.agent:continue()
+					end)
 				end
 			end
 
-			if claim and identity and session and session.commit and not (session:info() or {}).readonly then
-				local queued = ctx.agent:queued()
-				local ok_commit, cerr = session:commit({
-					version = 1,
-					messages = {},
-					inbox = {
-						steer = queued.steer or mare.json.array(),
-						follow = queued.follow or mare.json.array(),
-					},
-					operation = {
-						request_id = identity.request_id,
-						kind = identity.kind,
-						fingerprint = identity.fingerprint,
-						claim_id = claim.claim_id,
-						result = res,
-					},
-				}, {})
-				if not ok_commit then
-					error(tostring(cerr or "failed to commit message.append operation receipt"), 0)
-				end
-			end
-			committed = true
 			return res
 		end
 

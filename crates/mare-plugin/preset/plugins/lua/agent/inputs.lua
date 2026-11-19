@@ -134,7 +134,9 @@ return function(D)
 		})
 		while #pub_queue > 0 do
 			local item = table.remove(pub_queue, 1)
-			ctx.bus:emit("agent/queue", mare.projection.project(item.queue))
+			if item.queue ~= nil then
+				ctx.bus:emit("agent/queue", mare.projection.project(item.queue))
+			end
 			if item.messages then
 				for _, message in ipairs(item.messages) do
 					ctx.bus:emit("agent/message-start", { message = message })
@@ -160,13 +162,16 @@ return function(D)
 				error("input owner changed before queue admission", 0)
 			end
 			local q = snapshot()
-			local changed, operation
-			result, changed, operation = change(q)
-			if changed ~= false or operation ~= nil then
-				commit(q, {}, cancel, expected, operation)
+			local changed, operation, messages
+			result, changed, operation, messages = change(q)
+			messages = messages or {}
+			local published_messages
+			if changed ~= false or operation ~= nil or #messages > 0 then
+				local committed = commit(q, messages, cancel, expected, operation)
+				published_messages = #messages > 0 and committed.messages or nil
 				did_commit = true
-				if changed ~= false then
-					enqueue_pub(snapshot())
+				if changed ~= false or published_messages then
+					enqueue_pub(changed ~= false and snapshot() or nil, published_messages)
 				end
 			end
 		end

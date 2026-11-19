@@ -11,6 +11,7 @@ local function enqueue(s, queue, text, opts)
 		s.D.inputs.mutate,
 		function(q)
 			q[kind][#q[kind] + 1] = s.entry(text, opts)
+			return true, true, opts and opts.operation
 		end,
 		kind == "steer" and s.A.turn_id or nil,
 		function()
@@ -398,13 +399,36 @@ local function agent_notify(s, _, _, text, opts)
 	end
 end
 
-local function agent_append(s, _, _, msg)
+local function agent_append(s, _, _, msg, opts)
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
 	end
 	if switching(s) then
 		return nil, "session switch in progress; retry"
+	end
+	if opts and opts.operation ~= nil then
+		local prepared = {}
+		if msg ~= nil then
+			if mare.projection.active() then
+				local out, lossy = mare.projection.project(msg, { lossy = true })
+				if lossy and mare.ui and mare.ui.notify then
+					mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
+				end
+				msg = out
+			else
+				msg = mare.projection.project(msg)
+			end
+			msg.timestamp = msg.timestamp or mare.task.now()
+			prepared[1] = msg
+		end
+		local ok, err = pcall(s.D.inputs.mutate, function()
+			return true, false, opts.operation, prepared
+		end)
+		if not ok then
+			return nil, tostring(err)
+		end
+		return true
 	end
 	msg = mare.projection.project(msg)
 	msg.timestamp = msg.timestamp or mare.task.now()
@@ -607,8 +631,8 @@ return function(D)
 		return agent_notify(s, self, caller, text, opts)
 	end
 	--- append a message to the context without running the model (e.g. `!cmd` output)
-	function agent.append(self, caller, msg)
-		return agent_append(s, self, caller, msg)
+	function agent.append(self, caller, msg, opts)
+		return agent_append(s, self, caller, msg, opts)
 	end
 	--- queue_custom(msg, mode): queue a custom message for `"next_turn"` or `"pending"` (end of run)
 	function agent.queue_custom(self, caller, msg, mode)

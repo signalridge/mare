@@ -684,7 +684,7 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `content` | `string \| any[]` | はい |  |
-| `delivery` | `object` |  |  |
+| `delivery` | `{ deliver_as?: "steer" \| "follow_up" \| "next_turn", trigger_turn?: boolean, wait?: boolean }` |  |  |
 | `details` | `any` |  |  |
 | `display` | `boolean` |  |  |
 | `request_id` | `string` |  |  |
@@ -692,13 +692,26 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `type` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `message` | `object` | はい |  |
+| `ok` | `boolean` | はい |  |
+| `result` | `object` |  |  |
+| `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | はい |  |
 
 #### `message.list_types`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ type: string }[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -707,7 +720,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `type` | `string` | はい |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 ### models
 

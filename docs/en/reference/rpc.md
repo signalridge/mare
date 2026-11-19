@@ -684,7 +684,7 @@ Result: `mare.McpServerStatus`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `content` | `string \| any[]` | yes |  |
-| `delivery` | `object` |  |  |
+| `delivery` | `{ deliver_as?: "steer" \| "follow_up" \| "next_turn", trigger_turn?: boolean, wait?: boolean }` |  |  |
 | `details` | `any` |  |  |
 | `display` | `boolean` |  |  |
 | `request_id` | `string` |  |  |
@@ -692,13 +692,26 @@ Result: `mare.McpServerStatus`
 | `type` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `duplicate` | `boolean` |  |  |
+| `message` | `object` | yes |  |
+| `ok` | `boolean` | yes |  |
+| `result` | `object` |  |  |
+| `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | yes |  |
 
 #### `message.list_types`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ type: string }[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -707,7 +720,11 @@ Result: `object`
 | `type` | `string` | yes |  |
 | `callbacks` | `"render" \| "validate"[]` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 ### models
 

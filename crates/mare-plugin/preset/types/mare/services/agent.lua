@@ -244,9 +244,10 @@ function AgentService:set_pending_request(rec, opts) end
 --- The interrupted request a resume will retry, if any.
 ---@return {id: string, attempt: integer}|nil
 function AgentService:pending_request() end
----@param msg mare.Message
+---@param msg mare.Message|nil
+---@param opts? { operation?: table }
 ---@return boolean ok, string? err
-function AgentService:append(msg) end
+function AgentService:append(msg, opts) end
 ---@param msg table
 ---@param mode? "next_turn"|"pending"
 function AgentService:queue_custom(msg, mode) end

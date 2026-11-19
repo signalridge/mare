@@ -2058,6 +2058,166 @@
       "type": "object"
     }
   },
+  "message.append": {
+    "description": "Append a custom message that enters model context while honoring display, delivery, and optional `request_id` idempotency.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "delivery": {
+          "additionalProperties": false,
+          "properties": {
+            "deliver_as": {
+              "enum": [
+                "steer",
+                "follow_up",
+                "next_turn"
+              ],
+              "type": "string"
+            },
+            "trigger_turn": {
+              "type": "boolean"
+            },
+            "wait": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "details": {},
+        "display": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "type": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "content",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "duplicate": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "object"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object"
+        },
+        "status": {
+          "enum": [
+            "appended",
+            "queued",
+            "deferred",
+            "triggered"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "status",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "message.list_types": {
+    "description": "List currently registered custom message types in sorted name order.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "message.register_type": {
+    "description": "Register a custom message type with optional validation and render callbacks; returns a disposer (`registration_id` over RPC).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "callbacks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "render",
+              "validate"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "pkg.install": {
     "description": "Install missing declared git packages (`sync`); raises `pkg.failed` on error.",
     "params": {
