@@ -55,7 +55,7 @@ function M:label_item(label, opts) end
 
 --- List saved sessions in the index, newest first.
 ---@param opts? {all?: boolean, archived?: boolean, cwd?: string, limit?: integer, loaded?: boolean, parent_session_id?: string}
----@return {data: mare.Session[], next_cursor?: string}
+---@return {data: mare.Session[]}
 function M:list(opts) end
 
 --- List journal items of the open session, optionally filtered by branch, entry types, order, or limit.

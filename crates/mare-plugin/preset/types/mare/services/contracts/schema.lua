@@ -21,10 +21,25 @@ local function object(properties, required, open)
 		additionalProperties = open or false,
 	}
 end
+local function merged(base, extra)
+	local out = {}
+	for k, v in pairs(base) do
+		out[k] = v
+	end
+	for k, v in pairs(extra or {}) do
+		out[k] = v
+	end
+	return out
+end
 local integer, number, string, boolean =
 	{ type = "integer" }, { type = "number" }, { type = "string" }, { type = "boolean" }
-local function list_of(items)
-	return object({ data = { type = "array", items = items }, next_cursor = string }, { "data" })
+local page_params_props = { cursor = string, limit = { type = "integer", minimum = 1 } }
+local page_params = object(page_params_props)
+local function list_of(items, extra)
+	return object(merged({ data = { type = "array", items = items } }, extra), { "data" })
+end
+local function page_of(items, extra)
+	return object(merged({ data = { type = "array", items = items }, next_cursor = string }, extra), { "data" })
 end
 local usage_totals = object({
 	input = integer,
@@ -184,10 +199,14 @@ local rate_limit = object({
 }, { "at" }, true)
 return {
 	object = object,
+	merged = merged,
 	integer = integer,
 	number = number,
 	string = string,
+	page_params_props = page_params_props,
+	page_params = page_params,
 	list_of = list_of,
+	page_of = page_of,
 	usage_totals = usage_totals,
 	boolean = boolean,
 	map = map,

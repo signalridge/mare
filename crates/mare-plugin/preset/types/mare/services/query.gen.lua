@@ -13,7 +13,7 @@ local M = {}
 function M:call(operation, arguments, opts) end
 
 --- Registered query providers and the operations they serve, sorted by name.
----@return {data: ({generation: string, name: string, operations: string[], priority: integer, source: {capability: "in-process"|"opaque"}})[], next_cursor?: string}
+---@return {data: ({generation: string, name: string, operations: string[], priority: integer, source: {capability: "in-process"|"opaque"}})[]}
 function M:providers() end
 
 --- Register capability operations owned by this caller; removed automatically on disposal.

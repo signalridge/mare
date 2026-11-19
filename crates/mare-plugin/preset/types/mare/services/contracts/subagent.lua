@@ -1,7 +1,7 @@
 ---@meta _
 -- The `subagent` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
+local object, string, integer, boolean, page_of = S.object, S.string, S.integer, S.boolean, S.page_of
 local subagent_status = { type = "string", enum = { "running", "completed", "failed", "cancelled" } }
 local subagent_info = object({
 	session_id = { type = "string", description = "Unique session id of the subagent." },
@@ -69,9 +69,9 @@ return {
 				doc = "List subagents spawned in this host (optionally paginated by cursor and limit).",
 				expose = "both",
 				access = "peer",
-				params = object({ cursor = string, limit = integer }),
+				params = S.page_params,
 				order = { "..." },
-				result = list_of(subagent_info),
+				result = page_of(subagent_info),
 			},
 			get = {
 				doc = "Get a subagent by its child session_id (or unique name).",

@@ -1666,25 +1666,11 @@ fn contract_vocabulary_and_shape_invariants() {
         "terminal.signal",
     ];
     const EXEMPT_NEXT_CURSOR: &[&str] = &[
-        "agent.queue_list",
-        "fs.list",
-        "jobs.list",
-        "llm.list_models",
-        "llm.list_providers",
-        "mcp.list_prompts",
         "mcp.list_resources",
         "mcp.list_servers",
-        "mcp.list_tools",
-        "message.list_types",
-        "query.providers",
-        "session.list",
-        "spill.list_backends",
         "spill.read",
-        "terminal.list",
         "terminal.read",
         "terminal.send",
-        "theme.list",
-        "ui.list_markdown_presenters",
         "web.list_providers",
     ];
     const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];

@@ -6,7 +6,7 @@
 local M = {}
 
 --- Registered spill storage backends, with which one is currently selected.
----@return {data: {name: string, selected: boolean}[], next_cursor?: string}
+---@return {data: {name: string, selected: boolean}[]}
 function M:list_backends() end
 
 --- Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill handle.

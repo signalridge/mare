@@ -11,7 +11,7 @@ local M = {}
 function M:append(opts) end
 
 --- List currently registered custom message types in sorted name order.
----@return {data: {type: string}[], next_cursor?: string}
+---@return {data: {type: string}[]}
 function M:list_types() end
 
 --- Register a custom message type with optional validation and render callbacks; returns a disposer (`registration_id` over RPC).

@@ -14,7 +14,7 @@ function M:cancel_preview() end
 function M:get() end
 
 --- Installed and registered themes, sorted by name.
----@return {data: ({label: string, name: string, origin: string, variants: ("dark"|"light")[]})[], next_cursor?: string}
+---@return {data: ({label: string, name: string, origin: string, variants: ("dark"|"light")[]})[]}
 function M:list() end
 
 --- An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.

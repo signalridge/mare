@@ -199,9 +199,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -382,6 +379,7 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -440,6 +438,7 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -1014,9 +1013,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -1315,9 +1311,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -1712,9 +1705,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -1778,9 +1768,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2218,9 +2205,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2390,9 +2374,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2605,9 +2586,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -3148,9 +3126,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -3763,9 +3738,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -4836,9 +4808,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -5138,6 +5107,7 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -5555,9 +5525,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -6216,9 +6183,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -6688,9 +6652,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [

@@ -6,7 +6,7 @@
 local M = {}
 
 --- Active fenced-code presenter registrations, sorted by language.
----@return {data: {language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer}[], next_cursor?: string}
+---@return {data: {language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer}[]}
 function M:list_markdown_presenters() end
 
 --- Cancel outstanding presenter work for a Markdown document and fall back to source.

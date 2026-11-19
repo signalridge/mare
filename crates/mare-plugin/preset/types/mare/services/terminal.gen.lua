@@ -11,7 +11,7 @@ local M = {}
 function M:close(opts) end
 
 --- List PTY sessions owned by the caller connection or plugin.
----@return {data: mare.TerminalSessionSnapshot[], next_cursor?: string}
+---@return {data: mare.TerminalSessionSnapshot[]}
 function M:list() end
 
 --- Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.

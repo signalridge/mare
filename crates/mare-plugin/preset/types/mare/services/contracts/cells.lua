@@ -1,7 +1,7 @@
 ---@meta _
 -- The `cells` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, integer, string, boolean, list_of = S.object, S.integer, S.string, S.boolean, S.list_of
+local object, integer, string, boolean, page_of = S.object, S.integer, S.string, S.boolean, S.page_of
 
 local cell_status = { type = "string", enum = { "running", "completed", "failed", "terminated" } }
 local cell_result = object({
@@ -95,9 +95,9 @@ return {
 				doc = "List cells owned by this caller.",
 				expose = "both",
 				access = "peer",
-				params = object({ cursor = string, limit = integer }),
+				params = S.page_params,
 				order = { "..." },
-				result = list_of(cell_summary),
+				result = page_of(cell_summary),
 			},
 			status = {
 				doc = "Status of the caller's cell environment.",
@@ -116,9 +116,9 @@ return {
 				doc = "Discover tools currently callable from code cells, including the MCP codemode tier.",
 				expose = "both",
 				access = "peer",
-				params = object({ cursor = string, limit = integer }),
+				params = S.page_params,
 				order = { "..." },
-				result = list_of(catalog_entry),
+				result = page_of(catalog_entry),
 			},
 		},
 	},
