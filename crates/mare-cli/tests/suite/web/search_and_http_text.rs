@@ -166,19 +166,19 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("init.lua"),
-            r#"return {
- name="web-choice",inject={"web"},apply=function(ctx)
-  local function selected_id(res)
-   for _,p in ipairs(res.data) do if p.selected then return p.id end end
-  end
+            format!(
+                r#"return {{
+ name="web-choice",inject={{"web"}},apply=function(ctx)
+  {LUA_SELECTED_ID}
   assert(ctx.web:list_providers("fetch").reason=="configured_missing")
   local ready=false
-  ctx.web:register_fetch({id="chosen",available=function() return ready end,fetch=function() return {content="chosen"} end})
-  ctx.web:register_fetch({id="other",fetch=function() return {content="wrong"} end})
+  ctx.web:register_fetch({{id="chosen",available=function() return ready end,fetch=function() return {{content="chosen"}} end}})
+  ctx.web:register_fetch({{id="other",fetch=function() return {{content="wrong"}} end}})
   assert(ctx.web:list_providers("fetch").reason=="configured_unavailable")
   ready=true
   assert(selected_id(ctx.web:list_providers("fetch"))=="chosen")
- end}"#,
+ end}}"#
+            ),
         )
         .unwrap();
         let h = env
@@ -189,7 +189,7 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
             .build()
             .await;
         global(&h, "W", h.service_table("web").unwrap());
-        let id: String = eval(&h, "for _,p in ipairs(W:list_providers('fetch').data) do if p.selected then return p.id end end error('none selected')").await;
+        let id: String = eval(&h, &format!("{LUA_SELECTED_ID} return selected_id(W:list_providers('fetch'))")).await;
         assert_eq!(id, "chosen");
         h.kernel.reload(Some("web-choice")).await.unwrap();
         let (count, search): (usize, String) =
@@ -208,11 +208,11 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
         let h = env
             .host()
             .no_session()
-            .config(json!({"plugins": {"web": {"fetch_provider": "remote"}}}))
+            .config(json!({"plugins": {"web": {"fetch_provider": "remote", "search_provider": "remote-search"}}}))
             .build()
             .await;
         expose(&h);
-        let (ok, err): (bool, String) = eval(
+        let (ok, err, ok_search, err_search): (bool, String, bool, String) = eval(
             &h,
             r#"
             C.cordis:get('web'):register_fetch({
@@ -220,15 +220,23 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
                 unconfined = true,
                 fetch = function() error("must not run inside sandbox") end,
             })
+            C.cordis:get('web'):register_search({
+                id = "remote-search",
+                unconfined = true,
+                search = function() error("search must not run inside sandbox") end,
+            })
             return mare.exec.run({ sandbox = { level = "workspace-write", network = false } }, function()
                 local tok = mare.task.token()
-                local ok, err = pcall(function() return C.cordis:get('web'):fetch("https://example.test", { cancel = function() return tok end }) end)
-                return ok, tostring(err)
+                local cancel = function() return tok end
+                local ok_f, err_f = pcall(function() return C.cordis:get('web'):fetch("https://example.test", { cancel = cancel }) end)
+                local ok_s, err_s = pcall(function() return C.cordis:get('web'):search({ "query" }, { cancel = cancel }) end)
+                return ok_f, tostring(err_f), ok_s, tostring(err_s)
             end)
         "#,
         )
         .await;
         assert!(!ok && err.contains("WEB_UNCONFINED_DENIED"), "{err}");
+        assert!(!ok_search && err_search.contains("WEB_UNCONFINED_DENIED"), "{err_search}");
         h.shutdown().await;
     })
     .await
@@ -369,12 +377,12 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
             bool,
         ) = eval(
             &h,
-            r#"
-            local listed = C.cordis:get('web'):list_providers("fetch")
-            local sel_id = listed.reason
-            for _, p in ipairs(listed.data) do if p.selected then sel_id = p.id end end
+            &format!(
+                r#"
+            {LUA_SELECTED_ID}
+            local sel_id = selected_id(C.cordis:get('web'):list_providers("fetch"))
             local tok = mare.task.token()
-            local opts = { cancel = function() return tok end }
+            local opts = {{ cancel = function() return tok end }}
             local plain = C.cordis:get('web'):fetch(BASE .. "/plain", opts)
             local html = C.cordis:get('web'):fetch(BASE .. "/html", opts)
             local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/binary", opts) end)
@@ -383,7 +391,8 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
             assert(not ok_nf)
             local long = C.cordis:get('web'):fetch(BASE .. "/long", opts)
             return tostring(sel_id), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
-        "#,
+        "#
+            ),
         )
         .await;
         assert_eq!(sel_id, "http-text");
@@ -534,6 +543,10 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let bad_timeout = c.call("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
     assert_eq!(bad_timeout["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout}");
 
+    let bad_timeout_high =
+        c.call("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 300_001 }), |_| json!(null));
+    assert_eq!(bad_timeout_high["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout_high}");
+
     let empty_queries = c.call("web.search", json!({ "queries": [] }), |_| json!(null));
     assert_eq!(empty_queries["error"]["data"]["code"], json!("invalid_arguments"), "{empty_queries}");
 
@@ -543,29 +556,171 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 
-    std::fs::write(
-        home.join("config/init.lua"),
-        "mare.setup { model = \"faux/echo\", peer = { allow = { \"web.*\" } } }\n",
-    )
-    .unwrap();
-    let mut peer_child = mare_cmd()
-        .args(["--peer", "--yolo", "--no-session", "--rpc"])
-        .env("MARE_HOME", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    // Case 1: without peer.allow granting `web.*`, a real PeerClient on the UNIX socket is refused.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let peer_home = root.path().join("home");
+        std::fs::create_dir_all(peer_home.join("config")).unwrap();
+        std::fs::write(peer_home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+        std::fs::write(root.path().join("faux.json"), "[]").unwrap();
+        let env = std::collections::BTreeMap::from([
+            ("MARE_HOME".to_string(), peer_home.display().to_string()),
+            ("MARE_FAUX_SCRIPT".to_string(), root.path().join("faux.json").display().to_string()),
+        ]);
+        let mut host = crate::common::rpc::RpcClient::spawn(
+            &["--rpc", "--peer", "--yolo", "--no-session", "--model", "faux/echo"],
+            &env,
+            root.path(),
+        );
+        let init_host = host.call("initialize", json!({}));
+        let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
+        let pinit = peer.call(
+            "initialize",
+            json!({
+                "protocolVersion": init_host["protocolVersion"],
+                "capabilities": { "web": true },
+            }),
+        );
+        assert!(pinit.get("result").is_some(), "peer initialize failed: {pinit}");
+        let reg_denied = peer.call("web.register", json!({ "kind": "fetch", "id": "peer-denied" }));
+        assert_eq!(
+            reg_denied["error"]["data"]["code"],
+            json!("method_not_found"),
+            "unpermitted peer must be denied: {reg_denied}"
+        );
+        assert!(
+            reg_denied["error"]["message"].as_str().unwrap_or("").contains("not allowed on the peer socket"),
+            "{reg_denied}"
+        );
+        let fetch_denied = peer.call("web.fetch", json!({ "url": "https://example.test" }));
+        assert_eq!(
+            fetch_denied["error"]["data"]["code"],
+            json!("denied"),
+            "unpermitted peer fetch must be denied: {fetch_denied}"
+        );
+        assert!(
+            fetch_denied["error"]["message"].as_str().unwrap_or("").contains("not allowed on this connection"),
+            "{fetch_denied}"
+        );
+        drop(peer);
+        host.shutdown_and_wait();
+    }
+
+    // Case 2: real PeerClient with `peer.allow = { "web.*", "services.call" }` can register/list/unregister
+    // via `act_for(None, ...)`, yet both `services.call` and `PeerClient` `web.fetch` remain confined under
+    // `--permission read-only` (running `run_host_query` and primary `approval.request`), and `WEB_INVALID_RESULT`
+    // maps to `invalid_result`.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let peer_home = root.path().join("home");
+        std::fs::create_dir_all(peer_home.join("config/plugins/web-err-probe")).unwrap();
+        std::fs::write(
+            peer_home.join("config/init.lua"),
+            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "services.call" } } }"#,
+        )
         .unwrap();
-    let mut peer = LineRpc::new(BufReader::new(peer_child.stdout.take().unwrap()), peer_child.stdin.take().unwrap());
-    peer.call("initialize", json!({ "capabilities": { "web": true } }), |_| json!(null));
-    let reg = peer.call("web.register", json!({ "kind": "fetch", "id": "peer-owned" }), |_| json!(null));
-    assert!(reg["error"].is_null(), "permitted peer must be allowed to web.register: {reg}");
-    let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
-    assert!(
-        listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["id"] == "peer-owned")),
-        "peer registration missing from web.list_providers: {listed}"
-    );
-    peer.call("web.unregister", json!({ "kind": "fetch", "id": "peer-owned" }), |_| json!(null));
-    peer.call("shutdown", json!({}), |_| json!(null));
-    let _ = peer_child.wait();
+        std::fs::write(
+            peer_home.join("config/plugins/web-err-probe/init.lua"),
+            r#"return {
+    name = "web-err-probe",
+    inject = { "web" },
+    apply = function(ctx)
+        ctx.web:register_search({
+            id = "err-probe",
+            search = function()
+                error("WEB_INVALID_RESULT: malformed search payload", 0)
+            end,
+        })
+    end,
+}"#,
+        )
+        .unwrap();
+        std::fs::write(root.path().join("faux.json"), "[]").unwrap();
+        let env = std::collections::BTreeMap::from([
+            ("MARE_HOME".to_string(), peer_home.display().to_string()),
+            ("MARE_FAUX_SCRIPT".to_string(), root.path().join("faux.json").display().to_string()),
+        ]);
+        let mut host = crate::common::rpc::RpcClient::spawn(
+            &[
+                "--rpc",
+                "--peer",
+                "--permission",
+                "read-only",
+                "--approval-policy",
+                "ask",
+                "--no-session",
+                "--model",
+                "faux/echo",
+            ],
+            &env,
+            root.path(),
+        );
+        let init_host = host.call("initialize", json!({ "capabilities": { "approvals": true } }));
+
+        let inv_res = host.call_err("web.search", json!({ "queries": ["bad-result"] }));
+        assert_eq!(
+            inv_res["data"]["code"],
+            json!("invalid_result"),
+            "WEB_INVALID_RESULT must map to invalid_result: {inv_res}"
+        );
+
+        let svc_err = host.call_err(
+            "services.call",
+            json!({ "service": "web", "method": "fetch", "arguments": { "url": "http://93.184.216.34/plain" } }),
+        );
+        assert_eq!(host.approvals.len(), 1, "services.call web.fetch must ask primary approval: {svc_err}");
+        assert!(svc_err["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{svc_err}");
+
+        let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
+        let pinit = peer.call(
+            "initialize",
+            json!({
+                "protocolVersion": init_host["protocolVersion"],
+                "capabilities": { "web": true },
+            }),
+        );
+        assert!(pinit.get("result").is_some(), "peer initialize failed: {pinit}");
+
+        let reg = peer.call("web.register", json!({ "kind": "fetch", "id": "peer-owned" }));
+        assert!(reg.get("error").is_none(), "permitted peer must be allowed to web.register: {reg}");
+        let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }));
+        assert!(
+            listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["id"] == "peer-owned")),
+            "peer registration missing from web.list_providers: {listed}"
+        );
+        let unreg = peer.call("web.unregister", json!({ "kind": "fetch", "id": "peer-owned" }));
+        assert!(unreg.get("error").is_none(), "permitted peer must unregister its provider: {unreg}");
+
+        let peer_ro_local = peer.call("web.fetch", json!({ "url": "http://127.0.0.1:1/plain" }));
+        assert!(
+            peer_ro_local["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"),
+            "peer web.fetch must enforce read-only sandbox: {peer_ro_local}"
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let peer_handle = std::thread::spawn(move || {
+            let resp = peer.call("web.fetch", json!({ "url": "http://93.184.216.34/plain" }));
+            let _ = tx.send((peer, resp));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let peer_pub = loop {
+            if let Ok((_, resp)) = rx.try_recv() {
+                break resp;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("timed out waiting for peer web.fetch approval flow");
+            }
+            if let Some(msg) = host.read_timeout(std::time::Duration::from_millis(100)) {
+                host.dispatch(msg);
+            }
+        };
+        peer_handle.join().unwrap();
+        assert_eq!(host.approvals.len(), 2, "real PeerClient web.fetch must ask primary approval: {peer_pub}");
+        assert!(
+            peer_pub["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"),
+            "denied peer web.fetch approval must block URL: {peer_pub}"
+        );
+
+        host.shutdown_and_wait();
+    }
 }

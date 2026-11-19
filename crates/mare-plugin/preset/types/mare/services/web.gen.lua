@@ -8,7 +8,7 @@ local M = {}
 --- Fetch a URL using the currently selected fetch backend under active sandbox limits.
 ---@param url string
 ---@param opts? {timeout_ms?: integer, cancel?: (fun(): mare.Token|nil)}
----@return {content: string, content_type?: string, requested_url: string, status?: integer, truncated?: boolean, url?: string}
+---@return mare.WebFetchResult
 function M:fetch(url, opts) end
 
 --- Registered web backends of `kind` sorted by id, each marked `selected` when active.
@@ -29,5 +29,5 @@ function M:register_search(backend) end
 --- Search the web using the currently selected search backend under active sandbox limits.
 ---@param queries string[]
 ---@param opts? {timeout_ms?: integer, cancel?: (fun(): mare.Token|nil)}
----@return {content?: string, sources: {published_at?: string, snippet?: string, summary?: string, title?: string, url: string}[], truncated?: boolean}
+---@return mare.WebSearchResult
 function M:search(queries, opts) end

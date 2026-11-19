@@ -1814,7 +1814,7 @@ Result:
 | `timeout_ms` | `integer` |  |  |
 | `url` | `string` | yes |  |
 
-Result: `object`
+Result: `mare.WebFetchResult`
 
 #### `web.list_providers`
 
@@ -1840,7 +1840,7 @@ Result: `OkResult`
 | `queries` | `string[]` | yes |  |
 | `timeout_ms` | `integer` |  |  |
 
-Result: `object`
+Result: `mare.WebSearchResult`
 
 #### `web.unregister`
 

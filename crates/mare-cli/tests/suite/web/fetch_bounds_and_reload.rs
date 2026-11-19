@@ -189,11 +189,15 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let opts = lua.create_table().unwrap();
         opts.set("cancel", lua.create_function(move |_, ()| Ok(tok.as_ref().clone())).unwrap()).unwrap();
         let req = lua.create_string("http://slow-dns.test/").unwrap();
-        let err_dns = h
-            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![mlua::Value::String(req), mlua::Value::Table(opts)]))
-            .await
-            .unwrap_err()
-            .to_string();
+        let err_dns = call_service_confined(
+            &h,
+            "web",
+            "fetch",
+            mlua::MultiValue::from_vec(vec![mlua::Value::String(req), mlua::Value::Table(opts)]),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         let dns_elapsed = start.elapsed();
         mare_binding::netauth::set_resolver_delay(None);
         assert!(err_dns.contains("WEB_FETCH_TIMEOUT"), "{err_dns}");
@@ -313,7 +317,8 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let cancel_ud = lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap();
         opts.set("cancel", lua.create_function(move |_, ()| Ok(cancel_ud.clone())).unwrap()).unwrap();
         let req = lua.create_string(format!("http://127.0.0.1:{port_cancel}/")).unwrap();
-        let call = h_cancel.call_service_confined(
+        let call = call_service_confined(
+            &h_cancel,
             "web",
             "fetch",
             mlua::MultiValue::from_vec(vec![mlua::Value::String(req), mlua::Value::Table(opts)]),

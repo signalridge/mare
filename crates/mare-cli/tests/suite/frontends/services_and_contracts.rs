@@ -1898,3 +1898,138 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     drop(peer);
     client.shutdown_and_wait();
 }
+
+/// Non-web verification of `MethodSpec::confined`: any contract declaring `confined = true` has its
+/// direct RPC and `services.call` exports run inside `mare_binding::exec_ctx::run_host_query`
+/// (with `mare.exec.current()` populated), while `confined = false` does not.
+#[tokio::test]
+async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_ALLOW_LIVE", "1");
+        let dir = env.config_dir().join("plugins/confined-probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("init.lua"),
+            r#"return {
+    name = "confined-probe",
+    provide = { "confined_probe" },
+    contracts = {
+        confined_probe = {
+            doc = "Test contract for MethodSpec::confined.",
+            methods = {
+                confined_state = {
+                    doc = "Runs inside host query execution context.",
+                    expose = "both",
+                    access = "peer",
+                    confined = true,
+                    params = { type = "object", properties = {}, additionalProperties = false },
+                    order = {},
+                    result = {
+                        type = "object",
+                        properties = { active = { type = "boolean" }, sandbox_level = { type = "string" } },
+                        required = { "active", "sandbox_level" },
+                        additionalProperties = false,
+                    },
+                },
+                open_state = {
+                    doc = "Runs without confined host query wrapper.",
+                    expose = "both",
+                    access = "peer",
+                    params = { type = "object", properties = {}, additionalProperties = false },
+                    order = {},
+                    result = {
+                        type = "object",
+                        properties = { active = { type = "boolean" }, sandbox_level = { type = "string" } },
+                        required = { "active", "sandbox_level" },
+                        additionalProperties = false,
+                    },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        require("mare_lib").service(ctx, "confined_probe", {
+            confined_state = function()
+                local cur = mare.exec.current()
+                return {
+                    active = cur ~= nil,
+                    sandbox_level = (cur and cur.sandbox and cur.sandbox.level) or "none",
+                }
+            end,
+            open_state = function()
+                local cur = mare.exec.current()
+                return {
+                    active = cur ~= nil,
+                    sandbox_level = (cur and cur.sandbox and cur.sandbox.level) or "none",
+                }
+            end,
+        })
+    end,
+}"#,
+        )
+        .unwrap();
+
+        let mut b = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } }));
+        b.opts.mode = mare_shared::ui::Mode::Rpc;
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut rpc_call = async |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                    .await
+                    .expect("RPC response timed out")
+                    .unwrap()
+                    .expect("RPC stream closed");
+                let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                    return msg;
+                }
+            }
+        };
+
+        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        assert!(init.get("result").is_some(), "{init}");
+
+        let direct = rpc_call(2, "confined_probe.confined_state", json!({})).await;
+        assert_eq!(direct["result"], json!({ "active": true, "sandbox_level": "read-only" }), "{direct}");
+
+        let via_services = rpc_call(
+            3,
+            "services.call",
+            json!({ "service": "confined_probe", "method": "confined_state", "arguments": {} }),
+        )
+        .await;
+        assert_eq!(via_services["result"], json!({ "active": true, "sandbox_level": "read-only" }), "{via_services}");
+
+        let open = rpc_call(4, "confined_probe.open_state", json!({})).await;
+        assert_eq!(open["result"], json!({ "active": false, "sandbox_level": "none" }), "{open}");
+
+        let _ = rpc_call(5, "shutdown", json!({})).await;
+        stop.cancel();
+        drop(cli_w);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv_task).await;
+        h.shutdown().await;
+    })
+    .await;
+}

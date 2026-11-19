@@ -6,6 +6,26 @@ use serde_json::json;
 
 use crate::common::*;
 
+const LUA_SELECTED_ID: &str = "local function selected_id(res) for _, p in ipairs(res.data) do if p.selected then return p.id end end return res.reason end";
+
+async fn call_service_confined(
+    h: &mare_host::Host,
+    service: &str,
+    method: &str,
+    args: mlua::MultiValue,
+) -> anyhow::Result<mlua::MultiValue> {
+    let mlua::Value::Table(t) =
+        h.kernel.service(service).ok_or_else(|| anyhow::anyhow!("missing service {service}"))?
+    else {
+        anyhow::bail!("service {service} is not a table");
+    };
+    let f: mlua::Function = t.get(method)?;
+    let mut a = mlua::MultiValue::new();
+    a.push_back(mlua::Value::Table(t));
+    a.extend(args);
+    Ok(mare_binding::exec_ctx::run_host_query(h.lua(), &h.cwd, f, a).await?)
+}
+
 fn resp_with(status: u16, content_type: &str, body: impl Into<String>) -> Resp {
     let mut r = Resp::status(status, body);
     r.headers = vec![("content-type".into(), content_type.into())];

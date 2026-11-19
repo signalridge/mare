@@ -8,7 +8,7 @@
 ---@field call_id? string
 ---@field model? table
 ---@class mare.WebSearchResult
----@field sources {url:string,title?:string,summary?:string,snippet?:string,published_at?:string}[]
+---@field sources {published_at?:string,snippet?:string,summary?:string,title?:string,url:string}[]
 ---@field content? string
 ---@field truncated? boolean
 ---@class mare.WebFetchResult

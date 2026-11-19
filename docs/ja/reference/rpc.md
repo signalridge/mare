@@ -1814,7 +1814,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `timeout_ms` | `integer` |  |  |
 | `url` | `string` | はい |  |
 
-結果: `object`
+結果: `mare.WebFetchResult`
 
 #### `web.list_providers`
 
@@ -1840,7 +1840,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `queries` | `string[]` | はい |  |
 | `timeout_ms` | `integer` |  |  |
 
-結果: `object`
+結果: `mare.WebSearchResult`
 
 #### `web.unregister`
 

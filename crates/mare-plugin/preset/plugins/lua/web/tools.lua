@@ -94,7 +94,6 @@ return function(ctx, cfg, svc, web, has_selected)
 			},
 			execute = function(args, tctx)
 				local ok, result = pcall(function()
-					tctx.model = model()
 					if kind == "search" then
 						assert(
 							#args.queries > 0 and #args.queries <= cfg.search_max_queries,

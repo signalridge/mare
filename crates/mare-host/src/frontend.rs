@@ -31,11 +31,11 @@ impl Host {
         Ok(f.call_async::<MultiValue>(a).await?)
     }
 
-    /// Call `service:method(...)` with the root ctx as caller inside a frozen execution context
-    /// that enforces the session's active sandbox policy.
-    pub async fn call_service_confined(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+    /// Call `service:method(...)` with the root ctx as caller inside an `ephemeral-read-only`
+    /// frozen execution context (read-only, no network).
+    pub async fn call_service_ephemeral(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
         let (f, a) = self.resolve_service_call(service, method, args)?;
-        Ok(mare_binding::exec_ctx::run_host_query(self.lua(), &self.cwd, f, a).await?)
+        Ok(mare_binding::exec_ctx::run_host_ephemeral_query(self.lua(), &self.cwd, f, a).await?)
     }
 
     fn json(&self, v: &serde_json::Value) -> Result<Value> {

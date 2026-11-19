@@ -21,6 +21,7 @@ local web_search_result = object({
 	content = string,
 	truncated = boolean,
 }, { "sources" })
+web_search_result.title = "mare.WebSearchResult"
 local web_fetch_result = object({
 	requested_url = string,
 	url = string,
@@ -29,6 +30,7 @@ local web_fetch_result = object({
 	content = string,
 	truncated = boolean,
 }, { "requested_url", "content" })
+web_fetch_result.title = "mare.WebFetchResult"
 return {
 	["web"] = {
 		doc = "Web search and URL retrieval service backed by registered providers.",

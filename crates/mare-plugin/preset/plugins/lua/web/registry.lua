@@ -23,17 +23,18 @@ return function(ctx, cfg, svc)
 			or stripped:match("^WEB_FETCH_TIMEOUT")
 		then
 			code = "timed_out"
-		elseif stripped:match("^WEB_INVALID_") or stripped:match("^WEB_DUPLICATE_PROVIDER") then
-			code = "invalid_arguments"
-		elseif stripped:match("^WEB_UNSUPPORTED_") then
-			code = "unsupported"
 		elseif
-			stripped:match("^WEB_DECODE_ERROR")
+			stripped:match("^WEB_INVALID_RESULT")
+			or stripped:match("^WEB_DECODE_ERROR")
 			or stripped:match("^WEB_HTML_ERROR")
 			or stripped:match("^WEB_RESPONSE_TOO_LARGE")
 			or stripped:match("^WEB_RESULT_TOO_LARGE")
 		then
 			code = "invalid_result"
+		elseif stripped:match("^WEB_INVALID_") or stripped:match("^WEB_DUPLICATE_PROVIDER") then
+			code = "invalid_arguments"
+		elseif stripped:match("^WEB_UNSUPPORTED_") then
+			code = "unsupported"
 		elseif stripped:match("^WEB_") then
 			code = "unavailable"
 		else
@@ -171,7 +172,7 @@ return function(ctx, cfg, svc)
 				lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: queries must be a dense array")
 			end
 		end
-		local caller_cancel = type(opts.cancel) == "function" and opts.cancel() or opts.cancel
+		local caller_cancel = opts.cancel and opts.cancel()
 		if caller_cancel and caller_cancel:is_cancelled() then
 			lib.fail("cancelled", "WEB_CANCELLED")
 		end
