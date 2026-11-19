@@ -100,6 +100,16 @@ return {
 			return capped, start + #capped, dropped or cut
 		end
 
+		local function finished_status(session)
+			if session.cancelled then
+				return "cancelled"
+			end
+			if session.exit_code == 0 and session.exit_signal == nil then
+				return "completed"
+			end
+			return "failed"
+		end
+
 		local function snapshot(session, opts)
 			local out = {
 				terminal_id = session.id,
@@ -110,7 +120,7 @@ return {
 				status = session.status,
 				exit_code = session.exit_code,
 				exit_signal = session.exit_signal,
-				cursor = session.cursor,
+				output_offset = session.cursor,
 				truncated = session.truncated,
 			}
 			if session.emulate then
@@ -148,24 +158,34 @@ return {
 		end
 
 		local function close_session(bucket, session, grace_ms)
-			local res = session.pty:stop({ grace_ms = grace_ms })
+			local was_running = session.status == "running"
+			if was_running then
+				session.cancelled = true
+				local res = session.pty:stop({ grace_ms = grace_ms })
+				if res.stop_unconfirmed then
+					session.cancelled = false
+					lib.fail("terminal.stop_unconfirmed", "terminal process group did not confirm termination")
+				end
+			else
+				pcall(session.pty.stop, session.pty, { grace_ms = grace_ms })
+			end
 			bucket.sessions[session.id] = nil
 			if session.name and bucket.by_name[session.name] == session.id then
 				bucket.by_name[session.name] = nil
 			end
 			refresh_exit(session)
-			session.status = "exited"
+			if was_running then
+				session.status = "cancelled"
+			elseif session.status == "running" then
+				session.status = finished_status(session)
+			end
 			notify_waiters(session)
 			if session.reader and not session.reader:done() then
 				session.reader:abort()
 			end
-			return {
-				terminal_id = session.id,
-				stopped = res.stopped,
-				stop_unconfirmed = res.stop_unconfirmed,
-				exit_code = session.exit_code,
-				exit_signal = session.exit_signal,
-			}
+			local closed_snap = snapshot(session, { screen = false })
+			bucket.closed[session.id] = closed_snap
+			return closed_snap
 		end
 
 		local registry = lib.owner_registry(ctx, function(bucket)
@@ -179,7 +199,7 @@ return {
 		end, "terminal")
 
 		local function new_bucket()
-			return { sessions = {}, by_name = {}, count = 0 }
+			return { sessions = {}, by_name = {}, closed = {}, count = 0 }
 		end
 
 		local function owner_bucket(caller, create)
@@ -198,17 +218,17 @@ return {
 
 		local service = {}
 
-		function service.open(_, caller, opts)
-			mare.exec.check_mutation("terminal.open")
+		function service.create(_, caller, opts)
+			mare.exec.check_mutation("terminal.create")
 			opts = opts or {}
-			assert(type(opts) == "table", "terminal.open expects an options table")
+			assert(type(opts) == "table", "terminal.create expects an options table")
 			local bucket = owner_bucket(caller, true)
 			local count = 0
 			for _ in pairs(bucket.sessions) do
 				count = count + 1
 			end
 			if count >= MAX_SESSIONS_PER_OWNER then
-				lib.fail("terminal.session_limit", "terminal session limit reached")
+				lib.fail("terminal.terminal_limit_reached", "terminal session limit reached")
 			end
 			local name = opts.name
 			if name ~= nil then
@@ -274,7 +294,7 @@ return {
 						end
 					end
 				end
-				session.status = "exited"
+				session.status = finished_status(session)
 				notify_waiters(session)
 			end)
 			bucket.sessions[id] = session
@@ -288,6 +308,9 @@ return {
 			mare.exec.check_mutation("terminal.send")
 			assert(type(opts) == "table", "terminal.send expects an options table")
 			local _, session = expect_owned(caller, opts.terminal_id)
+			if session.status ~= "running" then
+				lib.fail("terminal.not_running", "terminal is not running: " .. session.id)
+			end
 			local text = opts.text or ""
 			assert(type(text) == "string", "terminal.send text must be a string")
 			if opts.submit == true then
@@ -300,7 +323,7 @@ return {
 			end
 			local max_bytes = resolve_max_bytes(opts.max_bytes)
 			local timed_out = wait_for(session, opts.wait_ms or 0, function()
-				if session.status == "exited" then
+				if session.status ~= "running" then
 					return true
 				end
 				if (session.cursor - start_cursor) >= max_bytes then
@@ -314,10 +337,10 @@ return {
 				end
 				return false
 			end)
-			local output, next_cursor, sliced_trunc = slice_stream(session, start_cursor, max_bytes)
+			local output, next_offset, sliced_trunc = slice_stream(session, start_cursor, max_bytes)
 			local res = snapshot(session, { screen = opts.screen == true, max_bytes = max_bytes })
 			res.output = output
-			res.next_cursor = next_cursor
+			res.next_output_offset = next_offset
 			res.timed_out = timed_out
 			res.truncated = res.truncated or sliced_trunc
 			return res
@@ -328,19 +351,19 @@ return {
 			local _, session = expect_owned(caller, opts.terminal_id)
 			local max_bytes = resolve_max_bytes(opts.max_bytes)
 			if (opts.wait_ms or 0) > 0 then
-				local target_cursor = opts.cursor or session.cursor
+				local target_cursor = opts.output_offset or session.cursor
 				wait_for(session, opts.wait_ms, function()
-					return session.status == "exited" or session.cursor > target_cursor
+					return session.status ~= "running" or session.cursor > target_cursor
 				end)
 			end
 			local res = snapshot(session, { screen = opts.screen == true, max_bytes = max_bytes })
-			if opts.cursor ~= nil then
-				local text, next_cursor, sliced_trunc = slice_stream(session, opts.cursor, max_bytes)
+			if opts.output_offset ~= nil then
+				local text, next_offset, sliced_trunc = slice_stream(session, opts.output_offset, max_bytes)
 				res.text = text
 				res.total_lines = 0
 				res.line_begin = 0
 				res.line_end = 0
-				res.next_cursor = next_cursor
+				res.next_output_offset = next_offset
 				res.truncated = res.truncated or sliced_trunc
 				return res
 			end
@@ -354,16 +377,16 @@ return {
 				res.total_lines = page.total_lines
 				res.line_begin = page.line_begin
 				res.line_end = page.line_end
-				res.next_cursor = session.cursor
+				res.next_output_offset = session.cursor
 				res.truncated = res.truncated or page.truncated
 				return res
 			end
-			local text, next_cursor, sliced_trunc = slice_stream(session, 0, max_bytes)
+			local text, next_offset, sliced_trunc = slice_stream(session, 0, max_bytes)
 			res.text = text
 			res.total_lines = 0
 			res.line_begin = 0
 			res.line_end = 0
-			res.next_cursor = next_cursor
+			res.next_output_offset = next_offset
 			res.truncated = res.truncated or sliced_trunc
 			return res
 		end
@@ -372,37 +395,38 @@ return {
 			mare.exec.check_mutation("terminal.signal")
 			assert(type(opts) == "table", "terminal.signal expects an options table")
 			local _, session = expect_owned(caller, opts.terminal_id)
+			if session.status ~= "running" then
+				lib.fail("terminal.not_running", "terminal is not running: " .. session.id)
+			end
 			assert(type(opts.signal) == "string", "terminal.signal requires signal")
-			local pgid = session.pty:signal(opts.signal)
-			return {
-				terminal_id = session.id,
-				signal = opts.signal,
-				target_pgid = pgid,
-				delivered = true,
-			}
+			session.pty:signal(opts.signal)
+			return {}
 		end
 
 		function service.resize(_, caller, opts)
 			mare.exec.check_mutation("terminal.resize")
 			assert(type(opts) == "table", "terminal.resize expects an options table")
 			local _, session = expect_owned(caller, opts.terminal_id)
+			if session.status ~= "running" then
+				lib.fail("terminal.not_running", "terminal is not running: " .. session.id)
+			end
 			assert(type(opts.cols) == "number" and type(opts.rows) == "number", "cols and rows are required")
 			session.pty:resize(opts.cols, opts.rows)
 			session.cols = opts.cols
 			session.rows = opts.rows
-			return {
-				terminal_id = session.id,
-				cols = session.cols,
-				rows = session.rows,
-				ok = true,
-			}
+			return {}
 		end
 
 		function service.close(_, caller, opts)
 			mare.exec.check_mutation("terminal.close")
 			assert(type(opts) == "table", "terminal.close expects an options table")
-			local bucket, session = expect_owned(caller, opts.terminal_id)
-			return close_session(bucket, session, opts.grace_ms)
+			assert(type(opts.terminal_id) == "string" and opts.terminal_id ~= "", "terminal_id is required")
+			local bucket = owner_bucket(caller, false)
+			if bucket and bucket.closed[opts.terminal_id] then
+				return bucket.closed[opts.terminal_id]
+			end
+			local b, session = expect_owned(caller, opts.terminal_id)
+			return close_session(b, session, opts.grace_ms)
 		end
 
 		function service.list(_, caller)

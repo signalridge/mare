@@ -5421,129 +5421,89 @@
           "type": "integer"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
       "properties": {
+        "alternate_screen": {
+          "type": "boolean"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command_exit_code": {
+          "type": "integer"
+        },
         "exit_code": {
           "type": "integer"
         },
         "exit_signal": {
           "type": "integer"
         },
-        "stop_unconfirmed": {
-          "type": "boolean"
+        "name": {
+          "type": "string"
         },
-        "stopped": {
-          "type": "boolean"
+        "output_offset": {
+          "type": "integer"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "prompt_generation": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
         },
         "terminal_id": {
           "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "view_truncated": {
+          "type": "boolean"
         }
       },
       "required": [
         "terminal_id",
-        "stopped",
-        "stop_unconfirmed"
+        "cols",
+        "rows",
+        "status",
+        "output_offset",
+        "truncated"
       ],
+      "title": "mare.TerminalSessionSnapshot",
       "type": "object"
     }
   },
-  "terminal.list": {
-    "description": "List PTY sessions owned by the caller connection or plugin.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "data": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "alternate_screen": {
-                "type": "boolean"
-              },
-              "cols": {
-                "type": "integer"
-              },
-              "command_exit_code": {
-                "type": "integer"
-              },
-              "cursor": {
-                "type": "integer"
-              },
-              "exit_code": {
-                "type": "integer"
-              },
-              "exit_signal": {
-                "type": "integer"
-              },
-              "name": {
-                "type": "string"
-              },
-              "pid": {
-                "type": "integer"
-              },
-              "prompt_generation": {
-                "type": "integer"
-              },
-              "rows": {
-                "type": "integer"
-              },
-              "screen": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "running",
-                  "exited"
-                ],
-                "type": "string"
-              },
-              "terminal_id": {
-                "type": "string"
-              },
-              "truncated": {
-                "type": "boolean"
-              },
-              "view_truncated": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "terminal_id",
-              "cols",
-              "rows",
-              "status",
-              "cursor",
-              "truncated"
-            ],
-            "title": "mare.TerminalSessionSnapshot",
-            "type": "object"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    }
-  },
-  "terminal.open": {
-    "description": "Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+  "terminal.create": {
+    "description": "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5594,9 +5554,15 @@
         "scrollback_lines": {
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -5610,9 +5576,6 @@
         "command_exit_code": {
           "type": "integer"
         },
-        "cursor": {
-          "type": "integer"
-        },
         "exit_code": {
           "type": "integer"
         },
@@ -5621,6 +5584,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "output_offset": {
+          "type": "integer"
         },
         "pid": {
           "type": "integer"
@@ -5637,7 +5603,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -5656,15 +5624,108 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated"
       ],
       "title": "mare.TerminalSessionSnapshot",
       "type": "object"
     }
   },
+  "terminal.list": {
+    "description": "List PTY sessions owned by the caller connection or plugin.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "alternate_screen": {
+                "type": "boolean"
+              },
+              "cols": {
+                "type": "integer"
+              },
+              "command_exit_code": {
+                "type": "integer"
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "exit_signal": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "output_offset": {
+                "type": "integer"
+              },
+              "pid": {
+                "type": "integer"
+              },
+              "prompt_generation": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "integer"
+              },
+              "screen": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "terminal_id": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "view_truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "terminal_id",
+              "cols",
+              "rows",
+              "status",
+              "output_offset",
+              "truncated"
+            ],
+            "title": "mare.TerminalSessionSnapshot",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
   "terminal.read": {
-    "description": "Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
+    "description": "Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5673,12 +5734,8 @@
           "minimum": 1,
           "type": "integer"
         },
-        "cursor": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "max_bytes": {
-          "description": "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
+          "description": "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
           "maximum": 4194304,
           "minimum": 1,
           "type": "integer"
@@ -5687,11 +5744,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "output_offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "screen": {
           "type": "boolean"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
         },
@@ -5700,10 +5761,14 @@
           "maximum": 60000,
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -5717,9 +5782,6 @@
           "type": "integer"
         },
         "command_exit_code": {
-          "type": "integer"
-        },
-        "cursor": {
           "type": "integer"
         },
         "exit_code": {
@@ -5737,7 +5799,10 @@
         "name": {
           "type": "string"
         },
-        "next_cursor": {
+        "next_output_offset": {
+          "type": "integer"
+        },
+        "output_offset": {
           "type": "integer"
         },
         "pid": {
@@ -5755,7 +5820,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -5780,13 +5847,13 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated",
         "text",
         "total_lines",
         "line_begin",
         "line_end",
-        "next_cursor"
+        "next_output_offset"
       ],
       "type": "object"
     }
@@ -5809,31 +5876,11 @@
           "type": "integer"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
-        }
-      },
-      "required": [
-        "terminal_id",
-        "cols",
-        "rows"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "cols": {
-          "type": "integer"
         },
-        "ok": {
-          "type": "boolean"
-        },
-        "rows": {
-          "type": "integer"
-        },
-        "terminal_id": {
+        "session_id": {
           "type": "string"
         }
       },
@@ -5841,8 +5888,13 @@
         "terminal_id",
         "cols",
         "rows",
-        "ok"
+        "session_id"
       ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   },
@@ -5864,7 +5916,7 @@
           "type": "boolean"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
         },
@@ -5876,10 +5928,14 @@
           "maximum": 60000,
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -5895,9 +5951,6 @@
         "command_exit_code": {
           "type": "integer"
         },
-        "cursor": {
-          "type": "integer"
-        },
         "exit_code": {
           "type": "integer"
         },
@@ -5907,11 +5960,14 @@
         "name": {
           "type": "string"
         },
-        "next_cursor": {
+        "next_output_offset": {
           "type": "integer"
         },
         "output": {
           "type": "string"
+        },
+        "output_offset": {
+          "type": "integer"
         },
         "pid": {
           "type": "integer"
@@ -5928,7 +5984,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -5950,10 +6008,10 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated",
         "output",
-        "next_cursor",
+        "next_output_offset",
         "timed_out"
       ],
       "type": "object"
@@ -5975,46 +6033,24 @@
           "type": "string"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
-        }
-      },
-      "required": [
-        "terminal_id",
-        "signal"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "delivered": {
-          "type": "boolean"
         },
-        "signal": {
-          "enum": [
-            "SIGINT",
-            "SIGTERM",
-            "SIGKILL",
-            "SIGTSTP",
-            "SIGHUP"
-          ],
-          "type": "string"
-        },
-        "target_pgid": {
-          "type": "integer"
-        },
-        "terminal_id": {
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
         "terminal_id",
         "signal",
-        "target_pgid",
-        "delivered"
+        "session_id"
       ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   },

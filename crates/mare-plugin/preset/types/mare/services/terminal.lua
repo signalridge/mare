@@ -6,11 +6,11 @@
 ---@field pid? integer
 ---@field cols integer
 ---@field rows integer
----@field status "running"|"exited"
+---@field status "running"|"completed"|"failed"|"cancelled"
 ---@field exit_code? integer
 ---@field exit_signal? integer
 ---@field command_exit_code? integer
----@field cursor integer
+---@field output_offset integer
 ---@field truncated boolean
 ---@field screen? string
 ---@field view_truncated? boolean

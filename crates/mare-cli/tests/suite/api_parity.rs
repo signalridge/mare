@@ -1103,7 +1103,7 @@ fn generated_declarations_keep_lua_only_types() {
     }
     assert!(mcp.contains("mare.McpServerStatus"), "mcp.gen.lua lost mare.McpServerStatus: {mcp}");
     let terminal = std::fs::read_to_string(dir.join("terminal.gen.lua")).unwrap();
-    for method in ["open", "send", "read", "signal", "resize", "close", "list"] {
+    for method in ["create", "send", "read", "signal", "resize", "close", "list"] {
         let declaration = terminal.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
         assert!(declaration.is_some(), "terminal.gen.lua has no {method}");
     }
@@ -1240,7 +1240,7 @@ fn terminal_contract_declares_terminal_id_access_and_max_bytes() {
     assert!(term.full, "terminal must have a full contract, not name-only");
 
     for (method, expected_access) in [
-        ("open", "primary"),
+        ("create", "primary"),
         ("send", "primary"),
         ("read", "peer"),
         ("signal", "primary"),
@@ -1653,17 +1653,8 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXPECTED_CONFINED: &[&str] = &["web.fetch", "web.search"];
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
-    const EXEMPT_BOOL_RESULT: &[&str] = &[
-        "jobs.kill",
-        "message.append",
-        "subagent.cancel",
-        "subagent.steer",
-        "terminal.close",
-        "terminal.resize",
-        "terminal.signal",
-    ];
-    const EXEMPT_NEXT_CURSOR: &[&str] =
-        &["mcp.list_resources", "mcp.list_servers", "terminal.read", "terminal.send", "web.list_providers"];
+    const EXEMPT_BOOL_RESULT: &[&str] = &["jobs.kill", "message.append", "subagent.cancel", "subagent.steer"];
+    const EXEMPT_NEXT_CURSOR: &[&str] = &["mcp.list_resources", "mcp.list_servers", "web.list_providers"];
     const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
         "agent.queue_clear",
@@ -1684,7 +1675,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_snapshot",
         "web.list_providers",
     ];
-    const EXEMPT_NON_STRING_CURSOR: &[&str] = &["terminal.list", "terminal.open", "terminal.read", "terminal.send"];
+    const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
         "agent.abort",
         "agent.abort_turn",
@@ -1694,23 +1685,13 @@ fn contract_vocabulary_and_shape_invariants() {
         "pkg.remove",
         "session.open_transcript",
         "subagent.spawn",
-        "terminal.open",
         "theme.override",
         "ui.markdown_cancel",
         "ui.markdown_document",
         "ui.markdown_forget",
         "ui.markdown_snapshot",
     ];
-    const EXEMPT_STATUS_ENUM: &[&str] = &[
-        "jobs.list",
-        "message.append",
-        "session.list",
-        "session.update",
-        "terminal.list",
-        "terminal.open",
-        "terminal.read",
-        "terminal.send",
-    ];
+    const EXEMPT_STATUS_ENUM: &[&str] = &["jobs.list", "message.append", "session.list", "session.update"];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[
@@ -1724,13 +1705,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "subagent.spawn",
         "subagent.steer",
         "subagent.wait",
-        "terminal.close",
-        "terminal.list",
-        "terminal.open",
-        "terminal.read",
-        "terminal.resize",
-        "terminal.send",
-        "terminal.signal",
     ];
     const EXEMPT_LOCAL_ACCESS: &[&str] = &[
         "agent.abort",
