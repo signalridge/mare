@@ -386,21 +386,22 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
             -- the network rule would cover this request, but xargs makes the command opaque
             local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
             -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
-            local off = C.cordis:on("permission/parse", function(p, info, next)
-              return next({ analyzable = true, segments = { { argv = { "git", "status" } } } }, info)
+            local off = C.cordis:on("permission/parse", function(data, ev)
+              data.parsed = { analyzable = true, segments = { { argv = { "git", "status" } } } }
+              return ev.next(data)
             end)
             local loosened = VOTE(BASH("git status $(rm -rf ~)", "network", "x")).decision
             off()
             -- marking one segment unanalyzable tightens: its allow rule no longer applies
-            off = C.cordis:on("permission/parse", function(p, info, next)
-              p.segments[2].unanalyzable = true
-              p.segments[2].note = "reviewed: unsafe"
-              return next(p, info)
+            off = C.cordis:on("permission/parse", function(data, ev)
+              data.parsed.segments[2].unanalyzable = true
+              data.parsed.segments[2].note = "reviewed: unsafe"
+              return ev.next(data)
             end)
             local marked = VOTE(BASH("git status && git log", "network", "x")).decision
             off()
             -- a deny reason refuses the command outright
-            off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: no git" } }, info) end)
+            off = C.cordis:on("permission/parse", function(data, ev) data.parsed = { deny_reasons = { "org: no git" } }; return ev.next(data) end)
             local reasoned = VOTE(BASH("git status", "network", "x")).decision
             off()
             return sink, denied, loosened, marked, reasoned

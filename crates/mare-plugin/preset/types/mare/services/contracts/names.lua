@@ -1,6 +1,8 @@
 ---@meta _
 -- Name-only contracts of the domains that have not migrated to full contracts yet. Part of the built-in contracts (see contracts/schema.lua).
-local _ = ...
+local S = ...
+local object, string, integer, boolean = S.object, S.string, S.integer, S.boolean
+local open_object = { type = "object", additionalProperties = true }
 return {
 	["approvals"] = {
 		essential = true,
@@ -19,11 +21,65 @@ return {
 		},
 		optional = {},
 	},
-	["changes"] = { required = { "turns", "diffs", "rewind" }, optional = {} },
+	["changes"] = {
+		required = { "turns", "diffs", "rewind" },
+		optional = {},
+		events = {
+			["rewound"] = {
+				doc = "Workspace file changes were rewound to an earlier turn.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					turn = integer,
+					restored = { type = "array", items = string },
+					conflicts = { type = "array", items = string },
+					missing = { type = "array", items = string },
+					refused = { type = "array", items = string },
+					failed = { type = "array", items = open_object },
+				}, { "turn" }, true),
+			},
+		},
+	},
 	["compact"] = {
 		required = { "run", "register_stage", "measure", "abort" },
 		optional = { "threshold", "busy", "offload_images" },
 		events = {
+			["approaching"] = {
+				doc = "Context token usage crossed the near-threshold warning watermark.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					tokens = { type = { "integer", "number" } },
+					threshold = { type = { "integer", "number" } },
+				}, { "tokens", "threshold" }),
+			},
+			["before"] = {
+				doc = "Pre-compaction bail hook before starting a compaction pass.",
+				mode = "bail",
+				expose = "spi",
+				data = object({
+					reason = string,
+					tokens = { type = { "integer", "number" } },
+					threshold = { type = { "integer", "number" } },
+				}, { "reason", "tokens" }),
+			},
+			["idle"] = {
+				doc = "Compaction became idle after clearing or settling state.",
+				mode = "emit",
+				expose = "lua",
+				data = object({}),
+			},
+			["summary-error"] = {
+				doc = "Compaction summarization failed; listeners may supply an alternate summary.",
+				mode = "waterfall",
+				expose = "spi",
+				data = object({
+					error = string,
+					kind = string,
+					messages = { type = "array", items = open_object },
+				}, { "error", "kind", "messages" }, true),
+				result = object({ summary = string }, nil, true),
+			},
 			started = {
 				doc = "Context compaction started.",
 				mode = "emit",
@@ -97,8 +153,47 @@ return {
 			"preview",
 		},
 		optional = {},
+		events = {
+			["report"] = {
+				doc = "Context breakdown report built for inspection.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+			["system"] = {
+				doc = "Post-process the assembled system prompt text.",
+				mode = "waterfall",
+				expose = "spi",
+				data = object({ text = string, model = open_object }, { "text" }, true),
+				result = object({ text = string }, nil, true),
+			},
+			["transform"] = {
+				doc = "Transform outbound message history before each LLM request.",
+				mode = "waterfall",
+				expose = "spi",
+				data = object({
+					messages = { type = "array", items = open_object },
+					model = open_object,
+				}, { "messages" }, true),
+				result = object({
+					messages = { type = "array", items = open_object },
+					model = open_object,
+				}, nil, true),
+			},
+		},
 	},
-	["copy"] = { required = { "last", "text", "write", "response", "blocks", "align_tables" }, optional = {} },
+	["copy"] = {
+		required = { "last", "text", "write", "response", "blocks", "align_tables" },
+		optional = {},
+		events = {
+			["request"] = {
+				doc = "Request the copy service to copy text to the clipboard or output.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ text = string, kind = string, from = string }, { "text" }, true),
+			},
+		},
+	},
 	["images"] = { required = { "show" }, optional = {} },
 	["permissions"] = {
 		essential = true,
@@ -121,7 +216,23 @@ return {
 		},
 		optional = {},
 	},
-	["review"] = { required = { "run", "viewer" }, optional = {} },
+	["review"] = {
+		required = { "run", "viewer" },
+		optional = {},
+		events = {
+			["completed"] = {
+				doc = "Automated code review run completed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					target = open_object,
+					hint = string,
+					text = string,
+					error = string,
+				}, { "text" }, true),
+			},
+		},
+	},
 	["tools"] = {
 		essential = true,
 		required = {
@@ -182,6 +293,36 @@ return {
 			executor = "allow",
 			register_search_source = "allow",
 		},
+		events = {
+			["executors-changed"] = {
+				doc = "Registered tool executor backends changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({
+					id = string,
+					kind = { type = "string", enum = { "registered", "removed" } },
+					api_version = integer,
+				}, { "id", "kind" }),
+			},
+			["loaded"] = {
+				doc = "Deferred tools were dynamically loaded via tool_search.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ tools = { type = "array", items = string } }, { "tools" }),
+			},
+		},
 	},
-	["update-check"] = { required = { "check" }, optional = {} },
+	["update-check"] = {
+		required = { "check" },
+		optional = {},
+		events = {
+			["available"] = {
+				doc = "A newer release version was found by update-check.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+		},
+	},
 }

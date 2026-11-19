@@ -180,7 +180,7 @@ async fn theme_palette_is_extendable_and_hookable() {
             assert_eq!(got.to_lowercase(), "#123456", "colors option overrides a palette key");
         }
         expose(&h);
-        exec(&h, r##"C.cordis:on("theme/palette", function(c, next) c.accent = "#abcdef"; return next(c) end)"##).await;
+        exec(&h, r##"C.cordis:on("theme/palette", function(data, ev) data.palette.accent = "#abcdef"; return ev.next(data) end)"##).await;
         h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
         let accent: String = eval(&h, r#"return tostring((mare.ui.style("MareAccent") or {}).fg)"#).await;
         assert_eq!(accent.to_lowercase(), "#abcdef", "theme/palette hook applied");

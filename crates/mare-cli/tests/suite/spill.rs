@@ -176,14 +176,15 @@ async fn result_waterfall_observes_full_text_before_truncation() {
             r#"
             local body = string.rep("line\n", 20000)
             local saw, recovery, budget_owner = false
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name ~= "spill-contract" then return next(result) end
+            C.cordis:on("tool/result", function(data, ev)
+                local result, call, budget = data.result, data.call, data.operation
+                if call.name ~= "spill-contract" then return ev.next(data) end
                 saw = result.content == body and budget.max_bytes > 0
                 budget_owner = budget.session_id or "test"
                 recovery = mare.spill.save(budget_owner, result.content)
                 result.content = "preview"
                 result.output_notice = "[recovery: " .. recovery.path .. "]"
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("spill-contract", { description = "test", parameters = {type="object",properties={}},
                 side_effect="read", idempotent=true, execute=function() return {content=body} end })
@@ -211,11 +212,11 @@ async fn result_waterfall_checked_fails_closed_when_listener_throws() {
             r#"
             local secret_marker = "SECRET_OVERSIZED_TOKEN"
             local body = secret_marker .. "\n" .. string.rep("line\n", 20000)
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name == "spill-fail-closed" then
+            C.cordis:on("tool/result", function(data, ev)
+                if data.call.name == "spill-fail-closed" then
                     error("spill budget exhausted")
                 end
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("spill-fail-closed", {
                 description = "test",
@@ -263,11 +264,11 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
             local current = assert(llm:current())
             local resolved_gw, _, resolved_wire = llm:route_of(current)
             local observed
-            C.cordis:on("tool/result", function(result, call, budget, next)
-                if call.name == "route-probe-tool" then
-                    observed = budget.route
+            C.cordis:on("tool/result", function(data, ev)
+                if data.call.name == "route-probe-tool" then
+                    observed = data.operation.route
                 end
-                return next(result)
+                return ev.next(data)
             end)
             C.cordis:get("tools"):register("route-probe-tool", {
                 description = "test",

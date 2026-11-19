@@ -2,6 +2,7 @@
 -- The `ui` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, integer, string, list_of, boolean = S.object, S.integer, S.string, S.list_of, S.boolean
+local open_object = { type = "object", additionalProperties = true }
 local node_schema = { type = "object", title = "mare.Node", additionalProperties = true }
 local markdown_viewport = object({
 	width = integer,
@@ -48,6 +49,73 @@ local markdown_presenter = object({
 return {
 	["ui"] = {
 		doc = "UI presentation, prompts, widgets, status segments, styles, key bindings and markdown transforms.",
+		events = {
+			["background"] = {
+				doc = "Detected terminal background polarity (dark/light).",
+				mode = "emit",
+				expose = "lua",
+				data = object({ appearance = string }, nil, true),
+			},
+			["caps"] = {
+				doc = "Transform detected terminal UI capabilities.",
+				mode = "waterfall",
+				expose = "lua",
+				data = open_object,
+				result = open_object,
+			},
+			["caps-changed"] = {
+				doc = "Detected terminal UI capabilities changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = open_object,
+			},
+			["presentation-render-completed"] = {
+				doc = "Async markdown presenter block render completed or failed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					document_id = string,
+					block_id = string,
+					revision = integer,
+					generation = integer,
+					request_id = string,
+					accepted = boolean,
+				}, { "document_id", "block_id", "accepted" }),
+			},
+			["presenter-changed"] = {
+				doc = "Registered markdown presenter changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({
+					language = string,
+					registration = string,
+					action = { type = "string", enum = { "registered", "removed" } },
+				}, { "language", "registration", "action" }),
+			},
+			["ready"] = {
+				doc = "Interactive UI completed initial mount and first frame.",
+				mode = "emit",
+				expose = "lua",
+			},
+			["reflow"] = {
+				doc = "Terminal transcript reflow requested.",
+				mode = "emit",
+				expose = "lua",
+			},
+			["resize"] = {
+				doc = "Terminal viewport resized.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ width = integer, height = integer }, nil, true),
+			},
+			["resume"] = {
+				doc = "Interactive UI resumed after suspend.",
+				mode = "emit",
+				expose = "lua",
+			},
+		},
 		errors = {
 			unknown_document = { doc = "no markdown document with that id for this caller" },
 		},

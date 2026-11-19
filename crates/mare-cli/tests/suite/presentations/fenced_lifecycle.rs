@@ -229,7 +229,7 @@ async fn render_done_correlates_unique_requests_across_same_block_rerender() {
             local release_a_tx, release_a_rx = mare.task.channel()
             local release_b_tx, release_b_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
-            C.cordis:on("ui/presentation-render-done", function(ev)
+            C.cordis:on("ui/presentation-render-completed", function(ev)
                 done_tx:send(ev)
             end)
             local reqs = {}

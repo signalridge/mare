@@ -2,6 +2,7 @@
 -- The `session` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
+local open_object = { type = "object", additionalProperties = true }
 local session_snapshot = object({
 	session_id = { type = "string", description = "Unique session id." },
 	name = { type = "string", description = "Optional user-assigned or generated session name." },
@@ -51,6 +52,98 @@ return {
 				doc = "Policy gate evaluated before a session transition mutates state.",
 				mode = "policy",
 				expose = "lua",
+			},
+			["damaged"] = {
+				doc = "Corrupted lines were skipped when reading a session file.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ path = string, skipped = integer, fork = boolean }, { "path", "skipped" }),
+			},
+			["loaded"] = {
+				doc = "Session contents were loaded or restored into memory.",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					id = string,
+					path = string,
+					name = string,
+					shell_cwd = string,
+					messages = { type = "array", items = open_object },
+					entries = { type = "array", items = open_object },
+					navigated = boolean,
+				}, nil, true),
+			},
+			["named"] = {
+				doc = "The active session was assigned a human-readable name.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ name = string }, { "name" }),
+			},
+			["new"] = {
+				doc = "A fresh empty session was initialized.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ id = string, path = string }, { "id" }),
+			},
+			["retry"] = {
+				doc = "The last user message was re-submitted via /retry.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ from = string }, { "from" }),
+			},
+			["started"] = {
+				doc = "Initial startup session was established or resumed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ id = string, path = string, resumed = boolean }, { "id", "resumed" }),
+			},
+			["switch-complete"] = {
+				doc = "An exclusive session switch lock completed and released.",
+				mode = "emit",
+				expose = "spi",
+				data = object({}),
+			},
+			["transition-committed"] = {
+				doc = "A session transition record was durably committed.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					status = string,
+					id = string,
+					mode = string,
+					source = open_object,
+					target = open_object,
+					has_initial = boolean,
+				}, { "status", "id", "mode" }, true),
+			},
+			["transition-completed"] = {
+				doc = "A session transition (and optional initial turn) finished.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					status = string,
+					id = string,
+					mode = string,
+					source = open_object,
+					target = open_object,
+					initial_status = string,
+					turn_id = string,
+					recovered = boolean,
+				}, { "status", "id" }, true),
+			},
+			["transition-failed"] = {
+				doc = "A session transition or its initial turn failed or went stale.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					status = string,
+					id = string,
+					mode = string,
+					source = open_object,
+					target = open_object,
+					error = string,
+					recovered = boolean,
+				}, { "status", "id" }, true),
 			},
 		},
 		errors = {

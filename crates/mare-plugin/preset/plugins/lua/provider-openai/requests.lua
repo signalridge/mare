@@ -668,7 +668,8 @@ return function(D)
 				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces
 				-- it. The bus returns at once when nobody listens or streams it (plugins/bus.lua):
 				-- this runs per stream chunk
-				ev = waterfall(bus, "provider/event", ev, { provider = prov.name }) or ev
+				local wf = waterfall(bus, "provider/event", { event = ev, provider = prov.name })
+				ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
 				if P.feed(ev) then
 					break
 				end

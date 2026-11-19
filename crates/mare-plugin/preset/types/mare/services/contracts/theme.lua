@@ -62,5 +62,27 @@ return {
 				registration = true,
 			},
 		},
+		events = {
+			["changed"] = {
+				doc = "Active theme or style layers changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = theme_snapshot,
+			},
+			["palette"] = {
+				doc = "Transform the resolved palette before deriving theme styles.",
+				mode = "waterfall",
+				expose = "spi",
+				data = object({
+					palette = { type = "object", additionalProperties = true },
+					flavor = string,
+					background = string,
+				}, { "palette" }, true),
+				result = object({
+					palette = { type = "object", additionalProperties = true },
+				}, nil, true),
+			},
+		},
 	},
 }

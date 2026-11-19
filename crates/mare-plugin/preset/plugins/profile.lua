@@ -8,14 +8,9 @@ return {
 		-- tool-table changes between model requests (SPEC §5.5: a changed tool list invalidates the
 		-- provider's prompt cache from that point): recorded here, shown in /profile
 		local tool_changes, last_tools = {}, nil -- newest last, at most 50
-		-- request/build is a bus waterfall: this listener lets the later ones run first (`next`) and
-		-- records the tool table the request is built with (was: priority -100, the last listener)
-		ctx:on("request/build", function(req, next)
-			if type(next) == "function" then
-				req = next()
-			elseif type(next) == "table" and type(next.next) == "function" then
-				req = next.next()
-			end
+		-- request/build is a bus waterfall (`function(req, ev)`): let later listeners run first via `ev.next()`
+		ctx:on("request/build", function(req, ev)
+			req = ev.next()
 			local names, defs = {}, {}
 			for _, t in ipairs((type(req) == "table" and req.tools) or {}) do
 				names[#names + 1] = t.name

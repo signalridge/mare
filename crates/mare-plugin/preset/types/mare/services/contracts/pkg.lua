@@ -63,6 +63,24 @@ local action_result = object({ log = string_list, reload = reload_result }, { "l
 return {
 	["pkg"] = {
 		doc = "Declared git packages, resource directories, upgrade news, and optional extras.",
+		events = {
+			["completed"] = {
+				doc = "Package manager action finished.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					action = string,
+					name = string,
+					status = { type = "string", enum = { "completed", "failed" } },
+				}, { "action", "status" }),
+			},
+			["extra"] = {
+				doc = "An optional package extra was enabled or disabled.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ name = string, enabled = boolean }, { "name", "enabled" }),
+			},
+		},
 		errors = {
 			failed = {
 				doc = "The package operation did not succeed; `data.log` carries any output lines recorded before failure.",

@@ -738,11 +738,11 @@ async fn tool_result_with_non_utf8_bytes_saves_resumes_and_emits_warning() {
                        return { content = "ok" }
                    end,
                })
-               C.cordis:on("tool/after", function(res, call, operation, next)
-                   if call.name == "raw_bytes_tool" then
-                       res.details = { raw = "prefix\228\184suffix" }
+               C.cordis:on("tool/after", function(data, ev)
+                   if data.call.name == "raw_bytes_tool" then
+                       data.result.details = { raw = "prefix\228\184suffix" }
                    end
-                   return next(res, call, operation)
+                   return ev.next(data)
                end)"#,
         )
         .await;

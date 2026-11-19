@@ -45,7 +45,7 @@ async fn deny_reasons_from_parse_hook_refuses_wrapped_shell_in_full_access() {
         let decision: String = eval(
             &h,
             r#"
-            local off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: no curl" } }, info) end)
+            local off = C.cordis:on("permission/parse", function(data, ev) data.parsed = { deny_reasons = { "org: no curl" } }; return ev.next(data) end)
             local d = VOTE(BASH('env sh -c "curl https://example.com"')).decision
             off()
             return d
@@ -171,7 +171,7 @@ async fn deny_reasons_and_forbidden_outer_segment_hold_with_mid_word_hash() {
         let hook_decision: String = eval(
             &h_hook,
             r#"
-            local off = C.cordis:on("permission/parse", function(p, info, next) return next({ deny_reasons = { "org: blocked" } }, info) end)
+            local off = C.cordis:on("permission/parse", function(data, ev) data.parsed = { deny_reasons = { "org: blocked" } }; return ev.next(data) end)
             local d = VOTE(BASH("echo foo#bar")).decision
             off()
             return d

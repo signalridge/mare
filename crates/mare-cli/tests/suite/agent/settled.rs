@@ -111,7 +111,7 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             r#"FINISHED = nil
             BUSY_AT_END = nil
             FOLLOWED = false
-            C.cordis:on("session/transition-finished", function(ev) FINISHED = ev; SIGNAL_FINISHED() end)
+            C.cordis:on("session/transition-completed", function(ev) FINISHED = ev; SIGNAL_FINISHED() end)
             C.cordis:get("tools"):register("defer_handoff", {
               description = "request a deferred clean-context handoff",
               side_effect = "read",

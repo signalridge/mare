@@ -22,8 +22,8 @@ async fn openai_request_transport_and_event_hooks() {
             &h,
             r#"
             EVENTS = 0
-            C.cordis:on("provider/request", function(w, next) w.headers["x-hooked"] = "1"; return next() end)
-            C.cordis:on("provider/event", function(ev, info, next) EVENTS = EVENTS + 1; return next() end)
+            C.cordis:on("provider/request", function(w, ev) w.headers["x-hooked"] = "1"; return ev.next() end)
+            C.cordis:on("provider/event", function(data, ev) EVENTS = EVENTS + 1; return ev.next() end)
             "#,
         )
         .await;
@@ -345,8 +345,8 @@ async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_heade
         let counts: Vec<i64> = eval(
             &h,
             r#"local seen = {}
-               C.cordis:on("provider/request", function(w, next) w.headers["x-hooked"] = w.provider; return next() end)
-               C.cordis:on("provider/event", function(ev, info, next) seen[info.provider] = (seen[info.provider] or 0) + 1; return next() end)
+               C.cordis:on("provider/request", function(w, ev) w.headers["x-hooked"] = w.provider; return ev.next() end)
+               C.cordis:on("provider/event", function(data, ev) seen[data.provider] = (seen[data.provider] or 0) + 1; return ev.next() end)
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
                  local m = assert(LLM:resolve(ref))

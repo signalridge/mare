@@ -379,14 +379,9 @@ return function(D)
 	ctx:on("kernel/reloaded", redraw_all)
 	-- the capability table arrives after the first frame: a terminal that draws emoji one
 	-- cell wide (`emoji_wide = false`) gets the ASCII icons when icons = "auto"
-	-- ui/caps is a waterfall: a native listener takes part in its around form (`next` last) and
-	-- passes the value on; ui reads the table as the later listeners leave it
-	ctx:on("ui/caps", function(caps, next)
-		if type(next) == "function" then
-			caps = next()
-		elseif type(next) == "table" and type(next.next) == "function" then
-			caps = next.next()
-		end
+	-- ui/caps is a waterfall (`function(caps, ev)` with `ev.next()`): ui reads the table as later listeners leave it
+	ctx:on("ui/caps", function(caps, ev)
+		caps = ev.next()
 		local o = mare.o or mare.config or {}
 		if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then
 			local icons = U.detect_icons(caps)

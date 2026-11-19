@@ -84,7 +84,14 @@ return function(D)
 		local function evidence()
 			return raw.sandbox_denials and clone_json(raw.sandbox_denials) or nil
 		end
-		program = ctx.bus:waterfall("tool/program-result", program, clone_json(call), table.copy(operation)) or program
+		local wf_prog = ctx.bus:waterfall("tool/program-result", {
+			result = program,
+			call = clone_json(call),
+			operation = table.copy(operation),
+		})
+		if type(wf_prog) == "table" and wf_prog.result ~= nil then
+			program = wf_prog.result
+		end
 		program = validate(detach(program), definition)
 		program.sandbox_denials = evidence()
 		local display = detach(program)
@@ -127,7 +134,17 @@ return function(D)
 		end
 		display.value = nil -- canonical data is not a model/log payload
 		local previous = display
-		display = ctx.bus:waterfall("tool/after", display, clone_json(call), table.copy(operation)) or display
+		local wf_after = ctx.bus:waterfall("tool/after", {
+			result = display,
+			call = clone_json(call),
+			operation = table.copy(operation),
+		})
+		if type(wf_after) == "table" and wf_after.result ~= nil then
+			display = wf_after.result
+		elseif type(wf_after) == "string" then
+			previous.content = wf_after
+			display = previous
+		end
 		if type(display) == "string" then
 			previous.content = display
 			display = previous
@@ -138,8 +155,11 @@ return function(D)
 		retention.audience = opts.audience or "model"
 		retention.max_bytes = math.min(cfg.max_bytes, operation.max_bytes or cfg.max_bytes)
 		retention.max_lines = cfg.max_lines
-		local wf_ok, wf_res =
-			pcall(ctx.bus.waterfall_checked, ctx.bus, "tool/result", display, clone_json(call), retention)
+		local wf_ok, wf_res = pcall(ctx.bus.waterfall_checked, ctx.bus, "tool/result", {
+			result = display,
+			call = clone_json(call),
+			operation = retention,
+		})
 		if not wf_ok then
 			pcall(mare.log, "warn", ("tool/result post-processing failed: %s"):format(tostring(wf_res)))
 			display = {
@@ -147,8 +167,8 @@ return function(D)
 				is_error = true,
 				error_code = "tool_result_failed",
 			}
-		else
-			display = wf_res or display
+		elseif type(wf_res) == "table" and wf_res.result ~= nil then
+			display = wf_res.result
 		end
 		display = truncate_result(display)
 		display.terminate = program.terminate

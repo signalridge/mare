@@ -66,5 +66,14 @@ return {
 			get = {},
 			write = {},
 		},
+		events = {
+			["internal-changed"] = {
+				doc = "Internal job state update carrying the live in-process job handle.",
+				mode = "emit",
+				expose = "spi",
+				retain = "last",
+				data = object({ job = job }, { "job" }),
+			},
+		},
 	},
 }

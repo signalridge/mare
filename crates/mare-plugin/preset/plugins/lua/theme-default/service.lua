@@ -319,7 +319,12 @@ return function(ctx, cfg, defaults)
 			if background and cfg.blend_background then
 				p = defaults.blend(p, background, v.base, merge(defaults.ratios, cfg.ratios))
 			end
-			p = ctx.bus:waterfall("theme/palette", p, { flavor = def.name, background = background }) or p
+			local wf = ctx.bus:waterfall("theme/palette", {
+				palette = p,
+				flavor = def.name,
+				background = background,
+			})
+			p = (type(wf) == "table" and type(wf.palette) == "table" and wf.palette) or p
 			combined = merge(combined, defaults.palette(p))
 		else
 			combined = merge(combined, v.styles)

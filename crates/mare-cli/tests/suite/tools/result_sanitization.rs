@@ -12,11 +12,11 @@ async fn tool_result_listener_error_does_not_leak_raw_exception_text() {
         let (is_error, error_code, content): (bool, String, String) = eval(
             &h,
             r#"
-            C.cordis:on("tool/result", function(result, call, next)
-                if call.name == "sanitize-probe" then
+            C.cordis:on("tool/result", function(data, ev)
+                if data.call.name == "sanitize-probe" then
                     error("INTERNAL_LISTENER_SECRET: token=secret-123\nstack traceback:\n\tinternal.lua:42")
                 end
-                return next()
+                return ev.next()
             end)
             C.cordis:get("tools"):register("sanitize-probe", {
                 description = "test",
@@ -57,18 +57,17 @@ async fn native_user_tool_after_observes_and_rewrites_a_faux_tool_result() {
             r#"return { name = "native-probe", inject = { "agent" }, apply = function(ctx)
   mare._after_count = 0
   mare._request_count = 0
-  ctx:on("request/build", function(req, next)
+  ctx:on("request/build", function(req, ev)
     mare._request_count = mare._request_count + 1
-    if type(next) == "function" then return next(req) end
-    return req
+    return ev.next(req)
   end)
-  ctx:on("tool/after", function(result, call, op, next)
+  ctx:on("tool/after", function(data, ev)
     mare._after_count = mare._after_count + 1
-    mare._after_original = result.content
-    mare._after_tool = call.name
-    mare._after_op_type = type(op)
-    if type(next) == "function" then return next("rewritten tool result", call, op) end
-    return "rewritten tool result"
+    mare._after_original = data.result.content
+    mare._after_tool = data.call.name
+    mare._after_op_type = type(data.operation)
+    data.result = "rewritten tool result"
+    return ev.next(data)
   end)
 end }"#,
         )
@@ -136,16 +135,20 @@ async fn native_tool_after_listeners_pass_the_full_arguments_on() {
             &h,
             r#"
             local calls, seen_id, seen_budget = 0, "", -1
-            C.cordis:on("tool/after", function(result, call, operation, next)
+            C.cordis:on("tool/after", function(data, ev)
                 calls = calls + 1
-                seen_id = call.id
-                seen_budget = operation.max_bytes
-                assert(result.content == "original")
-                return next({ content = "rewritten result" }, call, operation)
+                seen_id = data.call.id
+                seen_budget = data.operation.max_bytes
+                assert(data.result.content == "original")
+                data.result = { content = "rewritten result" }
+                return ev.next(data)
             end)
-            local result = C.cordis:get("bus"):waterfall("tool/after",
-                { content = "original" }, { id = "full-1", name = "read" }, { max_bytes = 4096 })
-            return calls, seen_id, seen_budget, result.content
+            local out = C.cordis:get("bus"):waterfall("tool/after", {
+                result = { content = "original" },
+                call = { id = "full-1", name = "read" },
+                operation = { max_bytes = 4096 },
+            })
+            return calls, seen_id, seen_budget, out.result.content
             "#,
         )
         .await;

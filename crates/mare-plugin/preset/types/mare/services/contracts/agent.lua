@@ -26,13 +26,6 @@ return {
 	["agent"] = {
 		essential = true,
 		doc = "Agent turns, queues, activity, and session state.",
-		events = {
-			["step-ready"] = {
-				doc = "Policy gate checked before admitting each agent step.",
-				mode = "policy",
-				expose = "lua",
-			},
-		},
 		errors = {
 			queue_item_not_found = { doc = "no queued input with that id in this session" },
 		},
@@ -104,6 +97,118 @@ return {
 				scope = "host",
 				baseline = true,
 				poisoned = "allow",
+			},
+		},
+		events = {
+			["activity-changed"] = {
+				doc = "An agent activity provider was registered or removed.",
+				mode = "emit",
+				expose = "spi",
+				retain = "last",
+				data = object({
+					namespace = string,
+					kind = { type = "string", enum = { "registered", "removed" } },
+				}, { "namespace", "kind" }),
+			},
+			["approval-dialog"] = {
+				doc = "Interactive parent approval dialog request for a child subagent action.",
+				mode = "bail",
+				expose = "spi",
+				data = object({
+					call = { type = "object", additionalProperties = true },
+					info = { type = "object", additionalProperties = true },
+					verdict = { type = "object", additionalProperties = true },
+					rule = { type = "object", additionalProperties = true },
+				}, nil, true),
+				result = object({
+					choice = {
+						type = "string",
+						enum = { "allow", "allow_session", "allow_amend", "deny", "abort" },
+					},
+					reason = string,
+				}, { "choice" }, true),
+			},
+			["approval-queue"] = {
+				doc = "Pending subagent approval queue updated.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					pending = { type = "array", items = { type = "object", additionalProperties = true } },
+				}, { "pending" }),
+			},
+			["child-approval"] = {
+				doc = "A child subagent approval prompt was opened on the parent.",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					origin = { type = "object", additionalProperties = true },
+					request_id = { type = { "string", "integer" } },
+				}, nil, true),
+			},
+			["commit"] = {
+				doc = "An agent turn commit point was queued or started.",
+				mode = "emit",
+				expose = "spi",
+				scope = "turn",
+				data = object({
+					turn_id = string,
+					kind = { type = "string", enum = { "queued", "started" } },
+				}, { "turn_id", "kind" }),
+			},
+			["messages-replaced"] = {
+				doc = "The active conversation message array was replaced.",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					messages = { type = "array", items = { type = "object", additionalProperties = true } },
+				}, { "messages" }),
+			},
+			["request-resumed"] = {
+				doc = "An interrupted request was queued for automatic recovery.",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					request_id = string,
+					attempt = integer,
+					clean = { type = "boolean" },
+				}, { "request_id", "attempt" }),
+			},
+			["settled"] = {
+				doc = "Agent settled after a turn ended (busy is false once draining finishes).",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					turn_id = string,
+					busy = { type = "boolean" },
+				}, { "busy" }),
+			},
+			["step-committed"] = {
+				doc = "A model step was durably committed to session storage.",
+				mode = "emit",
+				expose = "spi",
+				scope = "turn",
+				data = object({
+					id = string,
+					step = { type = "object", additionalProperties = true },
+					turn_id = string,
+				}, { "id", "step", "turn_id" }),
+			},
+			["step-ready"] = {
+				doc = "Policy gate checked before admitting each agent step.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["turn-stopping"] = {
+				doc = "Decide whether an idle agent turn should continue instead of stopping.",
+				mode = "bail",
+				expose = "spi",
+				scope = "turn",
+				data = object({
+					message = { type = "object", additionalProperties = true },
+					turn = integer,
+					turn_id = string,
+					cancel = { type = "object", additionalProperties = true },
+				}, { "turn", "turn_id" }, true),
 			},
 		},
 	},

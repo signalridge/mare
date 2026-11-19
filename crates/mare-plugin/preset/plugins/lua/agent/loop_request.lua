@@ -83,7 +83,10 @@ return function(D)
 		local context = D.follow.context()
 		local system = opts.system or (context and context:system_prompt(model, agent)) or ""
 		local history = orphans().repair(table.copy(A.messages))
-		history = ctx.bus:waterfall("context/transform", history, model) or history
+		local wf = ctx.bus:waterfall("context/transform", { messages = history, model = model })
+		if type(wf) == "table" and type(wf.messages) == "table" then
+			history = wf.messages
+		end
 		-- a context listener stopped the run (agent:halt, e.g. compaction can't free room):
 		-- nothing is sent
 		if A.halt then

@@ -1040,7 +1040,8 @@ return {
 						if not ev then
 							break
 						end
-						ev = waterfall(bus, "provider/event", ev, { provider = name }) or ev
+						local wf = waterfall(bus, "provider/event", { event = ev, provider = name })
+						ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
 						if P.feed(ev) then
 							break
 						end

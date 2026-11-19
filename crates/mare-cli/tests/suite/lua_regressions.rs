@@ -356,7 +356,7 @@ return {
 
 			local tx, rx = mare.task.channel()
 			local ev_got
-			ctx:on("session/transition-finished", function(ev)
+			ctx:on("session/transition-completed", function(ev)
 				ev_got = { kind = "finished", ev = ev }
 				tx:send(true)
 			end)
@@ -434,7 +434,7 @@ return {
 
 			local tx, rx = mare.task.channel()
 			local ev_got
-			ctx:on("session/transition-finished", function(ev)
+			ctx:on("session/transition-completed", function(ev)
 				ev_got = { kind = "finished", ev = ev }
 				tx:send(true)
 			end)

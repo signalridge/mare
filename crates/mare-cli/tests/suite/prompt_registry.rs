@@ -416,8 +416,9 @@ async fn preview_builds_candidates_without_publishing_and_reports_each_section()
                        end
                    end
                    -- the post-hook drops one candidate's text: preserved = false for it
-                   C.cordis:on("context/system", function(text, model, next)
-                       return next((text:gsub("<dropped_by_hook>.-</dropped_by_hook>", "")) .. "\nHOOK_TAIL")
+                   C.cordis:on("context/system", function(data, ev)
+                       data.text = (data.text:gsub("<dropped_by_hook>.-</dropped_by_hook>", "")) .. "\nHOOK_TAIL"
+                       return ev.next(data)
                    end)
                    local p2 = CX:preview({MODEL}, nil, {{
                        replace = true,

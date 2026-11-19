@@ -390,7 +390,7 @@ return {
 		local function wf_key(ev)
 			return type(ev) == "table" and (ev.run_id or ev.id or "workflow") or "workflow"
 		end
-		ctx:on("workflow/start", function(ev)
+		ctx:on("workflow/started", function(ev)
 			local k = wf_key(ev)
 			workflows[k] = {
 				done = 0,
@@ -399,14 +399,14 @@ return {
 			}
 			publish()
 		end)
-		ctx:on("workflow/agent-start", function(ev)
+		ctx:on("workflow/agent-started", function(ev)
 			local w = workflows[wf_key(ev)]
 			if w and type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
 			end
 			publish()
 		end)
-		ctx:on("workflow/agent-end", function(ev)
+		ctx:on("workflow/agent-completed", function(ev)
 			local k = wf_key(ev)
 			local w = workflows[k] or { done = 0 }
 			workflows[k] = w
@@ -416,7 +416,7 @@ return {
 			end
 			publish()
 		end)
-		ctx:on("workflow/end", function(ev)
+		ctx:on("workflow/completed", function(ev)
 			workflows[wf_key(ev)] = nil
 			publish()
 		end)
@@ -439,7 +439,7 @@ return {
 				publish_session()
 			end
 		end
-		ctx:on("session/start", on_session)
+		ctx:on("session/started", on_session)
 		ctx:on("session/changed", on_session)
 		ctx:on("model/changed", function(ev)
 			model = ev and ev.ref or model

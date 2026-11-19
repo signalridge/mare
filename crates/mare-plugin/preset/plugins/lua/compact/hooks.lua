@@ -106,7 +106,9 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder). A waterfall
 	-- step in the around form (`next` passes the messages on); prepended, so it runs before the
 	-- other listeners and they see the compacted context.
-	ctx:on("context/transform", function(msgs, model, next)
+	ctx:on("context/transform", function(data, ev)
+		local msgs = type(data) == "table" and data.messages or {}
+		local model = type(data) == "table" and data.model or nil
 		if cfg.auto and model and model.context_window then
 			local limit = metrics.threshold(model)
 			local used = metrics.measure(msgs)
@@ -124,6 +126,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 				if ok then
 					fail_backoff, retry_at = nil, 0
 					msgs = table.copy(ctx.agent:messages())
+					data = { messages = msgs, model = model }
 					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
 				else
 					fail_backoff =
@@ -140,7 +143,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 		end
 		-- Old tool outputs are NOT rewritten per request: that would change the request prefix
 		-- and defeat prompt caching (SPEC §5.5); they shrink only in a compaction stage.
-		return next(msgs, model)
+		return ev.next(data)
 	end, { prepend = true })
 
 	ctx:on("session/new", function()

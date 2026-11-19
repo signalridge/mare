@@ -20,6 +20,15 @@ local read_result = object({
 return {
 	["spill"] = {
 		doc = "Session-owned recovery spill storage and storage backends.",
+		events = {
+			["backends-changed"] = {
+				doc = "Registered spill storage backends changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({ name = string, kind = string }, { "name", "kind" }),
+			},
+		},
 		errors = {
 			unknown_backend = { doc = "no spill backend is registered under that name" },
 			invalid_handle = { doc = "the spill handle is missing, malformed, released or owned by another session" },

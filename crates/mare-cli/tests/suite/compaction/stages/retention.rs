@@ -100,14 +100,14 @@ async fn auto_compaction_waits_for_context_growth() {
             K:register_stage("local", function() COUNT = COUNT + 1 return true end, { summary = true })
             A:set_messages({ { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
             local m = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
             local initial = COUNT
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
             local unchanged = COUNT
             local messages = A:messages()
             messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
             A:set_messages(messages)
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), m)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = m })
             return initial, unchanged, COUNT"#).await;
         assert_eq!((initial, unchanged, grown), (1, 1, 2));
         h.shutdown().await;
@@ -141,9 +141,9 @@ async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
             })
             local before = mare.json.encode(A:messages())
             local model = L:current()
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), model)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = model })
             local first = CALLS
-            C.cordis:get("bus"):waterfall("context/transform", A:messages(), model)
+            C.cordis:get("bus"):waterfall("context/transform", { messages = A:messages(), model = model })
             return CALLS, STALLED, before ~= mare.json.encode(A:messages()), tostring(LAST_ERROR), first, CALLS"#,
         )
         .await;
@@ -275,14 +275,16 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
                 return complete(self, req)
             end
             C.cordis:on("compact/start", function() STARTS = STARTS + 1 end)
-            C.cordis:on("context/transform", function(msgs, model, next)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
+            C.cordis:on("context/transform", function(data, ev)
+                local msgs = data.messages
+                if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
                 for _, m in ipairs(A:messages()) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
-                return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
+                if COMPACT_OK then data.messages = table.copy(A:messages()) end
+                return ev.next(data)
             end)"#,
         )
         .await;
@@ -335,11 +337,13 @@ async fn in_place_history_change_discards_the_stale_summary() {
                 end
                 return complete(self, req)
             end
-            C.cordis:on("context/transform", function(msgs, model, next)
-                if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
+            C.cordis:on("context/transform", function(data, ev)
+                local msgs = data.messages
+                if msgs[#msgs].role ~= "tool_result" or DONE then return ev.next() end
                 DONE = true
                 COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
-                return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
+                if COMPACT_OK then data.messages = table.copy(A:messages()) end
+                return ev.next(data)
             end)"#,
         )
         .await;

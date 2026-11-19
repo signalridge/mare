@@ -74,7 +74,7 @@ return function(ctx, svc)
 			asking, asking_request_id = nil, nil
 		end
 	end)
-	ctx:on("workflow/start", function(e)
+	ctx:on("workflow/started", function(e)
 		-- Unscoped workflow events cannot safely name a run in the current session.
 		local info = svc.session and svc.session:info() or {}
 		if

@@ -105,7 +105,7 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
             local two = S:child({run_id="r1", seq=1, label="two"})
             local three = S:child({run_id="r2", seq=1, label="one"})
             one.close() two.close() three.close()
-            C.cordis:get("bus"):emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
+            C.cordis:get("bus"):emit("workflow/agent-completed", {run_id="r1", seq=1, ok=false})
             local parent = S:info()
             C.cordis:get("bus"):emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
                 child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
