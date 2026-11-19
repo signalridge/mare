@@ -356,6 +356,11 @@ impl Kernel {
         self.st().declared.iter().filter(|d| d.name == name).cloned().collect()
     }
 
+    /// All effective definitions picked by the §3.2 same-name rule (turned-off slots included).
+    pub fn effective_declared(&self) -> Vec<Declared> {
+        self.st().declared.iter().filter(|d| d.effective).cloned().collect()
+    }
+
     pub fn declared(&self, name: &str) -> Option<Declared> {
         let st = self.st();
         st.defs

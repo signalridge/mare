@@ -619,3 +619,257 @@ async fn reload_config_that_closes_the_commands_slot_finishes_the_slot_sync() {
     })
     .await
 }
+
+// ---- M2 plugins.preset completeness (SPEC §3.7, §5.8.2) ----
+
+#[tokio::test]
+async fn discovered_plugins_register_enabled_leaf_and_describe_preset_minimal() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(
+            &env,
+            "user_custom",
+            "return { name = 'user_custom', tags = { 'extra' }, apply = function() mare.g.user_custom = true end }",
+        );
+        user_plugin(
+            &env,
+            "user_off",
+            "return { name = 'user_off', tags = { 'tag-off' }, wires = { 'wire-off' }, apply = function() mare.g.user_off = true end }",
+        );
+        // Reserved name `preset` and same-source twins `dup` must not enter slot registration.
+        user_plugin(&env, "preset", "return { name = 'preset', apply = function() end }");
+        user_plugin(&env, "dup_a", "return { name = 'dup', apply = function() end }");
+        user_plugin(&env, "dup_b", "return { name = 'dup', apply = function() end }");
+        let opts = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(json!({ "plugins": { "preset": "minimal", "jobs": { "enabled": true }, "user_off": { "enabled": false } } }))
+            .opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let (declared_json, described_json, view): (String, String, String) = eval(
+            &h,
+            r#"
+            local decl = mare.config_declared()
+            local decl_map = {}
+            for _, k in ipairs(decl) do decl_map[k] = true end
+            local d = mare.config_describe({
+              'plugins.preset',
+              'plugins.agent.enabled',
+              'plugins.review.enabled',
+              'plugins.jobs.enabled',
+              'plugins.user_custom.enabled',
+            })
+            local overlay, connected = ui.overlay, ui.connected
+            ui.connected = function() return false end
+            ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
+            CM:run('/config review')
+            ui.overlay, ui.connected = overlay, connected
+            return mare.json.encode(decl_map), mare.json.encode(d), mare._captured_overlay
+            "#,
+        )
+        .await;
+
+        let decl: serde_json::Value = serde_json::from_str(&declared_json).unwrap();
+        for expected in [
+            "plugins.preset",
+            "plugins.agent.enabled",
+            "plugins.review.enabled",
+            "plugins.jobs.enabled",
+            "plugins.user_custom.enabled",
+        ] {
+            assert_eq!(decl[expected], json!(true), "expected {expected} in config_declared()");
+        }
+        assert!(decl.get("plugins.dup.enabled").is_none(), "refused twin must not register: {decl}");
+        assert!(decl.get("plugins.preset.enabled").is_none(), "reserved preset must not register: {decl}");
+
+        let d: serde_json::Value = serde_json::from_str(&described_json).unwrap();
+        assert_eq!(d["plugins.review.enabled"]["default"], json!(true), "{d}");
+        assert_eq!(d["plugins.review.enabled"]["type"], json!("boolean"), "{d}");
+        assert_eq!(d["plugins.review.enabled"]["effective"], json!(false), "{d}");
+        assert_eq!(d["plugins.review.enabled"]["source"]["layer"], json!("preset minimal"), "{d}");
+        assert_eq!(d["plugins.agent.enabled"]["effective"], json!(true), "{d}");
+        assert_eq!(d["plugins.agent.enabled"]["source"]["layer"], json!("default"), "{d}");
+        assert_eq!(d["plugins.jobs.enabled"]["effective"], json!(true), "{d}");
+        assert_eq!(d["plugins.jobs.enabled"]["source"]["layer"], json!("cli"), "{d}");
+        assert_eq!(d["plugins.user_custom.enabled"]["effective"], json!(true), "{d}");
+        assert_eq!(d["plugins.user_custom.enabled"]["source"]["layer"], json!("default"), "{d}");
+        assert!(view.contains("preset minimal"), "/config must display 'preset minimal': {view}");
+        assert!(!active(&h, "user_off"));
+        assert!(!eval::<bool>(&h, "return mare.g.user_off == true").await, "disabled slot must not run apply");
+        assert_eq!(h.kernel.declaring("tags", "tag-off"), vec!["user_off"]);
+        assert_eq!(h.kernel.declaring("wires", "wire-off"), vec!["user_off"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_plugin_preset_clears_previous_preset_warns_and_fails_strict_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n",
+        )
+        .unwrap();
+        let h =
+            env.host().user_config(false).no_session().config(json!({ "plugins": { "preset": "tiny" } })).build().await;
+        expose(&h);
+        let w = config_warnings(&h).await;
+        assert!(w.contains("unknown plugins.preset `tiny`") && w.contains("minimal"), "{w}");
+        let (preset_is_nil, review_desc, validate_err): (bool, String, String) = eval(
+            &h,
+            r#"
+            local p = mare._validate_options({ plugins = { preset = 'tiny' } })
+            return (mare.config.plugins == nil or mare.config.plugins.preset == nil),
+              mare.json.encode(mare.config_describe({'plugins.review.enabled'})),
+              mare.json.encode(p)
+            "#,
+        )
+        .await;
+        assert!(preset_is_nil, "unknown preset must be cleared so no preset applies");
+        let rd: serde_json::Value = serde_json::from_str(&review_desc).unwrap();
+        assert_eq!(rd["plugins.review.enabled"]["effective"], json!(true), "{rd}");
+        assert_eq!(rd["plugins.review.enabled"]["source"]["layer"], json!("default"), "{rd}");
+        assert!(active(&h, "review"), "unknown preset must leave review active");
+        assert!(
+            validate_err.contains("unknown plugins.preset") || validate_err.contains("tiny"),
+            "runtime validation must reject unknown preset: {validate_err}"
+        );
+        h.shutdown().await;
+
+        let out = mare_cmd()
+            .args([
+                "-p",
+                "--model",
+                "faux/echo",
+                "--no-session",
+                "--strict-config",
+                "--set",
+                "plugins.preset=tiny",
+                "hi",
+            ])
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("unknown plugins.preset `tiny`"), "{stderr}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn package_install_remove_and_reload_recompute_registered_slots_and_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = crate::suite::packages::package_repo("hello", None, "v1.0.0");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        assert!(!active(&h, "hello"));
+
+        std::fs::write(
+            &init,
+            format!(
+                "mare.setup {{ model = 'faux/echo', plugins = {{ preset = 'minimal' }} }}\nmare.packages {{ {{ 'me/hello', url = {:?} }} }}\n",
+                repo.path().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        h.reload_all().await.unwrap();
+        assert!(active(&h, "hello"), "package plugin loads even under preset minimal");
+        let after_install: String = eval(
+            &h,
+            "return mare.json.encode(mare.config_describe({'plugins.hello.enabled'}))",
+        )
+        .await;
+        let d_in: serde_json::Value = serde_json::from_str(&after_install).unwrap();
+        assert_eq!(d_in["plugins.hello.enabled"]["default"], json!(true), "{d_in}");
+        assert_eq!(d_in["plugins.hello.enabled"]["effective"], json!(true), "{d_in}");
+        assert_eq!(d_in["plugins.hello.enabled"]["source"]["layer"], json!("default"), "{d_in}");
+
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        h.reload_all().await.unwrap();
+        assert!(!active(&h, "hello"));
+        let still_declared: bool = eval(
+            &h,
+            "for _, k in ipairs(mare.config_declared()) do if k == 'plugins.hello.enabled' then return true end end return false",
+        )
+        .await;
+        assert!(!still_declared, "removed package plugin slot must be removed from config_declared");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn clean_mode_respects_set_plugins_preset_minimal() {
+    local(async {
+        let env = TestEnv::new().await;
+        let out = mare_cmd()
+            .args([
+                "-p",
+                "--clean",
+                "--model",
+                "faux/echo",
+                "--no-session",
+                "--set",
+                "plugins.preset=minimal",
+                "--set",
+                "plugins.jobs.enabled=true",
+                "hi",
+            ])
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let bad = mare_cmd()
+            .args([
+                "-p",
+                "--clean",
+                "--strict-config",
+                "--model",
+                "faux/echo",
+                "--no-session",
+                "--set",
+                "plugins.preset=tiny",
+                "hi",
+            ])
+            .env("MARE_HOME", env.home.path())
+            .current_dir(&env.cwd)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(bad.status.code(), Some(2), "{}", String::from_utf8_lossy(&bad.stderr));
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(stderr.contains("unknown plugins.preset `tiny`"), "{stderr}");
+
+        // Direct Host with load_init = false checks preset provenance + slot effects
+        let mut b = env.host().user_config(false).no_session().config(json!({
+            "plugins": { "preset": "minimal", "jobs": { "enabled": true } }
+        }));
+        b.opts.load_init = false;
+        b.opts.no_user_plugins = true;
+        let h = b.build().await;
+        assert!(!active(&h, "review"), "clean + preset=minimal turns off review");
+        assert!(active(&h, "jobs"), "clean + explicit enabled=true keeps jobs");
+        let desc: String = eval(&h, "return mare.json.encode(mare.config_describe({'plugins.review.enabled'}))").await;
+        let d: serde_json::Value = serde_json::from_str(&desc).unwrap();
+        assert_eq!(d["plugins.review.enabled"]["effective"], json!(false), "{d}");
+        assert_eq!(d["plugins.review.enabled"]["source"]["layer"], json!("preset minimal"), "{d}");
+        h.shutdown().await;
+    })
+    .await
+}

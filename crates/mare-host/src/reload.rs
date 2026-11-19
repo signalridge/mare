@@ -313,6 +313,7 @@ impl Host {
                 )
         }));
         let (added, removed, replaced, refused) = self.kernel.sync_defs(defs).await;
+        let _ = mare_plugin::config_load::sync_plugin_slots(self.kernel.lua(), &self.kernel.effective_declared());
         notices.extend(refused.iter().map(|r| PluginFailure::override_refused(r).notice()));
         definition_failures.extend(refused.iter().map(PluginFailure::override_refused));
         for r in &refusals {

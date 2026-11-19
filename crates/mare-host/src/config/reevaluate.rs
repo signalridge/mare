@@ -25,6 +25,7 @@ struct ConfigEvalRollback {
     undo: Table,
     functions_snapshot: Table,
     flags_snapshot: std::collections::BTreeMap<String, mare_shared::flags::FlagSpec>,
+    previous_slots: Value,
     committed: bool,
 }
 
@@ -84,6 +85,11 @@ impl Drop for ConfigEvalRollback {
         }
         for (key, value) in &self.saved {
             report(key, self.mare.raw_set(*key, value.clone()));
+        }
+        if let Ok(pkg) = self.lua.globals().get::<Table>("package")
+            && let Ok(loaded) = pkg.get::<Table>("loaded")
+        {
+            report("plugin_slots", loaded.set("mare.plugin_slots", self.previous_slots.clone()));
         }
         report(
             "function registry",
@@ -196,6 +202,9 @@ impl Host {
         let old_unsubs: Value = mare.get("_on_unsub")?;
         let old_components: Value = mare.get("_config_components")?;
         let undo = lua.create_table()?;
+        let loaded_tbl = lua.globals().get::<Table>("package").ok().and_then(|p| p.get::<Table>("loaded").ok());
+        let previous_slots =
+            loaded_tbl.as_ref().and_then(|l| l.get::<Value>("mare.plugin_slots").ok()).unwrap_or(Value::Nil);
         let mut rollback = ConfigEvalRollback {
             lua: lua.clone(),
             mare: mare.clone(),
@@ -210,6 +219,7 @@ impl Host {
             undo: undo.clone(),
             functions_snapshot,
             flags_snapshot,
+            previous_slots,
             committed: false,
         };
         flags_store.clear_source_prefix("config:");
@@ -222,6 +232,9 @@ impl Host {
         mare.set("_pending_on", lua.create_table()?)?;
         mare.set("_plugin_defaults", lua.create_table()?)?;
         mare.set("_plugin_schemas", lua.create_table()?)?;
+        if let Some(loaded) = loaded_tbl {
+            loaded.set("mare.plugin_slots", lua.create_table()?)?;
+        }
         mare.set("_config_api_undo", undo)?;
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;

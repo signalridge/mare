@@ -684,6 +684,22 @@ function mare.plugin(name, t)
 		-- the owner and announced, or refused with nothing changed
 		return mare._config_write({ [name] = t or {} }, nil, at)
 	end
+	if name == "preset" then
+		if check_plugin(name, t) then
+			C.plugins = C.plugins or {}
+			C.plugins.preset = t
+			record_leaves("plugins.preset", t, nil, at)
+		else
+			if type(C.plugins) == "table" then
+				C.plugins.preset = nil
+			end
+			if type(package) == "table" and type(package.loaded) == "table" then
+				package.loaded["mare.preset_cleared"] = true
+			end
+			clear_sources("plugins.preset")
+		end
+		return
+	end
 	check_plugin(name, t)
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}

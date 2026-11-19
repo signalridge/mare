@@ -22,6 +22,7 @@ pub(crate) async fn evaluate_config(
     let c = lua.create_table()?;
     mare.set("config", c.clone())?;
     mare.set("_sources", lua.create_table()?)?;
+    set_preset_cleared(lua, false);
     mare_plugin::load_config_api(lua, mare, &c)?;
     lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), c.clone()))?;
     let new_options: Value = mare.get("o")?;
@@ -168,6 +169,55 @@ pub(crate) async fn evaluate_config(
         src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
     }
     // every leaf of the command-line layer (SPEC 5.8.2 第 4 条; a list is one leaf)
+    record_cli_leaves(&src, cli)?;
+    // what the checks left of the command-line layer: an invalid declared plugin value is dropped
+    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
+    let cli = match checked {
+        Value::Nil => cli.clone(),
+        checked => mare_shared::lua::config_to_json(lua, checked)?,
+    };
+    mare_config::merge_json(&mut cfg.value, cli);
+    // the packages' opts, located and checked with the configuration the runtime will use
+    mare_plugin::config_load::merge_package_opts(lua, mare, &mut cfg.value, config_view.as_ref())?;
+    // If any post-init layer (env, cli, package) failed `plugins.preset` validation, clear any
+    // inherited preset so `plugins.preset` behaves as unset ("no preset applies").
+    if preset_cleared(lua)
+        && let Some(p) = cfg.value.get_mut("plugins").and_then(|v| v.as_object_mut())
+    {
+        p.remove("preset");
+    }
+    // refill the table the config API closures write into (no second evaluation of plugin defs)
+    let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
+    for k in keys {
+        c.raw_set(k, Value::Nil)?;
+    }
+    if let Value::Table(t) = mare_shared::lua::config_to_lua(lua, &cfg.value)? {
+        for kv in t.pairs::<Value, Value>() {
+            let (k, v) = kv?;
+            c.raw_set(k, v)?;
+        }
+    }
+    Ok(cfg.value)
+}
+
+fn set_preset_cleared(lua: &mlua::Lua, val: bool) {
+    if let Ok(pkg) = lua.globals().get::<Table>("package")
+        && let Ok(loaded) = pkg.get::<Table>("loaded")
+    {
+        let _ = loaded.set("mare.preset_cleared", val);
+    }
+}
+
+fn preset_cleared(lua: &mlua::Lua) -> bool {
+    lua.globals()
+        .get::<Table>("package")
+        .ok()
+        .and_then(|p| p.get::<Table>("loaded").ok())
+        .and_then(|l| l.get::<bool>("mare.preset_cleared").ok())
+        .unwrap_or(false)
+}
+
+fn record_cli_leaves(src: &dyn Fn(&str, &str) -> mlua::Result<()>, cli: &serde_json::Value) -> mlua::Result<()> {
     fn leaves(prefix: &str, v: &serde_json::Value, out: &mut Vec<String>) {
         out.push(prefix.to_string());
         if let Some(obj) = v.as_object() {
@@ -183,25 +233,29 @@ pub(crate) async fn evaluate_config(
     for leaf in cli_leaves {
         src(&leaf, "cli")?;
     }
-    // what the checks left of the command-line layer: an invalid declared plugin value is dropped
-    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
-    let cli = match checked {
-        Value::Nil => cli.clone(),
-        checked => mare_shared::lua::config_to_json(lua, checked)?,
+    Ok(())
+}
+
+/// Apply the invocation `--set` layer when `load_init` is false (`--clean` / `--no-plugins`):
+/// record its leaf sources, validate/prune via `_check_config`, and publish to `mare.config`.
+pub(crate) fn apply_clean_cli(lua: &mlua::Lua, mare: &Table, cli: &serde_json::Value) -> Result<serde_json::Value> {
+    if mare.raw_get::<Value>("_sources")?.is_nil() {
+        mare.set("_sources", lua.create_table()?)?;
+    }
+    set_preset_cleared(lua, false);
+    let sources: Table = mare.get("_sources")?;
+    let src = |key: &str, layer: &str| -> mlua::Result<()> {
+        let t = lua.create_table()?;
+        t.set("layer", layer)?;
+        sources.set(key, t)
     };
-    mare_config::merge_json(&mut cfg.value, cli);
-    // the packages' opts, located and checked with the configuration the runtime will use
-    mare_plugin::config_load::merge_package_opts(lua, mare, &mut cfg.value, config_view.as_ref())?;
-    // refill the table the config API closures write into (no second evaluation of plugin defs)
-    let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
-    for k in keys {
-        c.raw_set(k, Value::Nil)?;
-    }
-    if let Value::Table(t) = mare_shared::lua::config_to_lua(lua, &cfg.value)? {
-        for kv in t.pairs::<Value, Value>() {
-            let (k, v) = kv?;
-            c.raw_set(k, v)?;
-        }
-    }
-    Ok(cfg.value)
+    record_cli_leaves(&src, cli)?;
+    let check: Function = mare.get("_check_config")?;
+    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
+    let out = match checked {
+        Value::Nil => cli.clone(),
+        v => mare_shared::lua::config_to_json(lua, v)?,
+    };
+    mare.set("config", mare_shared::lua::config_to_lua(lua, &out)?)?;
+    Ok(out)
 }

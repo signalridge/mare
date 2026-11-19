@@ -122,6 +122,13 @@ return function(ctx, args)
 	table.sort(pkeys)
 	-- effective value (or the declared default) of a plugin leaf, from the one describer
 	local described = mare.config_describe and mare.config_describe(pkeys) or {}
+	local function psrc(key)
+		local s = (described[key] and described[key].source) or sources[key]
+		if not s then
+			return "default"
+		end
+		return s.where and (s.layer .. "  " .. s.where) or s.layer
+	end
 	local function pvalue(k)
 		local d = described[k]
 		if d == nil then
@@ -141,7 +148,7 @@ return function(ctx, args)
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("%-24s "):format(k)):hl("MareAccent"),
 					ui.Span(("%-30s "):format(show(k, v, nil, true))),
-					ui.Span(src(k)):hl("MareMuted"),
+					ui.Span(psrc(k)):hl("MareMuted"),
 				})
 			end
 		end
@@ -171,7 +178,7 @@ return function(ctx, args)
 			ui.Line({ ui.Span(k):hl("MareTitle") }),
 			ui.Gap(1),
 			meta("value", show(k, v, def, false)),
-			meta("source", src(k)),
+			meta("source", described[k] and psrc(k) or src(k)),
 		}
 		if def and def.default ~= nil then
 			pv[#pv + 1] = meta("default", show(k, def.default, def, false))

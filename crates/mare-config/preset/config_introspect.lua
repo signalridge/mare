@@ -234,6 +234,12 @@ local function walk_path(root, parts, start_idx)
 	return cur
 end
 
+local slot_preset_enabled
+
+local function loaded_table(name)
+	return type(package) == "table" and type(package.loaded) == "table" and package.loaded[name] or nil
+end
+
 local function resolve_value(k, overrides)
 	if overrides and overrides[k] ~= nil then
 		return overrides[k], true
@@ -299,6 +305,16 @@ local function resolve_value(k, overrides)
 				if dv ~= nil then
 					return dv, false
 				end
+				if #parts == 3 and parts[3] == "enabled" then
+					local slots = loaded_table("mare.plugin_slots")
+					if type(slots) == "table" and slots[parts[2]] then
+						local pv = slot_preset_enabled(parts[2], overrides)
+						if pv ~= nil then
+							return pv, false
+						end
+						return true, false
+					end
+				end
 			end
 		end
 	end
@@ -307,13 +323,42 @@ end
 
 mare._resolve_config_key = resolve_value
 
+slot_preset_enabled = function(name, overrides)
+	local slots = loaded_table("mare.plugin_slots")
+	local slot = type(slots) == "table" and slots[name] or nil
+	if type(slot) ~= "table" or not slot.builtin then
+		return nil, nil
+	end
+	local preset = resolve_value("plugins.preset", overrides)
+	if preset ~= "minimal" then
+		return nil, nil
+	end
+	for _, tag in ipairs(slot.tags or {}) do
+		if tag == "minimal" or tag == "provider" then
+			return nil, nil
+		end
+	end
+	return false, "preset minimal"
+end
+
 local function plugin_meta(k)
 	if type(k) ~= "string" then
 		return nil, nil
 	end
+	if k == "plugins.preset" then
+		local entry = loaded_table("mare.plugin_preset_entry")
+		local ty = (type(entry) == "table" and entry.choices) and table.concat(entry.choices, "|") or "enum"
+		return nil, ty, (type(entry) == "table" and entry.desc) or "Plugin-set preset."
+	end
 	local name, rest = k:match("^plugins%.([^%.]+)%.(.+)$")
 	if not name then
 		return nil, nil
+	end
+	if rest == "enabled" then
+		local slots = loaded_table("mare.plugin_slots")
+		if type(slots) == "table" and slots[name] then
+			return true, "boolean", "Whether this plugin slot is active."
+		end
 	end
 	local parts = split_dots(rest)
 	local def = walk_path(mare._plugin_defaults and mare._plugin_defaults[name], parts, 1)
@@ -346,7 +391,13 @@ end
 --- its leaves, a list, map or union is one), sorted: `/config` and `config.describe` list these
 --- whether or not anything set them (SPEC 5.8.2 第 2 条).
 function mare.config_declared()
-	local out = {}
+	local out, seen = {}, {}
+	local function add(k)
+		if not seen[k] then
+			seen[k] = true
+			out[#out + 1] = k
+		end
+	end
 	local function walk(prefix, entry)
 		if type(entry) ~= "table" then
 			return
@@ -356,8 +407,13 @@ function mare.config_declared()
 				walk(prefix .. "." .. k, sub)
 			end
 		else
-			out[#out + 1] = prefix
+			add(prefix)
 		end
+	end
+	add("plugins.preset")
+	local slots = loaded_table("mare.plugin_slots")
+	for name in pairs(type(slots) == "table" and slots or {}) do
+		add("plugins." .. name .. ".enabled")
 	end
 	for name, schema in pairs(mare._plugin_schemas or {}) do
 		if type(schema) == "table" then
@@ -425,7 +481,13 @@ function mare.config_describe(keys, opts)
 		elseif C[k] ~= nil then
 			src = { layer = "runtime" }
 		elseif def_raw ~= nil and eff_raw ~= nil then
-			src = { layer = "default" }
+			local pname = type(k) == "string" and k:match("^plugins%.([^%.]+)%.enabled$") or nil
+			local preset_layer = nil
+			if pname then
+				local _, layer = slot_preset_enabled(pname, overrides)
+				preset_layer = layer
+			end
+			src = { layer = preset_layer or "default" }
 		end
 		local ty = (def and def.type) or ptype
 		if type(ty) == "table" then
