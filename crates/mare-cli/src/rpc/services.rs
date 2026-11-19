@@ -41,7 +41,7 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
 /// contract says `access = "peer"` and the session grants the operation name; `primary`
 /// methods are never grantable by pattern.
 fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
-    if conn.primary {
+    if conn.is_owner() {
         return true;
     }
     if access != "peer" {
@@ -54,7 +54,7 @@ fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
 /// May this connection perform contract operation `service.method` (directly or through an
 /// entry point that performs it, such as `options.set`)?
 pub(super) fn permits(conn: &Conn, service: &str, method: &str) -> bool {
-    conn.primary
+    conn.is_owner()
         || conn
             .host
             .kernel

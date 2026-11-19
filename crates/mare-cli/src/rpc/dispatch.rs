@@ -181,7 +181,7 @@ fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> boo
 }
 
 async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
-    if !conn.primary {
+    if !conn.is_owner() {
         return Err(rpc_err(
             codes::INVALID_PARAMS,
             "peer connections cannot attach image paths; pass inline base64 `data` instead",
@@ -365,7 +365,7 @@ async fn build_input_opts(
     let (blocks, images) = build_ordered_input(conn, text, attachments, content).await?;
     let mut opts = json!({
         "images": images,
-        "source": if conn.primary { "rpc" } else { "peer" },
+        "source": if conn.is_owner() { "rpc" } else { "peer" },
     });
     if !blocks.is_empty() {
         opts["content"] = json!(blocks);
@@ -395,280 +395,8 @@ async fn dispatch_queue_input(conn: &Conn, host: &Host, p: &Option<J>, steer: bo
     }
 }
 
-/// `prompt` requests seen per session id -> request id: a SHA-256 fingerprint of the prompt
-/// content (to detect a conflicting reuse) and the answer a repeat gets. Bounded per session and
-/// globally across sessions by session count, total entry count, and estimated byte budget:
-/// filling one session evicts only that session's oldest entries without touching other active
-/// sessions; exceeding the global session, total-entry, or byte budget evicts the
-/// least-recently-used session.
-struct PromptRequestEntry {
-    fingerprint: [u8; 32],
-    answer: J,
-    bytes: usize,
-}
-
-struct SessionPromptRequests {
-    entries: HashMap<String, PromptRequestEntry>,
-    order: std::collections::VecDeque<String>,
-    bytes: usize,
-}
-
-struct PromptRequestCache {
-    per_session_max: usize,
-    max_sessions: usize,
-    max_total_entries: usize,
-    max_total_bytes: usize,
-    total_entries: usize,
-    total_bytes: usize,
-    sessions: HashMap<String, SessionPromptRequests>,
-    session_order: std::collections::VecDeque<String>,
-}
-
-fn prompt_content_fingerprint(content: &str) -> [u8; 32] {
-    use sha2::Digest;
-    sha2::Sha256::digest(content.as_bytes()).into()
-}
-
-fn json_estimated_bytes(v: &J) -> usize {
-    match v {
-        J::Null => 4,
-        J::Bool(_) => 5,
-        J::Number(_) => 16,
-        J::String(s) => s.len() + 2,
-        J::Array(items) => 2 + items.iter().map(json_estimated_bytes).sum::<usize>(),
-        J::Object(map) => 2 + map.iter().map(|(k, val)| k.len() + 4 + json_estimated_bytes(val)).sum::<usize>(),
-    }
-}
-
-/// Fixed per-entry container overhead on top of `size_of::<PromptRequestEntry>()`: the two
-/// `String` headers for the request id (one as the `entries` map key, one in the `order` queue)
-/// plus 16 bytes for the hash map's control byte and load-factor slack per slot.
-const PROMPT_REQUEST_ENTRY_OVERHEAD: usize = 2 * std::mem::size_of::<String>() + 16;
-
-/// Estimated bytes one cached entry holds: the entry itself, container overhead, the request id
-/// stored twice (map key + order queue), and the cached answer.
-fn prompt_entry_bytes(rid: &str, answer: &J) -> usize {
-    std::mem::size_of::<PromptRequestEntry>()
-        + PROMPT_REQUEST_ENTRY_OVERHEAD
-        + 2 * rid.len()
-        + json_estimated_bytes(answer)
-}
-
-impl PromptRequestCache {
-    fn new(per_session_max: usize, max_sessions: usize, max_total_entries: usize, max_total_bytes: usize) -> Self {
-        Self {
-            per_session_max,
-            max_sessions,
-            max_total_entries,
-            max_total_bytes,
-            total_entries: 0,
-            total_bytes: 0,
-            sessions: HashMap::new(),
-            session_order: std::collections::VecDeque::new(),
-        }
-    }
-
-    fn touch_session(&mut self, sid: &str) {
-        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-            self.session_order.remove(pos);
-        }
-        self.session_order.push_back(sid.to_string());
-    }
-
-    fn remove_session(&mut self, sid: &str) -> bool {
-        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-            self.session_order.remove(pos);
-        }
-        if let Some(removed) = self.sessions.remove(sid) {
-            self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
-            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn evict_lru_session_except(&mut self, keep_sid: Option<&str>) -> bool {
-        let Some(pos) = self.session_order.iter().position(|s| keep_sid.is_none_or(|keep| s != keep)) else {
-            return false;
-        };
-        let Some(evict_sid) = self.session_order.remove(pos) else {
-            return false;
-        };
-        if let Some(removed) = self.sessions.remove(&evict_sid) {
-            self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
-            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-        }
-        true
-    }
-
-    fn pop_oldest_in_session(&mut self, sid: &str) -> bool {
-        let Some(session) = self.sessions.get_mut(sid) else {
-            return false;
-        };
-        while let Some(oldest) = session.order.pop_front() {
-            if let Some(removed) = session.entries.remove(&oldest) {
-                session.bytes = session.bytes.saturating_sub(removed.bytes);
-                self.total_entries = self.total_entries.saturating_sub(1);
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-                return true;
-            }
-        }
-        false
-    }
-
-    fn get(&mut self, sid: &str, rid: &str) -> Option<([u8; 32], J)> {
-        let entry = self.sessions.get(sid)?.entries.get(rid)?;
-        let found = (entry.fingerprint, entry.answer.clone());
-        self.touch_session(sid);
-        Some(found)
-    }
-
-    fn insert(&mut self, sid: String, rid: String, fingerprint: [u8; 32], answer: J) {
-        if self.per_session_max == 0
-            || self.max_sessions == 0
-            || self.max_total_entries == 0
-            || self.max_total_bytes == 0
-        {
-            return;
-        }
-        let entry_bytes = prompt_entry_bytes(&rid, &answer);
-        if entry_bytes > self.max_total_bytes {
-            return;
-        }
-        if let Some(session) = self.sessions.get_mut(&sid)
-            && let Some(entry) = session.entries.get_mut(&rid)
-        {
-            let old_bytes = entry.bytes;
-            *entry = PromptRequestEntry { fingerprint, answer, bytes: entry_bytes };
-            session.bytes = session.bytes.saturating_sub(old_bytes).saturating_add(entry_bytes);
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes).saturating_add(entry_bytes);
-            while self.total_bytes > self.max_total_bytes {
-                if self.evict_lru_session_except(Some(&sid)) {
-                    continue;
-                }
-                if !self.pop_oldest_in_session(&sid) {
-                    break;
-                }
-            }
-            if self.sessions.contains_key(&sid) {
-                self.touch_session(&sid);
-            }
-            return;
-        }
-        let mut is_new_session = true;
-        if let Some(session) = self.sessions.get_mut(&sid) {
-            is_new_session = false;
-            while session.entries.len() >= self.per_session_max {
-                if let Some(oldest) = session.order.pop_front() {
-                    if let Some(removed) = session.entries.remove(&oldest) {
-                        session.bytes = session.bytes.saturating_sub(removed.bytes);
-                        self.total_entries = self.total_entries.saturating_sub(1);
-                        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-                    }
-                } else {
-                    break;
-                }
-            }
-        }
-        if is_new_session {
-            while self.sessions.len() >= self.max_sessions {
-                if !self.evict_lru_session_except(None) {
-                    break;
-                }
-            }
-        }
-        while self.total_entries >= self.max_total_entries
-            || self.total_bytes.saturating_add(entry_bytes) > self.max_total_bytes
-        {
-            if self.evict_lru_session_except(Some(&sid)) {
-                continue;
-            }
-            if !self.pop_oldest_in_session(&sid) {
-                break;
-            }
-        }
-        let session = self.sessions.entry(sid.clone()).or_insert_with(|| SessionPromptRequests {
-            entries: HashMap::new(),
-            order: std::collections::VecDeque::new(),
-            bytes: 0,
-        });
-        session.order.push_back(rid.clone());
-        session.bytes = session.bytes.saturating_add(entry_bytes);
-        session.entries.insert(rid, PromptRequestEntry { fingerprint, answer, bytes: entry_bytes });
-        self.total_entries += 1;
-        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
-        self.touch_session(&sid);
-    }
-
-    #[cfg(test)]
-    fn remove(&mut self, sid: &str, rid: &str) {
-        if let Some(session) = self.sessions.get_mut(sid)
-            && let Some(removed) = session.entries.remove(rid)
-        {
-            if let Some(pos) = session.order.iter().position(|id| id == rid) {
-                session.order.remove(pos);
-            }
-            session.bytes = session.bytes.saturating_sub(removed.bytes);
-            self.total_entries = self.total_entries.saturating_sub(1);
-            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-            if session.entries.is_empty() {
-                self.sessions.remove(sid);
-                if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-                    self.session_order.remove(pos);
-                }
-            }
-        }
-    }
-}
-
-type PendingOutcome = Result<J, (i64, String, Option<J>)>;
-
-struct PendingPrompt {
-    fingerprint: [u8; 32],
-    notify: Rc<tokio::sync::Notify>,
-    result: RefCell<Option<PendingOutcome>>,
-}
-
-thread_local! {
-    static PENDING_PROMPTS: RefCell<HashMap<(String, String), Rc<PendingPrompt>>> = RefCell::new(HashMap::new());
-}
-
-thread_local! {
-    static PROMPT_REQUESTS: RefCell<PromptRequestCache> = RefCell::new(PromptRequestCache::new(
-        PROMPT_REQUESTS_MAX,
-        PROMPT_REQUEST_SESSIONS_MAX,
-        PROMPT_REQUESTS_TOTAL_MAX,
-        PROMPT_REQUESTS_TOTAL_BYTES_MAX,
-    ));
-}
-const PROMPT_REQUESTS_MAX: usize = 4096;
-const PROMPT_REQUEST_SESSIONS_MAX: usize = 64;
-const PROMPT_REQUESTS_TOTAL_MAX: usize = 16_384;
-const PROMPT_REQUESTS_TOTAL_BYTES_MAX: usize = 16 * 1024 * 1024;
-/// Longest accepted `prompt` `requestId` (protocol constant). Checked before the prompt runs so
-/// every accepted id fits the cache byte budget (an uncacheable id would run without being
-/// retry-safe).
+use mare_host::session_state::{PendingPrompt, SessionPromptReceipts, prompt_content_fingerprint};
 use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
-const _: () = assert!(2 * PROMPT_REQUEST_ID_MAX_BYTES + 4096 < PROMPT_REQUESTS_TOTAL_BYTES_MAX);
-
-pub(super) fn remove_prompt_requests_session(sid: &str) {
-    let _ = PROMPT_REQUESTS.try_with(|m| {
-        m.borrow_mut().remove_session(sid);
-    });
-}
-
-#[cfg(test)]
-pub(super) fn insert_prompt_request_for_test(sid: &str, rid: &str, content: &str, answer: J) {
-    PROMPT_REQUESTS.with(|m| {
-        m.borrow_mut().insert(sid.to_string(), rid.to_string(), prompt_content_fingerprint(content), answer);
-    });
-}
-
-#[cfg(test)]
-pub(super) fn get_prompt_request_for_test(sid: &str, rid: &str) -> Option<([u8; 32], J)> {
-    PROMPT_REQUESTS.with(|m| m.borrow_mut().get(sid, rid))
-}
 
 fn track_active_session(conn: &Conn, info: &J) {
     if let Some(id) = info.get("id").and_then(J::as_str) {
@@ -804,11 +532,29 @@ async fn handle(
             conn.timeout
                 .set(Duration::from_millis(ip.callback_timeout_ms.unwrap_or(proto::DEFAULT_CALLBACK_TIMEOUT_MS)));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
-            // a peer connection never takes over the session's UI
+            // a peer connection never takes over the session's UI / approvals / elicitation
+            let is_owner = conn.is_owner();
             let mut caps = ip.capabilities.clone();
-            caps.ui &= conn.primary;
-            caps.approvals &= conn.primary;
-            caps.elicitation &= conn.primary;
+            caps.ui &= is_owner;
+            caps.approvals &= is_owner;
+            caps.elicitation &= is_owner;
+            let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
+            if wants_answerer {
+                let weak = Rc::downgrade(conn);
+                host.answerer.acquire(
+                    host.lua(),
+                    conn.id,
+                    Box::new(move |reason| {
+                        if let Some(c) = weak.upgrade() {
+                            c.cancel_answerer_pending(reason);
+                            let mut c_caps = c.caps.borrow_mut();
+                            c_caps.ui = false;
+                            c_caps.approvals = false;
+                            c_caps.elicitation = false;
+                        }
+                    }),
+                );
+            }
             if caps.ui {
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
             }
@@ -816,9 +562,7 @@ async fn handle(
             if !caps.tools {
                 conn.active_tool_calls.borrow_mut().clear();
             }
-            if caps.elicitation {
-                super::mcp::subscribe_elicitation(conn).map_err(|e| internal(e.into()))?;
-            }
+            super::mcp::set_elicitation(conn, caps.elicitation).map_err(|e| internal(e.into()))?;
             let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
             let withdraw_callbacks = conn.caps.borrow().callbacks && !caps.callbacks;
             host.kernel
@@ -845,6 +589,9 @@ async fn handle(
                     Some(methods::CALLBACK_CALL),
                     proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
                 );
+            }
+            if !wants_answerer {
+                host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
             }
             if withdraw_hooks {
                 super::tree_hooks::withdraw_continuations(conn).await;
@@ -890,7 +637,7 @@ async fn handle(
             // argument error and keeps its message; anything else stays masked as internal
             // the matches it lists (titles, short ids) are what `session.list` shows: a caller
             // without that grant hears only that the selector needs fixing
-            let path = resolve_session(host, &sp.session, conn.primary, false).await.map_err(|e| match e
+            let path = resolve_session(host, &sp.session, conn.is_owner(), false).await.map_err(|e| match e
                 .downcast_ref::<SelectorError>()
             {
                 Some(err) if super::services::permits(conn, "session", "list") => invalid(err.detail.clone()),
@@ -920,7 +667,7 @@ async fn handle(
         | methods::SESSION_TRACE_EVENT => super::history::query(host, method, p).await,
         methods::PROMPT_TRY => {
             let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
-            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if conn.output_lost.get() {
@@ -935,7 +682,7 @@ async fn handle(
             if let Some(obj) = options.as_object_mut() {
                 obj.remove("peer_message");
             }
-            if !conn.primary {
+            if !conn.is_owner() {
                 options["source"] = json!("peer");
             } else if options.get("source").is_none() {
                 options["source"] = json!("rpc");
@@ -970,7 +717,7 @@ async fn handle(
                 if let Some(content) = initial.get("content") {
                     reject_attachment(content)?;
                 }
-                if !conn.primary && matches!(initial.get("kind").and_then(J::as_str), None | Some("input")) {
+                if !conn.is_owner() && matches!(initial.get("kind").and_then(J::as_str), None | Some("input")) {
                     initial.insert("source".into(), json!("peer"));
                 }
             }
@@ -980,7 +727,7 @@ async fn handle(
                         if let Some(content) = obj.get("content") {
                             reject_attachment(content)?;
                         }
-                        if !conn.primary {
+                        if !conn.is_owner() {
                             obj.insert("source".into(), json!("peer"));
                         }
                     }
@@ -1085,7 +832,7 @@ async fn handle(
             check_open()?;
             // A replacement agent must support conditional abort before this connection may own
             // a turn; falling back to a global abort could cancel an unrelated peer's turn.
-            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
@@ -1144,7 +891,7 @@ async fn handle(
                     .unwrap_or_default();
                     let fingerprint = prompt_content_fingerprint(&content);
                     drop(content);
-                    if let Some((prev_fp, prev)) = PROMPT_REQUESTS.with(|m| m.borrow_mut().get(&sid, rid)) {
+                    if let Some((prev_fp, prev)) = host.prompt_receipts.get(&sid, rid) {
                         if prev_fp != fingerprint {
                             return Err(proto::RpcError::coded(
                                 "request_id_conflict",
@@ -1153,8 +900,7 @@ async fn handle(
                         }
                         return Ok(prev);
                     }
-                    let existing_pending =
-                        PENDING_PROMPTS.with(|m| m.borrow().get(&(sid.clone(), rid.to_string())).cloned());
+                    let existing_pending = host.prompt_receipts.get_pending(&sid, rid);
                     if let Some(pending) = existing_pending {
                         if pending.fingerprint != fingerprint {
                             return Err(proto::RpcError::coded(
@@ -1184,22 +930,19 @@ async fn handle(
                         notify: Rc::new(tokio::sync::Notify::new()),
                         result: RefCell::new(None),
                     });
-                    PENDING_PROMPTS.with(|m| {
-                        m.borrow_mut().insert((sid.clone(), rid.to_string()), pending.clone());
-                    });
+                    host.prompt_receipts.insert_pending(sid.clone(), rid.to_string(), pending.clone());
                     Some((sid, rid.to_string(), fingerprint, pending))
                 }
                 None => None,
             };
             struct PendingGuard {
+                host: Arc<Host>,
                 key: Option<(String, String, [u8; 32], Rc<PendingPrompt>)>,
             }
             impl Drop for PendingGuard {
                 fn drop(&mut self) {
                     if let Some((sid, rid, _, pending)) = self.key.take() {
-                        PENDING_PROMPTS.with(|m| {
-                            m.borrow_mut().remove(&(sid, rid));
-                        });
+                        self.host.prompt_receipts.remove_pending(&sid, &rid);
                         if pending.result.borrow().is_none() {
                             *pending.result.borrow_mut() =
                                 Some(Err((codes::CANCELLED, "connection closed".to_string(), None)));
@@ -1208,7 +951,7 @@ async fn handle(
                     }
                 }
             }
-            let pending_guard = PendingGuard { key: pending_key.clone() };
+            let pending_guard = PendingGuard { host: host.clone(), key: pending_key.clone() };
             let make_dup = |v: &J| {
                 let mut first = v.clone();
                 if let Some(o) = first.as_object_mut() {
@@ -1218,12 +961,11 @@ async fn handle(
                 first
             };
             let remember_key = pending_key.as_ref().map(|(sid, rid, fp, _)| (sid.clone(), rid.clone(), *fp));
+            let remember_host = host.clone();
             let remember = move |v: &J| {
                 if let Some((sid, rid, fingerprint)) = &remember_key {
                     let first = make_dup(v);
-                    PROMPT_REQUESTS.with(|m| {
-                        m.borrow_mut().insert(sid.clone(), rid.clone(), *fingerprint, first);
-                    });
+                    remember_host.prompt_receipts.insert(sid.clone(), rid.clone(), *fingerprint, first);
                 }
             };
             let resolve_pending_ok = {
@@ -1440,7 +1182,7 @@ async fn handle(
             let cancel = super::request_cancel();
             let session_cancel = host.session_cancel_token();
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
-            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if !cp.text.starts_with('/') {
@@ -1644,7 +1386,7 @@ async fn handle(
         methods::FLAGS_GET => super::packages::flags_get(host, p).map_err(|(c, m)| rpc_err(c, m)),
         methods::UI_SELECT_HIGHLIGHT => {
             let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
-            let cb = conn.active_selects.borrow().get(&hp.select_id).cloned();
+            let cb = host.answerer.get_active_select(conn.id, &hp.select_id);
             let Some(cb) = cb else {
                 return Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview: None }).unwrap_or(J::Null));
             };
@@ -1678,6 +1420,7 @@ fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mare_host::session_state::{PROMPT_REQUESTS_TOTAL_BYTES_MAX, PromptRequestCache, prompt_entry_bytes};
 
     fn fp(s: &str) -> [u8; 32] {
         prompt_content_fingerprint(s)
@@ -1705,7 +1448,7 @@ mod tests {
         // s2's receipts must remain intact.
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s2", "r2").unwrap().1, json!({"turn": 11}));
-        assert_eq!(cache.total_entries, 5);
+        assert_eq!(cache.total_entries(), 5);
     }
 
     #[test]
@@ -1722,8 +1465,8 @@ mod tests {
         assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted");
         assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 3}));
-        assert_eq!(cache.sessions.len(), 2);
-        assert_eq!(cache.total_entries, 2);
+        assert_eq!(cache.session_count(), 2);
+        assert_eq!(cache.total_entries(), 2);
     }
 
     #[test]
@@ -1733,7 +1476,7 @@ mod tests {
         cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
         cache.insert("s1".into(), "r3".into(), fp("c3"), json!({"turn": 3}));
         cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
-        assert_eq!(cache.total_entries, 4);
+        assert_eq!(cache.total_entries(), 4);
 
         // Inserting into s3 exceeds max_total_entries=4 and must evict LRU session s1 (3 entries),
         // keeping active session s2 intact.
@@ -1741,7 +1484,7 @@ mod tests {
         assert!(cache.get("s1", "r1").is_none(), "LRU session s1 should be evicted");
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
-        assert_eq!(cache.total_entries, 2);
+        assert_eq!(cache.total_entries(), 2);
     }
 
     #[test]
@@ -1754,8 +1497,8 @@ mod tests {
 
         cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
         cache.insert("s2".into(), "r1".into(), fp("c2"), small.clone());
-        assert_eq!(cache.total_entries, 2);
-        assert!(cache.total_bytes <= max_bytes);
+        assert_eq!(cache.total_entries(), 2);
+        assert!(cache.total_bytes() <= max_bytes);
 
         // Touch s1 so s2 becomes the LRU session.
         assert!(cache.get("s1", "r1").is_some());
@@ -1765,7 +1508,7 @@ mod tests {
         assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted on byte budget");
         assert!(cache.get("s1", "r1").is_some(), "active session s1 must remain");
         assert!(cache.get("s3", "r1").is_some(), "new session s3 must be cached");
-        assert!(cache.total_bytes <= max_bytes);
+        assert!(cache.total_bytes() <= max_bytes);
     }
 
     #[test]
@@ -1780,7 +1523,7 @@ mod tests {
 
         assert_eq!(cache.get("s1", "r1").unwrap().1, small);
         assert!(cache.get("s2", "r2").is_none(), "entry larger than max_total_bytes must not be cached");
-        assert!(cache.total_bytes <= max_bytes);
+        assert!(cache.total_bytes() <= max_bytes);
     }
 
     #[test]
@@ -1796,7 +1539,7 @@ mod tests {
         assert_eq!(stored_fp, fp(&large_prompt));
         assert_ne!(stored_fp, fp("different"));
         assert_eq!(stored_answer, answer);
-        assert_eq!(cache.total_bytes, prompt_entry_bytes("r1", &answer));
+        assert_eq!(cache.total_bytes(), prompt_entry_bytes("r1", &answer));
     }
 
     #[test]
@@ -1805,50 +1548,40 @@ mod tests {
         cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
         cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
         cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
-        assert_eq!(cache.total_entries, 3);
-        let before_bytes = cache.total_bytes;
+        assert_eq!(cache.total_entries(), 3);
+        let before_bytes = cache.total_bytes();
 
         assert!(cache.remove_session("s1"));
         assert!(!cache.remove_session("s1"));
         assert!(cache.get("s1", "r1").is_none());
-        assert_eq!(cache.total_entries, 1);
-        assert!(cache.total_bytes < before_bytes);
-        assert_eq!(cache.sessions.len(), 1);
+        assert_eq!(cache.total_entries(), 1);
+        assert!(cache.total_bytes() < before_bytes);
+        assert_eq!(cache.session_count(), 1);
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
 
         // Budget is freed so s3 can be inserted without evicting s2.
         cache.insert("s3".into(), "r1".into(), fp("e1"), json!({"turn": 20}));
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
-        assert_eq!(cache.total_entries, 2);
+        assert_eq!(cache.total_entries(), 2);
     }
 
     #[test]
-    fn prompt_request_cache_thread_local_session_removal_cleans_deleted_session_only() {
-        PROMPT_REQUESTS.with(|m| {
-            let mut cache = m.borrow_mut();
-            cache.insert("lz225-deleted".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-            cache.insert("lz225-active".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
-        });
+    fn prompt_request_cache_session_removal_cleans_deleted_session_only() {
+        let receipts = SessionPromptReceipts::new();
+        receipts.insert("lz225-deleted".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+        receipts.insert("lz225-active".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
 
-        remove_prompt_requests_session("lz225-deleted");
+        receipts.remove_session("lz225-deleted");
 
-        PROMPT_REQUESTS.with(|m| {
-            let mut cache = m.borrow_mut();
-            assert!(cache.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
-            assert_eq!(cache.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
-            cache.remove_session("lz225-active");
-        });
+        assert!(receipts.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
+        assert_eq!(receipts.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
     }
 
     #[test]
     fn prompt_entry_bytes_counts_both_key_copies_and_container_overhead() {
         let answer = json!({"turnId": "t1"});
         let base = prompt_entry_bytes("", &answer);
-        assert_eq!(
-            base,
-            std::mem::size_of::<PromptRequestEntry>() + PROMPT_REQUEST_ENTRY_OVERHEAD + json_estimated_bytes(&answer)
-        );
         // the id is held twice: as the `entries` map key and in the `order` queue
         assert_eq!(prompt_entry_bytes("abcd", &answer) - base, 8);
         // the longest accepted requestId always fits the global budget, so it is always cached
@@ -1856,7 +1589,7 @@ mod tests {
         let mut cache = PromptRequestCache::new(16, 16, 1024, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
         cache.insert("s1".into(), longest.clone(), fp("c1"), answer.clone());
         assert_eq!(cache.get("s1", &longest).unwrap().1, answer);
-        assert_eq!(cache.total_bytes, prompt_entry_bytes(&longest, &answer));
+        assert_eq!(cache.total_bytes(), prompt_entry_bytes(&longest, &answer));
     }
 
     #[test]
@@ -2110,29 +1843,5 @@ mod tests {
             host.shutdown().await;
         });
         *TEST_PROMPT_SPAWNED_HOOK.lock().unwrap() = None;
-    }
-
-    #[test]
-    fn prompt_request_cache_remove_cleans_order_and_bounds_capacity() {
-        let mut cache = PromptRequestCache::new(4, 4, 16, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
-        let answer = json!({"started": true, "turnId": "t1"});
-        for i in 0..100 {
-            let rid = format!("r-{i}");
-            cache.insert("s1".into(), rid.clone(), fp(&rid), answer.clone());
-            cache.remove("s1", &rid);
-        }
-        assert!(cache.sessions.is_empty(), "empty session must be removed after all entries removed");
-        assert!(cache.session_order.is_empty(), "session_order must be cleaned when session becomes empty");
-        assert_eq!(cache.total_entries, 0);
-        assert_eq!(cache.total_bytes, 0);
-
-        // Removing and re-inserting the same rid must not leave a stale order entry that evicts it early.
-        cache.insert("s1".into(), "reused".into(), fp("reused"), answer.clone());
-        cache.remove("s1", "reused");
-        cache.insert("s1".into(), "a".into(), fp("a"), answer.clone());
-        cache.insert("s1".into(), "b".into(), fp("b"), answer.clone());
-        cache.insert("s1".into(), "c".into(), fp("c"), answer.clone());
-        cache.insert("s1".into(), "reused".into(), fp("reused"), answer.clone());
-        assert!(cache.get("s1", "reused").is_some(), "reused rid must not be prematurely evicted");
     }
 }

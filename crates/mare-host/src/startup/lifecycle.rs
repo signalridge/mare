@@ -267,12 +267,9 @@ impl Host {
         mare_binding::blocking::spawn(kernel.lua(), move || mare_kernel::loader_prune_if_due_at(&cache))?;
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
-        let reload = ReloadInfo {
-            load_init: opts.load_init,
-            project_trusted: std::cell::Cell::new(opts.project_trusted),
-            no_user_plugins: opts.no_user_plugins,
-            cli: opts.config.clone(),
-        };
+        let reload =
+            ReloadInfo { load_init: opts.load_init, no_user_plugins: opts.no_user_plugins, cli: opts.config.clone() };
+        let workspace = crate::WorkspaceState::new(opts.cwd.clone(), opts.project_trusted, kernel.config());
         let waits = std::rc::Rc::new(UiWaits::default());
         let reload_gate = kernel.reload_gate();
         #[allow(clippy::arc_with_non_send_sync)]
@@ -281,6 +278,10 @@ impl Host {
             ui,
             mode: opts.mode,
             cwd: opts.cwd,
+            workspace,
+            answerer: crate::AnswererSlot::new(),
+            inbound_held: crate::InboundHeld::default(),
+            prompt_receipts: crate::SessionPromptReceipts::new(),
             reload,
             reload_gate,
             reload_active: std::cell::Cell::new(false),
@@ -328,6 +329,7 @@ impl Host {
             .and_then(|info| info.get::<Option<String>>("id").ok().flatten());
         mare_binding::peers::session_cell(host.lua()).set(id.clone());
         host.kernel.set_session_identity(id);
+        host.sync_net_origin();
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).

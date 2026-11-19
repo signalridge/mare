@@ -273,7 +273,7 @@ impl Host {
             &self.kernel,
             config,
             &self.cwd,
-            self.reload.project_trusted.get(),
+            self.workspace.is_trusted(),
             self.reload.no_user_plugins,
             &mut |src, e, slot| {
                 let running = plugin_failures::running_def(&self.kernel, src);

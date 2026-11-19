@@ -3,9 +3,18 @@
 use super::*;
 
 /// Forward `mcp/elicit` bail events to the host's `mcp.elicitation` callback when
-/// `capabilities.elicitation` is enabled on the primary connection.
-pub(super) fn subscribe_elicitation(conn: &Rc<Conn>) -> mlua::Result<()> {
-    if conn.elicitation_subscribed.replace(true) {
+/// `capabilities.elicitation` is enabled on the active answerer connection.
+pub(super) fn set_elicitation(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
+    if on == conn.host.answerer.has_elicitation(conn.id) {
+        return Ok(());
+    }
+    if !on {
+        if let Some(release) = conn.host.answerer.take_elicitation_release(conn.id)
+            && let Err(e) = release.call::<()>(())
+        {
+            tracing::warn!("elicitation listener release: {e}");
+        }
+        conn.cancel_pending(Some(methods::MCP_ELICITATION), "elicitation capability withdrawn");
         return Ok(());
     }
     let lua = conn.host.lua();
@@ -16,7 +25,7 @@ pub(super) fn subscribe_elicitation(conn: &Rc<Conn>) -> mlua::Result<()> {
             let Some(conn) = weak.upgrade() else {
                 return Ok(Value::Nil);
             };
-            if !conn.caps.borrow().elicitation {
+            if !conn.is_answerer() || !conn.caps.borrow().elicitation {
                 return Ok(Value::Nil);
             }
             let payload = args.front().cloned().map(|v| lua_to_json(&lua, v)).transpose()?.unwrap_or(J::Null);
@@ -74,9 +83,10 @@ pub(super) fn subscribe_elicitation(conn: &Rc<Conn>) -> mlua::Result<()> {
             json_to_lua(&lua, &answer)
         }
     })?;
-    // a listener of the connection's fiber (CK-3 step 4), withdrawn with it
+    // a listener of the connection's fiber (CK-3 step 4), withdrawn with it or on answerer revoke
     let ctx = super::tree_hooks::connection_table(conn)?;
-    conn.host.kernel.host_on(&ctx, conn.ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
+    let release = conn.host.kernel.host_on(&ctx, conn.ctx_id, "mcp/elicit", f, mare_kernel::HostOn::default())?;
+    conn.host.answerer.set_elicitation_release(conn.id, release);
     Ok(())
 }
 

@@ -50,6 +50,12 @@ impl Host {
         let weak = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
             let mut cache: std::collections::HashSet<(String, String, u16)> = Default::default();
+            let origin_matches =
+                |current: &(Option<String>, String), origin: Option<&mare_binding::netauth::NetAskOrigin>| match origin
+                {
+                    Some(o) => o.session_id == current.0 && o.session_epoch == current.1,
+                    None => true,
+                };
             while let Some(mut ask) = rx.recv().await {
                 if ask.reply.is_closed() {
                     continue;
@@ -58,16 +64,30 @@ impl Host {
                     let _ = ask.reply.send(false);
                     continue;
                 };
-                let sid = h
-                    .call_service("session", "info", MultiValue::new())
-                    .await
-                    .ok()
-                    .and_then(|mv| mv.into_iter().next())
-                    .and_then(|v| match v {
-                        Value::Table(t) => t.get::<Option<String>>("id").ok().flatten(),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                let current_identity = h.kernel.event_log().session_identity();
+                if !origin_matches(&current_identity, ask.origin.as_ref()) {
+                    let _ = ask.reply.send(false);
+                    let approval_id = mare_binding::codec::random_hex(16);
+                    h.emit_approval_pair(
+                        &approval_id,
+                        "network",
+                        None,
+                        Some(serde_json::json!({ "host": ask.host, "port": ask.port })),
+                        None,
+                        false,
+                        &serde_json::json!({
+                            "call": { "id": "", "name": "network" },
+                            "decision": "deny",
+                            "source": "cancelled",
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+                let (frozen_sid, frozen_epoch) = match &ask.origin {
+                    Some(o) => (o.session_id.as_deref().unwrap_or("").to_string(), o.session_epoch.clone()),
+                    None => (current_identity.0.as_deref().unwrap_or("").to_string(), current_identity.1.clone()),
+                };
                 let revision = match h.service_table("approvals") {
                     Some(service) => {
                         match service.get::<mlua::Function>("version").and_then(|f| f.call::<String>(service)) {
@@ -81,12 +101,14 @@ impl Host {
                     None => "disabled".into(),
                 };
                 let mut epoch = h.kernel.policy_epoch();
-                let mut key = (format!("{sid}:{revision}:{epoch}"), ask.host.clone(), ask.port);
+                let mut key = (format!("{frozen_sid}:{frozen_epoch}:{revision}:{epoch}"), ask.host.clone(), ask.port);
                 if cache.contains(&key) {
                     // Re-evaluate mandatory net/approval vetoes even on a cached session grant
                     // so dynamic listener state or deny precedence still blocks (Codex cache lock).
                     let vetoed = recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await;
-                    if vetoed {
+                    let still_same_session =
+                        origin_matches(&h.kernel.event_log().session_identity(), ask.origin.as_ref());
+                    if vetoed || !still_same_session {
                         let _ = ask.reply.send(false);
                         let approval_id = mare_binding::codec::random_hex(16);
                         h.emit_approval_pair(
@@ -99,7 +121,7 @@ impl Host {
                             &serde_json::json!({
                                 "call": { "id": "", "name": "network" },
                                 "decision": "deny",
-                                "source": "policy",
+                                "source": if still_same_session { "policy" } else { "cancelled" },
                             }),
                         )
                         .await;
@@ -114,11 +136,13 @@ impl Host {
                     let _ = opts.set("approval_id", approval_id.as_str());
                     let _ = opts.set("emit_resolved", false);
                 }
-                // If the proxy client disappears, drop the policy wait immediately. Dropping an
-                // RPC approval callback also tells the host to dismiss its request.
+                // If the proxy client disappears or the originating session switches/cancels,
+                // drop the policy wait immediately so stale grants never leak across sessions.
+                let session_cancel = h.session_cancel_token();
                 let answer = tokio::select! {
                     biased;
                     _ = ask.reply.closed() => None,
+                    _ = session_cancel.cancelled() => None,
                     answer = h.ask_net(&ask.host, ask.port, req_opts.as_ref()) => Some(answer),
                 };
                 let (mut allowed, mut decision, mut source) = match answer {
@@ -129,17 +153,28 @@ impl Host {
                     Some(Err(_)) => (false, "deny".to_string(), "error".to_string()),
                     None => (false, "deny".to_string(), "cancelled".to_string()),
                 };
-                if allowed && h.kernel.policy_epoch() != epoch {
-                    if recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await {
+                let post_identity = h.kernel.event_log().session_identity();
+                if session_cancel.is_cancelled() || !origin_matches(&post_identity, ask.origin.as_ref()) {
+                    allowed = false;
+                    decision = "deny".into();
+                    source = "cancelled".into();
+                } else if allowed && h.kernel.policy_epoch() != epoch {
+                    if recheck_net_policy(&h, &ask.host, ask.port, &mut ask.reply).await
+                        || !origin_matches(&h.kernel.event_log().session_identity(), ask.origin.as_ref())
+                    {
                         allowed = false;
                         decision = "deny".into();
-                        source = "policy".into();
+                        source = if origin_matches(&h.kernel.event_log().session_identity(), ask.origin.as_ref()) {
+                            "policy".into()
+                        } else {
+                            "cancelled".into()
+                        };
                     } else {
                         epoch = h.kernel.policy_epoch();
-                        key.0 = format!("{sid}:{revision}:{epoch}");
+                        key.0 = format!("{frozen_sid}:{frozen_epoch}:{revision}:{epoch}");
                     }
                 }
-                // A vanished proxy request must never leave a session-wide grant behind.
+                // A vanished proxy request or switched session must never leave a session-wide grant behind.
                 if ask.reply.send(allowed).is_ok() {
                     if allowed && (decision == "allow_session" || decision == "allow_amend") {
                         cache.insert(key);
@@ -530,6 +565,149 @@ mod tests {
                 let res = second.await.unwrap();
                 mare_binding::netauth::set_resolver_override(None);
                 assert!(res.is_err(), "cache-hit recheck must catch newly registered deny listener: {res:?}");
+                h.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn net_ask_freezes_origin_session_and_rejects_after_session_switch() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = TempDir::new();
+                let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
+                let lua = h.lua();
+                let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
+
+                let set_sid = h.kernel.host_internal_fn("set_session_identity").unwrap();
+                lua.load(
+                    r#"
+                    VOTES = 0
+                    RESOLVED = {}
+                    "#,
+                )
+                .exec()
+                .unwrap();
+                set_sid.call::<()>("s1").unwrap();
+
+                let voter = lua
+                    .create_function(|lua, ()| {
+                        let n: i64 = lua.globals().get("VOTES")?;
+                        lua.globals().set("VOTES", n + 1)?;
+                        let t = lua.create_table()?;
+                        t.set("decision", "allow")?;
+                        t.set("grant", "allow_session")?;
+                        Ok(t)
+                    })
+                    .unwrap();
+                h.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
+
+                let on_res = lua
+                    .create_function(|lua, ev: mlua::Table| {
+                        let resolved: mlua::Table = lua.globals().get("RESOLVED")?;
+                        let res_tbl: mlua::Table = ev.get("result")?;
+                        let entry = lua.create_table()?;
+                        entry.set("decision", res_tbl.get::<String>("decision")?)?;
+                        entry.set("source", res_tbl.get::<String>("source")?)?;
+                        resolved.set(resolved.raw_len() + 1, entry)?;
+                        Ok(())
+                    })
+                    .unwrap();
+                h.kernel.host_on(&hc, ho, "approval/resolved", on_res, mare_kernel::HostOn::default()).unwrap();
+
+                let ap_s1 = mare_binding::netproxy::approver(lua).unwrap();
+
+                // Switch to session s2 before s1's captured approver fires.
+                set_sid.call::<()>("s2").unwrap();
+
+                mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+                    "frozen-s1.test".to_string(),
+                    vec!["93.184.216.34".parse().unwrap()],
+                )])));
+
+                let stale_res = NetPolicy::deny_all().authorize("frozen-s1.test", 443, Some(&ap_s1)).await;
+                assert!(
+                    stale_res.is_err(),
+                    "approver captured in s1 must be rejected after switch to s2: {stale_res:?}"
+                );
+                let votes_after_stale: i64 = lua.globals().get("VOTES").unwrap();
+                assert_eq!(votes_after_stale, 0, "stale s1 NetAsk must not invoke s2 net/approval voter");
+
+                let resolved_len: usize = lua.load("return #RESOLVED").eval().unwrap();
+                assert!(resolved_len >= 1, "stale s1 NetAsk must emit approval/resolved");
+                let (dec, src): (String, String) =
+                    lua.load("return RESOLVED[1].decision, RESOLVED[1].source").eval().unwrap();
+                assert_eq!((dec.as_str(), src.as_str()), ("deny", "cancelled"));
+
+                // Fresh approver captured in s2 still works and wasn't poisoned by s1.
+                let ap_s2 = mare_binding::netproxy::approver(lua).unwrap();
+                let s2_res = NetPolicy::deny_all().authorize("frozen-s1.test", 443, Some(&ap_s2)).await;
+                mare_binding::netauth::set_resolver_override(None);
+                assert!(s2_res.is_ok(), "fresh s2 approver should succeed: {s2_res:?}");
+
+                h.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn net_ask_inflight_when_session_switches_never_caches_or_allows() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = TempDir::new();
+                let h = Host::new(opts(tmp.path().to_path_buf(), Mode::Print)).await.unwrap();
+                let lua = h.lua();
+                let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
+
+                let set_sid = h.kernel.host_internal_fn("set_session_identity").unwrap();
+                set_sid.call::<()>("s1").unwrap();
+
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+                let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+                let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+                let voter = lua
+                    .create_async_function(move |lua, ()| {
+                        let entered_tx = entered_tx.clone();
+                        let release_rx = release_rx.clone();
+                        async move {
+                            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = release_rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            let t = lua.create_table()?;
+                            t.set("decision", "allow")?;
+                            t.set("grant", "allow_session")?;
+                            Ok(t)
+                        }
+                    })
+                    .unwrap();
+                h.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
+
+                let ap_s1 = mare_binding::netproxy::approver(lua).unwrap();
+                mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+                    "inflight-switch.test".to_string(),
+                    vec!["93.184.216.34".parse().unwrap()],
+                )])));
+
+                let req = tokio::task::spawn_local({
+                    let ap = ap_s1.clone();
+                    async move { NetPolicy::deny_all().authorize("inflight-switch.test", 443, Some(&ap)).await }
+                });
+                entered_rx.await.unwrap();
+
+                // Switch session while the s1 NetAsk is paused in the approval gate.
+                set_sid.call::<()>("s2").unwrap();
+                let _ = release_tx.send(());
+
+                let res = req.await.unwrap();
+                mare_binding::netauth::set_resolver_override(None);
+                assert!(
+                    res.is_err(),
+                    "in-flight s1 NetAsk must be cancelled/denied when session switches mid-approval: {res:?}"
+                );
                 h.shutdown().await;
             })
             .await;

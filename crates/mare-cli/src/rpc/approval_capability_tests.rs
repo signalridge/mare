@@ -163,3 +163,82 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn answerer_lease_replacement_revokes_previous_answerer_and_cancels_pending_without_silent_transfer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
+            let (host, task1, mut cr1, mut cw1) = start(dir.path(), script).await;
+            let before = approval_voters(&host);
+
+            initialize(&mut cr1, &mut cw1, 1, true).await;
+            assert_eq!(approval_voters(&host), [before[0] + 1, before[1] + 1]);
+
+            // Turn 1 asks conn1 for approval and waits on conn1's response.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            let ask1 = loop {
+                let m = next(&mut cr1, "conn1 approval.request").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+
+            // Connect a second owner connection with approvals enabled while ask1 is still pending.
+            let (client2, server2) = tokio::io::duplex(1 << 20);
+            let (sr2, sw2) = tokio::io::split(server2);
+            let task2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, true, std::future::pending()));
+            let (cr2, mut cw2) = tokio::io::split(client2);
+            let mut cr2 = BufReader::new(cr2);
+            initialize(&mut cr2, &mut cw2, 10, true).await;
+
+            // Old answerer's pending request is cancelled (never silently transferred to conn2),
+            // and host does not double-register approval voters.
+            let mut cancelled_on_1 = false;
+            loop {
+                let m = next(&mut cr1, "conn1 cancel and turn1 end").await;
+                cancelled_on_1 |= m["method"] == "$/cancelRequest" && m["params"]["id"] == ask1["id"];
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(cancelled_on_1, "replacing the answerer must cancel conn1's pending approval.request");
+            assert_eq!(
+                approval_voters(&host),
+                [before[0] + 1, before[1] + 1],
+                "replacing answerer must keep exactly one set of host approval voters"
+            );
+            assert!(!dir.path().join("first").exists(), "revoked approval must deny first command");
+
+            // Subsequent approvals go to conn2, not conn1.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":11,"method":"prompt","params":{"text":"second","wait":true}}),
+            )
+            .await;
+            let mut asked_on_2 = 0;
+            loop {
+                let m = next(&mut cr2, "conn2 approval.request and turn2 response").await;
+                if m["method"] == "approval.request" {
+                    asked_on_2 += 1;
+                    rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
+                }
+                if m["id"] == 11 {
+                    break;
+                }
+            }
+            assert_eq!(asked_on_2, 1, "new answerer conn2 must receive subsequent approval.request");
+            assert!(dir.path().join("second").exists(), "approved second command must run");
+
+            drop(cw1);
+            drop(cw2);
+            task1.abort();
+            task2.abort();
+            let _ = task1.await;
+            let _ = task2.await;
+            host.shutdown().await;
+        })
+        .await;
+}

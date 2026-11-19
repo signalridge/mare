@@ -16,7 +16,7 @@ impl Drop for SelectGuard<'_> {
     fn drop(&mut self) {
         self.open.set(false);
         if let Some(id) = self.select_id.take() {
-            self.conn.active_selects.borrow_mut().remove(&id);
+            self.conn.host.answerer.remove_active_select(self.conn.id, &id);
         }
     }
 }
@@ -29,7 +29,7 @@ fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::Cancellation
 }
 
 fn ui_unavailable(conn: &Conn) -> bool {
-    conn.closed.get() || !conn.caps.borrow().ui
+    conn.closed.get() || !conn.caps.borrow().ui || !conn.is_answerer()
 }
 
 async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
@@ -221,13 +221,14 @@ fn make_select_handle(
     Ok(handle)
 }
 
-/// Forward mare.ui.* to the host (restored on disconnect).
+/// Forward mare.ui.* to the host (restored on disconnect or answerer revocation).
 pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
-    if !conn.saved_ui.borrow().is_empty() {
+    if conn.host.answerer.has_saved_ui(conn.id) {
         return Ok(());
     }
     let lua = conn.host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
+    let mut saved = Vec::with_capacity(14);
     for k in [
         "select",
         "input",
@@ -244,8 +245,9 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         "set_widget",
         "set_status",
     ] {
-        conn.saved_ui.borrow_mut().push((k, ui.get::<Value>(k)?));
+        saved.push((k, ui.get::<Value>(k)?));
     }
+    conn.host.answerer.set_saved_ui(conn.id, saved);
 
     let w = Rc::downgrade(conn);
     ui.set("connected", lua.create_function(move |_, ()| Ok(w.upgrade().is_some_and(|c| !ui_unavailable(&c))))?)?;
@@ -308,7 +310,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 let open = Rc::new(Cell::new(true));
                 if let (Some(sid), Some(cb)) = (select_id.as_ref(), on_highlight.as_ref()) {
-                    conn.active_selects.borrow_mut().insert(sid.clone(), cb.clone());
+                    conn.host.answerer.insert_active_select(conn.id, sid.clone(), cb.clone());
                 }
                 let _guard = SelectGuard { conn: &conn, select_id: select_id.clone(), open: open.clone() };
 
@@ -664,14 +666,5 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
 }
 
 pub(super) fn restore_ui(conn: &Conn) {
-    conn.active_selects.borrow_mut().clear();
-    let saved = std::mem::take(&mut *conn.saved_ui.borrow_mut());
-    if saved.is_empty() {
-        return;
-    }
-    if let Ok(ui) = conn.host.lua().globals().get::<Table>("mare").and_then(|m| m.get::<Table>("ui")) {
-        for (k, v) in saved {
-            let _ = ui.set(k, v);
-        }
-    }
+    conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
 }

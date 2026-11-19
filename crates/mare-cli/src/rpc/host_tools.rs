@@ -307,7 +307,7 @@ pub(super) async fn subscribe_hooks_batch(
             ));
         }
         // A peer hooks only public events, the same set its event stream may carry.
-        if !conn.primary && !proto::headless::is_public_with(&h.event, &crate::headless::public_extra(&conn.host)) {
+        if !conn.is_owner() && !proto::headless::is_public_with(&h.event, &crate::headless::public_extra(&conn.host)) {
             return Err(proto::RpcError::coded(
                 "invalid_arguments",
                 format!("not a public event for a peer hook: {}", h.event),

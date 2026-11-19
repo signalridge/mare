@@ -132,20 +132,20 @@ pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -
 }
 
 pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
-    events_stream_allowed_in(conn.primary, &conn.host.kernel.config())
+    events_stream_allowed_in(conn.is_owner(), &conn.host.kernel.config())
 }
 
 impl Conn {
     /// May this connection call protocol method `method`? The primary frontend may call
     /// everything; a peer the protocol defaults plus what the session grants.
     pub(super) fn allowed(&self, method: &str) -> bool {
-        self.primary || PEER_DEFAULT.contains(&method) || (!PRIMARY_ONLY.contains(&method) && self.granted(method))
+        self.is_owner() || PEER_DEFAULT.contains(&method) || (!PRIMARY_ONLY.contains(&method) && self.granted(method))
     }
 
     /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
     /// a peer's access to a contract operation: protocol defaults never grant a service.
     pub(super) fn granted(&self, name: &str) -> bool {
-        self.primary || peer_allow(&self.host).iter().any(|pat| matches_pattern(pat, name))
+        self.is_owner() || peer_allow(&self.host).iter().any(|pat| matches_pattern(pat, name))
     }
 }
 

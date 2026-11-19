@@ -13,12 +13,15 @@ workspace = true
 
 [dependencies]
 mare-binding.workspace = true
+mare-protocol.workspace = true
 mare-shared.workspace = true
 mare-store.workspace = true
 mare-config.workspace = true
 mare-kernel.workspace = true
 mare-plugin.workspace = true
 mare-pkg.workspace = true
+dunce.workspace = true
+sha2.workspace = true
 mlua.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

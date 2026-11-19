@@ -21,7 +21,8 @@ pub async fn run(host: Arc<Host>) -> Result<i32> {
 }
 
 /// Serve one RPC connection until the peer closes it (or `stop` resolves, e.g. on SIGTERM).
-/// `primary`: the session's own frontend — it may forward UI, and when it ends the session ends.
+/// `primary`: `true` for the session's own stdio frontend (Owner principal + shutdown owner);
+/// `false` for secondary peer-style connections.
 pub async fn serve<R, W>(
     host: Arc<Host>,
     reader: R,
@@ -32,7 +33,8 @@ pub async fn serve<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, primary, None, stop).await
+    let principal = if primary { Principal::Owner { remote_admin: true } } else { Principal::Peer };
+    serve_inner(host, reader, writer, principal, primary, None, stop).await
 }
 
 /// A peer socket connection (SPEC §5.11): secondary, default methods only (the socket already
@@ -43,7 +45,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, false, peer_pid, std::future::pending()).await
+    serve_inner(host, reader, writer, Principal::Peer, false, peer_pid, std::future::pending()).await
 }
 
 /// Longest accepted request line (64 MiB: room for base64 images in a prompt). A longer line is
@@ -126,7 +128,8 @@ async fn serve_inner<R, W>(
     host: Arc<Host>,
     reader: R,
     writer: W,
-    primary: bool,
+    principal: Principal,
+    owns_process_lifecycle: bool,
     peer_pid: Option<u32>,
     stop: impl std::future::Future<Output = ()>,
 ) where
@@ -141,7 +144,9 @@ async fn serve_inner<R, W>(
     // the connection's owner record (CK-3 step 3): released by dispose_ctx when it closes
     let Ok(ctx_id) = host.kernel.open_owner("<root>", "root") else { return };
     let (event_barrier, mut event_barriers) = mpsc::channel(128);
+    let is_owner = principal.is_owner();
     let conn = Rc::new(Conn {
+        id: mare_host::alloc_conn_id(),
         host: host.clone(),
         out: out_tx.clone(),
         out_budget,
@@ -169,12 +174,8 @@ async fn serve_inner<R, W>(
         sub_wake: Arc::new(tokio::sync::Notify::new()),
         ctx_id,
         fiber_uid: Cell::new(None),
-        saved_ui: RefCell::new(vec![]),
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
-        elicitation_subscribed: Cell::new(false),
-        approval_voters: RefCell::new(vec![]),
-        active_selects: RefCell::new(HashMap::new()),
         shutdown: Cell::new(false),
         shutdown_notify: tokio::sync::Notify::new(),
         closed: Cell::new(false),
@@ -184,7 +185,7 @@ async fn serve_inner<R, W>(
         output_lost: Cell::new(false),
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
-        primary,
+        principal,
         peer_pid,
         idle_waiters: Cell::new(0),
         idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
@@ -224,12 +225,15 @@ async fn serve_inner<R, W>(
         {
             tracing::warn!("rpc markdown-changed listener: {error}");
         }
+        let del_host = Arc::downgrade(&conn.host);
         let del_conn = Rc::downgrade(&conn);
         if let Ok(on_deleted) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
             if let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload)
                 && let Some(sid) = ev.get("session_id").and_then(J::as_str)
             {
-                super::dispatch::remove_prompt_requests_session(sid);
+                if let Some(host) = del_host.upgrade() {
+                    host.prompt_receipts.remove_session(sid);
+                }
                 if let Some(conn) = del_conn.upgrade() {
                     if conn.session_id.borrow().as_deref() == Some(sid) {
                         *conn.session_id.borrow_mut() = None;
@@ -395,7 +399,7 @@ async fn serve_inner<R, W>(
     });
 
     let mut reader = BufReader::new(reader);
-    let max_line = if primary { MAX_LINE } else { PEER_MAX_LINE };
+    let max_line = if is_owner { MAX_LINE } else { PEER_MAX_LINE };
     let term = stop;
     tokio::pin!(term);
     let mut signaled = false;
@@ -424,7 +428,7 @@ async fn serve_inner<R, W>(
                 // A read error also closes the transport; report it for diagnostics.
                 Line::Error(e) => {
                     tracing::warn!("rpc: reading the request stream failed: {e}");
-                    if primary {
+                    if owns_process_lifecycle {
                         eprintln!("mare: rpc: reading stdin failed: {e}");
                     }
                     input_closed = true;
@@ -442,7 +446,7 @@ async fn serve_inner<R, W>(
             },
             _ = &mut term => {
                 signaled = true;
-                if primary {
+                if owns_process_lifecycle {
                     crate::signals::begin_forceable_shutdown(0);
                 }
                 break;
@@ -551,7 +555,7 @@ async fn serve_inner<R, W>(
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
                     let (mut outcome, activations) =
-                        if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
+                        if c.is_owner() || super::access::AGENT_WORK.contains(&method.as_str()) {
                             match request.await {
                                 Ok((res, acts)) => (res, acts),
                                 Err(e) => (Err(e), Vec::new()),
@@ -619,7 +623,7 @@ async fn serve_inner<R, W>(
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
-    if !primary || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
+    if !owns_process_lifecycle || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
         // Let cancelled pre-start request tasks observe closure before checking host state.
         tokio::task::yield_now().await;
     }
@@ -632,7 +636,7 @@ async fn serve_inner<R, W>(
     providers::withdraw_all(&conn).await;
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
-    if primary {
+    if owns_process_lifecycle {
         if input_closed {
             // A disconnected client cannot receive drafts returned by frontend/abort.
             // Use the transport-loss cancellation path so acknowledged inbox entries
@@ -685,6 +689,7 @@ async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     fs_rpc::cleanup_watches(&conn).await;
+    host.answerer.release(host.lua(), conn.id, "disconnected");
     restore_ui(&conn);
     super::tree_hooks::disconnect(&conn).await;
     host.kernel.dispose_ctx(conn.ctx_id).await;
@@ -692,7 +697,7 @@ async fn serve_inner<R, W>(
     conn.subscriptions.borrow_mut().clear();
     events.abort();
     let _ = events.await;
-    if primary {
+    if owns_process_lifecycle {
         host.shutdown().await;
     }
     drop(conn);
@@ -1493,7 +1498,7 @@ pub(super) mod tests {
                 tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
 
                 assert!(
-                    dispatch::get_prompt_request_for_test(&sid, "r-reconn").is_some(),
+                    host.prompt_receipts.get(&sid, "r-reconn").is_some(),
                     "disconnect must not clear prompt request cache"
                 );
 
@@ -1545,10 +1550,95 @@ pub(super) mod tests {
                 tokio::time::timeout(Duration::from_secs(5), task3).await.unwrap().unwrap();
 
                 assert!(
-                    dispatch::get_prompt_request_for_test(&sid, "r-reconn").is_some(),
+                    host.prompt_receipts.get(&sid, "r-reconn").is_some(),
                     "primary connection close must not clear prompt request cache"
                 );
-                dispatch::remove_prompt_requests_session(&sid);
+                host.prompt_receipts.remove_session(&sid);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn prompt_receipts_are_isolated_per_host_instance() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let make_host = |dir: std::path::PathBuf| async move {
+                    Host::new(mare_host::HostOptions {
+                        cwd: dir,
+                        mode: mare_plugin::Mode::Print,
+                        config: json!({
+                            "model": "faux/echo",
+                            "plugins": { "permissions": { "enabled": false } }
+                        }),
+                        load_init: false,
+                        project_trusted: false,
+                        args: json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    })
+                    .await
+                    .unwrap()
+                };
+                let d1 = tempfile::tempdir().unwrap();
+                let d2 = tempfile::tempdir().unwrap();
+                let h1 = make_host(d1.path().to_owned()).await;
+                let h2 = make_host(d2.path().to_owned()).await;
+
+                let (c1, s1) = tokio::io::duplex(65536);
+                let (sr1, sw1) = tokio::io::split(s1);
+                let t1 = tokio::task::spawn_local(serve(h1.clone(), sr1, sw1, true, std::future::pending()));
+                let (cr1, mut cw1) = tokio::io::split(c1);
+                let mut cr1 = BufReader::new(cr1);
+
+                let (c2, s2) = tokio::io::duplex(65536);
+                let (sr2, sw2) = tokio::io::split(s2);
+                let t2 = tokio::task::spawn_local(serve(h2.clone(), sr2, sw2, true, std::future::pending()));
+                let (cr2, mut cw2) = tokio::io::split(c2);
+                let mut cr2 = BufReader::new(cr2);
+
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init1 = rpc_read_reply(&mut cr1, 1).await;
+                let sid1 = init1["result"]["session_id"].as_str().unwrap_or_default().to_string();
+                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init2 = rpc_read_reply(&mut cr2, 1).await;
+                let sid2 = init2["result"]["session_id"].as_str().unwrap_or_default().to_string();
+                assert!(!sid1.is_empty() && !sid2.is_empty());
+
+                rpc_send(
+                    &mut cw1,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"host-one","wait":true,"requestId":"shared-rid"}}),
+                )
+                .await;
+                let r1 = rpc_read_reply(&mut cr1, 2).await;
+                assert!(r1["error"].is_null(), "h1 prompt failed: {r1}");
+                assert!(h1.prompt_receipts.get(&sid1, "shared-rid").is_some());
+                assert!(
+                    h2.prompt_receipts.get(&sid1, "shared-rid").is_none(),
+                    "h1 prompt receipt for sid1={sid1:?} must not appear in h2"
+                );
+
+                // h2 runs its own prompt with the same requestId without colliding with h1's receipts.
+                rpc_send(
+                    &mut cw2,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"host-two-different","wait":true,"requestId":"shared-rid"}}),
+                )
+                .await;
+                let r2 = rpc_read_reply(&mut cr2, 2).await;
+                assert!(
+                    r2["error"].is_null() && r2["result"]["duplicate"].is_null(),
+                    "h2 prompt receipts must be isolated from h1: {r2}"
+                );
+                assert!(h2.prompt_receipts.get(&sid2, "shared-rid").is_some());
+                assert!(h1.prompt_receipts.get(&sid2, "shared-rid").is_none());
+
+                drop(cw1);
+                drop(cw2);
+                t1.abort();
+                t2.abort();
+                let _ = t1.await;
+                let _ = t2.await;
+                h1.shutdown().await;
+                h2.shutdown().await;
             })
             .await;
     }

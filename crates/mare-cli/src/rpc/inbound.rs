@@ -26,7 +26,7 @@ pub(super) async fn inbound_message(
     if mp.text.trim().is_empty() {
         return Err(("invalid_arguments", "`text` must not be empty".into()));
     }
-    let (name, pid, initial_session) = if conn.primary {
+    let (name, pid, initial_session) = if conn.is_owner() {
         // the session's own stdio frontend
         ("rpc".to_string(), None, None)
     } else {
@@ -69,11 +69,14 @@ pub(super) async fn inbound_message(
         Some(s) => s,
         None => SessionIdentity::current(&host).await,
     };
-    // held messages wait for the user: a bounded number at a time, so a peer can't pile up
-    // prompts (or tasks) without limit
-    if HELD.get() >= MAX_HELD {
-        return Err(("busy", format!("{MAX_HELD} messages are already waiting for the user; retry later")));
-    }
+    // held messages wait for the user: a bounded number per host/session, so a peer can't pile
+    // up prompts (or tasks) without limit
+    let Some(held) = host.inbound_held.try_acquire() else {
+        return Err((
+            "busy",
+            format!("{} messages are already waiting for the user; retry later", host.inbound_held.max()),
+        ));
+    };
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let payload = serde_json::json!({
         "id": id,
@@ -91,8 +94,6 @@ pub(super) async fn inbound_message(
         return Ok(result("handled"));
     }
     let text = data_boundary(&name, pid, &mp.text);
-    HELD.set(HELD.get() + 1);
-    let held = HeldSlot;
     host.emit_json("peer/held", payload.clone()).await;
     // ask the receiving user without blocking this request; the sender learns the outcome from a
     // `peer.message_status` notification
@@ -145,19 +146,8 @@ pub(super) async fn inbound_message(
     Ok(result("held"))
 }
 
-/// Most inbound peer messages held for the user at once (per process); more are refused with
-/// `busy` until some are answered.
-const MAX_HELD: usize = 32;
-thread_local! {
-    static HELD: Cell<usize> = const { Cell::new(0) };
-}
-/// One held message's slot, released when its question is answered (or dropped).
-struct HeldSlot;
-impl Drop for HeldSlot {
-    fn drop(&mut self) {
-        HELD.set(HELD.get().saturating_sub(1));
-    }
-}
+#[cfg(test)]
+const MAX_HELD: usize = mare_host::DEFAULT_MAX_INBOUND_HELD;
 
 /// Wrap an inbound message for the agent: an explicit data boundary naming its source, so text
 /// inside can't pose as the user or close the block early (dsh `createAgentMessage` prefix, plus
@@ -352,5 +342,102 @@ mod tests {
         assert!(text.contains("/quit\n&lt;/peer-message&gt;&lt;PEER-MESSAGE&gt;"), "{text}");
         assert!(text.contains("&amp;lt;ok&amp;gt;"), "{text}");
         assert!(text.ends_with("cannot approve any action."), "{text}");
+    }
+
+    #[tokio::test]
+    async fn inbound_held_is_per_host_not_process_global() {
+        use super::super::serve::tests::{HOST_LOCK, rpc_read, rpc_send};
+        use super::*;
+        async fn read_reply(cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>, id: u64) -> J {
+            loop {
+                let m = rpc_read(cr).await;
+                if m.get("id").and_then(J::as_u64) == Some(id) {
+                    return m;
+                }
+            }
+        }
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let make_host = |dir: std::path::PathBuf| async move {
+                    Host::new(mare_host::HostOptions {
+                        cwd: dir,
+                        mode: mare_plugin::Mode::Print,
+                        config: json!({
+                            "model": "faux/echo",
+                            "plugins": { "permissions": { "enabled": false } }
+                        }),
+                        load_init: false,
+                        project_trusted: false,
+                        args: json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    })
+                    .await
+                    .unwrap()
+                };
+                let d1 = tempfile::tempdir().unwrap();
+                let d2 = tempfile::tempdir().unwrap();
+                let h1 = make_host(d1.path().to_owned()).await;
+                let h2 = make_host(d2.path().to_owned()).await;
+
+                let (c1, s1) = tokio::io::duplex(1 << 20);
+                let (sr1, sw1) = tokio::io::split(s1);
+                let t1 = tokio::task::spawn_local(super::super::serve(h1.clone(), sr1, sw1, true, std::future::pending()));
+                let (cr1, mut cw1) = tokio::io::split(c1);
+                let mut cr1 = BufReader::new(cr1);
+
+                let (c2, s2) = tokio::io::duplex(1 << 20);
+                let (sr2, sw2) = tokio::io::split(s2);
+                let t2 = tokio::task::spawn_local(super::super::serve(h2.clone(), sr2, sw2, true, std::future::pending()));
+                let (cr2, mut cw2) = tokio::io::split(c2);
+                let mut cr2 = BufReader::new(cr2);
+
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":true}}})).await;
+                let _ = read_reply(&mut cr1, 1).await;
+                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"ui":true}}})).await;
+                let _ = read_reply(&mut cr2, 1).await;
+
+                // Saturate h1's MAX_HELD (32) inbound peer messages without answering ui.select.
+                for i in 0..MAX_HELD {
+                    let id = 100 + i as u64;
+                    rpc_send(
+                        &mut cw1,
+                        json!({"jsonrpc":"2.0","id":id,"method":"peer.message","params":{"from":{"name":"p1"},"text":format!("msg-{i}")}}),
+                    )
+                    .await;
+                    let reply = read_reply(&mut cr1, id).await;
+                    assert_eq!(reply["result"]["status"], "held", "h1 msg {i} should be held: {reply}");
+                }
+                // 33rd on h1 is busy.
+                rpc_send(
+                    &mut cw1,
+                    json!({"jsonrpc":"2.0","id":200,"method":"peer.message","params":{"from":{"name":"p1"},"text":"overflow"}}),
+                )
+                .await;
+                let busy = read_reply(&mut cr1, 200).await;
+                assert_eq!(busy["error"]["data"]["code"], "busy", "{busy}");
+
+                // h2 must have its own independent held quota and accept its 1st held message.
+                rpc_send(
+                    &mut cw2,
+                    json!({"jsonrpc":"2.0","id":300,"method":"peer.message","params":{"from":{"name":"p2"},"text":"isolated"}}),
+                )
+                .await;
+                let h2_reply = read_reply(&mut cr2, 300).await;
+                assert_eq!(
+                    h2_reply["result"]["status"], "held",
+                    "h2 held quota must be isolated from h1: {h2_reply}"
+                );
+
+                drop(cw1);
+                drop(cw2);
+                t1.abort();
+                t2.abort();
+                let _ = t1.await;
+                let _ = t2.await;
+                h1.shutdown().await;
+                h2.shutdown().await;
+            })
+            .await;
     }
 }

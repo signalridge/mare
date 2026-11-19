@@ -34,13 +34,13 @@ impl Host {
         match choice {
             TrustChoice::NotNow => {}
             TrustChoice::DontTrust => {
-                mare_config::trust::set(&self.cwd, false)?;
+                self.workspace.save_trust(false)?;
                 if let Some(a) = &args {
                     a.set("trust", "untrusted")?;
                 }
             }
             TrustChoice::Trust => {
-                mare_config::trust::set(&self.cwd, true)?;
+                self.workspace.save_trust(true)?;
                 // --no-plugins / --clean: nothing project-level loads this session
                 if !self.reload.no_user_plugins {
                     self.load_trusted_project().await?;
@@ -61,7 +61,7 @@ impl Host {
     /// [`Host::answer_trust`]).
     async fn load_trusted_project(self: &Arc<Self>) -> Result<()> {
         let mare: Table = self.lua().globals().get("mare")?;
-        self.reload.project_trusted.set(true);
+        self.workspace.set_trusted(true);
         mare.set("trusted", true)?;
         if let Some(a) = mare.get::<Option<Table>>("args")? {
             a.set("trust", "trusted")?;
@@ -144,14 +144,16 @@ impl Host {
             .and_then(mare_config::trust::DefaultTrust::parse)
             .unwrap_or_default();
         if self.kernel.listener_count("trust/resolve") > 0 {
-            let resources: serde_json::Map<String, serde_json::Value> = mare_config::trust::summarize(&self.cwd)
+            let resources: serde_json::Map<String, serde_json::Value> = self
+                .workspace
+                .summarize_resources()
                 .into_iter()
                 .map(|(k, n)| (k.to_string(), serde_json::json!(n)))
                 .collect();
             let ev = serde_json::json!({
                 "cwd": self.cwd.to_string_lossy(),
                 "resources": resources,
-                "saved": mare_config::trust::decision(&self.cwd),
+                "saved": self.workspace.trust_decision(),
                 "default": default.name(),
             });
             let lua = self.lua();
@@ -178,12 +180,12 @@ impl Host {
     /// A decision by a plugin or the default for this session only (nothing saved).
     async fn apply_trust(self: &Arc<Self>, trusted: bool, source: &str) -> Result<()> {
         let mare: Table = self.lua().globals().get("mare")?;
-        let was = self.reload.project_trusted.get();
+        let was = self.workspace.is_trusted();
         if trusted && !was {
             self.load_trusted_project().await?;
         } else if !trusted && was {
             // loaded already (a saved decision or the default): reload without the project
-            self.reload.project_trusted.set(false);
+            self.workspace.set_trusted(false);
             mare.set("trusted", false)?;
             self.reload_all().await?;
         }

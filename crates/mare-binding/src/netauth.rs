@@ -12,7 +12,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use mlua::{Lua, Table};
 
@@ -51,23 +52,59 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     tokio::net::lookup_host((host, port)).await.map(|a| a.collect()).map_err(|e| format!("resolve {host}: {e}"))
 }
 
+/// Frozen snapshot of the originating session when a [`NetApprover`] handle was captured
+/// (LZ201): prevents cross-session approval/cache leakage when a session switches mid-flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetAskOrigin {
+    pub session_id: Option<String>,
+    pub session_epoch: String,
+    pub policy_epoch: u64,
+}
+
+#[derive(Clone)]
+struct NetOriginSource {
+    session: Arc<Mutex<(Option<String>, String)>>,
+    policy_epoch: Option<Arc<AtomicU64>>,
+}
+
+impl NetOriginSource {
+    fn snapshot(&self) -> NetAskOrigin {
+        let (session_id, session_epoch) = self.session.lock().unwrap().clone();
+        let policy_epoch = self.policy_epoch.as_ref().map_or(0, |c| c.load(Ordering::SeqCst));
+        NetAskOrigin { session_id, session_epoch, policy_epoch }
+    }
+}
+
 /// A sandboxed process wants a host that the allow list doesn't cover: ask whoever approves
 /// network access (SPEC §5.9 network approval, Codex `network_approval.rs`). The host installs
 /// the receiving end ([`set_approver`]) and answers `true` (allowed) / `false`.
 pub struct NetAsk {
     pub host: String,
     pub port: u16,
+    pub origin: Option<NetAskOrigin>,
     pub reply: tokio::sync::oneshot::Sender<bool>,
 }
 
 /// Per-session network approver handle, stored in the originating session's Lua `app_data`
 /// and explicitly delegated to child agents or captured by tool invocations.
 #[derive(Clone)]
-pub struct NetApprover(tokio::sync::mpsc::Sender<NetAsk>);
+pub struct NetApprover {
+    tx: tokio::sync::mpsc::Sender<NetAsk>,
+    frozen_origin: Option<NetAskOrigin>,
+}
 
 impl NetApprover {
     pub fn new(tx: tokio::sync::mpsc::Sender<NetAsk>) -> Self {
-        Self(tx)
+        Self { tx, frozen_origin: None }
+    }
+
+    pub fn with_origin(mut self, origin: NetAskOrigin) -> Self {
+        self.frozen_origin = Some(origin);
+        self
+    }
+
+    pub fn origin(&self) -> Option<&NetAskOrigin> {
+        self.frozen_origin.as_ref()
     }
 }
 
@@ -84,16 +121,43 @@ pub fn set_approver(lua: &Lua, approver: Option<NetApprover>) {
     }
 }
 
-/// Read the network approver bound to `lua`'s session/runtime, if any.
+/// Update the live session/policy origin source on `lua` so subsequent [`approver`] captures
+/// freeze the originating session identity (LZ201).
+pub fn set_origin_source(
+    lua: &Lua,
+    session_id: Option<String>,
+    session_epoch: String,
+    policy_epoch: Option<Arc<AtomicU64>>,
+) {
+    if let Some(src) = lua.app_data_ref::<NetOriginSource>() {
+        *src.session.lock().unwrap() = (session_id, session_epoch);
+        return;
+    }
+    lua.set_app_data(NetOriginSource { session: Arc::new(Mutex::new((session_id, session_epoch))), policy_epoch });
+}
+
+/// Read the network approver bound to `lua`'s session/runtime, freezing its originating session
+/// snapshot if not already frozen (e.g. inherited by a child agent).
 pub fn approver(lua: &Lua) -> Option<NetApprover> {
-    lua.app_data_ref::<NetApprover>().map(|a| a.clone())
+    let mut ap = lua.app_data_ref::<NetApprover>().map(|a| a.clone())?;
+    if ap.frozen_origin.is_none()
+        && let Some(src) = lua.app_data_ref::<NetOriginSource>()
+    {
+        ap.frozen_origin = Some(src.snapshot());
+    }
+    Some(ap)
 }
 
 /// Ask `approver` about `host:port`; `false` when there is none or it doesn't answer.
 async fn ask_approver(approver: Option<&NetApprover>, host: &str, port: u16) -> bool {
     let Some(approver) = approver else { return false };
     let (reply, rx) = tokio::sync::oneshot::channel();
-    if approver.0.send(NetAsk { host: host.to_string(), port, reply }).await.is_err() {
+    if approver
+        .tx
+        .send(NetAsk { host: host.to_string(), port, origin: approver.frozen_origin.clone(), reply })
+        .await
+        .is_err()
+    {
         return false;
     }
     rx.await.unwrap_or(false)

@@ -7,13 +7,13 @@ use super::*;
 /// Turning it off also ends the approvals the host is being asked right now: each ends
 /// unanswered, a deny (SPEC §3.6).
 pub(super) fn set_approvals(conn: &Rc<Conn>, on: bool) -> mlua::Result<()> {
-    if on == !conn.approval_voters.borrow().is_empty() {
+    if on == conn.host.answerer.has_approval_voters(conn.id) {
         return Ok(());
     }
     if on {
         return subscribe_approvals(conn);
     }
-    for release in conn.approval_voters.take() {
+    for release in conn.host.answerer.take_approval_voters(conn.id) {
         if let Err(e) = release.call::<()>(()) {
             tracing::warn!("approval voter release: {e}");
         }
@@ -71,7 +71,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 // a decision that took its voters before the host withdrew the capability (as
                 // mcp.rs checks its own at call time)
-                if !conn.caps.borrow().approvals {
+                if !conn.is_answerer() || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
                 if kind != "tool" && args.len() > 1 {
@@ -231,7 +231,7 @@ fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
         })?;
         let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
         let release = conn.host.kernel.host_voter(&ctx, conn.ctx_id, event, f, opts)?;
-        conn.approval_voters.borrow_mut().push(release);
+        conn.host.answerer.push_approval_voter(conn.id, release);
     }
     Ok(())
 }

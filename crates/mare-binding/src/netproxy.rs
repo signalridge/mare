@@ -17,7 +17,7 @@
 //! to another virtual host on the same address. No `Upgrade` over plain HTTP (use CONNECT).
 
 use crate::netauth::{AuthTarget, ProxyRoute, is_local_proxy_host, normalize_host};
-pub use crate::netauth::{NetApprover, NetAsk, NetPolicy, approver, is_non_public, set_approver};
+pub use crate::netauth::{NetApprover, NetAsk, NetAskOrigin, NetPolicy, approver, is_non_public, set_approver};
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};

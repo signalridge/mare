@@ -162,7 +162,7 @@ pub struct KernelInner {
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
     reload_generation: AtomicU64,
-    policy_epoch: AtomicU64,
+    policy_epoch: Arc<AtomicU64>,
     reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
     disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<bool>>>,
 }
@@ -189,7 +189,7 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
-            policy_epoch: AtomicU64::new(0),
+            policy_epoch: Arc::new(AtomicU64::new(0)),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
         }));

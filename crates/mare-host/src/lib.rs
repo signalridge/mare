@@ -22,13 +22,20 @@ mod child_transcript;
 mod config;
 mod frontend;
 mod plugins;
-mod reload;
+pub mod reload;
+pub mod session_state;
 mod startup;
 mod ui_wait;
+pub mod workspace;
 
+pub use session_state::{
+    AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PendingPrompt, PendingPromptOutcome,
+    PromptRequestCache, SessionPromptReceipts, alloc_conn_id,
+};
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;
+pub use workspace::{WorkspaceId, WorkspaceState};
 
 /// What the interactive frontend gets when startup is about to install packages
 /// ([`Host::with_ui_first_frame`]): answer `shown` once its input frame is on screen; `progress`
@@ -57,6 +64,14 @@ pub struct Host {
     pub ui: Arc<UiShared>,
     pub mode: Mode,
     pub cwd: PathBuf,
+    /// Workspace identity, trust state, and effective config snapshot (BD-0c).
+    pub workspace: WorkspaceState,
+    /// Exclusive UI / approval / elicitation answerer lease for this host (BD-0b).
+    pub answerer: AnswererSlot,
+    /// Per-host bounded inbound peer confirmation hold quota (BD-0b).
+    pub inbound_held: InboundHeld,
+    /// Per-host prompt idempotency receipt cache & in-flight map (BD-0c).
+    pub prompt_receipts: SessionPromptReceipts,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
     /// Only one config/full reload may mutate the live Lua state at a time.
@@ -102,13 +117,22 @@ pub struct Host {
 #[derive(Clone)]
 struct ReloadInfo {
     load_init: bool,
-    /// changes when the user trusts the project mid-session ([`Host::answer_trust`])
-    project_trusted: std::cell::Cell<bool>,
     no_user_plugins: bool,
     cli: serde_json::Value,
 }
 
 impl Host {
+    /// Synchronize the Lua `NetOriginSource` with the kernel's current session identity and
+    /// policy epoch counter so subsequent `approver(lua)` captures freeze the origin (LZ201).
+    pub fn sync_net_origin(&self) {
+        let (session_id, session_epoch) = self.kernel.event_log().session_identity();
+        mare_binding::netauth::set_origin_source(
+            self.lua(),
+            session_id,
+            session_epoch,
+            Some(self.kernel.policy_epoch_counter()),
+        );
+    }
     pub fn lua(&self) -> &mlua::Lua {
         self.kernel.lua()
     }

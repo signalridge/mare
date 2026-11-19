@@ -134,8 +134,23 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
+/// Caller privilege principal for an RPC connection, separated from UI/approval answering
+/// (`mare_host::AnswererSlot`) and process shutdown ownership (SPEC §5.13.1 #1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Principal {
+    Owner { remote_admin: bool },
+    Peer,
+}
+
+impl Principal {
+    pub(super) fn is_owner(self) -> bool {
+        matches!(self, Self::Owner { .. })
+    }
+}
+
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
+    id: mare_host::ConnId,
     host: Arc<Host>,
     out: mpsc::Sender<OutLine>,
     out_budget: Arc<tokio::sync::Semaphore>,
@@ -170,17 +185,9 @@ struct Conn {
     ctx_id: u64,
     /// uid of the connection's cordis fiber (`rpc:<ctx_id>`), matching `mare_lib.caller_id`
     fiber_uid: Cell<Option<u64>>,
-    /// original mare.ui functions while UI calls are forwarded to the host
-    saved_ui: RefCell<Vec<(&'static str, Value)>>,
     /// true after a successful `initialize` handshake (admission gate for other methods)
     initialized: Cell<bool>,
     shutdown_requested: Cell<bool>,
-    elicitation_subscribed: Cell<bool>,
-    /// releases of the voters that forward approvals to the host: held while
-    /// `capabilities.approvals` is on (forward_approvals::set_approvals)
-    approval_voters: RefCell<Vec<Function>>,
-    /// active `ui.select` `on_highlight` callbacks keyed by `selectId`
-    active_selects: RefCell<HashMap<String, Function>>,
     shutdown: Cell<bool>,
     shutdown_notify: tokio::sync::Notify,
     /// the host disconnected: new callbacks fail at once
@@ -194,8 +201,8 @@ struct Conn {
     /// requests being handled right now (bounded by [`MAX_INFLIGHT`])
     inflight: Cell<usize>,
     inflight_notify: tokio::sync::Notify,
-    /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
-    primary: bool,
+    /// authorization principal (Owner vs Peer)
+    principal: Principal,
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
@@ -274,6 +281,28 @@ struct OutLine {
 }
 
 impl Conn {
+    fn is_owner(&self) -> bool {
+        self.principal.is_owner()
+    }
+
+    fn is_answerer(&self) -> bool {
+        self.host.answerer.is_holder(self.id)
+    }
+
+    fn cancel_answerer_pending(&self, reason: &str) {
+        for m in [
+            methods::APPROVAL_REQUEST,
+            methods::UI_SELECT,
+            methods::UI_INPUT,
+            methods::UI_CONFIRM,
+            methods::UI_EDITOR,
+            methods::UI_QUESTIONS,
+            methods::MCP_ELICITATION,
+        ] {
+            self.cancel_pending(Some(m), reason);
+        }
+    }
+
     /// Queue one outgoing line. The queue is bounded ([`OUT_QUEUE`]): a host that stops reading
     /// while the session keeps producing is disconnected instead of growing memory without limit
     /// (Codex app-server transport.rs:157-165 bounds its channels the same way).

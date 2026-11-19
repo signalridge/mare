@@ -228,7 +228,7 @@ impl Host {
         mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
         mare.set("_config_previous_contexts", rollback.previous_contexts.clone())?;
         let mut new =
-            evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli, None).await?;
+            evaluate_config(&lua, &mare, &self.cwd, self.workspace.is_trusted(), &self.reload.cli, None).await?;
         if !unchanged.call::<bool>(())? {
             anyhow::bail!("config changed during reload; retry after concurrent updates finish");
         }
@@ -325,6 +325,7 @@ impl Host {
             }
         }
         self.kernel.set_config(new.clone());
+        self.workspace.update_config(new.clone());
         // Publish config subscriptions in the same non-yielding commit as the other managed
         // registrations; plugin reloads below may suspend for an arbitrary amount of time.
         self.install_config_runtime()?;

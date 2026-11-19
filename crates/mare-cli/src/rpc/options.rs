@@ -129,7 +129,7 @@ pub(super) async fn options_set(
             ));
         }
     }
-    if !conn.primary {
+    if !conn.is_owner() {
         // SPEC 5.9 第零部分第 8 条: a peer may write only what the option declares grantable
         // (`peer = true`); model and effort are their `llm` operations, authorized above.
         let grantable: Function = host

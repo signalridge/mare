@@ -81,7 +81,7 @@ impl mare_kernel::RemoteChannel for ConnRemote {
     }
     fn revoked(&self, event: &str) -> Option<String> {
         let conn = self.0.upgrade()?;
-        if conn.primary {
+        if conn.is_owner() {
             return None;
         }
         if !conn.allowed(methods::HOOKS_SUBSCRIBE) {

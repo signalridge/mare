@@ -105,6 +105,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             if let Some(host) = weak.upgrade() {
                 mare_binding::peers::session_cell(lua).set(id.clone());
                 host.kernel.switch_session_identity(id);
+                host.sync_net_origin();
             }
             Ok(())
         })?,
