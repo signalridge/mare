@@ -233,30 +233,18 @@ async fn serve_inner<R, W>(
 
     // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
     // sessions (never emits `event` lines on its own).
-    let mut tracking_cursor = host.kernel.event_log().open_scoped_cursor(
+    let mut tracking_cursor = host.kernel.open_scoped_cursor(
         mare_kernel::SessionTarget::Any,
         Arc::new(|name| matches!(name, "status/changed" | "app/shutdown").then_some(false)),
         Some(conn.sub_wake.clone()),
     );
     *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
-    if primary {
-        let initial_target = match host.kernel.event_log().session_identity().0 {
-            Some(sid) => mare_kernel::SessionTarget::Exact(sid),
-            None => mare_kernel::SessionTarget::NoSession,
-        };
-        let filter = Arc::new(std::sync::RwLock::new(EventFilter::default()));
-        let outcome = host.kernel.event_log().subscribe_cursor(
-            initial_target.clone(),
-            None,
-            None,
-            true,
-            build_rpc_filter(&host, primary, Arc::clone(&filter)),
-            Some(conn.sub_wake.clone()),
-        );
-        conn.subscriptions.borrow_mut().insert(
-            initial_target,
-            SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
-        );
+    if access::events_stream_allowed(&conn) {
+        let initial_target: mare_kernel::SessionTarget = host.kernel.event_log().session_identity().0.into();
+        let (_, _, _, activation) = conn.open_subscription(initial_target, None, None, true, EventFilter::default());
+        if let PendingActivation::Cursor { target, slot } = activation {
+            conn.subscriptions.borrow_mut().insert(target, slot);
+        }
     }
 
     let ev_conn = conn.clone();
@@ -307,6 +295,7 @@ async fn serve_inner<R, W>(
         }
         loop {
             match tracking_cursor.try_recv() {
+                Ok(Some(mare_kernel::CursorRecord::Lagged { .. })) => {}
                 Ok(Some(rec)) => {
                     if !forward_record(ev_conn, rec) {
                         return false;
@@ -672,6 +661,7 @@ async fn serve_inner<R, W>(
     conn.owned_disposers.borrow_mut().clear();
     conn.subscriptions.borrow_mut().clear();
     events.abort();
+    let _ = events.await;
     if primary {
         host.shutdown().await;
     }

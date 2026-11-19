@@ -226,22 +226,22 @@ struct Conn {
 }
 
 #[derive(Clone, Default)]
-struct EventFilter {
+pub(super) struct EventFilter {
     include: Option<Vec<String>>,
     exclude: Vec<String>,
 }
 
-struct SubscriptionSlot {
+pub(super) struct SubscriptionSlot {
     cursor: mare_kernel::EventCursor,
     filter: Arc<std::sync::RwLock<EventFilter>>,
     failure: tokio::sync::watch::Receiver<Option<String>>,
 }
 
-/// Queued cursor replacement/addition activated strictly *after* the JSON-RPC response line
-/// is sent so replay/lagged records never precede the reply frame.
-struct PendingActivation {
-    target: mare_kernel::SessionTarget,
-    slot: SubscriptionSlot,
+/// Queued cursor replacement/addition or filter update activated strictly *after* the JSON-RPC
+/// response line is sent so replay/lagged records never precede the reply frame.
+pub(super) enum PendingActivation {
+    Cursor { target: mare_kernel::SessionTarget, slot: SubscriptionSlot },
+    Filter { target: mare_kernel::SessionTarget, filter: EventFilter },
 }
 
 fn build_rpc_filter(
@@ -255,10 +255,7 @@ fn build_rpc_filter(
         let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
         let allowed = primary
             || access::peer_allow_in(&cfg).iter().any(|pat| {
-                ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
-                    Some(prefix) => method.starts_with(prefix),
-                    None => pat == *method,
-                })
+                access::matches_pattern(pat, "events") || access::matches_pattern(pat, methods::EVENTS_SUBSCRIBE)
             });
         let extra = proto::headless::extract_public_extra(&cfg);
         drop(cfg);
@@ -271,10 +268,7 @@ fn build_rpc_filter(
 }
 impl EventFilter {
     fn wants(&self, event: &str, extra: &[String]) -> bool {
-        let matches = |pat: &String| match pat.strip_suffix('*') {
-            Some(prefix) => event.starts_with(prefix),
-            None => pat == event,
-        };
+        let matches = |pat: &String| access::matches_pattern(pat, event);
         !self.exclude.iter().any(matches)
             && match &self.include {
                 Some(include) => include.iter().any(matches),
@@ -317,6 +311,33 @@ impl Conn {
             || self.subscriptions.borrow().values().any(|s| s.failure.borrow().is_some())
     }
 
+    pub(super) fn open_subscription(
+        &self,
+        target: mare_kernel::SessionTarget,
+        requested_epoch: Option<&str>,
+        last_seq: Option<u64>,
+        live_only: bool,
+        event_filter: EventFilter,
+    ) -> (proto::SubscribeMode, String, u64, PendingActivation) {
+        let filter = Arc::new(std::sync::RwLock::new(event_filter));
+        let outcome = self.host.kernel.subscribe_cursor(
+            target.clone(),
+            requested_epoch,
+            last_seq,
+            live_only,
+            build_rpc_filter(&self.host, self.primary, Arc::clone(&filter)),
+            Some(self.sub_wake.clone()),
+        );
+        let mode = outcome.mode;
+        let session_epoch = outcome.session_epoch;
+        let seq = outcome.seq;
+        let activation = PendingActivation::Cursor {
+            target,
+            slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+        };
+        (mode, session_epoch, seq, activation)
+    }
+
     fn activate_subscriptions(&self, activations: Vec<PendingActivation>) {
         if activations.is_empty() {
             return;
@@ -324,9 +345,20 @@ impl Conn {
         {
             let mut subs = self.subscriptions.borrow_mut();
             for act in activations {
-                subs.insert(act.target, act.slot);
+                match act {
+                    PendingActivation::Cursor { target, slot } => {
+                        subs.insert(target, slot);
+                    }
+                    PendingActivation::Filter { target, filter } => {
+                        *self.default_filter.borrow_mut() = filter.clone();
+                        if let Some(slot) = subs.get(&target) {
+                            *slot.filter.write().expect("event filter poisoned") = filter;
+                        }
+                    }
+                }
             }
         }
+        self.host.kernel.taps_changed();
         self.sub_wake.notify_one();
     }
 

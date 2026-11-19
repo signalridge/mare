@@ -691,25 +691,30 @@ fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>
     }
 }
 
-fn subscribe_session_default(conn: &Rc<Conn>, host: &Arc<Host>, activations: &mut Vec<PendingActivation>) {
-    let target = match conn.session_id.borrow().clone() {
-        Some(sid) => mare_kernel::SessionTarget::Exact(sid),
-        None => mare_kernel::SessionTarget::NoSession,
-    };
-    let (_, cur_epoch) = host.kernel.event_log().session_identity();
-    let filter = Arc::new(std::sync::RwLock::new(conn.default_filter.borrow().clone()));
-    let outcome = host.kernel.event_log().subscribe_cursor(
-        target.clone(),
-        Some(&cur_epoch),
-        Some(0),
-        false,
-        build_rpc_filter(host, conn.primary, Arc::clone(&filter)),
-        Some(conn.sub_wake.clone()),
-    );
-    activations.push(PendingActivation {
-        target,
-        slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
-    });
+fn cleanup_deleted_session_state(conn: &Conn, res: &J) {
+    clear_deleted_session_prompt_requests(&conn.session_id, res);
+    if let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str)
+        && conn.subscriptions.borrow_mut().remove(&mare_kernel::SessionTarget::Exact(deleted_id.to_string())).is_some()
+    {
+        conn.host.kernel.taps_changed();
+    }
+}
+
+fn finish_session_switch(
+    conn: &Rc<Conn>,
+    host: &Arc<Host>,
+    info: &J,
+    subscribe: Option<bool>,
+    activations: &mut Vec<PendingActivation>,
+) {
+    track_active_session(conn, info);
+    if subscribe != Some(false) {
+        let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
+        let (_, cur_epoch) = host.kernel.event_log().session_identity();
+        let filter = conn.default_filter.borrow().clone();
+        let (_, _, _, activation) = conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter);
+        activations.push(activation);
+    }
 }
 
 fn handle_events_subscribe(
@@ -717,45 +722,38 @@ fn handle_events_subscribe(
     host: &Arc<Host>,
     ep: proto::EventsSubscribeParams,
     activations: &mut Vec<PendingActivation>,
-) -> proto::EventsSubscribeResult {
-    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
-    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-    let target = match ep
-        .session_id
-        .or_else(|| conn.session_id.borrow().clone())
-        .or_else(|| host.kernel.event_log().session_identity().0)
+) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
+    if !conn.allowed(methods::EVENTS_SUBSCRIBE) {
+        return Err(proto::RpcError::coded("denied", "`events.subscribe` is not allowed on this connection"));
+    }
+    let current_open = host.kernel.event_log().session_identity().0;
+    if let Some(ref requested) = ep.session_id
+        && current_open.as_deref() != Some(requested.as_str())
     {
-        Some(sid) => mare_kernel::SessionTarget::Exact(sid),
-        None => mare_kernel::SessionTarget::NoSession,
-    };
-
-    if filter_only {
-        *conn.default_filter.borrow_mut() = new_filter.clone();
-        if let Some(existing) = conn.subscriptions.borrow().get(&target) {
-            *existing.filter.write().expect("event filter poisoned") = new_filter;
-            let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
-            return proto::EventsSubscribeResult {
-                mode: proto::SubscribeMode::Live,
-                session_epoch: cur_epoch,
-                seq: cur_tail + 1,
-            };
-        }
+        return Err(proto::RpcError::coded(
+            "unknown_session",
+            format!("session `{requested}` is not open in this process"),
+        ));
     }
 
-    let filter = Arc::new(std::sync::RwLock::new(new_filter));
-    let outcome = host.kernel.event_log().subscribe_cursor(
-        target.clone(),
-        ep.session_epoch.as_deref(),
-        ep.last_seq,
-        filter_only,
-        build_rpc_filter(host, conn.primary, Arc::clone(&filter)),
-        Some(conn.sub_wake.clone()),
-    );
-    activations.push(PendingActivation {
-        target,
-        slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
-    });
-    proto::EventsSubscribeResult { mode: outcome.mode, session_epoch: outcome.session_epoch, seq: outcome.seq }
+    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
+    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
+    let target: mare_kernel::SessionTarget = ep.session_id.or(current_open).into();
+
+    if filter_only && conn.subscriptions.borrow().contains_key(&target) {
+        let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
+        activations.push(PendingActivation::Filter { target, filter: new_filter });
+        return Ok(proto::EventsSubscribeResult {
+            mode: proto::SubscribeMode::Live,
+            session_epoch: cur_epoch,
+            seq: cur_tail + 1,
+        });
+    }
+
+    let (mode, session_epoch, seq, activation) =
+        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter);
+    activations.push(activation);
+    Ok(proto::EventsSubscribeResult { mode, session_epoch, seq })
 }
 
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
@@ -907,10 +905,7 @@ async fn handle(
             let sp: proto::SessionNewParams = params(p).map_err(invalid)?;
             super::call_service_committing(host, "session", "new", vec![]).await?;
             let info = super::committed_session_info(host).await?;
-            track_active_session(conn, &info);
-            if sp.subscribe != Some(false) {
-                subscribe_session_default(conn, host, activations);
-            }
+            finish_session_switch(conn, host, &info, sp.subscribe, activations);
             Ok(info)
         }
         methods::SESSION_RESUME => {
@@ -928,10 +923,7 @@ async fn handle(
             })?;
             super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
             let info = super::committed_session_info(host).await?;
-            track_active_session(conn, &info);
-            if sp.subscribe != Some(false) {
-                subscribe_session_default(conn, host, activations);
-            }
+            finish_session_switch(conn, host, &info, sp.subscribe, activations);
             Ok(info)
         }
         methods::SESSION_FORK => {
@@ -942,10 +934,7 @@ async fn handle(
             };
             super::call_service_committing(host, "session", "fork", args).await?;
             let info = super::committed_session_info(host).await?;
-            track_active_session(conn, &info);
-            if fp.subscribe != Some(false) {
-                subscribe_session_default(conn, host, activations);
-            }
+            finish_session_switch(conn, host, &info, fp.subscribe, activations);
             Ok(info)
         }
         methods::SESSION_LIST => {
@@ -1064,7 +1053,7 @@ async fn handle(
             let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
             let res = super::call_service_committing(host, "session", "delete", vec![arg]).await?;
-            clear_deleted_session_prompt_requests(&conn.session_id, &res);
+            cleanup_deleted_session_state(conn, &res);
             Ok(res)
         }
         methods::SESSION_REWIND => {
@@ -1687,7 +1676,7 @@ async fn handle(
         }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
-            let res = handle_events_subscribe(conn, host, ep, activations);
+            let res = handle_events_subscribe(conn, host, ep, activations)?;
             Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::SANDBOX_START => {

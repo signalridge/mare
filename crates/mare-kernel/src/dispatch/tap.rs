@@ -207,6 +207,15 @@ impl SessionTarget {
     }
 }
 
+impl From<Option<String>> for SessionTarget {
+    fn from(session_id: Option<String>) -> Self {
+        match session_id {
+            Some(sid) => Self::Exact(sid),
+            None => Self::NoSession,
+        }
+    }
+}
+
 /// Result of opening a session-scoped / resumptive event cursor (`SPEC §5.8.3`).
 pub struct SubscribeCursorOutcome {
     pub mode: mare_protocol::SubscribeMode,
@@ -498,11 +507,6 @@ impl EventLog {
         wake: Option<Arc<Notify>>,
     ) -> SubscribeCursorOutcome {
         let mut st = self.lock();
-        let id = st.next_consumer_id;
-        st.next_consumer_id += 1;
-        let (failure_tx, failure_rx) = watch::channel(None);
-        let wake = wake.unwrap_or_else(|| Arc::new(Notify::new()));
-
         let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, &target);
         let (mode, seq, next_offset, pending_lag, start_last_seq) = if live_only {
             (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, None, tail_seq)
@@ -543,25 +547,18 @@ impl EventLog {
             )
         };
 
-        st.consumers.push(ConsumerSlot {
-            id,
-            fixed: false,
+        let (cursor, _) = self.push_consumer_locked(
+            &mut st,
+            false,
             target,
             next_offset,
-            last_epoch: session_epoch.clone(),
-            last_seq: start_last_seq,
-            decisions: VecDeque::new(),
+            session_epoch.clone(),
+            start_last_seq,
             pending_lag,
-            dropped: 0,
-            dropped_at_offset: next_offset,
-            alive: true,
-            error: None,
-            failure_tx,
-            filter: ConsumerFilter::Reliable(wants),
-            wake: wake.clone(),
-        });
+            ConsumerFilter::Reliable(wants),
+            wake,
+        );
         drop(st);
-        let cursor = EventCursor { log: self.clone(), id, wake, failure: failure_rx, active: true };
         SubscribeCursorOutcome { mode, session_epoch, seq, cursor }
     }
 
@@ -574,20 +571,23 @@ impl EventLog {
         (handle, hcursor)
     }
 
-    fn register_cursor(
+    #[allow(clippy::too_many_arguments)]
+    fn push_consumer_locked(
         &self,
+        st: &mut EventLogState,
         fixed: bool,
         target: SessionTarget,
+        next_offset: u64,
+        last_epoch: String,
+        last_seq: u64,
+        pending_lag: Option<(u64, u64)>,
         filter: ConsumerFilter,
         wake: Option<Arc<Notify>>,
     ) -> (EventCursor, watch::Receiver<Option<String>>) {
-        let mut st = self.lock();
         let id = st.next_consumer_id;
         st.next_consumer_id += 1;
         let (failure_tx, failure_rx) = watch::channel(None);
         let wake = wake.unwrap_or_else(|| Arc::new(Notify::new()));
-        let next_offset = st.tail_offset;
-        let (last_epoch, last_seq) = latest_session_epoch_and_tail(&st, &target);
         st.consumers.push(ConsumerSlot {
             id,
             fixed,
@@ -596,7 +596,7 @@ impl EventLog {
             last_epoch,
             last_seq,
             decisions: VecDeque::new(),
-            pending_lag: None,
+            pending_lag,
             dropped: 0,
             dropped_at_offset: next_offset,
             alive: true,
@@ -605,9 +605,21 @@ impl EventLog {
             filter,
             wake: wake.clone(),
         });
-        drop(st);
         let cursor = EventCursor { log: self.clone(), id, wake, failure: failure_rx.clone(), active: true };
         (cursor, failure_rx)
+    }
+
+    fn register_cursor(
+        &self,
+        fixed: bool,
+        target: SessionTarget,
+        filter: ConsumerFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> (EventCursor, watch::Receiver<Option<String>>) {
+        let mut st = self.lock();
+        let next_offset = st.tail_offset;
+        let (last_epoch, last_seq) = latest_session_epoch_and_tail(&st, &target);
+        self.push_consumer_locked(&mut st, fixed, target, next_offset, last_epoch, last_seq, None, filter, wake)
     }
 
     fn record_refusal_drop(&self, event: &str) {
@@ -634,7 +646,9 @@ impl EventLog {
                 if !c.alive {
                     continue;
                 }
-                if let Some((_, req_hint)) = c.filter.select(event) {
+                if c.target.matches(st.session_id.as_deref())
+                    && let Some((_, req_hint)) = c.filter.select(event)
+                {
                     filter_wants = true;
                     if req_hint == Some(true) {
                         headless_required = true;
@@ -1287,6 +1301,31 @@ impl Kernel {
         cursor
     }
 
+    pub fn open_scoped_cursor(
+        &self,
+        target: SessionTarget,
+        wants: ReliableFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> EventCursor {
+        let cursor = self.0.event_log.open_scoped_cursor(target, wants, wake);
+        self.taps_changed();
+        cursor
+    }
+
+    pub fn subscribe_cursor(
+        &self,
+        target: SessionTarget,
+        requested_epoch: Option<&str>,
+        last_seq: Option<u64>,
+        live_only: bool,
+        wants: ReliableFilter,
+        wake: Option<Arc<Notify>>,
+    ) -> SubscribeCursorOutcome {
+        let outcome = self.0.event_log.subscribe_cursor(target, requested_epoch, last_seq, live_only, wants, wake);
+        self.taps_changed();
+        outcome
+    }
+
     pub fn open_headless_cursor(&self, wants: HeadlessFilter) -> (HeadlessTapHandle, HeadlessCursor) {
         let pair = self.0.event_log.open_headless_cursor(wants);
         self.taps_changed();
@@ -1301,7 +1340,7 @@ impl Kernel {
         self.0.event_log.taps_dynamic()
     }
 
-    pub(crate) fn taps_changed(&self) {
+    pub fn taps_changed(&self) {
         if let Some(f) = self.bus("taps_changed") {
             let _ = f.call::<()>(self.taps_dynamic());
         }

@@ -138,6 +138,20 @@ pub(super) fn peer_allow(host: &Host) -> Vec<String> {
     peer_allow_in(&host.kernel.config())
 }
 
+pub(super) fn matches_pattern(pat: &str, candidate: &str) -> bool {
+    match pat.strip_suffix('*') {
+        Some(prefix) => candidate.starts_with(prefix),
+        None => pat == candidate,
+    }
+}
+
+pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
+    conn.primary
+        || peer_allow(&conn.host)
+            .iter()
+            .any(|pat| matches_pattern(pat, "events") || matches_pattern(pat, methods::EVENTS_SUBSCRIBE))
+}
+
 impl Conn {
     /// May this connection call protocol method `method`? The primary frontend may call
     /// everything; a peer the protocol defaults plus what the session grants.
@@ -148,11 +162,7 @@ impl Conn {
     /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
     /// a peer's access to a contract operation: protocol defaults never grant a service.
     pub(super) fn granted(&self, name: &str) -> bool {
-        self.primary
-            || peer_allow(&self.host).iter().any(|pat| match pat.strip_suffix('*') {
-                Some(prefix) => name.starts_with(prefix),
-                None => pat == name,
-            })
+        self.primary || peer_allow(&self.host).iter().any(|pat| matches_pattern(pat, name))
     }
 }
 
