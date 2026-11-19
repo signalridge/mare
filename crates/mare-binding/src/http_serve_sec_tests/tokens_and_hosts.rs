@@ -328,3 +328,97 @@ async fn trusted_hosts_allows_normalized_proxy_host_and_rejects_untrusted() {
         })
         .await;
 }
+
+#[test]
+fn http_serve_times_out_when_token_lock_held_by_another_process() {
+    const CHILD: &str = "MARE_TEST_HOLD_TOKEN_LOCK";
+    if let Ok(lock_path_str) = std::env::var(CHILD) {
+        use std::io::{Read, Write};
+        let lock_path = std::path::PathBuf::from(lock_path_str);
+        mare_shared::private::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        let file = mare_shared::private::open(
+            std::fs::OpenOptions::new().create(true).truncate(false).write(true),
+            &lock_path,
+        )
+        .unwrap();
+        file.lock().unwrap();
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "LOCKED").unwrap();
+        out.flush().unwrap();
+        let mut sink = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut sink);
+        drop(file);
+        std::process::exit(0);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let token_path = dir.path().join("host").join("token");
+    let lock_path = token_path.with_file_name(".token.lock");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "http_serve::sec_tests::tokens_and_hosts::http_serve_times_out_when_token_lock_held_by_another_process",
+            "--nocapture",
+        ])
+        .env(CHILD, &lock_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let child_stdin = child.stdin.take().unwrap();
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    let mut locked = false;
+    loop {
+        line.clear();
+        if std::io::BufRead::read_line(&mut reader, &mut line).unwrap() == 0 {
+            break;
+        }
+        if line.trim() == "LOCKED" {
+            locked = true;
+            break;
+        }
+    }
+    assert!(locked, "child process did not signal .token.lock acquisition");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tp = token_path.clone();
+    let worker = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = tokio::task::LocalSet::new();
+        let res = local.block_on(&rt, async move {
+            let lua = setup_lua();
+            let opts: mlua::Table = lua
+                .load(r#"{ accept_partial = { "fs_host_protect" }, handler = function() return { status = 200 } end }"#)
+                .eval()
+                .unwrap();
+            let mv = super::serve_with_token_path(lua.clone(), opts, tp).await.unwrap();
+            extract_serve_result(mv).map(|_| ())
+        });
+        let _ = tx.send(res);
+    });
+
+    let result = match rx.recv_timeout(Duration::from_secs(8)) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("mare.http.serve hung waiting on .token.lock instead of timing out");
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("worker thread panicked unexpectedly");
+        }
+    };
+    drop(child_stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "lock holder child failed: {status}");
+    worker.join().unwrap();
+
+    let err = result.expect_err("mare.http.serve must fail when .token.lock stays held");
+    assert!(err.contains("timed out") || err.contains("timeout"), "expected lock timeout error, got: {err}");
+    assert!(!token_path.exists(), "timed out serve must not create token file");
+}

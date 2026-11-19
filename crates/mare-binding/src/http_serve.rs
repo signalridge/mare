@@ -624,6 +624,7 @@ where
     {
         accepted_host_protect = true;
     }
+    let cancel = crate::task::checked_token(&opts)?;
     let token_source = match parse_token_source(&opts, default_token_path)? {
         Ok(src) => src,
         Err(msg) => return nil_err(&lua, msg),
@@ -653,10 +654,12 @@ where
             );
         });
     }
-    let mut auth = match AuthState::new(token_source) {
-        Ok(a) => a,
-        Err(msg) => return nil_err(&lua, msg),
-    };
+    let mut auth =
+        match tokio::task::spawn_blocking(move || AuthState::new_with_cancel(token_source, cancel.as_ref())).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(msg)) => return nil_err(&lua, msg),
+            Err(e) => return nil_err(&lua, format!("host token lock task failed: {e}")),
+        };
 
     if !is_loopback_host(&host) {
         return nil_err(&lua, format!("mare.http.serve only binds loopback addresses, got '{host}'"));
