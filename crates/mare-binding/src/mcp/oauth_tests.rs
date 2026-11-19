@@ -645,10 +645,16 @@ async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale
         .unwrap();
         mgr.set_metadata(meta);
         assert!(mgr.initialize_from_store().await.unwrap(), "seeded credentials must initialize");
+        {
+            use std::io::Write;
+            println!("READY");
+            let _ = std::io::stdout().flush();
+        }
         mgr.refresh_token().await.unwrap();
         std::process::exit(0);
     }
 
+    use std::io::BufRead;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let dir = tempfile::tempdir().unwrap();
@@ -751,52 +757,74 @@ async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale
         }
     });
 
-    let spawn_child = |url: &str, home: &std::path::Path| {
-        let url = url.to_string();
-        let home = home.to_path_buf();
-        std::thread::spawn(move || {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "mcp::oauth::tests::two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale_token",
-                ])
-                .env(CHILD_URL, &url)
-                .env("MARE_HOME", &home)
-                .output()
-        })
+    struct SpawnedChild {
+        ready_rx: tokio::sync::oneshot::Receiver<()>,
+        done: tokio::task::JoinHandle<(std::process::ExitStatus, String, String)>,
+    }
+
+    let spawn_child = |url: &str, home: &std::path::Path| -> SpawnedChild {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mcp::oauth::tests::two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale_token",
+                "--nocapture",
+            ])
+            .env(CHILD_URL, url)
+            .env("MARE_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let done = tokio::task::spawn_blocking(move || {
+            let err_handle = std::thread::spawn(move || std::io::read_to_string(stderr).unwrap_or_default());
+            let mut out = String::new();
+            let mut ready_tx = Some(ready_tx);
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim_end() == "READY"
+                    && let Some(tx) = ready_tx.take()
+                {
+                    let _ = tx.send(());
+                }
+                out.push_str(&line);
+                line.clear();
+            }
+            let status = child.wait().unwrap();
+            let err = err_handle.join().unwrap_or_default();
+            (status, out, err)
+        });
+        SpawnedChild { ready_rx, done }
     };
 
     let c1 = spawn_child(&base_url, dir.path());
-    if tokio::time::timeout(Duration::from_secs(5), req1_seen.notified()).await.is_err() {
-        let out1 = c1.join().unwrap().unwrap();
-        panic!(
-            "child 1 never hit /token (status={}):\nstdout:\n{}\nstderr:\n{}",
-            out1.status,
-            String::from_utf8_lossy(&out1.stdout),
-            String::from_utf8_lossy(&out1.stderr)
-        );
+    if tokio::time::timeout(Duration::from_secs(10), req1_seen.notified()).await.is_err() {
+        srv.abort();
+        let (st, out, err) = c1.done.await.unwrap();
+        panic!("child 1 never hit /token (status={st}):\nstdout:\n{out}\nstderr:\n{err}");
     }
 
-    let c2 = spawn_child(&base_url, dir.path());
+    let mut c2 = spawn_child(&base_url, dir.path());
+    if tokio::time::timeout(Duration::from_secs(10), &mut c2.ready_rx).await.is_err() {
+        release_req1.notify_one();
+        srv.abort();
+        let (st2, out2, err2) = c2.done.await.unwrap();
+        panic!("child 2 never reached refresh_token() ready barrier (status={st2}):\nstdout:\n{out2}\nstderr:\n{err2}");
+    }
     let concurrent_overlap = tokio::time::timeout(Duration::from_millis(250), req2_seen.notified()).await.is_ok();
 
     release_req1.notify_one();
-    let out1 = tokio::task::spawn_blocking(move || c1.join().unwrap()).await.unwrap().unwrap();
-    let out2 = tokio::task::spawn_blocking(move || c2.join().unwrap()).await.unwrap().unwrap();
+    let (st1, out1, err1) = c1.done.await.unwrap();
+    let (st2, out2, err2) = c2.done.await.unwrap();
+    if !st1.success() || !st2.success() {
+        srv.abort();
+        panic!("child process failed:\nc1 ({st1}): {out1}\n{err1}\nc2 ({st2}): {out2}\n{err2}");
+    }
     srv.await.unwrap();
 
-    assert!(
-        out1.status.success(),
-        "child 1 failed: {}\n{}",
-        String::from_utf8_lossy(&out1.stdout),
-        String::from_utf8_lossy(&out1.stderr)
-    );
-    assert!(
-        out2.status.success(),
-        "child 2 failed: {}\n{}",
-        String::from_utf8_lossy(&out2.stdout),
-        String::from_utf8_lossy(&out2.stderr)
-    );
     assert!(
         !concurrent_overlap,
         "second process reached /token while first process still held the refresh critical section"
@@ -834,5 +862,123 @@ async fn refresh_guard_times_out_with_credential_store_error_when_lock_file_is_h
         matches!(err, AuthError::CredentialStoreError(ref msg) if msg.contains("timed out waiting for OAuth refresh lock")),
         "unexpected lock timeout error: {err:?}"
     );
+
+    // Releasing the held lock allows immediate re-acquisition with private permissions intact.
     drop(held);
+    let guard = store.acquire_refresh_guard_with(Duration::from_millis(250)).await.expect("re-acquire after release");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&lock_path), 0o600);
+        assert_eq!(mode(lock_path.parent().unwrap()), 0o700);
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(mare_shared::private::check(&lock_path), Ok(()));
+        assert_eq!(mare_shared::private::check(lock_path.parent().unwrap()), Ok(()));
+    }
+    drop(guard);
+}
+
+#[tokio::test]
+async fn in_process_refresh_lock_serializes_and_times_out_for_missing_parent_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(dir.path());
+    let missing_parent = dir.path().join("fresh-oauth-dir");
+    let cred_path = missing_parent.join("srv-inproc.json");
+    let store = FileCredentialStore(cred_path.clone());
+
+    let guard1 = store.acquire_refresh_guard_with(Duration::from_millis(250)).await.unwrap();
+    let err = match store.acquire_refresh_guard_with(Duration::from_millis(40)).await {
+        Ok(_) => panic!("contended in-process mutex must time out"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, AuthError::CredentialStoreError(ref msg) if msg.contains("timed out waiting for in-process OAuth refresh lock")),
+        "unexpected in-process lock timeout error: {err:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&oauth_lock_path(&cred_path)), 0o600);
+        assert_eq!(mode(&missing_parent), 0o700);
+    }
+    drop(guard1);
+
+    let guard2 = store.acquire_refresh_guard_with(Duration::from_millis(250)).await.expect("re-acquire after drop");
+    drop(guard2);
+}
+
+#[tokio::test]
+async fn refresh_guard_recovers_after_lock_holder_process_exits() {
+    const CHILD_LOCK: &str = "MARE_TEST_OAUTH_HOLD_EXIT_PATH";
+    if let Ok(path) = std::env::var(CHILD_LOCK) {
+        let p = std::path::PathBuf::from(path);
+        if let Some(dir) = p.parent() {
+            mare_shared::private::create_dir_all(dir).unwrap();
+        }
+        let f = mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &p)
+            .unwrap();
+        f.lock().unwrap();
+        {
+            use std::io::Write;
+            println!("HELD");
+            let _ = std::io::stdout().flush();
+        }
+        // Hold lock until parent observes contention and closes stdin.
+        let mut sink = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+        std::process::exit(0);
+    }
+
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("state").join("mcp-oauth").join("srv-exit.json");
+    let lock_path = oauth_lock_path(&cred_path);
+    let store = FileCredentialStore(cred_path);
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "mcp::oauth::tests::refresh_guard_recovers_after_lock_holder_process_exits", "--nocapture"])
+        .env(CHILD_LOCK, &lock_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let child_stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let waiter = tokio::task::spawn_blocking(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        let mut out = String::new();
+        let mut tx = Some(tx);
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.trim_end() == "HELD"
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(());
+            }
+            out.push_str(&line);
+            line.clear();
+        }
+        let status = child.wait().unwrap();
+        assert!(tx.is_none(), "child exited before holding lock (status={status}):\n{out}");
+        status
+    });
+    tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+    let contended = crate::filelock::testing::watch_contended(&lock_path);
+    let acquire_fut = store.acquire_refresh_guard_with(Duration::from_secs(5));
+    tokio::pin!(acquire_fut);
+    tokio::select! {
+        _ = contended.wait() => {}
+        res = &mut acquire_fut => panic!("expected lock contention while child holds lock: {}", res.is_ok()),
+    }
+    drop(child_stdin);
+    let guard = acquire_fut.await.expect("must recover once holder exits");
+    drop(guard);
+    assert!(waiter.await.unwrap().success());
 }

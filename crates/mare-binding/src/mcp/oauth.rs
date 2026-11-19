@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use rmcp::transport::auth::{
@@ -97,34 +97,23 @@ fn oauth_lock_path(cred_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn lock_map_key(cred_path: &Path) -> PathBuf {
-    match (cred_path.parent(), cred_path.file_name()) {
-        (Some(parent), Some(name)) => dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name),
-        _ => cred_path.to_path_buf(),
-    }
-}
-
-fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let key = crate::filelock::canonicalize_lock_key(cred_path.to_path_buf()).await;
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let key = lock_map_key(cred_path);
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
-}
-
-struct FileLockGuard(Option<std::fs::File>);
-
-impl Drop for FileLockGuard {
-    fn drop(&mut self) {
-        if let Some(file) = self.0.take() {
-            let _ = file.unlock();
-        }
+    guard.retain(|_, v| v.strong_count() > 0);
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
     }
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 struct RefreshLockGuard {
     // Drop OS file lock before releasing the in-process mutex.
-    _file: FileLockGuard,
+    _file: crate::filelock::FileGuard,
     _in_process: OwnedMutexGuard<()>,
 }
 
@@ -157,57 +146,31 @@ impl FileCredentialStore {
     ) -> Result<CredentialRefreshGuard, AuthError> {
         let lock_path = oauth_lock_path(&self.0);
         let deadline = tokio::time::Instant::now() + timeout;
-        let mem_lock = in_process_refresh_lock(&self.0);
+        let mem_lock = in_process_refresh_lock(&self.0).await;
         let in_process = tokio::time::timeout_at(deadline, mem_lock.lock_owned()).await.map_err(|_| {
             AuthError::CredentialStoreError(format!(
                 "timed out waiting for in-process OAuth refresh lock {}",
                 lock_path.display()
             ))
         })?;
-
-        let open_path = lock_path.clone();
-        let file = tokio::task::spawn_blocking(move || {
-            if let Some(dir) = open_path.parent()
-                && !dir.as_os_str().is_empty()
-            {
-                mare_shared::private::create_dir_all(dir)?;
-            }
-            mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &open_path)
-        })
-        .await
-        .map_err(|e| AuthError::CredentialStoreError(format!("OAuth refresh lock task failed: {e}")))?
-        .map_err(|e| {
-            AuthError::CredentialStoreError(format!("cannot open OAuth refresh lock {}: {e}", lock_path.display()))
-        })?;
-
-        loop {
-            match file.try_lock() {
-                Ok(()) => {
-                    return Ok(CredentialRefreshGuard::new(RefreshLockGuard {
-                        _file: FileLockGuard(Some(file)),
-                        _in_process: in_process,
-                    }));
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let file_guard = crate::filelock::acquire_file(&lock_path, Some(remaining), REFRESH_LOCK_POLL, None)
+            .await
+            .map_err(|err| match err {
+                crate::filelock::AcquireError::Timeout => AuthError::CredentialStoreError(format!(
+                    "timed out waiting for OAuth refresh lock {} after {}ms",
+                    lock_path.display(),
+                    timeout.as_millis()
+                )),
+                crate::filelock::AcquireError::Cancelled => {
+                    AuthError::CredentialStoreError(format!("OAuth refresh lock cancelled for {}", lock_path.display()))
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    let Some(remaining) =
-                        deadline.checked_duration_since(tokio::time::Instant::now()).filter(|d| !d.is_zero())
-                    else {
-                        return Err(AuthError::CredentialStoreError(format!(
-                            "timed out waiting for OAuth refresh lock {} after {}ms",
-                            lock_path.display(),
-                            timeout.as_millis()
-                        )));
-                    };
-                    tokio::time::sleep(REFRESH_LOCK_POLL.min(remaining)).await;
-                }
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(AuthError::CredentialStoreError(format!(
-                        "cannot lock OAuth refresh lock {}: {e}",
-                        lock_path.display()
-                    )));
-                }
-            }
-        }
+                crate::filelock::AcquireError::Io(e) => AuthError::CredentialStoreError(format!(
+                    "cannot lock OAuth refresh lock {}: {e}",
+                    lock_path.display()
+                )),
+            })?;
+        Ok(CredentialRefreshGuard::new(RefreshLockGuard { _file: file_guard, _in_process: in_process }))
     }
 }
 
@@ -394,6 +357,7 @@ type Pending = (AuthorizationSession, Vec<tokio::net::TcpListener>);
 pub struct OAuthLogin {
     pub(crate) url: String,
     pub(crate) redirect: String,
+    cred_path: PathBuf,
     state: Arc<Mutex<Option<Pending>>>,
     paste_tx: mpsc::UnboundedSender<String>,
     paste_rx: Arc<Mutex<mpsc::UnboundedReceiver<String>>>,
@@ -413,6 +377,7 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
         listeners.push(v6);
     }
     let redirect = format!("http://127.0.0.1:{port}/callback");
+    let cred_path = oauth_file(&key, &server_url);
     let mut manager = auth_manager(&server_url, &key, &opts).await?;
     if opts.auth_server_metadata_url.is_none() {
         let meta = manager.resolve_metadata().await.map_err(|e| e.to_string())?;
@@ -435,6 +400,7 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
     Ok(OAuthLogin {
         url,
         redirect,
+        cred_path,
         state: Arc::new(Mutex::new(Some((session, listeners)))),
         paste_tx,
         paste_rx: Arc::new(Mutex::new(paste_rx)),
@@ -453,6 +419,7 @@ impl OAuthLogin {
         let Some((session, listeners)) = self.state.lock().await.take() else {
             return Err("this login was already finished".into());
         };
+        let store = FileCredentialStore(self.cred_path.clone());
         let base = self.redirect.trim_end_matches("/callback").to_string();
         let mut paste = self.paste_rx.lock().await;
         let wait = async {
@@ -474,7 +441,13 @@ impl OAuthLogin {
                         };
                         let target = if query.is_empty() { head_path.clone() } else { format!("{head_path}?{query}") };
                         match parse_callback(&format!("GET {target} HTTP/1.1"), &base, "/callback") {
-                            Callback::Url(u) => return session.handle_callback_url(&u).await.map(|_| ()).map_err(|e| e.to_string()),
+                            Callback::Url(u) => {
+                                let _guard = store
+                                    .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                return session.handle_callback_url(&u).await.map(|_| ()).map_err(|e| e.to_string());
+                            }
                             Callback::Error(e) => return Err(e),
                             Callback::Other => return Err("the pasted URL isn't the /callback redirect".into()),
                         }
@@ -494,6 +467,10 @@ impl OAuthLogin {
                                 return Err(e);
                             }
                             Callback::Url(u) => {
+                                let _guard = store
+                                    .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
                                 let res = session.handle_callback_url(&u).await.map(|_| ()).map_err(|e| e.to_string());
                                 let body = match &res {
                                     Ok(()) => "mare: logged in — you can close this window".to_string(),
