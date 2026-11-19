@@ -53,7 +53,51 @@ fn check_origin(origin: &str) -> mlua::Result<()> {
     }
 }
 
+const HOST_INTERNAL_KEY: &str = "mare.host_internal_registry";
+
 impl Kernel {
+    /// Register a host-internal Lua capability that only specific built-in plugins receive via `prims`.
+    pub fn register_host_internal(&self, name: &str, func: Function) -> mlua::Result<()> {
+        let lua = self.lua();
+        let reg = match lua.named_registry_value::<Table>(HOST_INTERNAL_KEY) {
+            Ok(t) => t,
+            Err(_) => {
+                let t = lua.create_table()?;
+                lua.set_named_registry_value(HOST_INTERNAL_KEY, t.clone())?;
+                t
+            }
+        };
+        reg.set(name, func)?;
+        Ok(())
+    }
+
+    /// Look up a registered host-internal Lua capability (for Rust host code and tests only).
+    pub fn host_internal_fn(&self, name: &str) -> mlua::Result<Function> {
+        let reg: Table = self.lua().named_registry_value(HOST_INTERNAL_KEY)?;
+        reg.get(name)
+    }
+
+    /// Verify the current caller is either direct Rust/test code (`None`) or the named built-in plugin.
+    pub fn caller_allowed_builtin(&self, expected_plugin: &str) -> mlua::Result<()> {
+        let Some(owner) = current_owner() else {
+            return Ok(());
+        };
+        let st = self.st();
+        let Some(c) = st.ctxs.get(&owner) else {
+            return Err(mlua::Error::runtime(format!(
+                "permission denied: closed owner {owner} cannot call `{expected_plugin}` host-internal API"
+            )));
+        };
+        if c.origin == "builtin" && c.plugin == expected_plugin {
+            Ok(())
+        } else {
+            Err(mlua::Error::runtime(format!(
+                "permission denied: host-internal `{expected_plugin}` capability is restricted to built-in `{expected_plugin}` plugin (caller: `{}` origin `{}`)",
+                c.plugin, c.origin
+            )))
+        }
+    }
+
     /// An owner record (`prims.owner.open(name, origin)` and the Rust side): it attributes
     /// listeners, problems, timing and RPC registration ids to `name`: a plugin (the fiber that
     /// opened it closes it), or a Rust-side identity that is not one (an RPC connection's,
@@ -67,6 +111,7 @@ impl Kernel {
             id,
             CtxState {
                 plugin: name.to_owned(),
+                origin: origin.to_owned(),
                 disposed: false,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 registrations: Default::default(),

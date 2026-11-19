@@ -23,7 +23,7 @@ return {
 	-- `task` gives ctx:spawn, `bus` the mare events, `policy` the session decision points, `kernel`
 	-- the reload generation a carried session is stamped with (startup.lua); llm and compact are
 	-- followed (D.follow), commands below
-	inject = { "agent", "task", "bus", "policy", "kernel" },
+	inject = { "agent", "task", "bus", "policy", "kernel", "host_internal" },
 	provide = { "session" },
 	config_schema = {
 		branch_summary = {

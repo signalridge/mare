@@ -103,8 +103,10 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     assert_ne!(messages_after, messages_before, "the defective provider really changed context");
     let (entries_before, records_before): (String, String) =
         eval(&h, "return mare.json.encode(S:entries()), mare.json.encode(S:records())").await;
+    let rl = h.kernel.host_internal_fn("request_lease").unwrap();
     let (switching, prompt_err, lease_err, exec_ok, append_ok, open_ok, http_ok, record_ok, proxy_ok, event_error):
-        (bool, String, String, bool, bool, bool, bool, bool, bool, String) = eval(&h, r#"
+        (bool, String, String, bool, bool, bool, bool, bool, bool, String) = h.lua().load(r#"
+        local request_lease = ...
         INPUT_ESCAPED = false
         TURN_STARTED = false
         C.cordis:on('input/submit', function() INPUT_ESCAPED = true end, {prepend=true})
@@ -123,7 +125,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         -- the published agent refuses at its call boundary (raised, the barrier's error)
         local prompt_ok, prompt_raised = pcall(A.prompt, A, 'must not run')
         local prompt = prompt_ok and prompt_raised or { error = prompt_raised }
-        local lease, lease_err = mare.request_lease()
+        local lease, lease_err = request_lease()
         local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
         local append_ok = pcall(J.append, J, {type='custom', kind='bad'})
         local open_ok = pcall(mare.store.open, PROBE, {existing=true, auxiliary=true})
@@ -135,7 +137,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         local released_ok, released = pcall(S.release_operation, S, { claim_id = 'unknown' }, 'probe')
         assert(released_ok and released == false, 'release_operation refused while poisoned: ' .. tostring(released))
         return S:switching(), tostring(prompt.error), tostring(lease_err), exec_ok, append_ok, open_ok, http_ok, record_ok == true, proxy_ok, tostring(event and event.error)
-    "#).await;
+    "#).call_async(rl).await.unwrap();
     assert!(switching && prompt_err.contains("restart") && lease_err.contains("restart"), "{prompt_err}; {lease_err}");
     assert!(!exec_ok && !append_ok && !open_ok && !http_ok && !record_ok && !proxy_ok);
     assert!(event_error.contains("restart"), "{event_error}");
@@ -268,6 +270,7 @@ async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
             } else {
                 mare_binding::exec_gate::fail_next_session_completion(h.lua());
             }
+            let rl = h.kernel.host_internal_fn("request_lease").unwrap();
             let (ok, err, active, switching, events, lease_ok, exec_ok): (
                 bool,
                 String,
@@ -276,16 +279,20 @@ async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
                 String,
                 bool,
                 bool,
-            ) = eval(
-                &h,
-                r#"
+            ) = h
+                .lua()
+                .load(
+                    r#"
+            local request_lease = ...
             local ok, err = pcall(S.load, S, TARGET)
-            local lease = mare.request_lease()
+            local lease = request_lease()
             local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
             return ok, tostring(err), S:info().path, S:switching(), table.concat(EVENTS, ','), lease ~= nil, exec_ok
         "#,
-            )
-            .await;
+                )
+                .call_async(rl)
+                .await
+                .unwrap();
             let expected = if after_registration { "task handle allocation failure" } else { "spawn failure" };
             assert!(!ok && err.contains("session committed") && err.contains(expected), "{err}");
             assert_eq!(active, path.to_string_lossy());

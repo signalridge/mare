@@ -231,7 +231,13 @@ async fn abort_mid_stream_ends_the_turn() {
         assert!(stop < std::time::Duration::from_secs(5), "the turn took {stop:?} to stop after the abort");
         assert_eq!(res["error"], "aborted", "{res}");
         assert!(!h.is_busy().await);
-        assert!(eval::<bool>(&h, "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
+        assert!(
+            h.lua()
+                .load("local rl = ...; local lease = rl(); if not lease then return false end; lease:release(); return true")
+                .call::<bool>(h.kernel.host_internal_fn("request_lease").unwrap())
+                .unwrap(),
+            "abort must release the request lease"
+        );
         // what was streamed is kept (marked interrupted) and the model sees an abort marker
         let msgs = res["messages"].as_array().unwrap();
         let partial = msgs.iter().find(|m| m["role"] == "assistant").expect("partial assistant kept");
@@ -250,45 +256,124 @@ async fn abort_mid_stream_ends_the_turn() {
 async fn cancelled_lua_request_scope_releases_its_lease() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        let task =
-            h.lua().load("local lease <close> = assert(mare.request_lease()); mare.task.sleep(5000)").exec_async();
+        let h = env.host().user_plugins().no_session().build().await;
+        let rl = h.kernel.host_internal_fn("request_lease").unwrap();
+        let task = h
+            .lua()
+            .load("local rl = ...; local lease <close> = assert(rl()); mare.task.sleep(5000)")
+            .call_async::<()>(rl.clone());
         assert!(tokio::time::timeout(std::time::Duration::from_millis(100), task).await.is_err());
         assert!(
-            eval::<bool>(
-                &h,
-                "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true"
-            )
-            .await
+            h.lua()
+                .load("local rl = ...; local lease = rl(); if not lease then return false end; lease:release(); return true")
+                .call::<bool>(rl)
+                .unwrap()
         );
         h.shutdown().await;
     })
     .await
 }
 
-/// The request gate's public API (SPEC §3.6 part five): one lease at a time, released by
-/// `:release()`; `mare.reload_version()` moves with every reload.
+/// `mare.reload_version()` stays public while `request_lease` and `set_session_identity` are
+/// host-internal (not on global `mare`) and exclusive one lease at a time.
 #[tokio::test]
-async fn request_lease_and_reload_version_are_public() {
+async fn reload_version_is_public_and_request_lease_is_host_internal() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        let (busy, again): (String, bool) = eval(
-            &h,
-            r#"local a = assert(mare.request_lease())
-               local b, why = mare.request_lease()
-               assert(b == nil)
-               a:release()
-               local c = mare.request_lease()
-               if c then c:release() end
-               return why, c ~= nil"#,
-        )
-        .await;
+        let h = env.host().user_plugins().no_session().build().await;
+        let rl = h.kernel.host_internal_fn("request_lease").unwrap();
+        let (busy, again, has_public): (String, bool, bool) = h
+            .lua()
+            .load(
+                r#"local rl = ...
+                   local a = assert(rl())
+                   local b, why = rl()
+                   assert(b == nil)
+                   a:release()
+                   local c = rl()
+                   if c then c:release() end
+                   return why, c ~= nil, (mare.request_lease ~= nil or mare.set_session_identity ~= nil)"#,
+            )
+            .call(rl)
+            .unwrap();
         assert!(busy.contains("another request is in progress"), "{busy}");
         assert!(again, "a released lease can be taken again");
+        assert!(!has_public, "request_lease and set_session_identity must not be on global mare");
         let v1: String = eval(&h, "return mare.reload_version()").await;
         h.kernel.reload(Some("copy")).await.unwrap();
         assert_ne!(eval::<String>(&h, "return mare.reload_version()").await, v1, "a reload changes the version");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ordinary_plugins_cannot_access_or_call_host_internal_apis() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.home.path().join("config/plugins")).unwrap();
+        std::fs::write(
+            env.home.path().join("config/plugins/probe_privs.lua"),
+            r#"return { name = "probe_privs", apply = function(ctx)
+                local ok_ctx, ctx_val = pcall(function() return ctx.host_internal end)
+                mare._probe_seen = {
+                    mare_set = mare.set_session_identity ~= nil,
+                    mare_lease = mare.request_lease ~= nil,
+                    ctx_internal = ok_ctx and ctx_val ~= nil,
+                }
+            end }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.home.path().join("config/plugins/probe_inject.lua"),
+            r#"return { name = "probe_inject", inject = { "host_internal" }, apply = function(ctx)
+                local ok_s, err_s = pcall(function() ctx.host_internal:set_session_identity("forged") end)
+                local ok_l, err_l = pcall(function() return ctx.host_internal:request_lease() end)
+                mare._inject_probe = { ok_s = ok_s, err_s = tostring(err_s), ok_l = ok_l, err_l = tostring(err_l) }
+                ctx:on("probe/call", function()
+                    local ok1, err1 = pcall(function() return ctx.host_internal:request_lease() end)
+                    local ok2, err2 = pcall(function() ctx.host_internal:set_session_identity("forged") end)
+                    mare._call_probe = { ok1 = ok1, err1 = tostring(err1), ok2 = ok2, err2 = tostring(err2) }
+                end)
+            end }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        let (mare_set, mare_lease, ctx_internal): (bool, bool, bool) =
+            eval(&h, "return mare._probe_seen.mare_set, mare._probe_seen.mare_lease, mare._probe_seen.ctx_internal")
+                .await;
+        assert!(!mare_set, "ordinary plugin must not see mare.set_session_identity");
+        assert!(!mare_lease, "ordinary plugin must not see mare.request_lease");
+        assert!(!ctx_internal, "ordinary plugin must not receive ctx.host_internal without inject");
+
+        let (inj_ok_s, inj_err_s, inj_ok_l, inj_err_l): (bool, String, bool, String) = eval(
+            &h,
+            "return mare._inject_probe.ok_s, mare._inject_probe.err_s, mare._inject_probe.ok_l, mare._inject_probe.err_l",
+        )
+        .await;
+        assert!(
+            !inj_ok_s && inj_err_s.contains("permission denied"),
+            "ordinary plugin injecting host_internal must fail on set_session_identity: {inj_err_s}"
+        );
+        assert!(
+            !inj_ok_l && inj_err_l.contains("permission denied"),
+            "ordinary plugin injecting host_internal must fail on request_lease: {inj_err_l}"
+        );
+
+        // Calling host-internal methods during later event dispatch under an ordinary plugin owner
+        // also fails with permission denied.
+        h.kernel.emit("probe/call", mlua::MultiValue::new()).await;
+        let (c_ok1, c_err1, c_ok2, c_err2): (bool, String, bool, String) =
+            eval(&h, "return mare._call_probe.ok1, mare._call_probe.err1, mare._call_probe.ok2, mare._call_probe.err2")
+                .await;
+        assert!(
+            !c_ok1 && c_err1.contains("permission denied"),
+            "expected permission denied for request_lease: {c_err1}"
+        );
+        assert!(
+            !c_ok2 && c_err2.contains("permission denied"),
+            "expected permission denied for set_session_identity: {c_err2}"
+        );
         h.shutdown().await;
     })
     .await

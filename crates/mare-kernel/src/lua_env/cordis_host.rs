@@ -223,7 +223,33 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         "run_root",
         lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| in_root.clone().run(lua, f, args))?,
     )?;
+    let k_internal = root.kernel.clone();
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task").map(|_| ()))?)?;
+    t.set(
+        "host_internal_call",
+        lua.create_function(move |lua, (name, args): (String, MultiValue)| {
+            let expected = match name.as_str() {
+                "set_session_identity" => "session",
+                "request_lease" => "agent",
+                other => return Err(mlua::Error::runtime(format!("unknown host_internal capability `{other}`"))),
+            };
+            if crate::plugins::prims::current_owner().is_none() {
+                return Err(mlua::Error::runtime(format!(
+                    "permission denied: host-internal `{expected}` capability is restricted to built-in `{expected}` plugin"
+                )));
+            }
+            if let Some(kernel) = Kernel::from_weak(&k_internal) {
+                kernel.caller_allowed_builtin(expected)?;
+            }
+            let reg: Table = lua
+                .named_registry_value("mare.host_internal_registry")
+                .map_err(|_| mlua::Error::runtime(format!("host_internal.{name} not registered")))?;
+            let func: Function = reg
+                .get(name.as_str())
+                .map_err(|_| mlua::Error::runtime(format!("host_internal.{name} not registered")))?;
+            func.call::<MultiValue>(args)
+        })?,
+    )?;
     Ok(t)
 }
 

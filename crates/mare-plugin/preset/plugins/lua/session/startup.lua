@@ -18,8 +18,8 @@ return function(D)
 		S.id = id
 		S.planned = require("mare_lib").session_file_path(dir, S.id)
 		ctx.agent:set_session_id(S.id)
-		if mare.set_session_identity then
-			mare.set_session_identity(S.id)
+		if D.ctx and D.ctx.host_internal then
+			D.ctx.host_internal:set_session_identity(S.id)
 		end
 		return true
 	end

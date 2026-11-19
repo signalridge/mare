@@ -48,3 +48,21 @@ function SessionSpi:record_request_end(opts) end
 ---@param opts {request_id: string, attempt?: integer, durable?: boolean, id?: string, session_id?: string, generation?: string}
 ---@return string|{status: "read_only", id?: string}
 function SessionSpi:record_request_aborted(opts) end
+
+---@class mare.host.RequestLease
+local HostRequestLease = {}
+--- Give the lease back now (also done when its `<close>` variable goes out of scope, or on GC).
+function HostRequestLease:release() end
+
+---@class mare.host.Internal
+local HostInternal = {}
+--- Notify the host that the active session identity switched (built-in `session` only).
+---@param id? string
+function HostInternal:set_session_identity(id) end
+--- Acquire the request reload gate lease (built-in `agent` only).
+---@return mare.host.RequestLease? lease
+---@return string? reason
+function HostInternal:request_lease() end
+
+---@class cordis.Context
+---@field host_internal? mare.host.Internal

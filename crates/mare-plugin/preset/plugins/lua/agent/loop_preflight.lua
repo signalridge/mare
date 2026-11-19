@@ -97,7 +97,12 @@ return function(D)
 			S.run_error = "max turns exceeded"
 			return nil
 		end
-		local lease, lease_error = mare.request_lease()
+		local lease, lease_error
+		if D.ctx and D.ctx.host_internal then
+			lease, lease_error = D.ctx.host_internal:request_lease()
+		else
+			lease, lease_error = nil, "host_internal.request_lease unavailable"
+		end
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"
 			ctx.bus:emit("agent/error", { error = S.run_error })

@@ -188,8 +188,8 @@ return function(D)
 
 	--- session/changed {id, path, reason}: reason = "resume"|"new"|"fork"
 	local function changed(reason)
-		if mare.set_session_identity then
-			mare.set_session_identity(S.id)
+		if D.ctx and D.ctx.host_internal then
+			D.ctx.host_internal:set_session_identity(S.id)
 		end
 		ctx.bus:emit("session/changed", { id = S.id, path = S.path or S.planned, reason = reason })
 	end

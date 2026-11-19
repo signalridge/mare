@@ -23,8 +23,10 @@ return function(D)
 		if not lease_state.used_first and first_lease then
 			lease_state.used_first = true
 			lease = first_lease
+		elseif D.ctx and D.ctx.host_internal then
+			lease, lease_error = D.ctx.host_internal:request_lease()
 		else
-			lease, lease_error = mare.request_lease()
+			lease, lease_error = nil, "host_internal.request_lease unavailable"
 		end
 		if not lease then
 			S.run_error = lease_error or "request readiness was not approved"

@@ -705,6 +705,7 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{"text":"ok after lease"}])).build().await;
         expose(&h);
+        let rl = h.kernel.host_internal_fn("request_lease").unwrap();
         let (not_sent, lease_err, queued_len, history_len, sent_text, image_count): (
             bool,
             String,
@@ -712,9 +713,11 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
             i64,
             String,
             i64,
-        ) = eval(
-            &h,
-            r#"
+        ) = h
+            .lua()
+            .load(
+                r#"
+            local request_lease = ...
             assert(A:follow_up('queued [Image #1]', {
                 images = { { type = 'image', mime = 'image/png', data = 'AQID' } },
                 image_markers = { { text = '[Image #1]', offset = 7 } },
@@ -723,7 +726,7 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
             assert(#queued_before == 1)
             local id_before = queued_before[1].id
 
-            local held_lease = assert(mare.request_lease())
+            local held_lease = assert(request_lease())
             local res = A:prompt('', { queued = true })
             assert(res.not_sent == true, 'lease-refused queued prompt must return not_sent')
             local queued_after = A:queued().follow
@@ -745,8 +748,10 @@ async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments(
             end
             return res.not_sent == true, tostring(res.error or ''), #A:queued().follow, msgs_after, ok_res.text, img_n
             "#,
-        )
-        .await;
+            )
+            .call_async(rl)
+            .await
+            .unwrap();
         assert!(not_sent);
         assert!(lease_err.contains("another request is in progress"), "{lease_err}");
         assert_eq!(queued_len, 0, "accepted queued prompt consumes the queue");

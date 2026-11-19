@@ -7,28 +7,11 @@
 ---@async
 ---@return {added: string[], removed: string[], replaced: string[], reloaded: string[], notices: string[]}
 function mare.reload() end
-
----@class mare.RequestLease
-local RequestLease = {}
---- Give the lease back now (also done when its `<close>` variable goes out of scope, or on GC).
-function RequestLease:release() end
---- The request gate (SPEC §3.6 part five): a model request holds this lease from assembly through
---- streaming, so no `/reload` or `/reload config` replaces plugins under it. Refused while a
---- reload is running or incomplete, while startup blocks requests, or while another request
---- holds it — returns nil and the reason. Hold it in a `<close>` variable:
---- `local lease <close> = assert(mare.request_lease())`. Tools run after it is released.
----@return mare.RequestLease? lease
----@return string? reason
-function mare.request_lease() end
 --- The host's reload state as an opaque string: it changes with every config or plugin reload
 --- (and while one is running or incomplete). Compare it with an earlier value to tell whether a
 --- cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone.
 ---@return string
 function mare.reload_version() end
---- Notify the host that the active session identity switched, rotating `session_epoch` once
---- and resetting the session event log `seq` to 1.
----@param id? string
-function mare.set_session_identity(id) end
 --- Bytecode cache (Neovim `vim.loader`, ~/.cache/mare/luac).
 ---@class mare.loader
 mare.loader = {}

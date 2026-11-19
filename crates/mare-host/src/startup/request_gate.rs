@@ -1,9 +1,8 @@
 //! The request gate's Lua side (SPEC §3.6 parts five and six): the host's readiness vote, the
-//! first in the readiness contract's order; `mare.request_lease()` hands a model
-//! request the reload gate for as long as it is assembled and streamed, and
-//! `mare.reload_version()` names the host's reload state, so cached decisions (tool approvals)
-//! can tell a reload happened. Both are public (`types/mare/loader.lua`); the old underscore names stay
-//! one release as deprecated aliases.
+//! first in the readiness contract's order; `mare.reload_version()` names the host's reload
+//! state (public in `types/mare/loader.lua`), while privileged host-internal operations
+//! (`request_lease`, `set_session_identity`) live in the kernel's `prims` host-internal registry
+//! and are handed only to built-in `agent` and `session` plugins (never exposed on global `mare`).
 
 use std::sync::{Arc, Weak};
 
@@ -84,12 +83,13 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         })?,
     )?;
     let weak: Weak<Host> = Arc::downgrade(host);
-    mare.set(
+    host.kernel.register_host_internal(
         "request_lease",
         lua.create_function(move |lua, ()| {
             let Some(host) = weak.upgrade() else {
                 return Ok((None, Some("host is shutting down".to_string())));
             };
+            host.kernel.caller_allowed_builtin("agent")?;
             if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
                 return Ok((None, Some(reason)));
             }
@@ -100,10 +100,11 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         })?,
     )?;
     let weak: Weak<Host> = Arc::downgrade(host);
-    mare.set(
+    host.kernel.register_host_internal(
         "set_session_identity",
         lua.create_function(move |lua, id: Option<String>| {
             if let Some(host) = weak.upgrade() {
+                host.kernel.caller_allowed_builtin("session")?;
                 mare_binding::peers::session_cell(lua).set(id.clone());
                 host.kernel.switch_session_identity(id);
             }

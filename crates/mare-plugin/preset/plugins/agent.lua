@@ -25,7 +25,7 @@ return {
 	provide = { "agent" },
 	-- `task` gives ctx:spawn, `bus` the mare events (§14.12 ①),
 	-- `policy` its decisions; session, compact and context are read when present (mare_lib.follow)
-	inject = { "llm", "tools", "kernel", "task", "bus", "policy" },
+	inject = { "llm", "tools", "kernel", "task", "bus", "policy", "host_internal" },
 	config_schema = {
 		max_turns = { type = "integer", default = 200, desc = "Most model turns in one run." },
 		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once

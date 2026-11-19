@@ -100,6 +100,7 @@ type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
 
 struct CtxState {
     plugin: String,
+    origin: String,
     disposed: bool,
     cancel: tokio_util::sync::CancellationToken,
     /// disposers kept for JSON callers of registering service methods, by registration id; the
