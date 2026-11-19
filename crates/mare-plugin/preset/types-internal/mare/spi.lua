@@ -66,6 +66,24 @@ function HostInternal:set_session_identity(id) end
 ---@return mare.host.RequestLease? lease
 ---@return string? reason
 function HostInternal:request_lease() end
+--- Read one page of a baseline part for the active RPC caller (built-in `baseline` only).
+---@param baseline_id string
+---@param part string
+---@param cursor? string
+---@return table
+function HostInternal:baseline_read(baseline_id, part, cursor) end
+
+---@class mare.SessionSpi : mare.SessionService
+local SessionSpi = {}
+--- Cut a non-yielding in-memory entries snapshot handle (`baseline = true` SPI).
+---@return table
+function SessionSpi:baseline_cut() end
+
+---@class mare.AgentSpi : mare.AgentService
+local AgentSpi = {}
+--- Cut a non-yielding active-items/state snapshot handle (`baseline = true` SPI).
+---@return table
+function AgentSpi:baseline_cut() end
 
 ---@class cordis.Context
 ---@field host_internal? mare.host.Internal

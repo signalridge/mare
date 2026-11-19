@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use tokio::sync::{Notify, watch};
 
-use super::log::{EventLogState, flush_retained_locked, latest_session_epoch_and_tail, prune_stale_evicted_epochs};
+use super::log::{
+    EventLogState, collect_retained_locked, flush_retained_locked, latest_session_epoch_and_tail,
+    prune_stale_evicted_epochs, target_session_id,
+};
 use super::{
-    ConsumerFilter, CursorRecord, EventLog, HeadlessEvent, HeadlessFilter, ReliableFilter, SessionTarget,
-    SubscribeCursorOutcome,
+    BaselineAnchor, ConsumerFilter, CursorRecord, EventLog, HeadlessEvent, HeadlessFilter, ReliableFilter,
+    SessionTarget, SubscribeCursorOutcome,
 };
 
 pub(super) struct ConsumerSlot {
@@ -90,12 +93,26 @@ impl EventLog {
         wants: ReliableFilter,
         wake: Option<Arc<Notify>>,
     ) -> SubscribeCursorOutcome {
+        self.subscribe_cursor_with_retained(target, requested_epoch, last_seq, live_only, wants, wake, &|_| false).0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn subscribe_cursor_with_retained(
+        &self,
+        target: SessionTarget,
+        requested_epoch: Option<&str>,
+        last_seq: Option<u64>,
+        live_only: bool,
+        wants: ReliableFilter,
+        wake: Option<Arc<Notify>>,
+        retain_filter: &dyn Fn(&str) -> bool,
+    ) -> (SubscribeCursorOutcome, Option<String>, std::collections::BTreeMap<String, serde_json::Value>) {
         let mut st = self.lock();
         let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, &target);
-        let (mode, seq, next_offset, pending_lag, start_last_seq) = if live_only {
-            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, None, tail_seq)
+        let (mode, seq, next_offset, start_last_seq) = if live_only {
+            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
         } else if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
-            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, None, tail_seq)
+            (mare_protocol::SubscribeMode::Live, tail_seq + 1, st.tail_offset, tail_seq)
         } else if requested_epoch == Some(session_epoch.as_str())
             && let Some(ls) = last_seq
             && ls < tail_seq
@@ -108,28 +125,17 @@ impl EventLog {
                     target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch && e.seq == ls + 1
                 })
             {
-                (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, None, ls)
+                (mare_protocol::SubscribeMode::Replay, ls + 1, replay_entry.offset, ls)
             } else {
-                // Interim until api-m4-3 replaces this with a baseline snapshot.
-                let from_seq = ls.saturating_add(1).min(tail_seq);
-                (
-                    mare_protocol::SubscribeMode::Baseline,
-                    tail_seq + 1,
-                    st.tail_offset,
-                    (tail_seq > 0 && from_seq <= tail_seq).then_some((from_seq, tail_seq)),
-                    tail_seq,
-                )
+                (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
             }
         } else {
             // Missing `last_seq`, mismatched `session_epoch`, or `last_seq > tail` -> baseline.
-            (
-                mare_protocol::SubscribeMode::Baseline,
-                tail_seq + 1,
-                st.tail_offset,
-                (tail_seq > 0).then_some((1, tail_seq)),
-                tail_seq,
-            )
+            (mare_protocol::SubscribeMode::Baseline, tail_seq + 1, st.tail_offset, tail_seq)
         };
+
+        let snapshot_session_id = target_session_id(&st, &target);
+        let retained = collect_retained_locked(&st, snapshot_session_id.as_ref(), &session_epoch, retain_filter);
 
         let (cursor, _) = self.push_consumer_locked(
             &mut st,
@@ -138,12 +144,54 @@ impl EventLog {
             next_offset,
             session_epoch.clone(),
             start_last_seq,
-            pending_lag,
+            None,
             ConsumerFilter::Reliable(wants),
             wake,
         );
         drop(st);
-        SubscribeCursorOutcome { mode, session_epoch, seq, cursor }
+        (SubscribeCursorOutcome { mode, session_epoch, seq, cursor }, snapshot_session_id, retained)
+    }
+
+    pub(crate) fn reanchor_cursor_at_tail(
+        &self,
+        cursor_id: u64,
+        retain_filter: &dyn Fn(&str) -> bool,
+    ) -> Option<BaselineAnchor> {
+        let mut st = self.lock();
+        let tail_offset = st.tail_offset;
+        let active_sid = st.session_id.clone();
+        let active_epoch = st.session_epoch.clone();
+        let idx = st.consumers.iter().position(|c| c.id == cursor_id && c.alive)?;
+        let target = st.consumers[idx].target.clone();
+        let is_active_target = match &target {
+            SessionTarget::Exact(sid) => active_sid.as_deref() == Some(sid.as_str()),
+            SessionTarget::NoSession => active_sid.is_none(),
+            SessionTarget::Any => true,
+        };
+        if !is_active_target {
+            let c = &mut st.consumers[idx];
+            c.next_offset = tail_offset;
+            c.decisions.clear();
+            return None;
+        }
+        let (session_epoch, tail_seq) = (active_epoch, st.next_seq.saturating_sub(1));
+        let session_id = target_session_id(&st, &target);
+        let retained = collect_retained_locked(&st, session_id.as_ref(), &session_epoch, retain_filter);
+        let c = &mut st.consumers[idx];
+        c.next_offset = tail_offset;
+        c.last_epoch = session_epoch.clone();
+        c.last_seq = tail_seq;
+        c.decisions.clear();
+        Some(BaselineAnchor { session_id, session_epoch, seq: tail_seq, retained })
+    }
+
+    pub(crate) fn advance_cursor_to_tail(&self, cursor_id: u64) {
+        let mut st = self.lock();
+        let tail_offset = st.tail_offset;
+        if let Some(c) = st.consumers.iter_mut().find(|c| c.id == cursor_id && c.alive) {
+            c.next_offset = tail_offset;
+            c.decisions.clear();
+        }
     }
 
     /// Open a fixed-cursor (`fixed = true`) headless stream starting at the current log tail.
@@ -405,6 +453,10 @@ pub struct EventCursor {
 }
 
 impl EventCursor {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn failure(&self) -> watch::Receiver<Option<String>> {
         self.failure.clone()
     }

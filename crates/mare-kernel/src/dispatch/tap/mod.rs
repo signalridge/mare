@@ -191,6 +191,14 @@ pub struct SubscribeCursorOutcome {
     pub cursor: EventCursor,
 }
 
+/// Atomic event-log cut point paired with retained public state payloads (`SPEC §5.8.3`).
+pub(crate) struct BaselineAnchor {
+    pub(crate) session_id: Option<String>,
+    pub(crate) session_epoch: String,
+    pub(crate) seq: u64,
+    pub(crate) retained: std::collections::BTreeMap<String, Value>,
+}
+
 /// Shared bounded per-session event log backing all wire stream cursors.
 #[derive(Clone)]
 pub struct EventLog {
@@ -271,6 +279,47 @@ impl EventLog {
     pub fn session_tail(&self, target: &SessionTarget) -> (String, u64) {
         let st = self.lock();
         latest_session_epoch_and_tail(&st, target)
+    }
+
+    pub fn current_epoch_for_target(&self, target: &SessionTarget) -> Option<String> {
+        let st = self.lock();
+        match target {
+            SessionTarget::Exact(sid) => {
+                (st.session_id.as_deref() == Some(sid.as_str())).then(|| st.session_epoch.clone())
+            }
+            SessionTarget::NoSession => st.session_id.is_none().then(|| st.session_epoch.clone()),
+            SessionTarget::Any => Some(st.session_epoch.clone()),
+        }
+    }
+
+    pub(crate) fn will_need_baseline(
+        &self,
+        target: &SessionTarget,
+        requested_epoch: Option<&str>,
+        last_seq: Option<u64>,
+        live_only: bool,
+    ) -> bool {
+        if live_only {
+            return false;
+        }
+        let st = self.lock();
+        let (session_epoch, tail_seq) = latest_session_epoch_and_tail(&st, target);
+        if requested_epoch == Some(session_epoch.as_str()) && last_seq == Some(tail_seq) {
+            return false;
+        }
+        if requested_epoch == Some(session_epoch.as_str())
+            && let Some(ls) = last_seq
+            && ls < tail_seq
+        {
+            let first_for_epoch =
+                st.entries.iter().find(|e| target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch);
+            let has_replay = first_for_epoch.is_some_and(|first| first.seq <= ls + 1)
+                && st.entries.iter().any(|e| {
+                    target.matches(e.session_id.as_deref()) && e.session_epoch == session_epoch && e.seq == ls + 1
+                });
+            return !has_replay;
+        }
+        true
     }
 
     pub(crate) fn tapped_status(&self, event: &str) -> (bool, bool) {

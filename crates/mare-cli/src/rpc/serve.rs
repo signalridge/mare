@@ -264,9 +264,10 @@ pub(super) async fn serve_inner<R, W>(
     *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
     if access::events_stream_allowed(&conn) {
         let initial_target: mare_kernel::SessionTarget = host.kernel.event_log().session_identity().0.into();
-        let (_, _, _, activation) =
-            conn.open_subscription(initial_target, None, None, true, EventFilter::default(), false);
-        if let PendingActivation::Cursor { target, slot, .. } = activation {
+        if let Ok((_, _, _, activation)) =
+            conn.open_subscription(initial_target, None, None, true, EventFilter::default(), false)
+            && let PendingActivation::Cursor { target, slot, .. } = activation
+        {
             conn.subscriptions.borrow_mut().insert(target, slot);
         }
     }
@@ -333,18 +334,37 @@ pub(super) async fn serve_inner<R, W>(
             }
         }
         // Snapshot the buffered records out of each subscription without holding `RefCell` across `send`.
+        // Stop draining a slot immediately upon `Lagged` so we re-cut a baseline before reading further.
+        struct DrainedRecord {
+            target: mare_kernel::SessionTarget,
+            cursor_id: u64,
+            filter: Arc<std::sync::RwLock<EventFilter>>,
+            record: mare_kernel::CursorRecord,
+        }
         let drained = {
             let mut subs = ev_conn.subscriptions.borrow_mut();
             let mut batch = Vec::new();
             let mut failed = false;
-            for slot in subs.values_mut() {
+            for (target, slot) in subs.iter_mut() {
                 if slot.failure.borrow().is_some() {
                     failed = true;
                     break;
                 }
+                let cursor_id = slot.cursor.id();
                 loop {
                     match slot.cursor.try_recv() {
-                        Ok(Some(rec)) => batch.push(rec),
+                        Ok(Some(rec)) => {
+                            let is_lagged = matches!(rec, mare_kernel::CursorRecord::Lagged { .. });
+                            batch.push(DrainedRecord {
+                                target: target.clone(),
+                                cursor_id,
+                                filter: Arc::clone(&slot.filter),
+                                record: rec,
+                            });
+                            if is_lagged {
+                                break;
+                            }
+                        }
                         Ok(None) => break,
                         Err(_) => {
                             failed = true;
@@ -362,10 +382,48 @@ pub(super) async fn serve_inner<R, W>(
             ev_conn.fail_stream();
             return false;
         }
-        for rec in drained.0 {
-            if !forward_record(ev_conn, rec) {
-                return false;
+        let mut need_rewake = false;
+        for item in drained.0 {
+            match item.record {
+                mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                    let retain_filter =
+                        |name: &str| event_selected_for_rpc(&ev_conn.host, ev_conn.primary, &item.filter, name);
+                    match ev_conn.host.kernel.reanchor_with_baseline(
+                        ev_conn.ctx_id,
+                        item.target.clone(),
+                        item.cursor_id,
+                        &retain_filter,
+                        ev_conn.baseline_extra_retained(),
+                    ) {
+                        Ok(Some(snap)) => {
+                            ev_conn.notify(
+                                methods::LAGGED,
+                                serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
+                            );
+                            ev_conn.notify(methods::SNAPSHOT, json!(snap));
+                            need_rewake = true;
+                        }
+                        Ok(None) => {
+                            if ev_conn.subscriptions.borrow_mut().remove(&item.target).is_some() {
+                                ev_conn.host.kernel.taps_changed();
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("rpc: baseline re-cut after lag failed: {e}");
+                            ev_conn.fail_stream();
+                            return false;
+                        }
+                    }
+                }
+                other => {
+                    if !forward_record(ev_conn, other) {
+                        return false;
+                    }
+                }
             }
+        }
+        if need_rewake {
+            ev_conn.sub_wake.notify_one();
         }
         true
     };
@@ -685,6 +743,7 @@ pub(super) async fn serve_inner<R, W>(
         }
     }
     conn.cancel_pending(None, "disconnected");
+    host.kernel.release_baselines_for_owner(conn.ctx_id);
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     fs_rpc::cleanup_watches(&conn).await;
     super::tree_hooks::disconnect(&conn).await;
@@ -736,6 +795,10 @@ mod resource_limit_tests;
 #[cfg(test)]
 #[path = "custom_messages_tests.rs"]
 mod custom_messages_tests;
+
+#[cfg(test)]
+#[path = "baseline_tests.rs"]
+mod baseline_tests;
 
 #[cfg(test)]
 #[path = "approval_capability_tests.rs"]
@@ -1278,6 +1341,7 @@ pub(super) mod tests {
                                             "list", "commit", "append_compaction", "append_prune", "transition",
                                             "persist_message", "record_tool_state", "record_request",
                                             "record_request_end", "record_request_aborted",
+                                            "baseline_cut",
                                         }) do
                                             Session[name] = function() end
                                         end

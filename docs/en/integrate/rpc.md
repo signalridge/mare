@@ -203,7 +203,9 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 
 | Notification | Params | Notes |
 |---|---|---|
-| `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` matches the `prompt` result. `seq` strictly increases per connection and is not a replay cursor. |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
+| `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | Sent immediately after `events.subscribe` when `mode = "baseline"`, and immediately after `lagged` for an evicted cursor. |
+| `lagged` | `{from_seq, to_seq}` | Evicted cursor gap before the host cuts and sends a fresh `snapshot`. |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
@@ -211,6 +213,14 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 | `peer.idle`, `peer.message_status` | see below | Peer sockets only. |
 
 By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)). The `public_events` option adds plugin event names for both. `events.subscribe {include: [...]}` opts into more JSON kernel events by name or `prefix*`. Process-local and provider-private events are never delivered.
+
+### Resuming and baselines
+
+When `events.subscribe` answers `mode = "baseline"` (or after `lagged` + a new `snapshot` at `seq = S`), apply `snapshot.retained` and reconcile state in this order:
+
+1. **Buffer live events** (`seq >= S + 1`) arriving while baseline pages are fetched.
+2. **Page each part** in `snapshot.parts` (`"entries"`, `"active_items"`) via `baseline.read { baseline_id, part, cursor? }` until `next_cursor` is omitted. If any call returns `{ status = "stale" }` (idle >= 60 s, epoch change, superseded, or completed), re-subscribe to obtain a fresh baseline.
+3. **Apply buffered events** after reading the baseline, checking that any `item/delta.offset` (or block content offset) equals your local length; on mismatch, rebuild cleanly by calling `events.subscribe` without `last_seq`.
 
 ## Errors
 

@@ -13,6 +13,10 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
             assert!(method.typed, "agent.{name} must be typed");
             let expected_access = if name == "queue_list" { "peer" } else { "primary" };
             assert_eq!(method.access_name(), expected_access, "agent.{name} access mismatch");
+        } else if method.baseline {
+            assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
+            assert_eq!(method.expose, mare_kernel::contracts::Expose::Spi, "agent.{name} must be SPI");
+            assert_eq!(method.access_name(), "primary", "agent.{name} baseline cut must stay primary");
         } else {
             assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
             assert_eq!(method.access_name(), "peer", "agent.{name} must stay accessible to peers");

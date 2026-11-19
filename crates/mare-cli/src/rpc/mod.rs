@@ -95,6 +95,7 @@ pub(super) fn request_cancel() -> tokio_util::sync::CancellationToken {
 struct PendingRequest {
     method: String,
     tool_call_id: Option<String>,
+    params: J,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
 }
 type Pending = RefCell<HashMap<String, PendingRequest>>;
@@ -232,10 +233,44 @@ pub(super) struct SubscriptionSlot {
 }
 
 /// Queued cursor replacement/addition or filter update activated strictly *after* the JSON-RPC
-/// response line is sent so replay/lagged records never precede the reply frame.
+/// response line is sent so replay/snapshot records never precede the reply frame.
 pub(super) enum PendingActivation {
-    Cursor { target: mare_kernel::SessionTarget, slot: SubscriptionSlot, default_filter: Option<EventFilter> },
-    Filter { target: mare_kernel::SessionTarget, filter: EventFilter },
+    Cursor {
+        target: mare_kernel::SessionTarget,
+        slot: SubscriptionSlot,
+        default_filter: Option<EventFilter>,
+        snapshot: Option<proto::BaselineSnapshotParams>,
+    },
+    Filter {
+        target: mare_kernel::SessionTarget,
+        filter: EventFilter,
+    },
+}
+
+fn event_selected_for_config(
+    tap_config: &Arc<std::sync::Mutex<J>>,
+    primary: bool,
+    filter: &Arc<std::sync::RwLock<EventFilter>>,
+    name: &str,
+) -> bool {
+    let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
+    let allowed = access::events_stream_allowed_in(primary, &cfg);
+    let extra = proto::headless::extract_public_extra(&cfg);
+    drop(cfg);
+    // A peer's `include` narrows, never widens: it only ever selects public events.
+    allowed
+        && (primary || proto::headless::is_public_with(name, &extra))
+        && filter.read().expect("event filter poisoned").wants(name, &extra)
+}
+
+fn event_selected_for_rpc(
+    host: &Arc<Host>,
+    primary: bool,
+    filter: &Arc<std::sync::RwLock<EventFilter>>,
+    name: &str,
+) -> bool {
+    let tap_config = Arc::clone(&host.kernel.shared_config());
+    event_selected_for_config(&tap_config, primary, filter, name)
 }
 
 fn build_rpc_filter(
@@ -246,15 +281,7 @@ fn build_rpc_filter(
     let tap_config = Arc::downgrade(&host.kernel.shared_config());
     Arc::new(move |name| {
         let tap_config = tap_config.upgrade()?;
-        let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-        let allowed = access::events_stream_allowed_in(primary, &cfg);
-        let extra = proto::headless::extract_public_extra(&cfg);
-        drop(cfg);
-        // A peer's `include` narrows, never widens: it only ever selects public events.
-        let selected = allowed
-            && (primary || proto::headless::is_public_with(name, &extra))
-            && filter.read().expect("event filter poisoned").wants(name, &extra);
-        selected.then_some(true)
+        event_selected_for_config(&tap_config, primary, &filter, name).then_some(true)
     })
 }
 impl EventFilter {
@@ -332,17 +359,39 @@ impl Conn {
         live_only: bool,
         event_filter: EventFilter,
         update_default: bool,
-    ) -> (proto::SubscribeMode, String, u64, PendingActivation) {
+    ) -> Result<(proto::SubscribeMode, String, u64, PendingActivation), proto::RpcError> {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
-        let outcome = self.host.kernel.subscribe_cursor(
-            target.clone(),
-            requested_epoch,
-            last_seq,
-            live_only,
-            build_rpc_filter(&self.host, self.primary, Arc::clone(&filter)),
-            Some(self.sub_wake.clone()),
-        );
+        let wants = build_rpc_filter(&self.host, self.primary, Arc::clone(&filter));
+        let (outcome, snapshot) = if live_only {
+            (
+                self.host.kernel.subscribe_cursor(
+                    target.clone(),
+                    requested_epoch,
+                    last_seq,
+                    true,
+                    wants,
+                    Some(self.sub_wake.clone()),
+                ),
+                None,
+            )
+        } else {
+            let retain_filter = |name: &str| event_selected_for_rpc(&self.host, self.primary, &filter, name);
+            self.host
+                .kernel
+                .subscribe_with_baseline(
+                    self.ctx_id,
+                    target.clone(),
+                    requested_epoch,
+                    last_seq,
+                    false,
+                    wants,
+                    Some(self.sub_wake.clone()),
+                    &retain_filter,
+                    self.baseline_extra_retained(),
+                )
+                .map_err(|e| failure(anyhow::anyhow!("failed to cut baseline snapshot: {e}")))?
+        };
         let mode = outcome.mode;
         let session_epoch = outcome.session_epoch;
         let seq = outcome.seq;
@@ -350,8 +399,9 @@ impl Conn {
             target,
             slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
             default_filter,
+            snapshot,
         };
-        (mode, session_epoch, seq, activation)
+        Ok((mode, session_epoch, seq, activation))
     }
 
     /// Re-align `filter_only` reply `(session_epoch, seq)` to the post-flush tail right before
@@ -379,15 +429,19 @@ impl Conn {
         if activations.is_empty() {
             return;
         }
+        let mut snapshots = Vec::new();
         {
             let mut subs = self.subscriptions.borrow_mut();
             for act in activations {
                 match act {
-                    PendingActivation::Cursor { target, slot, default_filter } => {
+                    PendingActivation::Cursor { target, slot, default_filter, snapshot } => {
                         if let Some(df) = default_filter {
                             *self.default_filter.borrow_mut() = df;
                         }
                         subs.insert(target, slot);
+                        if let Some(snap) = snapshot {
+                            snapshots.push(snap);
+                        }
                     }
                     PendingActivation::Filter { target, filter } => {
                         *self.default_filter.borrow_mut() = filter.clone();
@@ -400,7 +454,35 @@ impl Conn {
             }
         }
         self.host.kernel.taps_changed();
+        for snap in snapshots {
+            self.notify(methods::SNAPSHOT, json!(snap));
+        }
         self.sub_wake.notify_one();
+    }
+
+    fn baseline_extra_retained(&self) -> std::collections::BTreeMap<String, J> {
+        let mut pending_approvals = Vec::new();
+        let mut pending_interactions = Vec::new();
+        for (id, req) in self.pending.borrow().iter() {
+            let item = json!({ "id": id, "method": req.method, "params": req.params });
+            if req.method == methods::APPROVAL_REQUEST {
+                pending_approvals.push(item);
+            } else if matches!(
+                req.method.as_str(),
+                methods::UI_SELECT
+                    | methods::UI_INPUT
+                    | methods::UI_CONFIRM
+                    | methods::UI_EDITOR
+                    | methods::UI_QUESTIONS
+                    | methods::MCP_ELICITATION
+            ) {
+                pending_interactions.push(item);
+            }
+        }
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("pending_approvals".to_string(), J::Array(pending_approvals));
+        map.insert("pending_interactions".to_string(), J::Array(pending_interactions));
+        map
     }
 
     fn send(&self, m: &Message) {
@@ -554,7 +636,10 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending.borrow_mut().insert(id.clone(), PendingRequest { method: method.into(), tool_call_id, reply: tx });
+        self.pending.borrow_mut().insert(
+            id.clone(),
+            PendingRequest { method: method.into(), tool_call_id, params: params.clone(), reply: tx },
+        );
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {

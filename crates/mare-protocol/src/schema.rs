@@ -192,6 +192,7 @@ pub fn schema() -> Value {
             CANCEL_REQUEST: s::<CancelRequestParams>(),
             EVENT: rpc_event_schema(),
             LAGGED: s::<headless::Lagged>(),
+            SNAPSHOT: s::<BaselineSnapshotParams>(),
             DROPPED: s::<headless::Dropped>(),
             STREAM_FAILED: s::<StreamFailedParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),

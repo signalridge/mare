@@ -1,0 +1,876 @@
+//! C11 baseline tests: mid-stream cut + concurrent turn parity, 60s idle expiry with paused
+//! clock, supersede/close release, paging node budgets, and cross-session lag isolation.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{BufReader, ReadHalf, WriteHalf};
+use tokio::sync::Notify;
+
+use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::*;
+
+async fn read_reply_and_pre(cr: &mut BufReader<ReadHalf<tokio::io::DuplexStream>>, id: u64) -> (J, Vec<J>) {
+    let mut pre = Vec::new();
+    loop {
+        let m = rpc_read(cr).await;
+        if m.get("id").and_then(J::as_u64) == Some(id) {
+            return (m, pre);
+        }
+        pre.push(m);
+    }
+}
+
+async fn open_test_conn(
+    host: &Arc<Host>,
+    primary: bool,
+    buf_bytes: usize,
+) -> (
+    BufReader<ReadHalf<tokio::io::DuplexStream>>,
+    WriteHalf<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<()>,
+    String,
+) {
+    let (client, server) = tokio::io::duplex(buf_bytes);
+    let (sr, sw) = tokio::io::split(server);
+    let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, primary, std::future::pending()));
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut cr = BufReader::new(cr);
+    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+    let (init, _) = read_reply_and_pre(&mut cr, 1).await;
+    assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"]
+        .as_str()
+        .or_else(|| init["result"]["sessionId"].as_str())
+        .unwrap_or_else(|| panic!("missing session id in {init}"))
+        .to_string();
+    (cr, cw, server_task, sid)
+}
+
+#[tokio::test(start_paused = true)]
+async fn baseline_is_stale_after_idle_expiry_with_injected_clock() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (mut cr, mut cw, server_task, session_id) = open_test_conn(&host, true, 1 << 20).await;
+
+            // Trigger baseline cut.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":session_id}}),
+            )
+            .await;
+            let (sub, _) = read_reply_and_pre(&mut cr, 2).await;
+            assert_eq!(sub["result"]["mode"], "baseline", "{sub}");
+            let snap = rpc_read(&mut cr).await;
+            assert_eq!(snap["method"], "snapshot", "{snap}");
+            let baseline_id = snap["params"]["baseline_id"].as_str().unwrap().to_string();
+
+            // 59s elapsed -> still valid, reading `active_items` refreshes the idle timer.
+            tokio::time::advance(Duration::from_secs(59)).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":baseline_id,"part":"active_items"}}),
+            )
+            .await;
+            let (r1, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(r1["result"].get("data").is_some(), "expected data at 59s: {r1}");
+
+            // 61s more without reads -> idle expired -> stale.
+            tokio::time::advance(Duration::from_secs(61)).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{"baseline_id":baseline_id,"part":"entries"}}),
+            )
+            .await;
+            let (r2, _) = read_reply_and_pre(&mut cr, 4).await;
+            assert_eq!(r2["result"]["status"], "stale", "{r2}");
+
+            drop((cw, cr));
+            server_task.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_slow_peer_gets_lagged_then_a_new_baseline_without_disconnect_inproc() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (mut cr, mut cw, server_task, session_id) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":session_id}}),
+            )
+            .await;
+            let (sub, _) = read_reply_and_pre(&mut cr, 2).await;
+            assert!(sub.get("error").is_none(), "{sub}");
+            let first = rpc_read(&mut cr).await;
+            assert_eq!(first["method"], "snapshot", "{first}");
+
+            // Overflow the SESSION_LOG_CAPACITY while the connection hasn't polled `drain_all`
+            // (all admits run without yielding to the background `events` task).
+            for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
+                host.kernel
+                    .event_log()
+                    .admit_json("agent/notice", json!({"level": "info", "text": format!("msg-{i}")}))
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+            host.kernel
+                .event_log()
+                .admit_json("agent/notice", json!({"level": "info", "text": "after-lag"}))
+                .await
+                .unwrap();
+
+            let mut saw_lagged = false;
+            let mut saw_snapshot_after_lagged = false;
+            let mut snap_seq = 0u64;
+            let mut bid = String::new();
+            let mut seen_after_lag_event = false;
+            for _ in 0..20 {
+                let m = tokio::time::timeout(Duration::from_secs(5), rpc_read(&mut cr))
+                    .await
+                    .expect("timed out waiting for lagged -> snapshot");
+                if m["method"] == "lagged" {
+                    saw_lagged = true;
+                } else if saw_lagged && m["method"] == "snapshot" {
+                    saw_snapshot_after_lagged = true;
+                    snap_seq = m["params"]["seq"].as_u64().unwrap();
+                    bid = m["params"]["baseline_id"].as_str().unwrap().to_string();
+                } else if saw_snapshot_after_lagged
+                    && m["method"] == "event"
+                    && m["params"]["seq"].as_u64().is_some_and(|s| s > snap_seq)
+                {
+                    assert_eq!(m["params"]["seq"].as_u64(), Some(snap_seq + 1), "{m}");
+                    seen_after_lag_event = true;
+                    break;
+                }
+            }
+            assert!(saw_lagged, "expected lagged notification");
+            assert!(saw_snapshot_after_lagged, "expected new snapshot immediately after lagged");
+            assert!(seen_after_lag_event, "expected live event after recovery without disconnect");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}}),
+            )
+            .await;
+            let (res, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(res["result"].get("data").is_some(), "{res}");
+
+            drop((cw, cr));
+            server_task.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "gated/stream",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            // Register a gated Lua provider via `llm:register_provider` that yields on a channel
+            // mid-stream after emitting "alpha", then emits "beta" when released!
+            let half_stream_sent = Arc::new(Notify::new());
+            let release_stream = Arc::new(Notify::new());
+            {
+                let lua = host.kernel.lua();
+                let sent = Arc::clone(&half_stream_sent);
+                let rel = Arc::clone(&release_stream);
+                let gate = lua
+                    .create_async_function(move |_, ()| {
+                        let sent = Arc::clone(&sent);
+                        let rel = Arc::clone(&rel);
+                        async move {
+                            sent.notify_one();
+                            rel.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                lua.globals().set("__test_stream_gate", gate).unwrap();
+                let reg_fn: mlua::Function = lua
+                    .load(
+                        r#"
+                        local llm = ...
+                        llm:register_provider({
+                            name = "gated",
+                            default_model = "stream",
+                            is_configured = function() return true end,
+                            models = { { id = "stream", name = "Gated Stream", context_window = 100000, max_output = 4096 } },
+                            stream = function(req, sink)
+                                sink({ type = "text_delta", delta = "alpha" })
+                                -- Switching delta kinds flushes the prior coalesced delta onto ctx.bus synchronously.
+                                sink({ type = "thinking_delta", delta = "pause" })
+                                __test_stream_gate()
+                                sink({ type = "text_delta", delta = "beta" })
+                                return {
+                                    role = "assistant",
+                                    content = { { type = "text", text = "alphabeta" } },
+                                    stop_reason = "stop",
+                                }
+                            end,
+                        })
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                let llm_tbl = host.kernel.service("llm").unwrap();
+                reg_fn.call::<()>(llm_tbl).unwrap();
+            }
+
+            // Connect Live Client 1 (primary).
+            let (mut cr1, mut cw1, st1, _) = open_test_conn(&host, true, 1 << 20).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{}})).await;
+            let _ = read_reply_and_pre(&mut cr1, 2).await;
+
+            // Start a prompt that pauses mid-stream after emitting "alpha".
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hi"}})).await;
+            half_stream_sent.notified().await;
+
+            // Drain Live Client 1 events until we observe the "alpha" agent/stream notification!
+            let mut live_text = String::new();
+            let mut pre_cut_events = Vec::new();
+            loop {
+                let m = rpc_read(&mut cr1).await;
+                if m.get("id").and_then(J::as_u64) == Some(3) && m.get("error").is_some() {
+                    panic!("prompt failed unexpectedly: {m}");
+                }
+                if m["method"] == "event" {
+                    if m["params"]["type"] == "agent/stream"
+                        && m["params"]["data"]["type"] == "text_delta"
+                    {
+                        live_text.push_str(m["params"]["data"]["delta"].as_str().unwrap());
+                    }
+                    pre_cut_events.push(m);
+                    if live_text.contains("alpha") {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(live_text, "alpha");
+
+            // Reconnecting Client 2 subscribes MID-STREAM!
+            let (c2, s2) = tokio::io::duplex(1 << 20);
+            let (sr2, sw2) = tokio::io::split(s2);
+            let st2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, false, std::future::pending()));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            let (init2, _) = read_reply_and_pre(&mut cr2, 1).await;
+            let session_id = init2["result"]["session_id"]
+                .as_str()
+                .or_else(|| init2["result"]["sessionId"].as_str())
+                .unwrap_or_else(|| panic!("missing session id in {init2}"))
+                .to_string();
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":session_id}}),
+            )
+            .await;
+            let (sub2, pre2) = read_reply_and_pre(&mut cr2, 2).await;
+            assert!(pre2.is_empty(), "{pre2:?}");
+            assert_eq!(sub2["result"]["mode"], "baseline", "{sub2}");
+            let snap2 = rpc_read(&mut cr2).await;
+            assert_eq!(snap2["method"], "snapshot", "{snap2}");
+            let snap_seq = snap2["params"]["seq"].as_u64().unwrap();
+            assert_eq!(sub2["result"]["seq"].as_u64(), Some(snap_seq + 1), "{sub2} vs {snap2}");
+            let bid = snap2["params"]["baseline_id"].as_str().unwrap().to_string();
+
+            // Retained skeleton must reflect active_turn + active_items with offset = 5 ("alpha")!
+            assert_eq!(snap2["params"]["retained"]["state"], "running", "{snap2}");
+            let skel = &snap2["params"]["retained"]["active_items"];
+            assert_eq!(skel.as_array().unwrap().len(), 1, "{snap2}");
+            assert_eq!(skel[0]["content"][0]["offset"], 5, "{snap2}");
+
+            // NOW release the second half of the stream ("beta" + turn completion) WHILE Client 2 pages!
+            release_stream.notify_one();
+            loop {
+                let m = rpc_read(&mut cr1).await;
+                if m["method"] == "event" {
+                    if m["params"]["type"] == "agent/stream"
+                        && m["params"]["data"]["type"] == "text_delta"
+                    {
+                        live_text.push_str(m["params"]["data"]["delta"].as_str().unwrap());
+                    }
+                    if m["params"]["type"] == "agent/end" {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(live_text, "alphabeta");
+
+            // Client 2 reads BOTH baseline parts AFTER turn completion and buffers post-S events.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":3,"method":"baseline.read","params":{"baseline_id":bid,"part":"active_items"}}),
+            )
+            .await;
+            let (ai_res, mut buf2) = read_reply_and_pre(&mut cr2, 3).await;
+            let ai_data = ai_res["result"]["data"].as_array().unwrap();
+            assert_eq!(ai_data.len(), 1, "{ai_res}");
+            assert_eq!(ai_data[0]["content"][0]["text"], "alpha");
+            assert_eq!(ai_data[0]["content"][0]["offset"], 5);
+            let mut rc_text = ai_data[0]["content"][0]["text"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{"baseline_id":bid,"part":"entries"}}),
+            )
+            .await;
+            let (ent_res, more) = read_reply_and_pre(&mut cr2, 4).await;
+            buf2.extend(more);
+            let ent_data = ent_res["result"]["data"].as_array().unwrap();
+            // User entry was committed pre-stream; assistant message was NOT in `entries` at cut S.
+            assert!(ent_data.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "user"));
+            assert!(!ent_data.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "assistant"));
+
+            while !buf2.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "agent/end") {
+                buf2.push(rpc_read(&mut cr2).await);
+            }
+            let evs: Vec<&J> = buf2.iter().filter(|v| v["method"] == "event").collect();
+            assert_eq!(evs.first().unwrap()["params"]["seq"].as_u64(), Some(snap_seq + 1));
+            for w in evs.windows(2) {
+                assert_eq!(w[1]["params"]["seq"].as_u64(), Some(w[0]["params"]["seq"].as_u64().unwrap() + 1));
+            }
+            for ev in evs {
+                if ev["params"]["type"] == "agent/stream" && ev["params"]["data"]["type"] == "text_delta" {
+                    rc_text.push_str(ev["params"]["data"]["delta"].as_str().unwrap());
+                }
+            }
+            assert_eq!(rc_text, live_text, "reconnecting client must reconstruct exact same prefix/text as live client");
+
+            drop((cw2, cr2));
+            st2.await.unwrap();
+            drop((cw1, cr1));
+            st1.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn baseline_supersede_disconnect_release_and_wire_projection() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.new"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            // Register a runtime secret AFTER a queue item / entry exists to prove egress projection on snapshot & baseline.read,
+            // and instrument `session.baseline_cut` release hooks to verify supersede + close release.
+            {
+                let lua = host.kernel.lua();
+                let fn_setup: mlua::Function = lua
+                    .load(
+                        r#"
+                        local s, ag = ...
+                        ag:steer("check SUPA_RUNTIME_SECRET_42", { images = { { mime = "image/png", data = "BASE64_SHOULD_NOT_BE_IN_CUT", size = 123, path = "/tmp/p.png" } } })
+                        s:persist_message({ message = { role = "user", content = { { type = "text", text = "entry SUPA_RUNTIME_SECRET_42" } } } })
+                        _G.__sec_lease = mare.projection.register("SUPA_RUNTIME_SECRET_42")
+                        _G.__sec_ref = _G.__sec_lease.reference
+                        _G.__baseline_release_calls = 0
+                        local orig_cut = s.baseline_cut
+                        function s.baseline_cut(...)
+                            local res = orig_cut(...)
+                            if type(res) == "table" and type(res.parts) == "table" then
+                                for _, p in ipairs(res.parts) do
+                                    local orig_rel = p.release
+                                    p.release = function(...)
+                                        _G.__baseline_release_calls = _G.__baseline_release_calls + 1
+                                        if orig_rel then return orig_rel(...) end
+                                    end
+                                end
+                            end
+                            return res
+                        end
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                fn_setup
+                    .call::<()>((host.kernel.service("session").unwrap(), host.kernel.service("agent").unwrap()))
+                    .unwrap();
+            }
+
+            let (mut cr1, mut cw1, st1, _s1) = open_test_conn(&host, true, 1 << 20).await;
+            let (mut cr2, mut cw2, st2, s1_id) = open_test_conn(&host, false, 1 << 20).await;
+
+            // Subscribe peer 2 twice on the same target to supersede bid1; verify snapshot redacts & strips image base64.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1_id}})).await;
+            let expected_ref: String = host.kernel.lua().load("return _G.__sec_ref").eval().unwrap();
+            let (sub1, _) = read_reply_and_pre(&mut cr2, 2).await;
+            assert_eq!(sub1["result"]["mode"], "baseline", "{sub1}");
+            let snap1 = rpc_read(&mut cr2).await;
+            let snap1_str = snap1.to_string();
+            assert!(!snap1_str.contains("SUPA_RUNTIME_SECRET_42"), "snapshot leaked secret: {snap1_str}");
+            assert!(snap1_str.contains(&expected_ref), "snapshot missing redacted token {expected_ref}: {snap1_str}");
+            assert!(!snap1_str.contains("BASE64_SHOULD_NOT_BE_IN_CUT"), "snapshot queue leaked raw base64: {snap1_str}");
+            let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":s1_id}})).await;
+            let _ = read_reply_and_pre(&mut cr2, 3).await;
+            let snap2 = rpc_read(&mut cr2).await;
+            let bid2 = snap2["params"]["baseline_id"].as_str().unwrap().to_string();
+            let rel_after_supersede: i64 = host.kernel.lua().load("return _G.__baseline_release_calls").eval().unwrap();
+            assert_eq!(rel_after_supersede, 1, "superseding bid1 must call release hook");
+
+            // Superseded bid1 must return stale.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":4,"method":"baseline.read","params":{"baseline_id":bid1,"part":"entries"}})).await;
+            let (r_stale, _) = read_reply_and_pre(&mut cr2, 4).await;
+            assert_eq!(r_stale["result"]["status"], "stale", "{r_stale}");
+
+            // Invalid cursor must return coded `invalid_arguments`, and leave `entries` readable.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":5,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries","cursor":"bad"}})).await;
+            let (r_bad_cur, _) = read_reply_and_pre(&mut cr2, 5).await;
+            assert_eq!(r_bad_cur["error"]["data"]["code"], "invalid_arguments", "{r_bad_cur}");
+
+            // Reading `entries` on bid2 must redact the runtime secret at the RPC export boundary (leaving `active_items` unread).
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":6,"method":"baseline.read","params":{"baseline_id":bid2,"part":"entries"}})).await;
+            let (r_entries, _) = read_reply_and_pre(&mut cr2, 6).await;
+            let r_entries_str = r_entries.to_string();
+            assert!(!r_entries_str.contains("SUPA_RUNTIME_SECRET_42"), "baseline.read leaked runtime secret: {r_entries_str}");
+            assert!(r_entries_str.contains(&expected_ref), "baseline.read missing redacted token {expected_ref}: {r_entries_str}");
+
+            // Unknown part while `active_items` is still unread must return coded `baseline.unknown_part`, not internal -32000.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":7,"method":"baseline.read","params":{"baseline_id":bid2,"part":"no_such_part"}})).await;
+            let (r_bad_part, _) = read_reply_and_pre(&mut cr2, 7).await;
+            assert_eq!(r_bad_part["error"]["data"]["code"], "baseline.unknown_part", "{r_bad_part}");
+
+            // Disconnecting peer 2 releases remaining unread parts of bid2.
+            drop((cw2, cr2));
+            st2.await.unwrap();
+            let rel_after_close: i64 = host.kernel.lua().load("return _G.__baseline_release_calls").eval().unwrap();
+            assert_eq!(rel_after_close, 2, "disconnecting peer must release unread baseline parts");
+
+            // session.new works cleanly for peer after switch.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
+            assert!(sn.get("error").is_none(), "{sn}");
+
+            drop((cw1, cr1));
+            st1.await.unwrap();
+        })
+        .await;
+}
+
+/// Must-Fix #1 regression: ~800 short `message` entries totaling well under 512 KiB must still page
+/// cleanly below `strict_lua_to_json`'s 10,000-node limit without failing page 1.
+#[tokio::test]
+async fn baseline_pages_800_short_message_entries_below_strict_json_node_limit() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            {
+                let lua = host.kernel.lua();
+                let session = host.kernel.service("session").unwrap();
+                let add_fn: mlua::Function = lua
+                    .load(
+                        r#"
+                        local s = ...
+                        for i = 1, 800 do
+                            s:persist_message({
+                                message = {
+                                    role = (i % 2 == 1) and "user" or "assistant",
+                                    content = { { type = "text", text = "m-" .. i } },
+                                    usage = { input = 1, output = 1, cost = 0 },
+                                },
+                            })
+                        end
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                add_fn.call::<mlua::Value>(session).unwrap();
+            }
+
+            let (mut cr, mut cw, st, sid) = open_test_conn(&host, true, 4 * 1024 * 1024).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 2).await;
+            let snap = rpc_read(&mut cr).await;
+            assert_eq!(snap["method"], "snapshot", "{snap}");
+            let bid = snap["params"]["baseline_id"].as_str().unwrap().to_string();
+
+            let mut pages = 0usize;
+            let mut total_items = 0usize;
+            let mut cursor: Option<String> = None;
+            let mut id = 10u64;
+            loop {
+                let mut params = json!({ "baseline_id": bid, "part": "entries" });
+                if let Some(c) = cursor.take() {
+                    params["cursor"] = json!(c);
+                }
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"baseline.read","params":params})).await;
+                let (reply, _) = read_reply_and_pre(&mut cr, id).await;
+                id += 1;
+                assert!(reply.get("error").is_none(), "page {pages} must not hit JSON node limit: {reply}");
+                let arr = reply["result"]["data"].as_array().unwrap();
+                total_items += arr.len();
+                pages += 1;
+                match reply["result"].get("next_cursor").and_then(J::as_str) {
+                    Some(n) => cursor = Some(n.to_string()),
+                    None => break,
+                }
+            }
+            assert!(pages >= 2, "800 message entries (~15+ nodes each) must split into >= 2 pages, got {pages}");
+            assert!(total_items >= 800, "expected all >= 800 entries, got {total_items}");
+
+            drop((cw, cr));
+            st.await.unwrap();
+        })
+        .await;
+}
+
+/// Must-Fix #2 regression: an inactive `Exact(s1)` cursor that lags after switching to `s2` must
+/// never cut `s2` state/queue into an `s1` snapshot or emit an orphaned `lagged` for `s1`.
+#[tokio::test]
+async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_session_cursor() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (mut cr1, mut cw1, st1, s1_id) = open_test_conn(&host, true, 1 << 20).await;
+            let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 4 * 1024 * 1024).await;
+
+            // Peer 2 subscribes explicitly to Exact(s1).
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1_id}}),
+            )
+            .await;
+            let (sub, _) = read_reply_and_pre(&mut cr2, 2).await;
+            assert_eq!(sub["result"]["mode"], "baseline");
+            let init_snap = rpc_read(&mut cr2).await;
+            assert_eq!(init_snap["params"]["session_id"], s1_id);
+
+            // Emit an unread s1 event, then switch host to s2 with sensitive queued s2 text and overflow ring.
+            host.kernel
+                .event_log()
+                .admit_json("agent/notice", json!({"level":"info","text":"s1-unread"}))
+                .await
+                .unwrap();
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
+            assert!(sn.get("error").is_none(), "{sn}");
+            {
+                let lua = host.kernel.lua();
+                let fn_q: mlua::Function =
+                    lua.load(r#"local ag = ...; ag:steer("S2_PRIVATE_STEER")"#).into_function().unwrap();
+                fn_q.call::<()>(host.kernel.service("agent").unwrap()).unwrap();
+            }
+            for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
+                host.kernel
+                    .event_log()
+                    .admit_json("agent/notice", json!({"level":"info","text": format!("s2-{i}")}))
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+
+            // Drain peer 2 briefly; it must never receive S2_PRIVATE_STEER or a cross-session snapshot!
+            while let Ok(msg) = tokio::time::timeout(Duration::from_millis(100), rpc_read(&mut cr2)).await {
+                let raw = msg.to_string();
+                assert!(!raw.contains("S2_PRIVATE_STEER"), "s2 queue leaked into s1 subscriber: {raw}");
+                assert_ne!(msg["method"], "snapshot", "inactive Exact(s1) cursor must not cut new snapshot: {msg}");
+                assert_ne!(msg["method"], "lagged", "inactive Exact(s1) cursor must not emit orphan lagged: {msg}");
+            }
+
+            drop((cw2, cr2));
+            st2.await.unwrap();
+            drop((cw1, cr1));
+            st1.await.unwrap();
+        })
+        .await;
+}
+
+/// Should-Fix #6: active `tool_call_delta` + running `agent/tool-start` + main-connection-only
+/// `pending_approvals` recovery.
+#[tokio::test]
+async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approvals() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "toolgate/stream",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt"] }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let tool_mid = Arc::new(Notify::new());
+            let release_tool = Arc::new(Notify::new());
+            {
+                let lua = host.kernel.lua();
+                let tm = Arc::clone(&tool_mid);
+                let rt = Arc::clone(&release_tool);
+                let gate = lua
+                    .create_async_function(move |_, ()| {
+                        let tm = Arc::clone(&tm);
+                        let rt = Arc::clone(&rt);
+                        async move {
+                            tm.notify_one();
+                            rt.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                lua.globals().set("__tool_exec_gate", gate).unwrap();
+                let reg_fn: mlua::Function = lua
+                    .load(
+                        r#"
+                        local llm = ...
+                        llm:register_provider({
+                            name = "toolgate",
+                            default_model = "stream",
+                            is_configured = function() return true end,
+                            models = { { id = "stream", name = "Tool Gate", context_window = 100000, max_output = 4096 } },
+                            stream = function(req, sink)
+                                sink({ type = "tool_call_start", id = "call_tc_1", name = "slow_echo" })
+                                sink({ type = "tool_call_delta", id = "call_tc_1", delta = '{"msg":' })
+                                sink({ type = "thinking_delta", delta = "flush" })
+                                __tool_exec_gate()
+                                sink({ type = "tool_call_delta", id = "call_tc_1", delta = '"hi"}' })
+                                return { role = "assistant", content = { { type = "text", text = "done" } }, stop_reason = "stop" }
+                            end,
+                        })
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                reg_fn.call::<()>(host.kernel.service("llm").unwrap()).unwrap();
+            }
+
+            let (mut cr1, mut cw1, st1, sid) = open_test_conn(&host, true, 1 << 20).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{}})).await;
+            let _ = read_reply_and_pre(&mut cr1, 2).await;
+
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"run tool","wait":true}})).await;
+            tool_mid.notified().await;
+            loop {
+                let m = rpc_read(&mut cr1).await;
+                if m["method"] == "event"
+                    && m["params"]["type"] == "agent/stream"
+                    && m["params"]["data"]["type"] == "tool_call_delta"
+                {
+                    break;
+                }
+            }
+
+            // Reconnecting peer gets active_items skeleton with exact offset = 7 bytes for `{"msg":`.
+            let (mut cr2, mut cw2, st2, _) = open_test_conn(&host, false, 1 << 20).await;
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}})).await;
+            let (sub2, _) = read_reply_and_pre(&mut cr2, 2).await;
+            assert_eq!(sub2["result"]["mode"], "baseline", "{sub2}");
+            let snap2 = rpc_read(&mut cr2).await;
+            assert_eq!(
+                snap2["params"]["retained"]["pending_approvals"],
+                json!([]),
+                "peer must not see pending_approvals"
+            );
+            let skels = snap2["params"]["retained"]["active_items"].as_array().unwrap();
+            let tc_skel = skels
+                .iter()
+                .flat_map(|item| item["content"].as_array().into_iter().flatten())
+                .find(|b| b["id"] == "call_tc_1")
+                .expect("tool_call skeleton");
+            assert_eq!(tc_skel["offset"], 7, "tool_call delta offset must equal 7 bytes (`{{\"msg\":`): {tc_skel}");
+
+            release_tool.notify_one();
+            let (pr_reply, _) = read_reply_and_pre(&mut cr1, 3).await;
+            assert!(pr_reply.get("error").is_none(), "{pr_reply}");
+
+            drop((cw2, cr2));
+            st2.await.unwrap();
+            drop((cw1, cr1));
+            st1.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn baseline_pages_entries_within_single_message_cap() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            // Inject 6 large entries (~140 KiB each > 512 KiB single page cap) into the active session.
+            {
+                let lua = host.kernel.lua();
+                let session = host.kernel.service("session").unwrap();
+                let add_fn: mlua::Function = lua
+                    .load(
+                        r#"
+                        local s = ...
+                        local big = string.rep("x", 140 * 1024)
+                        for i = 1, 6 do
+                            s:append_compaction("sum-" .. i .. ":" .. big, nil, 100)
+                        end
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                let _ = add_fn.call::<mlua::Value>(session);
+            }
+
+            let (mut cr, mut cw, st, sid) = open_test_conn(&host, true, 4 * 1024 * 1024).await;
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 2).await;
+            let snap = rpc_read(&mut cr).await;
+            assert_eq!(snap["method"], "snapshot", "{snap}");
+            let bid = snap["params"]["baseline_id"].as_str().unwrap().to_string();
+
+            let mut pages = 0usize;
+            let mut total_items = 0usize;
+            let mut cursor: Option<String> = None;
+            let mut id = 10u64;
+            loop {
+                let mut params = json!({ "baseline_id": bid, "part": "entries" });
+                if let Some(c) = cursor.take() {
+                    params["cursor"] = json!(c);
+                }
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":id,"method":"baseline.read","params":params})).await;
+                let (reply, _) = read_reply_and_pre(&mut cr, id).await;
+                id += 1;
+                let encoded_len = serde_json::to_vec(&reply).unwrap().len();
+                assert!(encoded_len <= mare_kernel::BASELINE_PAGE_MAX_BYTES, "page exceeded cap: {encoded_len}");
+                let arr = reply["result"]["data"].as_array().unwrap();
+                total_items += arr.len();
+                pages += 1;
+                match reply["result"].get("next_cursor").and_then(J::as_str) {
+                    Some(n) => cursor = Some(n.to_string()),
+                    None => break,
+                }
+            }
+            assert!(pages >= 2, "expected multiple pages, got {pages}");
+            assert!(total_items >= 6, "expected >= 6 items, got {total_items}");
+
+            drop((cw, cr));
+            st.await.unwrap();
+        })
+        .await;
+}

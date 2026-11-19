@@ -62,6 +62,18 @@ Result:
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | yes | Queued image attachment metadata. |
 | `text` | `string` | yes | Queued input text. |
 
+### baseline
+
+#### `baseline.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `baseline_id` | `string` | yes |  |
+| `cursor` | `string` |  |  |
+| `part` | `string` | yes |  |
+
+Result: `{ data: any[], next_cursor?: string } \| { status: "stale" }`
+
 ### cells
 
 #### `cells.cancel`

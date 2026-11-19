@@ -4,6 +4,10 @@ return function(D)
 	---@type {tools: table[], system: string, source_message_count: integer, messages: table[], model: any, params: table}|nil
 	local request = nil
 	local streaming, running = {}, {}
+	-- Baseline active items reflect only events already committed onto `ctx.bus` (`seq <= S`).
+	local turn_item_seq = 0
+	local emitted_msg = nil
+	local emitted_tools = {}
 	local function copy(value, seen)
 		if type(value) ~= "table" then
 			return value
@@ -21,9 +25,11 @@ return function(D)
 	end
 	local function clear()
 		request, streaming, running = nil, {}, {}
+		turn_item_seq, emitted_msg, emitted_tools = 0, nil, {}
 	end
 	local function settle_run()
 		streaming, running = {}, {}
+		turn_item_seq, emitted_msg, emitted_tools = 0, nil, {}
 	end
 	ctx:on("agent/start", settle_run)
 	ctx:on("agent/end", settle_run)
@@ -94,8 +100,62 @@ return function(D)
 	function M.settled()
 		streaming = {}
 	end
+	ctx:on("agent/turn-start", function()
+		turn_item_seq = 0
+		emitted_msg = nil
+	end)
+	ctx:on("agent/message-start", function(ev)
+		turn_item_seq = turn_item_seq + 1
+		local base_id = A.turn_id or "turn"
+		emitted_msg = {
+			item_id = base_id .. ":msg:" .. tostring(turn_item_seq),
+			item = copy(ev and ev.message or { role = "assistant" }),
+			content = {},
+		}
+	end)
+	ctx:on("agent/stream", function(ev)
+		if not emitted_msg or type(ev) ~= "table" then
+			return
+		end
+		if ev.type == "text_delta" or ev.type == "thinking_delta" then
+			local kind = ev.type == "text_delta" and "text" or "thinking"
+			local blocks = emitted_msg.content
+			local last = blocks[#blocks]
+			if not last or last.kind ~= kind then
+				last = { kind = kind, text = "", offset = 0 }
+				blocks[#blocks + 1] = last
+			end
+			last.text = last.text .. (ev.delta or "")
+			last.offset = #last.text
+		elseif ev.type == "tool_call_start" then
+			local blocks = emitted_msg.content
+			blocks[#blocks + 1] = {
+				kind = "tool_call",
+				id = ev.id,
+				name = ev.name,
+				text = "",
+				offset = 0,
+			}
+		elseif ev.type == "tool_call_delta" then
+			for _, b in ipairs(emitted_msg.content) do
+				if b.kind == "tool_call" and b.id == ev.id then
+					b.text = b.text .. (ev.delta or "")
+					b.offset = #b.text
+					break
+				end
+			end
+		end
+	end)
+	ctx:on("agent/message-end", function()
+		emitted_msg = nil
+	end)
 	ctx:on("agent/tool-start", function(ev)
 		running[ev.call.id] = { call = copy(ev.call), output_tail = "" }
+		emitted_tools[ev.call.id] = {
+			item_id = ev.call.id,
+			item = { type = "tool_call", call = copy(ev.call), info = copy(ev.info) },
+			content = {},
+		}
 	end)
 	ctx:on("agent/tool-update", function(ev)
 		local row = running[ev.call.id]
@@ -114,12 +174,55 @@ return function(D)
 				local tail = mare.text.cut(text, 16384, { keep = "tail", unit = "bytes" })
 				tail = mare.text.truncate(tail, { max_lines = 199, max_bytes = 1e9, keep = "tail" })
 				row.output_tail = mare.text.cut(tail, 16384, { keep = "tail", unit = "bytes" })
+				local tool_item = emitted_tools[ev.call.id]
+				if tool_item then
+					tool_item.content = {
+						{ kind = "tool_output", text = row.output_tail, offset = #row.output_tail },
+					}
+				end
 			end
 		end
 	end)
 	ctx:on("agent/tool-end", function(ev)
 		running[ev.call.id] = nil
+		emitted_tools[ev.call.id] = nil
 	end)
+	function M.baseline_items(include_text)
+		local out = {}
+		local function project_item(src)
+			local blocks = mare.json.array()
+			for i, b in ipairs(src.content) do
+				local entry = { kind = b.kind, offset = b.offset }
+				if include_text then
+					entry.text = b.text
+				end
+				if b.id ~= nil then
+					entry.id = b.id
+				end
+				if b.name ~= nil then
+					entry.name = b.name
+				end
+				blocks[i] = entry
+			end
+			return {
+				item_id = src.item_id,
+				item = copy(src.item),
+				content = blocks,
+			}
+		end
+		if emitted_msg then
+			out[#out + 1] = project_item(emitted_msg)
+		end
+		local tool_ids = {}
+		for id in pairs(emitted_tools) do
+			tool_ids[#tool_ids + 1] = id
+		end
+		table.sort(tool_ids)
+		for _, id in ipairs(tool_ids) do
+			out[#out + 1] = project_item(emitted_tools[id])
+		end
+		return out
+	end
 	function M.snapshot()
 		local tools = mare.json.array({})
 		for _, row in pairs(running) do

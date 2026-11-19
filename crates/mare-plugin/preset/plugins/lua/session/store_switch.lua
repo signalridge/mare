@@ -423,6 +423,9 @@ local function publish(st, lease, snapshot, rev, messages)
 			poison(err .. (not checked and ": " .. tostring(matches) or ""))
 			error(err, 0)
 		end
+		if st.D and st.D.freeze_baseline_cuts then
+			st.D.freeze_baseline_cuts()
+		end
 		for k in pairs(st.S) do
 			st.S[k] = nil
 		end

@@ -80,6 +80,8 @@ pub struct MethodSpec {
     /// Host-query sandbox confinement: when `true`, direct RPC calls enter the host's active
     /// sandbox policy (`run_host_query`) without bypassing netauth/approvals.
     pub confined: bool,
+    /// SPI method called synchronously (non-yielding) during a baseline snapshot cut.
+    pub baseline: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -371,6 +373,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "errors"
                 | "poisoned"
                 | "confined"
+                | "baseline"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -418,6 +421,13 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     let registration = table.get::<Option<bool>>("registration")?.unwrap_or(false);
     let optional = table.get::<Option<bool>>("optional")?.unwrap_or(false);
     let confined = table.get::<Option<bool>>("confined")?.unwrap_or(false);
+    let baseline = table.get::<Option<bool>>("baseline")?.unwrap_or(false);
+    if baseline && expose != Expose::Spi {
+        return Err(error(service, format!("`{method}`: `baseline = true` requires `expose = \"spi\"`")));
+    }
+    if baseline && optional {
+        return Err(error(service, format!("`{method}`: `baseline = true` cannot be `optional`")));
+    }
     let params = match table.get::<Value>("params")? {
         Value::Nil => json!({"type":"object","additionalProperties":false}),
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
@@ -565,6 +575,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         errors,
         poisoned,
         confined,
+        baseline,
     })
 }
 
@@ -723,7 +734,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
     }
     for key in contract.clone().pairs::<String, Value>() {
         let (key, _) = key?;
-        if !matches!(key.as_str(), "required" | "optional" | "essential" | "poisoned") {
+        if !matches!(key.as_str(), "required" | "optional" | "essential" | "poisoned" | "spi") {
             return Err(error(name, format!("unknown field `{key}`")));
         }
     }
@@ -741,8 +752,31 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             _ => Err(error(name, format!("`{key}` must be a list"))),
         }
     };
-    let required = list("required")?;
-    let optional = list("optional")?;
+    let mut required = list("required")?;
+    let mut optional = list("optional")?;
+    let mut spi_methods = BTreeMap::new();
+    match contract.get::<Value>("spi")? {
+        Value::Nil => {}
+        Value::Table(t) => {
+            for row in t.pairs::<String, Table>() {
+                let (method, table) = row?;
+                if !method_name(&method) || spi_methods.len() >= MAX_METHODS {
+                    return Err(error(name, format!("invalid SPI method name `{method}`")));
+                }
+                let spec = parse_method(lua, name, &method, table)?;
+                if spec.expose != Expose::Spi {
+                    return Err(error(name, format!("`spi.{method}` must declare `expose = \"spi\"`")));
+                }
+                if spec.optional {
+                    optional.push(method.clone());
+                } else {
+                    required.push(method.clone());
+                }
+                spi_methods.insert(method, spec);
+            }
+        }
+        _ => return Err(error(name, "`spi` must be a table of method specifications")),
+    }
     let mut seen = BTreeSet::new();
     for method in required.iter().chain(&optional) {
         if method.is_empty() || !seen.insert(method) {
@@ -780,7 +814,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
         required,
         optional,
         doc: None,
-        methods: BTreeMap::new(),
+        methods: spi_methods,
         errors: BTreeMap::new(),
         full: false,
         essential,

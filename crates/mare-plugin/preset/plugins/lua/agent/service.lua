@@ -656,6 +656,39 @@ return function(D)
 	function agent.messages(_, _)
 		return s.A.messages
 	end
+	function agent.baseline_cut(_, _)
+		local items = s.D.activity.baseline_items(true)
+		local skeletons = s.D.activity.baseline_items(false)
+		local function project_queue(q, delivery)
+			if s.D.inputs and type(s.D.inputs.queue_view_items) == "function" then
+				local deliveries = {}
+				for i = 1, #(q or {}) do
+					deliveries[i] = delivery
+				end
+				return mare.json.array(s.D.inputs.queue_view_items(q or {}, deliveries))
+			end
+			return mare.json.array()
+		end
+		local steer = project_queue(s.A.steer, "steer")
+		local follow = project_queue(s.A.follow, "follow")
+		local page_slice = require("mare_lib.baseline_page")
+		return {
+			retained = {
+				state = s.A.busy and "running" or "idle",
+				queue = { steer = steer, follow = follow },
+				active_turn = s.A.busy and { turn_id = s.A.turn_id } or nil,
+				active_items = mare.json.array(skeletons),
+			},
+			parts = {
+				{
+					name = "active_items",
+					page = function(cursor, max_bytes)
+						return page_slice(items, #items, cursor, max_bytes)
+					end,
+				},
+			},
+		}
+	end
 
 	s.ctx:on("session/switch-complete", function()
 		wake_if_noted(s)

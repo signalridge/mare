@@ -153,6 +153,9 @@ return function(D)
 	})
 
 	local function reset()
+		if D.freeze_baseline_cuts then
+			D.freeze_baseline_cuts()
+		end
 		close_file()
 		S.unstable = nil
 		-- a new or loaded session ends a startup -c / --resume failure (the TUI unblocks)

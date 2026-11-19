@@ -10,6 +10,7 @@ use super::EventLog;
 use super::log::{
     PendingRetained, commit_entry_locked, derive_turn_id, encode_wire_event, evict_unpinned,
     fail_next_blocking_fixed_consumer, flush_retained_locked, has_room, record_drop_for_matching_locked,
+    record_retained_locked,
 };
 
 impl EventLog {
@@ -68,6 +69,9 @@ impl EventLog {
             if wire_json.len() > st.limits.max_event_bytes {
                 record_drop_for_matching_locked(&mut st, event);
                 return Ok(());
+            }
+            if retain {
+                record_retained_locked(&mut st, event, &payload);
             }
             (required, retain, ignorable, st.session_epoch.clone(), st.next_seq, wire_json)
         };

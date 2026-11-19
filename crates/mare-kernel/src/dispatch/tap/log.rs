@@ -66,6 +66,7 @@ pub(super) struct EventLogState {
     pub(super) pending_retained: Vec<PendingRetained>,
     pub(super) pending_required_waiters: usize,
     pub(super) last_evicted_seq_by_epoch: HashMap<String, u64>,
+    pub(super) retained_by_session: HashMap<Option<String>, (String, std::collections::BTreeMap<String, Value>)>,
     pub(super) next_consumer_id: u64,
     pub(super) consumers: Vec<ConsumerSlot>,
 }
@@ -102,6 +103,7 @@ impl Default for EventLogState {
             pending_retained: Vec::new(),
             pending_required_waiters: 0,
             last_evicted_seq_by_epoch: HashMap::new(),
+            retained_by_session: HashMap::new(),
             next_consumer_id: 1,
             consumers: Vec::new(),
         }
@@ -208,6 +210,41 @@ pub(super) fn derive_turn_id(st: &EventLogState, event: &str, payload: &Value) -
         .or_else(|| (event != "agent/start").then(|| st.active_turn_id.clone()).flatten())
 }
 
+pub(super) fn target_session_id(st: &EventLogState, target: &SessionTarget) -> Option<String> {
+    match target {
+        SessionTarget::Exact(sid) => Some(sid.clone()),
+        SessionTarget::NoSession => None,
+        SessionTarget::Any => st.session_id.clone(),
+    }
+}
+
+pub(super) fn collect_retained_locked(
+    st: &EventLogState,
+    session_id: Option<&String>,
+    session_epoch: &str,
+    retain_filter: &dyn Fn(&str) -> bool,
+) -> std::collections::BTreeMap<String, Value> {
+    let key = session_id.cloned();
+    let Some((epoch, map)) = st.retained_by_session.get(&key) else {
+        return std::collections::BTreeMap::new();
+    };
+    if epoch != session_epoch {
+        return std::collections::BTreeMap::new();
+    }
+    map.iter().filter(|(name, _)| retain_filter(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+pub(super) fn record_retained_locked(st: &mut EventLogState, event: &str, payload: &Value) {
+    let key = st.session_id.clone();
+    let epoch = st.session_epoch.clone();
+    let entry = st.retained_by_session.entry(key).or_insert_with(|| (epoch.clone(), Default::default()));
+    if entry.0 != epoch {
+        entry.0 = epoch;
+        entry.1.clear();
+    }
+    entry.1.insert(event.to_string(), payload.clone());
+}
+
 pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<String>) {
     st.epoch_counter += 1;
     st.session_id = next_session_id;
@@ -215,6 +252,10 @@ pub(super) fn rotate_epoch(st: &mut EventLogState, next_session_id: Option<Strin
     st.next_seq = 1;
     st.active_turn_id = None;
     st.pending_retained.clear();
+    let current_sid = st.session_id.clone();
+    st.retained_by_session
+        .retain(|sid, _| *sid == current_sid || st.entries.iter().any(|entry| entry.session_id == *sid));
+    st.retained_by_session.insert(current_sid, (st.session_epoch.clone(), Default::default()));
     prune_stale_evicted_epochs(st);
 }
 

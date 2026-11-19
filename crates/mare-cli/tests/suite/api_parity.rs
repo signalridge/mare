@@ -213,7 +213,7 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     for method in SESSION_REMAINING_BATCHES {
         assert!(AWAITING_CONTRACT.contains(method), "session method `{method}` left AWAITING_CONTRACT");
     }
-    for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
+    for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
             // B12b (ui.select.highlight) waits for C9-4; B8b (fs.{watch,unwatch}) waits for watch+releases;
             // web.{register,unregister} wait for API6 B13b / M7-1; B18b-d wait for session wave.
@@ -250,7 +250,7 @@ fn provider_problems(host: &mare_host::Host) -> Vec<String> {
 /// declare, looked at after startup: also what a provider added after `provide`.
 fn undeclared_functions(host: &mare_host::Host) -> Vec<String> {
     let mut problems = vec![];
-    for (name, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
+    for (name, contract) in contracts().iter().filter(|(_, c)| c.full) {
         let Some(table) = host.service_table(name) else { continue };
         for pair in table.pairs::<mlua::Value, mlua::Value>() {
             let (key, value) = pair.unwrap();
@@ -572,8 +572,22 @@ fn class_problems(
     spi: &BTreeSet<String>,
 ) {
     use mare_kernel::contracts::Expose;
-    if contract.methods.is_empty() {
-        let names: BTreeSet<&String> = contract.required.iter().chain(&contract.optional).collect();
+    if !contract.full {
+        let spi_methods: BTreeSet<&String> = contract.methods.keys().collect();
+        for (method, spec) in &contract.methods {
+            if spec.expose == Expose::Spi {
+                if !spi.contains(method) {
+                    problems.push(format!(
+                        "{service}.{method} (spi) is not declared on an internal class extending {class}"
+                    ));
+                }
+                if declared.contains(method) {
+                    problems.push(format!("{service}.{method} (spi) is in the public {class}"));
+                }
+            }
+        }
+        let names: BTreeSet<&String> =
+            contract.required.iter().chain(&contract.optional).filter(|n| !spi_methods.contains(*n)).collect();
         for name in &names {
             if !declared.contains(*name) && !spi.contains(*name) {
                 problems.push(format!("{service}.{name} is not declared on {class} or an internal class extending it"));
@@ -870,7 +884,7 @@ fn generated_luals_are_current() {
     let dir = preset().join("types/mare/services");
     let classes = service_classes();
     let mut expected = BTreeSet::new();
-    for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
+    for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         let class = classes.get(service).unwrap_or_else(|| panic!("ctx.lua has no field for `{service}`"));
         let text = mare_kernel::contracts::luals_types(service, class, contract);
         let path = dir.join(format!("{service}.gen.lua"));

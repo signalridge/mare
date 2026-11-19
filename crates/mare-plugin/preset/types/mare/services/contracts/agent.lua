@@ -90,6 +90,14 @@ return {
 			step_participant = { optional = true, access = "peer" },
 			step_state = { optional = true, access = "peer" },
 			step_preview = { optional = true, access = "peer" },
+			baseline_cut = {
+				doc = "Non-yielding snapshot cut of agent runtime state and active turn items.",
+				expose = "spi",
+				access = "primary",
+				scope = "host",
+				baseline = true,
+				poisoned = "allow",
+			},
 		},
 	},
 }

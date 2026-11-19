@@ -203,7 +203,9 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 
 | 通知 | パラメーター | 備考 |
 |---|---|---|
-| `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` は `prompt` の結果と一致します。`seq` は接続ごとに厳密に増加し、リプレイ用のカーソルではありません。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
+| `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | `mode = "baseline"` の `events.subscribe` 応答直後、またはカーソル追い出し時の `lagged` 直後に送られます。 |
+| `lagged` | `{from_seq, to_seq}` | 新しい `snapshot` を再作成する前の追い出し範囲。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらず、すべての接続に送られます。最後に見たものより小さい `seq` は無視してください。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
@@ -211,6 +213,14 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 | `peer.idle`、`peer.message_status` | 後述 | ピアソケットのみ。 |
 
 既定では、`event` は `mare --json` と同じ公開イベントを運びます ([JSON イベントストリーム](json-stream.md) を参照)。`public_events` オプションは、両方にプラグインのイベント名を追加します。`events.subscribe {include: [...]}` は、名前または `prefix*` で、さらに多くの JSON カーネルイベントを購読します。プロセスローカルのイベントとプロバイダー固有のイベントが配信されることはありません。
+
+### 再開とベースライン
+
+`events.subscribe` が `mode = "baseline"` を返したとき（または `lagged` に続いて新しい `snapshot` が `seq = S` で届いたとき）、次の順で状態を復元します。
+
+1. ベースラインのページ取得中に届く **S 以降のイベント（`seq >= S + 1`）をバッファリング**します。
+2. `snapshot.parts`（`"entries"`、`"active_items"`）の各パートを、`next_cursor` が返らなくなるまで `baseline.read { baseline_id, part, cursor? }` でページ取得します。60 秒アイドル、エポック変更、再購読、完了後などで `{ status = "stale" }` が返った場合は、再購読して新しいベースラインを取得します。
+3. ベースラインを読み終えてから **バッファリングしたイベントを順番に適用**し、`item/delta.offset`（各コンテンツブロックの `offset`）がローカル長と一致することを検証します。一致しない場合は `last_seq` なしで `events.subscribe` を呼び直して再構築してください。
 
 ## エラー
 

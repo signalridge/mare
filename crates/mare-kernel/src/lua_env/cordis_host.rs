@@ -233,8 +233,15 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
                     "permission denied: host-internal `{expected}` capability is restricted to built-in `{expected}` plugin"
                 )));
             }
-            if let Some(kernel) = Kernel::from_weak(&k_internal) {
-                kernel.caller_allowed_builtin(&expected)?;
+            let Some(kernel) = Kernel::from_weak(&k_internal) else {
+                return Err(mlua::Error::runtime("kernel is gone"));
+            };
+            kernel.caller_allowed_builtin(&expected)?;
+            if name == "baseline_read" {
+                let owner_ctx = crate::dispatch::service_rpc::export_caller().ok_or_else(|| {
+                    mlua::Error::runtime("baseline.read requires an active RPC caller context")
+                })?;
+                return kernel.baseline_read_lua(lua, owner_ctx, args);
             }
             let reg: Table = lua
                 .named_registry_value("mare.host_internal_registry")

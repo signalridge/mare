@@ -133,6 +133,9 @@ return {
 			record_request_aborted = function()
 				return "mock-req-abort"
 			end,
+			baseline_cut = function()
+				return { parts = {} }
+			end,
 		}
 		local Session = require("cordis").class("Session", mare.Service)
 		function Session:constructor(c)

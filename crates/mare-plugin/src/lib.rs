@@ -46,6 +46,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare.lua", mare_macro::preset_text!("types/mare.lua")),
         ("cordis.lua", mare_macro::preset_text!("types/cordis.lua")),
         ("mare_lib.lua", mare_macro::preset_text!("types/mare_lib.lua")),
+        ("mare_lib/baseline_page.lua", mare_macro::preset_text!("types/mare_lib/baseline_page.lua")),
         ("mare_lib/schema_sanitize.lua", mare_macro::preset_text!("types/mare_lib/schema_sanitize.lua")),
         ("mare_lib/table_revision.lua", mare_macro::preset_text!("types/mare_lib/table_revision.lua")),
         ("mare/subagent.lua", mare_macro::preset_text!("types/mare/subagent.lua")),
@@ -73,6 +74,10 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/agent.gen.lua", mare_macro::preset_text!("types/mare/services/agent.gen.lua")),
         ("mare/services/commands.gen.lua", mare_macro::preset_text!("types/mare/services/commands.gen.lua")),
         ("mare/services/ctx.lua", mare_macro::preset_text!("types/mare/services/ctx.lua")),
+        (
+            "mare/services/contracts/baseline.lua",
+            mare_macro::preset_text!("types/mare/services/contracts/baseline.lua"),
+        ),
         ("mare/services/contracts/schema.lua", mare_macro::preset_text!("types/mare/services/contracts/schema.lua")),
         ("mare/services/contracts/agent.lua", mare_macro::preset_text!("types/mare/services/contracts/agent.lua")),
         (
@@ -158,6 +163,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     // one manifest from the per-service files: schema.lua's helpers and types are passed to each
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
     let parts = [
+        mare_macro::preset_text!("types/mare/services/contracts/baseline.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/agent.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/commands.lua"),

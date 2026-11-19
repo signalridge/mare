@@ -8201,6 +8201,52 @@
         "to_seq"
       ]
     },
+    "snapshot": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "BaselineSnapshotParams",
+      "description": "`snapshot` notification (mare → host): emitted immediately after an `events.subscribe` reply\nwith `mode = \"baseline\"`, and immediately after `lagged` when a live cursor is evicted (`SPEC §5.8.3`).",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_epoch": {
+          "type": "string"
+        },
+        "seq": {
+          "description": "Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "baseline_id": {
+          "description": "Opaque handle for paging `parts` via `baseline.read`.",
+          "type": "string"
+        },
+        "retained": {
+          "description": "Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).",
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        },
+        "parts": {
+          "description": "Baseline parts available to page via `baseline.read` (e.g. `[\"entries\", \"active_items\"]`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "session_epoch",
+        "seq",
+        "baseline_id"
+      ]
+    },
     "dropped": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "Dropped",

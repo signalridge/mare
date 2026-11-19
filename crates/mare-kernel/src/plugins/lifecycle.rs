@@ -132,6 +132,7 @@ impl Kernel {
         // another attempt.
         self.release_all(&plugin, registrations).await;
         self.retry_releases().await;
+        self.release_baselines_for_owner(id);
         let mut st = self.st();
         st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
@@ -151,6 +152,7 @@ impl Kernel {
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
+        self.release_all_baselines();
         // close the tree for good (cordis-lua X2 root:close()), every fiber unloading — session
         // writers, jobs and the rest release here — and its asynchronous cleanup awaited until the
         // deadline; past it, the plugins whose fibers have not unloaded are reported

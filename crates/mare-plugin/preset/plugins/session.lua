@@ -118,6 +118,20 @@ return {
 			local path = S.path or S.planned
 			return path and path:match("^(.*)[/\\][^/\\]+$") or dir
 		end
+		-- Track and freeze active zero-copy baseline slices right before S.list is cleared or replaced.
+		D._baseline_cuts = {}
+		D.freeze_baseline_cuts = function()
+			for cut in pairs(D._baseline_cuts) do
+				if not cut.frozen then
+					local frozen = {}
+					local src = cut.list
+					for i = 1, cut.count do
+						frozen[i] = src[i]
+					end
+					cut.frozen = frozen
+				end
+			end
+		end
 		D.store = require("session.store")(D)
 		D.operations = require("session.operations")(D)
 		D.history = require("session.history")(D)
@@ -162,6 +176,7 @@ return {
 			file_changes = true,
 			short_id = true,
 			live_snapshot = true,
+			baseline_cut = true,
 		}
 		local spi_raise = {
 			persist_message = true,

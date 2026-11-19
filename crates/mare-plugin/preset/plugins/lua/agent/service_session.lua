@@ -228,6 +228,9 @@ return function(S)
 		end
 		return items
 	end
+	if type(D.inputs) == "table" then
+		D.inputs.queue_view_items = queue_view_items
+	end
 
 	function agent.queued(_, _)
 		return D.inputs.snapshot()

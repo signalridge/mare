@@ -324,6 +324,9 @@ return function(D)
 		if not table_revision.unchanged(revision) then
 			require("mare_lib").fail("busy", "Cannot expand session history: the active session changed; retry")
 		end
+		if D.freeze_baseline_cuts then
+			D.freeze_baseline_cuts()
+		end
 		S.entries, S.known_ids, S.list = source.entries, source.known_ids or {}, source.list
 		S.labels, S.model_recs, S.prunes, S.tool_states =
 			source.labels, source.model_recs, source.prunes, source.tool_states

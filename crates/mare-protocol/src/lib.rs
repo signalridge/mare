@@ -441,6 +441,7 @@ pub mod methods {
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
+    pub const SNAPSHOT: &str = "snapshot";
     pub const LAGGED: &str = "lagged";
     pub const DROPPED: &str = "dropped";
     pub const STREAM_FAILED: &str = "stream.failed";
@@ -875,6 +876,38 @@ pub struct EventsSubscribeResult {
     pub session_epoch: String,
     /// sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`)
     pub seq: u64,
+}
+
+/// `snapshot` notification (mare → host): emitted immediately after an `events.subscribe` reply
+/// with `mode = "baseline"`, and immediately after `lagged` when a live cursor is evicted (`SPEC §5.8.3`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct BaselineSnapshotParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub session_epoch: String,
+    /// Ring tail sequence number `S` at the moment of the non-yielding cut; following events start at `S + 1`.
+    pub seq: u64,
+    /// Opaque handle for paging `parts` via `baseline.read`.
+    pub baseline_id: String,
+    /// Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions).
+    #[serde(default)]
+    pub retained: std::collections::BTreeMap<String, Value>,
+    /// Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`).
+    #[serde(default)]
+    pub parts: Vec<String>,
+}
+
+/// Wire payload returned by `baseline.read` when a handle has been released, superseded,
+/// expired, or invalidated by an epoch change (`SPEC §5.8.3`).
+#[derive(Clone, Debug, Serialize)]
+pub struct BaselineReadStale {
+    pub status: &'static str,
+}
+
+impl BaselineReadStale {
+    pub fn stale() -> Self {
+        Self { status: "stale" }
+    }
 }
 
 /// `event` notification params — exactly one `mare -p --json` line.

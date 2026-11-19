@@ -54,6 +54,7 @@ macro_rules! builtins {
             "images",
             "copy",
             "usage",
+            "baseline",
             "statusline",
             "file-ref",
             "compact",

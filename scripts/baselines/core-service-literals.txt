@@ -44,6 +44,8 @@ crates/mare-host/src/plugins/introspect.rs:status
 crates/mare-host/src/startup/lifecycle.rs:session
 crates/mare-host/src/startup/trust.rs:context
 crates/mare-host/src/ui_wait.rs:ui
+crates/mare-kernel/src/dispatch/contracts.rs:baseline
+crates/mare-kernel/src/dispatch/contracts.rs:baseline
 crates/mare-kernel/src/dispatch/contracts.rs:session
 crates/mare-kernel/src/dispatch/contracts.rs:session
 crates/mare-kernel/src/dispatch/policy.rs:permissions

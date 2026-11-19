@@ -106,6 +106,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       record_request = function() return "mock-req" end,
       record_request_end = function() return "mock-req-end" end,
       record_request_aborted = function() return "mock-req-abort" end,
+      baseline_cut = function() return { parts = {} } end,
     }
     local Session = require("cordis").class("Session", mare.Service)
     function Session:constructor(c)

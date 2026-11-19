@@ -24,6 +24,7 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
+pub use dispatch::baseline::{BASELINE_IDLE_TIMEOUT, BASELINE_PAGE_MAX_BYTES};
 pub use dispatch::bus::{HostOn, HostVoter};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
@@ -158,6 +159,7 @@ pub struct KernelInner {
     state: Mutex<State>,
     config: Arc<Mutex<serde_json::Value>>,
     event_log: EventLog,
+    baselines: Mutex<dispatch::baseline::BaselineRegistry>,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -186,6 +188,7 @@ impl Kernel {
             state: Mutex::new(State { next_id: 1, event_metadata: builtin_event_metadata(), ..Default::default() }),
             config: Arc::new(Mutex::new(config.clone())),
             event_log: log,
+            baselines: Mutex::new(Default::default()),
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),

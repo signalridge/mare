@@ -157,6 +157,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       record_request = function() return "mock-req" end,
       record_request_end = function() return "mock-req-end" end,
       record_request_aborted = function() return "mock-req-abort" end,
+      baseline_cut = function() return { parts = {} } end,
     }
     local Session = require("cordis").class("Session", mare.Service)
     function Session:constructor(c)

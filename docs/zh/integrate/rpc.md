@@ -203,7 +203,9 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 通知 | 参数 | 说明 |
 |---|---|---|
-| `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` 与 `prompt` 的结果匹配。`seq` 在每个连接内严格递增，不是重放游标。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
+| `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | 在 `events.subscribe` 返回 `mode = "baseline"` 后立即发送，或在慢游标被淘汰发出 `lagged` 后立即发送。 |
+| `lagged` | `{from_seq, to_seq}` | 游标落后的序号范围，随后紧跟新的 `snapshot`。 |
 | `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何，都会发送给每个连接。忽略比你见过的最后一个更小的 `seq`。 |
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
@@ -211,6 +213,14 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `peer.idle`、`peer.message_status` | 见下文 | 仅限对等套接字。 |
 
 默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)）。`public_events` 选项为两者添加插件事件名称。`events.subscribe {include: [...]}` 按名称或 `prefix*` 选择加入更多 JSON 内核事件。进程本地和 provider 私有的事件从不送达。
+
+### 续接与基线同步
+
+当 `events.subscribe` 返回 `mode = "baseline"`（或在收到 `lagged` 后立即收到 `seq = S` 的新 `snapshot`）时，客户端按如下顺序恢复状态：
+
+1. **先缓存 `S` 之后的事件**（`seq >= S + 1`），在分页拉取基线期间不要立即改动尚未对齐的状态。
+2. 通过 `baseline.read { baseline_id, part, cursor? }` **分页读取 `snapshot.parts` 中的每个部分**（如 `"entries"`、`"active_items"`），直到不再返回 `next_cursor`。若因 60 秒空闲超时、epoch 变更、重订阅或读完释放收到 `{ status = "stale" }`，重新调用 `events.subscribe` 获取新基线。
+3. 基线读取完毕后 **按序应用已缓存的事件**，并校验每条增量的 `item/delta.offset`（或内容块 `offset`）是否等于本地长度；若不一致，不带 `last_seq` 重新调用 `events.subscribe` 重建状态。
 
 ## 错误
 

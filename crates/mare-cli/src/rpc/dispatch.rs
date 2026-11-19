@@ -416,8 +416,10 @@ fn finish_session_switch(
         let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
         let (_, cur_epoch) = host.kernel.event_log().session_identity();
         let filter = conn.default_filter.borrow().clone();
-        let (_, _, _, activation) = conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false);
-        activations.push(activation);
+        match conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false) {
+            Ok((_, _, _, activation)) => activations.push(activation),
+            Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message),
+        }
     }
 }
 
@@ -455,7 +457,7 @@ fn handle_events_subscribe(
     }
 
     let (mode, session_epoch, seq, activation) =
-        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter, filter_only);
+        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter, filter_only)?;
     activations.push(activation);
     Ok(proto::EventsSubscribeResult { mode, session_epoch, seq })
 }

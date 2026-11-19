@@ -185,8 +185,10 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     );
     assert_eq!(evicted.mode, mare_protocol::SubscribeMode::Baseline);
     assert_eq!(evicted.seq, 6);
-    let Some(CursorRecord::Lagged { from_seq, to_seq }) = evicted.cursor.try_recv().unwrap() else { panic!() };
-    assert_eq!((from_seq, to_seq), (2, 5));
+    assert!(
+        evicted.cursor.try_recv().unwrap().is_none(),
+        "baseline mode starts cleanly at tail without interim lagged"
+    );
 
     // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
     // and does not get s2 events.

@@ -27,20 +27,30 @@ return function(prims)
 		cordis.Service.constructor(self, ctx, "host_internal")
 	end
 
-	function HostInternalService:set_session_identity(id)
+	local function call_internal(self, capability, plugin_label, ...)
 		local owner = consumer_owner(self)
 		if owner == nil then
-			error("permission denied: host-internal `session` capability is restricted to built-in `session` plugin", 2)
+			error(
+				("permission denied: host-internal `%s` capability is restricted to built-in `%s` plugin"):format(
+					plugin_label,
+					plugin_label
+				),
+				3
+			)
 		end
-		return enter(owner, call, "session", "set_session_identity", id)
+		return enter(owner, call, plugin_label, capability, ...)
+	end
+
+	function HostInternalService:set_session_identity(id)
+		return call_internal(self, "set_session_identity", "session", id)
 	end
 
 	function HostInternalService:request_lease()
-		local owner = consumer_owner(self)
-		if owner == nil then
-			error("permission denied: host-internal `agent` capability is restricted to built-in `agent` plugin", 2)
-		end
-		return enter(owner, call, "agent", "request_lease")
+		return call_internal(self, "request_lease", "agent")
+	end
+
+	function HostInternalService:baseline_read(baseline_id, part, cursor)
+		return call_internal(self, "baseline_read", "baseline", baseline_id, part, cursor)
 	end
 
 	return HostInternalService

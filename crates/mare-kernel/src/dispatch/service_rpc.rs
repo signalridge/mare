@@ -23,6 +23,14 @@ tokio::task_local! {
     /// A mare.Service's remote-only method answers only with it (service.lua); a Lua caller,
     /// and anything the method itself calls, is refused.
     static EXPORT_CALL: RefCell<ExportCallState>;
+    /// Caller context id (`conn.ctx_id`) of the currently running JSON export; preserved across
+    /// `take_export` so host-internal services (`baseline.read`) remain scoped to the caller.
+    static EXPORT_CALLER: u64;
+}
+
+/// Caller context id of the currently running JSON export (`conn.ctx_id`), if any.
+pub(crate) fn export_caller() -> Option<u64> {
+    EXPORT_CALLER.try_with(|caller| *caller).ok()
 }
 
 /// Take the export permit for `service.method`: true once, for the export's own target.
@@ -580,15 +588,18 @@ impl Kernel {
                     std::future::pending::<()>().await;
                 }
             } => return Err(ServiceCallError::Unavailable),
-            result = EXPORT_CALL.scope(
-                RefCell::new(ExportCallState {
-                    target: Some((name.to_string(), method.to_string())),
-                    allow_provider_reload: reloading.clone(),
-                }),
-                mare_shared::lua::call_async::<(bool, Value)>(
-                    self.lua(),
-                    &definition.invoke,
-                    (bind, definition.handler, implementation, arguments),
+            result = EXPORT_CALLER.scope(
+                caller,
+                EXPORT_CALL.scope(
+                    RefCell::new(ExportCallState {
+                        target: Some((name.to_string(), method.to_string())),
+                        allow_provider_reload: reloading.clone(),
+                    }),
+                    mare_shared::lua::call_async::<(bool, Value)>(
+                        self.lua(),
+                        &definition.invoke,
+                        (bind, definition.handler, implementation, arguments),
+                    ),
                 ),
             ) => result?,
         };

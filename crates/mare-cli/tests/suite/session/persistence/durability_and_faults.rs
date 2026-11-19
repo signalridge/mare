@@ -76,6 +76,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  function S:leaf() return nil end
                  function S:child() return nil end
                  function S:transition() return { status = 'rejected', error = 'unsupported' } end
+                 function S:baseline_cut() return { parts = {} } end
                  function S:persist_message(ev)
                    local id = next_id()
                    mare._probe_records[#mare._probe_records + 1] = { method = 'persist_message', id = id }

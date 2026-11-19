@@ -285,4 +285,27 @@ return function(D)
 			step_boundary = S.step_boundary and (1 + S.step_boundary) or nil,
 		}
 	end
+	function session.baseline_cut(_, _)
+		local cut = {
+			list = S.list,
+			count = #S.list,
+			frozen = nil,
+		}
+		D._baseline_cuts[cut] = true
+		local page_slice = require("mare_lib.baseline_page")
+		return {
+			parts = {
+				{
+					name = "entries",
+					release = function()
+						D._baseline_cuts[cut] = nil
+						cut.frozen = nil
+					end,
+					page = function(cursor, max_bytes)
+						return page_slice(cut.frozen or cut.list, cut.count, cursor, max_bytes)
+					end,
+				},
+			},
+		}
+	end
 end

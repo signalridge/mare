@@ -62,6 +62,18 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
 | `text` | `string` | はい | Queued input text. |
 
+### baseline
+
+#### `baseline.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `baseline_id` | `string` | はい |  |
+| `cursor` | `string` |  |  |
+| `part` | `string` | はい |  |
+
+結果: `{ data: any[], next_cursor?: string } \| { status: "stale" }`
+
 ### cells
 
 #### `cells.cancel`

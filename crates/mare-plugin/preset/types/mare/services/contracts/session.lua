@@ -137,6 +137,14 @@ return {
 				access = "peer",
 				optional = true,
 			},
+			baseline_cut = {
+				doc = "Non-yielding snapshot cut of in-memory session entries.",
+				expose = "spi",
+				access = "primary",
+				scope = "host",
+				baseline = true,
+				poisoned = "allow",
+			},
 			-- Remaining Lua methods (migrating to typed RPC in B18b-B18d).
 			-- `record` and `transition` stay primary-only (SPEC §5.8.1); read-only queries and
 			-- protocol-gated switch/commit helpers are marked `access = "peer"` so peer-allowed
