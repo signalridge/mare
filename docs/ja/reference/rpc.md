@@ -575,7 +575,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `name` | `string` | はい |  |
 | `server` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `messages` | `object[]` | はい |  |
 
 #### `mcp.list_prompts`
 
@@ -584,7 +589,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -593,13 +603,25 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
+| `resource_templates` | `object[]` | はい |  |
 
 #### `mcp.list_servers`
 
 パラメーターなし。
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.McpServerStatus[]` | はい |  |
+| `errors` | `string[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -608,7 +630,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -617,7 +644,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `server` | `string` | はい |  |
 | `uri` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `contents` | `object[]` | はい |  |
 
 #### `mcp.reconnect`
 

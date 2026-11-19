@@ -183,6 +183,28 @@ def self_test_preset_private_api(base_dir: Path | None = None) -> None:
         config.write_text('local x = 1\n')
         baseline.write_text('')
         assert preset_private_api_violations(root, base="HEAD") == []
+        # Pure <stem>_*.lua module split preserves per-family total and passes; growth fails.
+        split_parent = root / "crates/mare-config/preset/split_mod.lua"
+        split_child = root / "crates/mare-config/preset/split_mod_sub.lua"
+        split_parent.write_text('mare._keep(); mare._keep(); mare._keep()\n')
+        baseline.write_text('crates/mare-config/preset/split_mod.lua:mare._keep:3\n')
+        _init_temp_git(root, "split-base")
+        split_parent.write_text('mare._keep()\n')
+        split_child.write_text('mare._keep(); mare._keep()\n')
+        baseline.write_text(
+            'crates/mare-config/preset/split_mod.lua:mare._keep:1\n'
+            'crates/mare-config/preset/split_mod_sub.lua:mare._keep:2\n'
+        )
+        assert preset_private_api_violations(root, base="HEAD") == []
+        split_child.write_text('mare._keep(); mare._keep(); mare._keep()\n')
+        baseline.write_text(
+            'crates/mare-config/preset/split_mod.lua:mare._keep:1\n'
+            'crates/mare-config/preset/split_mod_sub.lua:mare._keep:3\n'
+        )
+        split_growth = preset_private_api_violations(root, base="HEAD")
+        assert any("grew" in error and "split_mod_sub.lua:mare._keep" in error for error in split_growth), split_growth
+        split_parent.unlink()
+        split_child.unlink()
         try:
             preset_private_api_violations(root, base="nonexistent-ref")
             raise AssertionError("expected ValueError for invalid --base ref")

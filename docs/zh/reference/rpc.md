@@ -575,7 +575,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `name` | `string` | 是 |  |
 | `server` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `messages` | `object[]` | 是 |  |
 
 #### `mcp.list_prompts`
 
@@ -584,7 +589,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -593,13 +603,25 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
+| `resource_templates` | `object[]` | 是 |  |
 
 #### `mcp.list_servers`
 
 无参数。
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.McpServerStatus[]` | 是 |  |
+| `errors` | `string[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -608,7 +630,12 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -617,7 +644,11 @@ Atomically subscribe to remote hook events (requires `capabilities.hooks=true`; 
 | `server` | `string` | 是 |  |
 | `uri` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `contents` | `object[]` | 是 |  |
 
 #### `mcp.reconnect`
 

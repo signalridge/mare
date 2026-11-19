@@ -463,6 +463,58 @@ def parse_preset_private_api_baseline(text: str, label: object) -> dict[str, int
     return baseline
 
 
+def _split_origin(rel_path: str, symbol: str, base: dict[str, int]) -> str | None:
+    """Return `<stem>.lua:<symbol>` when `rel_path` is a `<stem>_<part>.lua` split of a base file."""
+    if any(k.startswith(f"{rel_path}:") for k in base) or not rel_path.endswith(".lua"):
+        return None
+    directory, _, name = rel_path.rpartition("/")
+    stem = name[:-4]
+    idx = stem.find("_")
+    best: str | None = None
+    while idx != -1:
+        parent = f"{directory}/{stem[:idx]}.lua" if directory else f"{stem[:idx]}.lua"
+        candidate = f"{parent}:{symbol}"
+        if candidate in base:
+            best = candidate
+        idx = stem.find("_", idx + 1)
+    return best
+
+
+def preset_private_api_growth_errors(
+    current: dict[str, int],
+    base: dict[str, int],
+    base_ref: str,
+) -> list[str]:
+    """Fail when baseline entries grow vs `base_ref`, allowing zero-growth `<stem>_*.lua` splits."""
+    errors: list[str] = []
+    cur_total, base_total = sum(current.values()), sum(base.values())
+    if cur_total > base_total:
+        errors.append(
+            f"preset private API baseline grew vs --base {base_ref}: total {cur_total} > base {base_total}"
+        )
+    split_origins: dict[str, str] = {}
+    family_totals: Counter[str] = Counter(current)
+    for key, cur_n in current.items():
+        if cur_n <= base.get(key, 0):
+            continue
+        rel_path, _, symbol = key.partition(":")
+        origin = _split_origin(rel_path, symbol, base)
+        if origin is not None:
+            split_origins[key] = origin
+            family_totals[origin] += cur_n
+    for key in sorted(current.keys()):
+        cur_n, base_n = current[key], base.get(key, 0)
+        if cur_n <= base_n:
+            continue
+        origin = split_origins.get(key)
+        if origin is not None and current.get(origin, 0) <= base[origin] and family_totals[origin] <= base[origin]:
+            continue
+        errors.append(
+            f"preset private API baseline entry grew vs --base {base_ref} for {key}: current {cur_n}, base {base_n}"
+        )
+    return errors
+
+
 def preset_private_api_violations(root: Path, base: str | None = None) -> list[str]:
     actual = preset_private_api_counts(root)
     rel = Path("scripts/baselines/preset-private-api.txt")
@@ -472,7 +524,7 @@ def preset_private_api_violations(root: Path, base: str | None = None) -> list[s
     if base is not None:
         base_text = read_git_baseline_text(root, rel, base)
         base_counts = parse_preset_private_api_baseline(base_text, f"{base}:{rel.as_posix()}")
-        errors.extend(baseline_growth_errors(baseline, base_counts, base, "preset private API"))
+        errors.extend(preset_private_api_growth_errors(baseline, base_counts, base))
     for key in sorted(actual.keys() | baseline.keys()):
         expected = baseline.get(key, 0)
         if actual[key] > expected:

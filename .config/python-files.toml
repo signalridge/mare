@@ -70,7 +70,7 @@ max_lines = 232
 [[file]]
 path = "scripts/lua_api_rules.py"
 category = "check"
-max_lines = 482
+max_lines = 534
 
 [[file]]
 path = "scripts/lua_api_runner.py"
@@ -85,7 +85,7 @@ max_lines = 413
 [[file]]
 path = "scripts/lua_api_selftest_rules.py"
 category = "check"
-max_lines = 285
+max_lines = 307
 
 [[file]]
 path = "scripts/test_accept.py"

@@ -575,7 +575,12 @@ Result: `mare.McpServerStatus`
 | `name` | `string` | yes |  |
 | `server` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `messages` | `object[]` | yes |  |
 
 #### `mcp.list_prompts`
 
@@ -584,7 +589,12 @@ Result: `object`
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -593,13 +603,25 @@ Result: `object`
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
+| `resource_templates` | `object[]` | yes |  |
 
 #### `mcp.list_servers`
 
 No parameters.
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.McpServerStatus[]` | yes |  |
+| `errors` | `string[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -608,7 +630,12 @@ Result: `object`
 | `connect` | `boolean` |  |  |
 | `server` | `string` |  |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
+| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -617,7 +644,11 @@ Result: `object`
 | `server` | `string` | yes |  |
 | `uri` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `contents` | `object[]` | yes |  |
 
 #### `mcp.reconnect`
 
