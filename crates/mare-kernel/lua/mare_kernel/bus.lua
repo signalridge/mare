@@ -40,12 +40,42 @@ local function invoke(host, hook, args, ...)
 	return future.runSync(host, hook.scope, hook.callback, table.unpack(all, 1, all.n))
 end
 
+local EV_MT = { __metatable = "mare.EventEnvelope" }
+
+local function copy_ev(ev, event, nextFn)
+	local out = {
+		type = (ev and ev.type) or event,
+		session_id = ev and ev.session_id or nil,
+		session_epoch = ev and ev.session_epoch or nil,
+		seq = ev and ev.seq or nil,
+		turn_id = ev and ev.turn_id or nil,
+	}
+	if nextFn ~= nil then
+		out.next = nextFn
+		return setmetatable(out, {
+			__metatable = "mare.EventEnvelope",
+			__call = function(_, ...)
+				return nextFn(...)
+			end,
+		})
+	end
+	return setmetatable(out, EV_MT)
+end
+
 return function(root, prims)
 	local bus = {}
 	local events = root.events
 	local host = root.host
 
 	local timed = prims and prims.events and prims.events.timed
+	local envelope_of = prims and prims.events and prims.events.envelope
+
+	local function default_ev(event, arg)
+		if envelope_of then
+			return envelope_of(event, arg)
+		end
+		return { type = event }
+	end
 
 	-- one listener call on `event`, awaited and timed like the engine's
 	-- (mare.profile callback timings under the event's own name)
@@ -59,14 +89,23 @@ return function(root, prims)
 		end
 		return timed(event, owner(hook), run)
 	end
+
+	local function listener_args(args)
+		if args.n <= 1 then
+			return { n = 1, [1] = args[1] }
+		end
+		return args
+	end
+
 	-- every listener in order, each awaited, its result ignored (a notification, never a bail).
 	-- A failure goes to `onError(err, hook)`: true goes on with the rest, false stops and raises.
-	local function sequence(onError, event, ...)
+	local function sequence(ev, onError, event, ...)
 		local _, hooks, _, args = events:_resolve("serial", event, ...)
+		local payload = listener_args(args)
 		for _, hook in ipairs(hooks) do
 			if not hook.removed then
 				local ok, err = pcall(function()
-					call(event, hook, args)
+					call(event, hook, payload, copy_ev(ev, event))
 				end)
 				if not ok and not onError(err, hook) then
 					error(err, 0)
@@ -129,18 +168,22 @@ return function(root, prims)
 		return n
 	end
 
-	function bus.emit(event, ...)
+	function bus.emit_ev(ev, event, ...)
 		local failures = {}
-		sequence(function(err, hook)
+		sequence(ev, function(err, hook)
 			failures[#failures + 1] = { owner(hook), message(err) }
 			return true
 		end, event, ...)
 		return failures
 	end
 
-	function bus.emit_checked(event, ...)
+	function bus.emit(event, ...)
+		return bus.emit_ev(default_ev(event, (...)), event, ...)
+	end
+
+	function bus.emit_checked_ev(ev, event, ...)
 		local plugin = "?"
-		local ok, err = pcall(sequence, function(_, hook)
+		local ok, err = pcall(sequence, ev, function(_, hook)
 			plugin = owner(hook)
 			return false
 		end, event, ...)
@@ -148,6 +191,10 @@ return function(root, prims)
 			return nil
 		end
 		return plugin, message(err)
+	end
+
+	function bus.emit_checked(event, ...)
+		return bus.emit_checked_ev(default_ev(event, (...)), event, ...)
 	end
 
 	-- the first answer that is not nil (or null) wins, `false` included (a refusal); a failing listener is reported (in the
@@ -158,15 +205,16 @@ return function(root, prims)
 
 	-- `before()` runs ahead of every listener (Rust: re-binding a persistence record to its
 	-- session, so an earlier listener cannot strip it from a later one)
-	function bus.bail_each(before, event, ...)
+	function bus.bail_each_ev(ev, before, event, ...)
 		local _, hooks, _, args = events:_resolve("bail", event, ...)
+		local payload = listener_args(args)
 		local failures = {}
 		for _, hook in ipairs(hooks) do
 			if not hook.removed then
 				if before then
 					before()
 				end
-				local ok, result = pcall(call, event, hook, args)
+				local ok, result = pcall(call, event, hook, payload, copy_ev(ev, event))
 				if not ok then
 					failures[#failures + 1] = { owner(hook), message(result) }
 				elseif result ~= nil and result ~= cordis.null then
@@ -177,19 +225,14 @@ return function(root, prims)
 		return nil, failures
 	end
 
-	-- around form: `function(value, ..., next)`; the first registered is outermost; `next(...)`
-	-- with arguments passes them on in place of the current ones, `next()` keeps them; past the
-	-- last listener the value is the result
+	function bus.bail_each(before, event, ...)
+		return bus.bail_each_ev(default_ev(event, (...)), before, event, ...)
+	end
 
-	-- Checked: a failure stops the chain and raises; `failed.owner` is the plugin of the listener
-	-- that raised (the innermost one, as the error passes out through the outer listeners' `next`
-	-- calls). Unchecked (the old engine's waterfall): a failing listener is recorded in
-	-- `failed.list` and skipped, the value it got goes on to the rest (or, if it had already
-	-- called `next`, what the rest returned is kept).
-	-- The rest of the chain runs in the emitter's context (B1): a native listener runs in the
-	-- context it registered in (X1), and the listeners after it, reached through its `next`, must
-	-- not get that context instead of the emitter's (a tool call's frozen sandbox).
-	local function waterfall(failed, checked, event, ...)
+	-- around form: `function(data, ev)`; `ev.next(data?)` (or calling `ev(data?)`) passes on to
+	-- the rest of the chain; the first registered is outermost; past the last listener the value is
+	-- the result.
+	local function waterfall(ev, failed, checked, event, ...)
 		local _, hooks, _, args = events:_resolve("waterfall", event, ...)
 		local scope = host.capture and host.capture() or nil
 		local index = 0
@@ -217,7 +260,7 @@ return function(root, prims)
 				end
 				return rest
 			end
-			local ok, result = pcall(call, event, hook, current, nextFn)
+			local ok, result = pcall(call, event, hook, listener_args(current), copy_ev(ev, event, nextFn))
 			if not ok then
 				if checked then
 					failed.owner = failed.owner or owner(hook)
@@ -234,9 +277,9 @@ return function(root, prims)
 		return dispatch(args)
 	end
 
-	function bus.waterfall(event, value, ...)
+	function bus.waterfall_ev(ev, event, value, ...)
 		local failed = { list = {} }
-		local ok, result = pcall(waterfall, failed, false, event, value, ...)
+		local ok, result = pcall(waterfall, ev, failed, false, event, value, ...)
 		if not ok then
 			failed.list[#failed.list + 1] = { "?", message(result) }
 			result = nil
@@ -244,13 +287,21 @@ return function(root, prims)
 		return result, #failed.list > 0 and failed.list or nil
 	end
 
-	function bus.waterfall_checked(event, value, ...)
+	function bus.waterfall(event, value, ...)
+		return bus.waterfall_ev(default_ev(event, value), event, value, ...)
+	end
+
+	function bus.waterfall_checked_ev(ev, event, value, ...)
 		local failed = {}
-		local ok, result = pcall(waterfall, failed, true, event, value, ...)
+		local ok, result = pcall(waterfall, ev, failed, true, event, value, ...)
 		if ok then
 			return result
 		end
 		return nil, failed.owner or "?", message(result)
+	end
+
+	function bus.waterfall_checked(event, value, ...)
+		return bus.waterfall_checked_ev(default_ev(event, value), event, value, ...)
 	end
 
 	return bus

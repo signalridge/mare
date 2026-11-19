@@ -31,11 +31,20 @@ impl EventLog {
     pub(crate) async fn admit_json_scoped(
         &self,
         event: &str,
-        mut payload: Value,
+        payload: Value,
         scope: Option<mare_protocol::EventScope>,
     ) -> Result<(), String> {
+        self.admit_json_scoped_seq(event, payload, scope).await.map(|_| ())
+    }
+
+    pub(crate) async fn admit_json_scoped_seq(
+        &self,
+        event: &str,
+        mut payload: Value,
+        scope: Option<mare_protocol::EventScope>,
+    ) -> Result<Option<u64>, String> {
         if headless::is_process_only(event) {
-            return Ok(());
+            return Ok(None);
         }
         let resolved_scope =
             scope.or_else(|| event_registry::scope_of(event)).unwrap_or(mare_protocol::EventScope::Session);
@@ -64,7 +73,7 @@ impl EventLog {
                 }
             }
             if !public && !filter_wants {
-                return Ok(());
+                return Ok(None);
             }
             let def = event_registry::find(event);
             let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
@@ -84,7 +93,7 @@ impl EventLog {
                 };
             if wire_json.len() > st.limits.max_event_bytes {
                 record_drop_for_matching_locked(&mut st, event);
-                return Ok(());
+                return Ok(None);
             }
             if retain {
                 record_retained_locked(&mut st, event, &payload);
@@ -94,15 +103,14 @@ impl EventLog {
         let (required, retain, ignorable, encoded_epoch, encoded_seq, wire_json) = encoded;
 
         if !required {
-            self.admit_lossy(event, payload, wire_json, retain, ignorable);
-            return Ok(());
+            return Ok(self.admit_lossy(event, payload, wire_json, retain, ignorable));
         }
 
         let _req_guard = self.inner.required_gate.lock().await;
         self.admit_required(event, &payload, wire_json, encoded_epoch, encoded_seq, ignorable).await
     }
 
-    fn admit_lossy(&self, event: &str, payload: Value, wire_json: Arc<str>, retain: bool, ignorable: bool) {
+    fn admit_lossy(&self, event: &str, payload: Value, wire_json: Arc<str>, retain: bool, ignorable: bool) -> Option<u64> {
         let mut st = self.lock();
         let encoded_bytes = wire_json.len();
         let limit_cap = st.limits.capacity;
@@ -113,8 +121,7 @@ impl EventLog {
             if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
                 flush_retained_locked(&mut st, Some(encoded_bytes));
                 if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
-                    commit_entry_locked(&mut st, event, &payload, ignorable, Some(wire_json));
-                    return;
+                    return commit_entry_locked(&mut st, event, &payload, ignorable, Some(wire_json));
                 }
             }
         }
@@ -141,6 +148,7 @@ impl EventLog {
         } else {
             record_drop_for_matching_locked(&mut st, event);
         }
+        None
     }
 
     async fn admit_required(
@@ -151,7 +159,7 @@ impl EventLog {
         encoded_epoch: String,
         encoded_seq: u64,
         ignorable: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u64>, String> {
         struct WaiterGuard<'a> {
             log: &'a EventLog,
             active: bool,
@@ -185,9 +193,9 @@ impl EventLog {
                         waiter.active = false;
                     }
                     let pre = (st.session_epoch == encoded_epoch && st.next_seq == encoded_seq).then_some(wire_json);
-                    commit_entry_locked(&mut st, event, payload, ignorable, pre);
+                    let seq = commit_entry_locked(&mut st, event, payload, ignorable, pre);
                     flush_retained_locked(&mut st, None);
-                    return Ok(());
+                    return Ok(seq);
                 }
                 if tokio::time::Instant::now() >= deadline {
                     if waiter.active {
@@ -204,15 +212,17 @@ impl EventLog {
                         }
                     }
                     evict_unpinned(&mut st, encoded_bytes, limit_cap, limit_bytes);
-                    if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
+                    let seq = if has_room(&st, encoded_bytes, limit_cap, limit_bytes) {
                         let pre =
                             (st.session_epoch == encoded_epoch && st.next_seq == encoded_seq).then_some(wire_json);
-                        commit_entry_locked(&mut st, event, payload, ignorable, pre);
+                        let seq = commit_entry_locked(&mut st, event, payload, ignorable, pre);
                         flush_retained_locked(&mut st, None);
+                        seq
                     } else {
                         record_drop_for_matching_locked(&mut st, event);
-                    }
-                    return Ok(());
+                        None
+                    };
+                    return Ok(seq);
                 }
                 if !waiter.active {
                     st.pending_required_waiters += 1;

@@ -258,9 +258,10 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
          ---@class mare.EventEnvelope\n\
          ---@field type string\n\
          ---@field session_id? string\n\
-         ---@field session_epoch integer\n\
-         ---@field seq integer\n\
-         ---@field turn_id? string\n\n\
+         ---@field session_epoch string\n\
+         ---@field seq? integer\n\
+         ---@field turn_id? string\n\
+         ---@field next? fun(data?: any): any\n\n\
          ---@class mare.OnOptions\n\
          ---@field prepend? boolean\n\
          ---@field global? boolean\n",

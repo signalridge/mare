@@ -320,6 +320,8 @@ return {
 			msg = transform(msg)
 			if type(next) == "function" then
 				return next(msg)
+			elseif type(next) == "table" and type(next.next) == "function" then
+				return next.next(msg)
 			end
 			return msg
 		end)

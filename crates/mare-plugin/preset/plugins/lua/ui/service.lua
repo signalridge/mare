@@ -384,6 +384,8 @@ return function(D)
 	ctx:on("ui/caps", function(caps, next)
 		if type(next) == "function" then
 			caps = next()
+		elseif type(next) == "table" and type(next.next) == "function" then
+			caps = next.next()
 		end
 		local o = mare.o or mare.config or {}
 		if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then

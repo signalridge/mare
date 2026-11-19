@@ -5,9 +5,10 @@
 ---@class mare.EventEnvelope
 ---@field type string
 ---@field session_id? string
----@field session_epoch integer
----@field seq integer
+---@field session_epoch string
+---@field seq? integer
 ---@field turn_id? string
+---@field next? fun(data?: any): any
 
 ---@class mare.OnOptions
 ---@field prepend? boolean

@@ -337,7 +337,7 @@ pub(super) fn commit_entry_locked(
     payload: &Value,
     ignorable: bool,
     pre_encoded: Option<Arc<str>>,
-) {
+) -> Option<u64> {
     let seq = st.next_seq;
     let turn_id = payload_turn_id(payload);
     let wire_json = match pre_encoded {
@@ -346,7 +346,7 @@ pub(super) fn commit_entry_locked(
             Ok(wire) => wire,
             Err(_) => {
                 record_drop_for_matching_locked(st, event);
-                return;
+                return None;
             }
         },
     };
@@ -380,4 +380,5 @@ pub(super) fn commit_entry_locked(
             c.wake.notify_waiters();
         }
     }
+    Some(seq)
 }

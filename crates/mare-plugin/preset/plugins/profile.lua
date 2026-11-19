@@ -13,6 +13,8 @@ return {
 		ctx:on("request/build", function(req, next)
 			if type(next) == "function" then
 				req = next()
+			elseif type(next) == "table" and type(next.next) == "function" then
+				req = next.next()
 			end
 			local names, defs = {}, {}
 			for _, t in ipairs((type(req) == "table" and req.tools) or {}) do

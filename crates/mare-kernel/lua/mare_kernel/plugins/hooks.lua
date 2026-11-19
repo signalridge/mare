@@ -91,11 +91,25 @@ return function(prims, Service)
 	end
 
 	local function pack_args(rpc, conn_id, event, ...)
-		if conn_id then
-			return rpc.project(event, ...)
+		local n = select("#", ...)
+		if n > 0 and getmetatable((select(n, ...))) == "mare.EventEnvelope" then
+			n = n - 1
 		end
-		local args = table.pack(...)
-		args.n = nil
+		if conn_id then
+			if n == 0 then
+				return rpc.project(event)
+			end
+			local packed = table.pack(...)
+			return rpc.project(event, table.unpack(packed, 1, n))
+		end
+		if n == 0 then
+			return {}
+		end
+		local packed = table.pack(...)
+		local args = {}
+		for i = 1, n do
+			args[i] = packed[i]
+		end
 		return args
 	end
 
@@ -294,7 +308,8 @@ return function(prims, Service)
 		elseif mode == "waterfall" then
 			listener = function(...)
 				local n = select("#", ...)
-				local nextFn = select(n, ...)
+				local ev = select(n, ...)
+				local nextFn = (type(ev) == "table" and ev.next) or ev
 				if conn_id and rpc.revoked(conn_id, event) then
 					return nextFn()
 				end

@@ -63,8 +63,8 @@ impl Kernel {
             return;
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        self.tree_emit(event, args).await;
+        let ev = self.tap_event(event, &args).await;
+        self.tree_emit(event, &ev, args).await;
     }
 
     /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
@@ -75,8 +75,8 @@ impl Kernel {
             return Err(mlua::Error::runtime(reason));
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        self.tree_emit_checked(event, args).await
+        let ev = self.tap_event(event, &args).await;
+        self.tree_emit_checked(event, &ev, args).await
     }
 
     /// First listener returning a non-nil value wins.
@@ -89,8 +89,8 @@ impl Kernel {
             return Value::Nil;
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        self.tree_bail(event, None, args).await
+        let ev = self.tap_event(event, &args).await;
+        self.tree_bail(event, &ev, None, args).await
     }
 
     /// Each listener receives the current value (plus extra args) and may pass on a replacement.
@@ -114,8 +114,8 @@ impl Kernel {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
-        self.tap_event(event, &tapped).await;
-        self.tree_waterfall(event, value, extra, checked).await
+        let ev = self.tap_event(event, &tapped).await;
+        self.tree_waterfall(event, &ev, value, extra, checked).await
     }
 
     /// Convenience for Rust frontends: emit with a JSON payload.
@@ -150,4 +150,130 @@ pub(crate) fn record_event(name: &str) {
 /// The last ~50 kernel event names (oldest first).
 pub fn recent_events() -> Vec<String> {
     RECENT.lock().map(|r| r.iter().cloned().collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bus_and_policy_pass_single_payload_and_event_envelope() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+                kernel.enable_kernel_libs();
+                kernel
+                    .lua()
+                    .load("mare = mare or {}; mare.task = mare.task or { clock = function() return 0 end }; mare.log = mare.log or function() end")
+                    .exec()
+                    .unwrap();
+                let contracts: mlua::Table = kernel
+                    .lua()
+                    .load(
+                        r#"return {
+                            org = {
+                                methods = {},
+                                events = {
+                                    check = { mode = "policy", doc = "policy point" },
+                                    rw = { mode = "rewrite", doc = "rewrite point" },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.install_service_contracts(contracts).unwrap();
+                let _ = kernel.cordis_boot().unwrap();
+                tokio::task::yield_now().await;
+                kernel.set_session_identity(Some("sess-42".into()));
+                let (_, expected_epoch) = kernel.0.event_log.session_identity();
+                let mut cursor = kernel
+                    .0
+                    .event_log
+                    .open_cursor(std::sync::Arc::new(|name| (name == "notice").then_some(true)));
+                kernel.taps_changed();
+                let ctx = kernel.host_ctx().unwrap();
+                let owner = kernel.host_owner().unwrap();
+
+                let captured: mlua::Table = kernel
+                    .lua()
+                    .load(
+                        r#"
+                        CAPTURED = {}
+                        return CAPTURED
+                    "#,
+                    )
+                    .eval()
+                    .unwrap();
+
+                let notice_fn = kernel
+                    .lua()
+                    .load(
+                        r#"return function(data, ev)
+                            CAPTURED.notice = { data = data, ev = ev }
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.host_on(&ctx, owner, "notice", notice_fn, crate::HostOn::default()).unwrap();
+
+                let internal_fn = kernel
+                    .lua()
+                    .load(
+                        r#"return function(data, ev)
+                            CAPTURED.internal = { has_data = data ~= nil, ev = ev }
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.host_on(&ctx, owner, "internal/demo", internal_fn, crate::HostOn::default()).unwrap();
+
+                let wf_fn = kernel
+                    .lua()
+                    .load(
+                        r#"return function(data, ev)
+                            CAPTURED.wf = { data = data, ev = ev, has_next = type(ev) == "table" and type(ev.next) == "function" }
+                            local inner = ev.next({ val = data.val .. "+step" })
+                            return inner
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.host_on(&ctx, owner, "demo/wf", wf_fn, crate::HostOn::default()).unwrap();
+
+                kernel
+                    .emit_json(
+                        "notice",
+                        serde_json::json!({ "level": "info", "text": "hi", "turn_id": "t-7" }),
+                    )
+                    .await;
+                kernel.emit("internal/demo", MultiValue::new()).await;
+
+                let wf_in: mlua::Table = kernel.lua().load("return { val = 'base' }").eval().unwrap();
+                let wf_out = kernel.waterfall("demo/wf", Value::Table(wf_in), MultiValue::new()).await;
+                let wf_val: String = wf_out.as_table().unwrap().get("val").unwrap();
+                assert_eq!(wf_val, "base+step");
+
+                let _ = cursor.try_recv().unwrap().expect("cursor must receive notice");
+
+                let notice_ev: mlua::Table = captured.get::<mlua::Table>("notice").unwrap().get("ev").unwrap();
+                assert_eq!(notice_ev.get::<String>("type").unwrap(), "notice");
+                assert_eq!(notice_ev.get::<Option<String>>("session_id").unwrap().as_deref(), Some("sess-42"));
+                assert_eq!(notice_ev.get::<String>("session_epoch").unwrap(), expected_epoch);
+                assert_eq!(notice_ev.get::<Option<u64>>("seq").unwrap(), Some(1));
+                assert_eq!(notice_ev.get::<Option<String>>("turn_id").unwrap().as_deref(), Some("t-7"));
+
+                let internal_rec: mlua::Table = captured.get("internal").unwrap();
+                assert!(!internal_rec.get::<bool>("has_data").unwrap());
+                let internal_ev: mlua::Table = internal_rec.get("ev").unwrap();
+                assert_eq!(internal_ev.get::<String>("type").unwrap(), "internal/demo");
+                assert_eq!(internal_ev.get::<Option<u64>>("seq").unwrap(), None);
+
+                let wf_rec: mlua::Table = captured.get("wf").unwrap();
+                assert!(wf_rec.get::<bool>("has_next").unwrap());
+                let wf_ev: mlua::Table = wf_rec.get("ev").unwrap();
+                assert_eq!(wf_ev.get::<String>("type").unwrap(), "demo/wf");
+            })
+            .await;
+    }
 }

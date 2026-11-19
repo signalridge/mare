@@ -288,6 +288,14 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
             }
         })?,
     )?;
+    let w = weak.clone();
+    t.set(
+        "envelope",
+        lua.create_function(move |lua, (event, arg): (String, Value)| {
+            let mv = MultiValue::from_vec(vec![arg]);
+            kernel(&w)?.current_envelope(&event, &mv, None).to_lua(lua)
+        })?,
+    )?;
     // emitter() -> the owner id the running work acts for, or "host" (Rust and the root)
     t.set(
         "emitter",

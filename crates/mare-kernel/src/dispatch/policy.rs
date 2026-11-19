@@ -47,14 +47,17 @@ impl Kernel {
         // All policy operations use the same audit envelope; authorized hooks still get args.
         let audit = self.lua().create_table()?;
         audit.set("dispatch", "policy")?;
-        self.tap_event(event, &MultiValue::from_vec(vec![Value::Table(audit)])).await;
+        let mut ev = self.tap_event(event, &MultiValue::from_vec(vec![Value::Table(audit)])).await;
+        if ev.turn_id.is_none() {
+            ev.turn_id = crate::dispatch::tap::turn_id_from_args(&args);
+        }
         let lua = self.lua().clone();
         let args: Vec<Value> =
             args.into_iter().map(|v| mare_shared::lua::deep_clone_value(&lua, v)).collect::<mlua::Result<_>>()?;
         let mut fold = PolicyFoldState::new(lua, metadata)?;
         // the policy service's voters of this point
         for voter in super::policy_prims::service_list(self, "voters", event)? {
-            let vote = self.eval_voter(event, &voter, &args, &mut fold).await;
+            let vote = self.eval_voter(event, &voter, &args, &ev, &mut fold).await;
             if fold.apply_vote(&voter.owner, vote)? {
                 break;
             }
@@ -72,9 +75,9 @@ impl Kernel {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
-        self.tap_event(event, &tapped).await;
+        let ev = self.tap_event(event, &tapped).await;
         let rewriters = super::policy_prims::service_list(self, "rewriters", event)?;
-        self.rewrite_chain(event, rewriters, call).await
+        self.rewrite_chain(event, rewriters, call, &ev).await
     }
 }
 
@@ -627,13 +630,26 @@ impl Kernel {
         r
     }
 
-    async fn eval_voter(&self, point: &str, voter: &Voter, args: &[Value], fold: &mut PolicyFoldState) -> Vote {
+    async fn eval_voter(
+        &self,
+        point: &str,
+        voter: &Voter,
+        args: &[Value],
+        ev: &crate::dispatch::tap::EventEnvelope,
+        fold: &mut PolicyFoldState,
+    ) -> Vote {
         let fold_kind = fold.metadata.fold;
-        let cloned = args
-            .iter()
-            .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
-            .collect::<mlua::Result<Vec<_>>>()
-            .unwrap_or_else(|_| args.to_vec());
+        let mut cloned = if args.is_empty() {
+            vec![Value::Nil]
+        } else {
+            args.iter()
+                .map(|v| mare_shared::lua::deep_clone_value(self.lua(), v.clone()))
+                .collect::<mlua::Result<Vec<_>>>()
+                .unwrap_or_else(|_| args.to_vec())
+        };
+        if let Ok(ev_tbl) = ev.to_lua(self.lua()) {
+            cloned.push(Value::Table(ev_tbl));
+        }
         let call = mare_shared::lua::call_async::<Value>(self.lua(), &voter.f, MultiValue::from_vec(cloned));
         match self.call_voter(point, voter, call).await {
             Ok(v) => {
@@ -665,6 +681,7 @@ impl Kernel {
         point: &str,
         rewriters: Vec<Voter>,
         call: Table,
+        ev: &crate::dispatch::tap::EventEnvelope,
     ) -> mlua::Result<std::result::Result<Value, String>> {
         let lua = self.lua().clone();
         let mut args: Value = call.get("arguments")?;
@@ -675,7 +692,8 @@ impl Kernel {
                 copy.raw_set(k, v)?;
             }
             copy.raw_set("arguments", args.clone())?;
-            let fut = rewriter.f.call_async::<Value>(copy);
+            let ev_tbl = ev.to_lua(&lua)?;
+            let fut = rewriter.f.call_async::<Value>((copy, ev_tbl));
             match self.call_voter(point, &rewriter, fut).await {
                 Ok(Value::Nil) => {}
                 Ok(t @ Value::Table(_)) => args = t,
@@ -804,5 +822,71 @@ mod tests {
         let v_res = v_fold.finalize(false, None).unwrap();
         assert_eq!(v_res.get::<String>("decision").unwrap(), "ask");
         assert_eq!(v_res.get::<Option<String>>("reason").unwrap().as_deref(), Some("first · second"));
+    }
+
+    #[tokio::test]
+    async fn eval_voter_and_rewrite_chain_pass_single_payload_and_event_envelope() {
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        kernel.set_session_identity(Some("sess-pol".into()));
+        let (_, epoch) = kernel.0.event_log.session_identity();
+        let lua = kernel.lua();
+        let contracts: Table = lua
+            .load(
+                r#"return {
+                    org = {
+                        methods = {},
+                        events = {
+                            gate = { mode = "policy", doc = "gate" },
+                            rw = { mode = "rewrite", doc = "rw" },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        kernel.install_service_contracts(contracts).unwrap();
+
+        let captured: Table = lua.load("CAP = {}; return CAP").eval().unwrap();
+        let voter_fn: Function = lua
+            .load("return function(data, ev) CAP.voter = { data = data, ev = ev }; return 'allow' end")
+            .eval()
+            .unwrap();
+        let voter = Voter { f: voter_fn, owner: "plug".into(), timeout: None };
+        let arg: Table = lua.load("return { item = 'y', turn_id = 't-3' }").eval().unwrap();
+        let ev = crate::dispatch::tap::EventEnvelope {
+            event: "org/gate".into(),
+            session_id: Some("sess-pol".into()),
+            session_epoch: epoch.clone(),
+            seq: None,
+            turn_id: Some("t-3".into()),
+        };
+        let mut fold = PolicyFoldState::new(lua.clone(), kernel.policy_metadata("org/gate")).unwrap();
+        let vote = kernel.eval_voter("org/gate", &voter, &[Value::Table(arg)], &ev, &mut fold).await;
+        assert_eq!(vote.decision, "allow");
+        let v_ev: Table = captured.get::<Table>("voter").unwrap().get("ev").unwrap();
+        assert_eq!(v_ev.get::<String>("type").unwrap(), "org/gate");
+        assert_eq!(v_ev.get::<Option<String>>("session_id").unwrap().as_deref(), Some("sess-pol"));
+        assert_eq!(v_ev.get::<String>("session_epoch").unwrap(), epoch);
+        assert_eq!(v_ev.get::<Option<String>>("turn_id").unwrap().as_deref(), Some("t-3"));
+        assert_eq!(v_ev.get::<Option<u64>>("seq").unwrap(), None);
+
+        let rw_fn: Function = lua
+            .load("return function(data, ev) CAP.rw = { data = data, ev = ev }; return { extra = true } end")
+            .eval()
+            .unwrap();
+        let rewriter = Voter { f: rw_fn, owner: "plug".into(), timeout: None };
+        let call: Table = lua.load("return { name = 't', arguments = {} }").eval().unwrap();
+        let rw_ev = crate::dispatch::tap::EventEnvelope {
+            event: "org/rw".into(),
+            session_id: Some("sess-pol".into()),
+            session_epoch: epoch.clone(),
+            seq: None,
+            turn_id: None,
+        };
+        let rw_res = kernel.rewrite_chain("org/rw", vec![rewriter], call, &rw_ev).await.unwrap().unwrap();
+        assert!(rw_res.as_table().unwrap().get::<bool>("extra").unwrap());
+        let r_ev: Table = captured.get::<Table>("rw").unwrap().get("ev").unwrap();
+        assert_eq!(r_ev.get::<String>("type").unwrap(), "org/rw");
+        assert_eq!(r_ev.get::<Option<String>>("session_id").unwrap().as_deref(), Some("sess-pol"));
     }
 }

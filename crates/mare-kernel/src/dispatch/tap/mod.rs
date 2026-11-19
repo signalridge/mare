@@ -30,7 +30,9 @@ use crate::Kernel;
 use crate::dispatch::runtime_fields::project_tap_arg;
 
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
-use log::{EventLogInner, EventLogState, format_session_epoch, latest_session_epoch_and_tail, rotate_epoch};
+use log::{
+    EventLogInner, EventLogState, format_session_epoch, latest_session_epoch_and_tail, payload_turn_id, rotate_epoch,
+};
 
 /// Default maximum number of entries retained in a session's in-memory event log.
 pub const SESSION_LOG_CAPACITY: usize = 4096;
@@ -91,6 +93,66 @@ impl TapEvent {
             data: self.payload.clone(),
         }
     }
+}
+
+/// Runtime envelope passed as the 2nd argument (`ev`) to bus/policy listeners (`fn(data, ev)`).
+#[derive(Clone, Debug)]
+pub(crate) struct EventEnvelope {
+    pub event: String,
+    pub session_id: Option<String>,
+    pub session_epoch: String,
+    pub seq: Option<u64>,
+    pub turn_id: Option<String>,
+}
+
+impl EventEnvelope {
+    /// Materialize this envelope as a Lua table tagged with metatable `"mare.EventEnvelope"`.
+    pub(crate) fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
+        const MT_KEY: &str = "mare.EventEnvelope.mt";
+        let mt: mlua::Table = match lua.named_registry_value::<mlua::Table>(MT_KEY) {
+            Ok(mt) => mt,
+            Err(_) => {
+                let mt = lua.create_table()?;
+                mt.set("__metatable", "mare.EventEnvelope")?;
+                lua.set_named_registry_value(MT_KEY, mt.clone())?;
+                mt
+            }
+        };
+        let t = lua.create_table()?;
+        t.set("type", self.event.as_str())?;
+        if let Some(session_id) = &self.session_id {
+            t.set("session_id", session_id.as_str())?;
+        }
+        t.set("session_epoch", self.session_epoch.as_str())?;
+        if let Some(seq) = self.seq {
+            t.set("seq", seq)?;
+        }
+        if let Some(turn_id) = &self.turn_id {
+            t.set("turn_id", turn_id.as_str())?;
+        }
+        t.set_metatable(Some(mt))?;
+        Ok(t)
+    }
+}
+
+/// Extract optional non-empty string `turn_id` from the first payload argument when it is a table.
+pub(crate) fn turn_id_from_args(args: &MultiValue) -> Option<String> {
+    let mlua::Value::Table(t) = args.front()? else { return None };
+    let Ok(Some(s)) = t.get::<Option<String>>("turn_id") else { return None };
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Strip a trailing `mare.EventEnvelope` table from `args` (if present).
+pub fn strip_event_envelope(args: MultiValue) -> MultiValue {
+    let mut vec: Vec<mlua::Value> = args.into_iter().collect();
+    if let Some(mlua::Value::Table(t)) = vec.last()
+        && let Some(mt) = t.metatable()
+        && mt.get::<Option<String>>("__metatable").ok().flatten().as_deref() == Some("mare.EventEnvelope")
+    {
+        vec.pop();
+    }
+    MultiValue::from_vec(vec)
 }
 
 /// Headless filter decision: whether an event is emitted (`selected`) and whether delivery is
@@ -416,25 +478,51 @@ impl Kernel {
         }
     }
 
+    /// In-process listener envelope metadata (`mare.EventEnvelope`), constructed alongside tap admission.
+    pub(crate) fn current_envelope(&self, event: &str, args: &MultiValue, seq: Option<u64>) -> EventEnvelope {
+        let (session_id, session_epoch) = self.0.event_log.session_identity();
+        let turn_id = turn_id_from_args(args);
+        EventEnvelope { event: event.to_owned(), session_id, session_epoch, seq, turn_id }
+    }
+
     /// Encode Lua arguments once and admit the event into the bounded session event log.
     ///
     /// Oversized or unencodable events never enter the log and take no `seq`: instead matching
     /// external stream consumers record `Dropped`, and errors are never thrown back to the emitter.
-    pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) {
+    pub(crate) async fn tap_event(&self, event: &str, args: &MultiValue) -> EventEnvelope {
+        let (session_id, session_epoch) = self.0.event_log.session_identity();
         if !self.0.event_log.tapped(event) {
-            return;
+            return EventEnvelope {
+                event: event.to_owned(),
+                session_id,
+                session_epoch,
+                seq: None,
+                turn_id: turn_id_from_args(args),
+            };
         }
         let payload = match project_tap_arg(self.lua(), args) {
             Ok(payload) => payload,
             Err(err) => {
                 self.0.event_log.record_refusal_drop(event);
                 self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err.to_string());
-                return;
+                return EventEnvelope {
+                    event: event.to_owned(),
+                    session_id,
+                    session_epoch,
+                    seq: None,
+                    turn_id: turn_id_from_args(args),
+                };
             }
         };
+        let turn_id = payload_turn_id(&payload).or_else(|| turn_id_from_args(args));
         let scope = mare_protocol::event_registry::scope_of(event).or_else(|| self.contract_event_scope(event));
-        if let Err(err) = self.0.event_log.admit_json_scoped(event, payload, scope).await {
-            self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
-        }
+        let seq = match self.0.event_log.admit_json_scoped_seq(event, payload, scope).await {
+            Ok(seq) => seq,
+            Err(err) => {
+                self.handler_failed("kernel", &format!("event tap for `{event}`"), None, &err);
+                None
+            }
+        };
+        EventEnvelope { event: event.to_owned(), session_id, session_epoch, seq, turn_id }
     }
 }

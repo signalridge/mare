@@ -254,8 +254,13 @@ return function(prims, Service, bus)
 
 	function Policy:decide(point, args, options)
 		require_point(prims.policy.points, "policy", point)
-		args = args or {}
-		return prims.policy.decide(point, options, table.unpack(args, 1, args.n or #args))
+		if args == nil then
+			return prims.policy.decide(point, options, nil)
+		end
+		if type(args) == "table" and (args.n ~= nil or args[1] ~= nil) then
+			return prims.policy.decide(point, options, table.unpack(args, 1, args.n or #args))
+		end
+		return prims.policy.decide(point, options, args)
 	end
 
 	-- one result (a contract method settles to one value): a failed rewrite is not an error of the
