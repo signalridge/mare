@@ -639,6 +639,7 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
         callback: String,
         call_id: Option<String>,
         arguments: J,
+        update: Option<mpsc::Sender<J>>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<J, mare_kernel::ServiceCallError>>>> {
         let conn = self.0.clone();
         Box::pin(async move {
@@ -662,8 +663,36 @@ impl mare_kernel::CallbackChannel for ConnCallbacks {
                 arguments,
             })
             .map_err(|error| mare_kernel::ServiceCallError::Result(error.to_string()))?;
-            conn.call_result(methods::CALLBACK_CALL, params, Some(conn.timeout.get())).await
+            conn.call_result_with_updates(methods::CALLBACK_CALL, params, Some(conn.timeout.get()), update).await
         })
+    }
+}
+
+/// Forward a `callback.update { id, partial }` client notification to the matching active
+/// `callback.call` request (`Codex` `OutgoingMessageSender` pending request lookup by `RequestId`).
+pub(super) fn handle_callback_update(conn: &Conn, params: proto::CallbackUpdateParams) {
+    if conn.closed.get() || conn.shutdown.get() || conn.output_lost.get() || !conn.caps.borrow().callbacks {
+        return;
+    }
+    let key = match &params.id {
+        RequestId::String(s) => s.clone(),
+        RequestId::Number(n) => n.to_string(),
+    };
+    let tx = {
+        let pending = conn.pending.borrow();
+        let Some(entry) = pending.get(&key) else {
+            return;
+        };
+        if entry.method != methods::CALLBACK_CALL {
+            return;
+        }
+        let Some(tx) = entry.update_tx.as_ref() else {
+            return;
+        };
+        tx.clone()
+    };
+    if let Err(err) = tx.try_send(params.partial) {
+        tracing::debug!("rpc: dropping callback.update for {key}: {err}");
     }
 }
 

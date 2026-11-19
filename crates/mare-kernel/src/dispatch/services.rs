@@ -84,12 +84,55 @@ impl Kernel {
     /// Install built-in contracts before plugins start; they cannot be replaced by providers.
     pub fn install_service_contracts(&self, contracts: Table) -> mlua::Result<()> {
         let contracts = parse_contracts(self.lua(), Value::Table(contracts))?;
+        for (name, contract) in &contracts {
+            if let Some(owner) = &contract.owner
+                && !contracts.contains_key(owner)
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "event-only contract `{name}` names unknown built-in owner service `{owner}`"
+                )));
+            }
+        }
         let mut st = self.st();
         if !st.services.is_empty() || !st.contracts.is_empty() {
             return Err(mlua::Error::runtime("service contracts must be installed before services"));
         }
         st.contracts = contracts;
         Ok(())
+    }
+
+    /// Runtime event declarations merged across `protocol_events!`, built-in contracts, and
+    /// currently loaded plugin contracts (`events.list`, SPEC §5.8.3).
+    pub fn list_events(&self) -> Vec<mare_protocol::EventInfo> {
+        let mut out = mare_protocol::event_registry::list_events();
+        let mut seen: BTreeSet<String> = out.iter().map(|info| info.name.clone()).collect();
+        let st = self.st();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            if seen.insert(spec.name.clone()) {
+                out.push(spec.to_info());
+            }
+        }
+        out
+    }
+
+    /// Currently active contract event specs (`contracts.<root>.events`) keyed by full event name.
+    pub fn contract_events(&self) -> std::collections::BTreeMap<String, super::contracts::EventSpec> {
+        let mut out = std::collections::BTreeMap::new();
+        let st = self.st();
+        for spec in st
+            .contracts
+            .values()
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            out.entry(spec.name.clone()).or_insert_with(|| spec.clone());
+        }
+        out
     }
 
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
@@ -194,10 +237,16 @@ impl Kernel {
                     && one.errors == two.errors
                     && one.essential == two.essential
                     && one.poisoned_allow == two.poisoned_allow
+                    && one.owner == two.owner
+                    && one.events == two.events
                     // an empty full contract is not the empty name-only form (its proxy guards)
                     && one.full == two.full
             };
             let contract = match (declarations.as_slice(), options.contract.as_ref()) {
+                ([one], _) if one.owner.is_some() => Err(format!(
+                    "`{name}` is an event-only contract owned by `{}`",
+                    one.owner.as_deref().unwrap_or_default()
+                )),
                 ([one], Some(proposed)) if !same(one, proposed) => {
                     Err(format!("service `{name}` contract cannot be replaced"))
                 }

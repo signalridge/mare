@@ -4094,6 +4094,10 @@
               "on_error": {
                 "$ref": "#/methods/events.list/result/$defs/EventOnError"
               },
+              "public": {
+                "type": "boolean",
+                "default": true
+              },
               "doc": {
                 "type": "string"
               },
@@ -5905,6 +5909,37 @@
         "streamId",
         "event"
       ]
+    },
+    "callback.update": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "CallbackUpdateParams",
+      "description": "`callback.update`: client → server notification streaming a partial update for an in-flight\n`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/clientNotifications/callback.update/$defs/RequestId"
+        },
+        "partial": true
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "partial"
+      ],
+      "$defs": {
+        "RequestId": {
+          "description": "Request id: number or string.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      }
     }
   },
   "notifications": {

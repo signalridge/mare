@@ -237,7 +237,9 @@ fn rpc_has_no_domain_methods_outside_contracts() {
 /// (a provider that does not implement its contract is refused and reported).
 fn provider_problems(host: &mare_host::Host) -> Vec<String> {
     let mut problems: Vec<String> = contracts()
-        .keys()
+        .iter()
+        .filter(|(_, c)| c.owner.is_none())
+        .map(|(name, _)| name)
         .filter(|name| host.kernel.service(name).is_none())
         .map(|name| format!("no built-in provider for `{name}`"))
         .collect();
@@ -905,6 +907,18 @@ fn generated_luals_are_current() {
             assert!(expected.contains(&path), "{} has no contract behind it", path.display());
         }
     }
+    // C6: generated event declarations (`types/mare/events.gen.lua`) stay byte-for-byte current.
+    let events_path = preset().join("types/mare/events.gen.lua");
+    let events_text = mare_kernel::contracts::luals_events(&contracts());
+    if std::env::var_os("UPDATE_GENERATED").is_some() {
+        std::fs::write(&events_path, &events_text).unwrap();
+    }
+    let events_current = std::fs::read_to_string(&events_path).unwrap_or_default();
+    assert!(
+        events_current == events_text,
+        "{} is stale: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current",
+        events_path.display()
+    );
 }
 
 /// Counter-test: changing only a parameter's or the result's type (not a method name) changes

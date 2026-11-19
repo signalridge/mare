@@ -52,6 +52,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/subagent.lua", mare_macro::preset_text!("types/mare/subagent.lua")),
         ("mare/config.lua", mare_macro::preset_text!("types/mare/config.lua")),
         ("mare/events.lua", mare_macro::preset_text!("types/mare/events.lua")),
+        ("mare/events.gen.lua", mare_macro::preset_text!("types/mare/events.gen.lua")),
         ("mare/flags.lua", mare_macro::preset_text!("types/mare/flags.lua")),
         ("mare/fs.lua", mare_macro::preset_text!("types/mare/fs.lua")),
         ("mare/host/prims.lua", mare_macro::preset_text!("types/mare/host/prims.lua")),
@@ -158,11 +159,13 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
     ]
 }
 
-/// Built-in service method contracts, loaded by the host before plugin activation.
+/// Built-in service method and event contracts, loaded by the host before plugin activation.
 pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     use std::fmt::Write as _;
-    // one manifest from the per-service files: schema.lua's helpers and types are passed to each
+    // one manifest from the per-service files: schema.lua's helpers and expanded protocol
+    // components (no $ref, SPEC §5.8.3) are passed to each contract file as `(S, C)`
     let schema = mare_macro::preset_text!("types/mare/services/contracts/schema.lua");
+    let components = mare_kernel::contracts::protocol_components_lua();
     let parts = [
         mare_macro::preset_text!("types/mare/services/contracts/baseline.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/names.lua"),
@@ -188,11 +191,12 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
         mare_macro::preset_text!("types/mare/services/contracts/web.lua"),
         mare_macro::preset_text!("types/mare/services/contracts/session.lua"),
     ];
-    let mut chunk = format!("local S = (function(...)\n{schema}\nend)()\nlocal contracts = {{}}\n");
+    let mut chunk =
+        format!("local S = (function(...)\n{schema}\nend)()\nlocal C = {components}\nlocal contracts = {{}}\n");
     for part in parts {
         let _ = writeln!(
             chunk,
-            "for name, contract in pairs((function(...)\n{part}\nend)(S)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
+            "for name, contract in pairs((function(...)\n{part}\nend)(S, C)) do\n  assert(contracts[name] == nil, 'contract ' .. name .. ' is declared twice')\n  contracts[name] = contract\nend"
         );
     }
     chunk.push_str("return contracts\n");

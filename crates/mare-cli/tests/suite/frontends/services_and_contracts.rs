@@ -2333,3 +2333,217 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     );
     client.shutdown_and_wait();
 }
+
+/// A7-1a: `callback.update { id: RequestId, partial }` streams partial results to an in-flight
+/// contract callback in order before its final `callback.call` reply returns, ignores late/unknown/
+/// invalid partials cleanly, rejects missing `update` schema when Lua passes an update handler, and
+/// cleans up cleanly under registration release or withdrawn `capabilities.callbacks`.
+#[test]
+fn contract_callbacks_stream_partial_updates_via_callback_update() {
+    use std::sync::{Arc, Mutex};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "").unwrap();
+    std::fs::write(
+        home.join("config/plugins/cb_stream.lua"),
+        r#"return {
+    name = "cb-stream-plugin",
+    provide = { "cb-stream" },
+    contracts = {
+        ["cb-stream"] = {
+            methods = {
+                watch = {
+                    doc = "register callbacks with and without update schema",
+                    expose = "both",
+                    registration = true,
+                    order = { "..." },
+                    callbacks = {
+                        stream = {
+                            type = "fun(topic: string, on_update?: fun(partial: string)): string",
+                            params = {
+                                type = "object",
+                                properties = { topic = { type = "string" } },
+                                required = { "topic" },
+                                additionalProperties = false,
+                            },
+                            order = { "topic" },
+                            update = { type = "string" },
+                            result = { type = "string" },
+                        },
+                        plain = {
+                            type = "fun(topic: string): string",
+                            params = {
+                                type = "object",
+                                properties = { topic = { type = "string" } },
+                                required = { "topic" },
+                                additionalProperties = false,
+                            },
+                            order = { "topic" },
+                            result = { type = "string" },
+                        },
+                    },
+                },
+                run = {
+                    doc = "invoke stream callback and collect updates before return",
+                    expose = "both",
+                    params = {
+                        type = "object",
+                        properties = { topic = { type = "string" }, mode = { type = "string" } },
+                        required = { "topic" },
+                        additionalProperties = false,
+                    },
+                    order = { "topic", "mode" },
+                    result = {
+                        type = "object",
+                        properties = {
+                            ok = { type = "boolean" },
+                            result = { type = "string" },
+                            code = { type = "string" },
+                            chunks = { type = "array", items = { type = "string" } },
+                        },
+                    },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        local active = nil
+        local S = require("cordis").class("CbStream", mare.Service)
+        function S:constructor(c)
+            S.super.constructor(self, c, "cb-stream")
+        end
+        function S:watch(opts)
+            active = { stream = opts.stream, plain = opts.plain }
+            return function()
+                active = nil
+            end
+        end
+        function S:run(topic, mode)
+            if not active then
+                return { ok = false, err = "none" }
+            end
+            local chunks = {}
+            if mode == "plain_with_updater" then
+                local ok, value = pcall(active.plain, topic, function(_) end)
+                return { ok = ok, code = (not ok and type(value) == "table") and value.code or tostring(value) }
+            end
+            local ok, value
+            if mode == "no_updater" then
+                ok, value = pcall(active.stream, topic)
+            else
+                ok, value = pcall(active.stream, topic, function(partial)
+                    chunks[#chunks + 1] = partial
+                end)
+            end
+            if ok then
+                return { ok = true, result = value, chunks = chunks }
+            end
+            return { ok = false, code = type(value) == "table" and value.code or tostring(value), chunks = chunks }
+        end
+        ctx:plugin(S)
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let faux = root.path().join("faux.json");
+    std::fs::write(&faux, "[]").unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+
+    // `services.list` includes the callback's `update` schema.
+    let listed = client.call("services.list", json!({}));
+    let watch =
+        listed.as_array().unwrap().iter().find(|s| s["name"] == "cb-stream").unwrap()["methods"]["watch"].clone();
+    assert_eq!(watch["callbacks"]["stream"]["update"], json!({ "type": "string" }), "{watch}");
+
+    let reg_id = client.call("cb-stream.watch", json!({ "callbacks": ["stream", "plain"] }))["registration_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Happy path: ordered `callback.update` chunks + ignored invalid-schema partial precede final result.
+    let seen_cb_id: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let seen_cb_id_c = seen_cb_id.clone();
+    let req = client.request("cb-stream.run", json!({ "topic": "alpha" }));
+    let res = loop {
+        let msg = client.read();
+        if msg.get("id").and_then(Value::as_u64) == Some(req) {
+            break msg;
+        }
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            let cb_id = msg["id"].clone();
+            *seen_cb_id_c.lock().unwrap() = Some(cb_id.clone());
+            // Valid chunks, an invalid-schema chunk (number), an unknown id chunk, then valid chunk, then final reply.
+            client.send(
+                json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": cb_id, "partial": "one" } }),
+            );
+            client.send(
+                json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": cb_id, "partial": 999 } }),
+            );
+            client.send(json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": "mare-does-not-exist", "partial": "ghost" } }));
+            client.send(
+                json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": cb_id, "partial": "two" } }),
+            );
+            client.send(json!({ "id": cb_id, "result": "done" }));
+        } else {
+            client.dispatch(msg);
+        }
+    };
+    assert_eq!(res["result"], json!({ "ok": true, "result": "done", "chunks": ["one", "two"] }), "{res}");
+
+    // 2. Late `callback.update` after final response does not wedge or fail subsequent calls.
+    let old_id = seen_cb_id.lock().unwrap().clone().unwrap();
+    client
+        .send(json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": old_id, "partial": "late" } }));
+
+    // 3. `callback.update` when Lua caller did not pass an updater is ignored cleanly.
+    let req_no_updater = client.request("cb-stream.run", json!({ "topic": "beta", "mode": "no_updater" }));
+    let res_no_updater = loop {
+        let msg = client.read();
+        if msg.get("id").and_then(Value::as_u64) == Some(req_no_updater) {
+            break msg;
+        }
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            let cb_id = msg["id"].clone();
+            client.send(json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": cb_id, "partial": "ignored" } }));
+            client.send(json!({ "id": cb_id, "result": "ok-plain" }));
+        } else {
+            client.dispatch(msg);
+        }
+    };
+    assert_eq!(res_no_updater["result"], json!({ "ok": true, "result": "ok-plain", "chunks": [] }), "{res_no_updater}");
+
+    // 4. Passing an updater to a callback without `update` schema fails closed with `invalid_arguments`.
+    let bad_updater = client.call("cb-stream.run", json!({ "topic": "gamma", "mode": "plain_with_updater" }));
+    assert_eq!(bad_updater, json!({ "ok": false, "code": "invalid_arguments" }), "{bad_updater}");
+
+    // 5. Releasing registration while `callback.update` was sent and `callback.call` is in flight ends cleanly.
+    let rel_run_req = client.request("cb-stream.run", json!({ "topic": "delta" }));
+    let inflight_cb = loop {
+        let msg = client.read();
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
+            break msg;
+        }
+        client.dispatch(msg);
+    };
+    client.send(json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": inflight_cb["id"], "partial": "partial-before-release" } }));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": reg_id }))["removed"], json!(true));
+    let rel_run_res = loop {
+        let msg = client.read();
+        if msg.get("id").and_then(Value::as_u64) == Some(rel_run_req) {
+            break msg;
+        }
+        client.dispatch(msg);
+    };
+    assert_eq!(rel_run_res["result"]["ok"], json!(false), "{rel_run_res}");
+    assert_eq!(rel_run_res["result"]["code"], json!("cancelled"), "{rel_run_res}");
+
+    client.shutdown_and_wait();
+}

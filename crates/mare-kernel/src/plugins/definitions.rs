@@ -1,9 +1,11 @@
 //! Evaluating plugin files into definitions (top-level guard) and keeping the definition set.
 
+use std::collections::HashMap;
+
 use mlua::{Lua, Table, Value};
 
 use crate::plugins::overrides;
-use crate::{Declared, Kernel, Origin, OverrideRefusal, PluginDef, PluginSource};
+use crate::{Declared, Kernel, Origin, OverrideRefusal, PluginDef, PluginSource, ServiceContract};
 
 /// What a plugin file's top level may read (SPEC §3.2.1: it may only `return { ... }`): the
 /// pure standard library, enough for constant tables built from other constants.
@@ -251,15 +253,39 @@ impl Kernel {
             Value::Nil => Default::default(),
             value => crate::dispatch::services::parse_contracts(&self.0.lua, value)?,
         };
-        for (service, contract) in &contracts {
-            if HOST_BUILTIN_SERVICES.contains(&service.as_str()) {
-                anyhow::bail!("plugin `{name}` cannot declare reserved host service `{service}` in `contracts`");
-            }
-            if self.st().contracts.contains_key(service) {
-                anyhow::bail!("plugin `{name}` cannot redeclare the built-in service contract `{service}`");
-            }
-            if src.origin != Origin::Builtin && contract.essential {
-                anyhow::bail!("plugin `{name}` cannot declare essential service `{service}`");
+        let is_third_party = src.origin != Origin::Builtin;
+        {
+            let st = self.st();
+            for (service, contract) in &contracts {
+                if HOST_BUILTIN_SERVICES.contains(&service.as_str()) {
+                    anyhow::bail!("plugin `{name}` cannot declare reserved host service `{service}` in `contracts`");
+                }
+                if st.contracts.contains_key(service) {
+                    anyhow::bail!("plugin `{name}` cannot redeclare the built-in service contract `{service}`");
+                }
+                if is_third_party && contract.essential {
+                    anyhow::bail!("plugin `{name}` cannot declare essential service `{service}`");
+                }
+                if !contract.events.is_empty()
+                    && crate::dispatch::contracts::is_protocol_reserved_event_root(
+                        service,
+                        contract.owner.as_deref().unwrap_or(service),
+                        is_third_party,
+                    )
+                {
+                    anyhow::bail!("plugin `{name}` cannot declare events under protocol-reserved root `{service}`");
+                }
+                for event_name in contract.events.values().map(|e| &e.name) {
+                    if st.contracts.values().flat_map(|c| c.events.values()).any(|e| &e.name == event_name) {
+                        anyhow::bail!("plugin `{name}` event `{event_name}` conflicts with built-in contract event");
+                    }
+                    if let Some(other) = st.defs.iter().find(|d| {
+                        d.name != name
+                            && d.contracts.values().flat_map(|c| c.events.values()).any(|e| &e.name == event_name)
+                    }) {
+                        anyhow::bail!("plugin `{name}` event `{event_name}` conflicts with plugin `{}`", other.name);
+                    }
+                }
             }
         }
         let provide = list("provide")?;
@@ -311,8 +337,10 @@ impl Kernel {
         let (_, refused) = overrides::merge(&mut out, defs);
         {
             let mut st = self.st();
-            st.defs = out;
-            st.problems.extend(refused.iter().map(OverrideRefusal::message));
+            let state = &mut *st;
+            Self::strip_conflicting_events(&state.contracts, &mut out, &mut state.problems);
+            state.defs = out;
+            state.problems.extend(refused.iter().map(OverrideRefusal::message));
         }
         self.sync_plugin_flags();
         refused
@@ -325,12 +353,42 @@ impl Kernel {
     pub fn merge_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
         let (replaced, refused) = {
             let mut st = self.st();
-            let (replaced, refused) = overrides::merge(&mut st.defs, defs);
-            st.problems.extend(refused.iter().map(OverrideRefusal::message));
+            let state = &mut *st;
+            let (replaced, refused) = overrides::merge(&mut state.defs, defs);
+            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
+            state.problems.extend(refused.iter().map(OverrideRefusal::message));
             (replaced, refused)
         };
         self.sync_plugin_flags();
         (replaced, refused)
+    }
+
+    fn strip_conflicting_events(
+        builtin: &std::collections::BTreeMap<String, ServiceContract>,
+        defs: &mut [PluginDef],
+        problems: &mut Vec<String>,
+    ) {
+        let mut owners: HashMap<String, String> = HashMap::new();
+        for (svc, contract) in builtin {
+            for spec in contract.events.values() {
+                owners.insert(spec.name.clone(), format!("built-in contract `{svc}`"));
+            }
+        }
+        for def in defs {
+            let plugin_name = def.name.clone();
+            for contract in def.contracts.values_mut() {
+                contract.events.retain(|_, spec| {
+                    if let Some(existing) = owners.get(&spec.name) {
+                        problems
+                            .push(format!("plugin `{plugin_name}` event `{}` conflicts with {existing}", spec.name));
+                        false
+                    } else {
+                        owners.insert(spec.name.clone(), format!("plugin `{plugin_name}`"));
+                        true
+                    }
+                });
+            }
+        }
     }
 
     pub fn def_names(&self) -> Vec<String> {

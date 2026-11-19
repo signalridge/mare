@@ -22,6 +22,35 @@ pub enum EventMode {
     Waterfall,
 }
 
+/// Execution scope of a registered event (`host`, `session`, or `turn`, SPEC §5.8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventScope {
+    Host,
+    #[default]
+    Session,
+    Turn,
+}
+
+impl EventScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Session => "session",
+            Self::Turn => "turn",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "host" => Some(Self::Host),
+            "session" => Some(Self::Session),
+            "turn" => Some(Self::Turn),
+            _ => None,
+        }
+    }
+}
+
 /// Stream delivery class under consumer backpressure (SPEC §5.8.3 parts 2 & 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -64,12 +93,17 @@ impl EventDefinition {
             ignorable: self.ignorable,
             retain: self.retain,
             on_error: self.on_error,
+            public: true,
             doc: self.doc.to_string(),
             data_schema: crate::schema::expand_local_refs((self.data_schema)()),
             result_schema: self.result_schema.map(|f| crate::schema::expand_local_refs(f())),
             example: (self.example)(),
         }
     }
+}
+
+fn default_public() -> bool {
+    true
 }
 
 /// Serialized event declaration returned by `events.list`.
@@ -81,6 +115,8 @@ pub struct EventInfo {
     pub ignorable: bool,
     pub retain: bool,
     pub on_error: EventOnError,
+    #[serde(default = "default_public")]
+    pub public: bool,
     pub doc: String,
     pub data_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]

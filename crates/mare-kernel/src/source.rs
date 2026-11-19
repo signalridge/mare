@@ -85,6 +85,11 @@ pub struct ServiceContract {
     pub essential: bool,
     /// Methods allowed when the session barrier is poisoned (`None`: service is not guarded).
     pub poisoned_allow: Option<BTreeSet<String>>,
+    /// When set, this entry is an event-only contract root (`contracts.<root>.events`) owned by
+    /// the named service (`owner = "<service>"`, SPEC §5.8.3).
+    pub owner: Option<String>,
+    /// Contract event declarations keyed by short kebab-name (`contracts.<root>.events`).
+    pub events: BTreeMap<String, crate::dispatch::contracts::EventSpec>,
 }
 
 /// A loaded (evaluated) plugin definition.

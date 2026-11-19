@@ -2070,6 +2070,16 @@ An event stream is incomplete and this connection will close.
 
 ## 通知（客户端 → mare）
 
+### `callback.update`
+
+`callback.update`: client → server notification streaming a partial update for an in-flight
+`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `RequestId` | 是 |  |
+| `partial` | `any` | 是 |  |
+
 ### `provider.stream_delta`
 
 | 字段 | 类型 | 必填 | 说明 |

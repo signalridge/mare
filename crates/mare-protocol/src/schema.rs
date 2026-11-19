@@ -1,27 +1,28 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams,
-    CancelRequestParams, CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EntryRenderParams,
-    EntryRendererParams, EventParams, EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams,
-    FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams,
-    FsWatchResult, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
-    HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult,
-    MarkdownPresentation, MarkdownRegisterTransformParams, MarkdownRegisterTransformResult,
-    MarkdownTransformCallParams, MarkdownTransformResult, McpElicitationParams, McpElicitationResult, Message,
-    ModelsListResult, OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams,
-    PeerInfo, PeerMessageParams, PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult,
-    ProviderRegisterParams, ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams,
-    ProviderUnregisterParams, ProviderUnregisterResult, QueueInputParams, RecordData, RenderCallbackResult,
-    SessionEntriesResult, SessionForkParams, SessionInfo, SessionMessagesResult, SessionNewParams, SessionRecordParams,
-    SessionRecordResult, SessionRecordsParams, SessionResumeParams, SessionRewindParams, StateCompareExchangeRequest,
-    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams,
-    ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams,
-    ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams,
-    UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams,
-    UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult,
-    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events,
-    headless, methods, mutation, services,
+    AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, Attachment, BaselineSnapshotParams,
+    CallbackCallParams, CallbackUpdateParams, CancelRequestParams, CompactParams, ConfigDescribeParams,
+    ConfigDescribeResult, ContentPart, EmptyParams, EntryRenderParams, EntryRendererParams, EventParams,
+    EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
+    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, HistoryEvent,
+    HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams, HistorySessionTrace,
+    HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult, MarkdownPresentation,
+    MarkdownRegisterTransformParams, MarkdownRegisterTransformResult, MarkdownTransformCallParams,
+    MarkdownTransformResult, McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult,
+    OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams, PeerInfo, PeerMessageParams,
+    PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams, ProviderRegistration,
+    ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams, ProviderUnregisterResult,
+    QueueInputParams, RecordData, RenderCallbackResult, SessionEntriesResult, SessionForkParams, SessionInfo,
+    SessionMessagesResult, SessionNewParams, SessionRecordParams, SessionRecordResult, SessionRecordsParams,
+    SessionResumeParams, SessionRewindParams, StateCompareExchangeRequest, StateCompareExchangeResult,
+    StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult,
+    ToolResultBlock, ToolResultContent, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult,
+    ToolsUnregisterParams, ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult,
+    UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult,
+    UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams,
+    UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams,
+    UiWidgetParams, events, headless, methods, mutation, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -32,7 +33,7 @@ pub(crate) fn s<T: JsonSchema>() -> Value {
 
 /// Expand all local `#/$defs/...` references in-place and remove `$defs` (SPEC §5.8.3 part 1:
 /// runtime event schemas are self-contained without `$ref`).
-pub(crate) fn expand_local_refs(mut root: Value) -> Value {
+pub fn expand_local_refs(mut root: Value) -> Value {
     fn inline(node: &mut Value, defs: &Value, visiting: &mut Vec<String>) {
         match node {
             Value::Object(obj) => {
@@ -78,6 +79,56 @@ pub(crate) fn expand_local_refs(mut root: Value) -> Value {
     let mut visiting = Vec::new();
     inline(&mut root, &defs, &mut visiting);
     root
+}
+
+/// Expanded protocol component schemas passed to contract files (`components` table, SPEC §5.8.3).
+/// Self-contained JSON Schemas normalized to the contract schema subset (no `$ref`, `$schema`, or `anyOf`).
+pub fn protocol_components() -> Value {
+    fn normalize(node: &mut Value) {
+        match node {
+            Value::Object(obj) => {
+                obj.remove("$schema");
+                obj.remove("format");
+                obj.remove("discriminator");
+                if let Some(any_of) = obj.remove("anyOf") {
+                    obj.entry("oneOf").or_insert(any_of);
+                }
+                for (key, child) in obj.iter_mut() {
+                    if matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
+                        continue;
+                    }
+                    normalize(child);
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr.iter_mut() {
+                    normalize(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    let strip = |v: Value| {
+        let mut expanded = expand_local_refs(v);
+        normalize(&mut expanded);
+        expanded
+    };
+    serde_json::json!({
+        "attachment": strip(s::<Attachment>()),
+        "content_part": strip(s::<ContentPart>()),
+        "tool_result_block": strip(s::<ToolResultBlock>()),
+        "tool_result_content": strip(s::<ToolResultContent>()),
+        "error": serde_json::json!({
+            "type": "object",
+            "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" },
+                "data": {}
+            },
+            "required": ["code", "message"],
+            "additionalProperties": false
+        }),
+    })
 }
 
 /// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
@@ -177,6 +228,7 @@ pub fn schema() -> Value {
         "clientNotifications": {
             TOOL_UPDATE: s::<ToolUpdateParams>(),
             PROVIDER_STREAM_DELTA: s::<ProviderStreamDeltaParams>(),
+            CALLBACK_UPDATE: s::<CallbackUpdateParams>(),
         },
         "notifications": {
             CANCEL_REQUEST: s::<CancelRequestParams>(),

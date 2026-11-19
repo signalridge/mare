@@ -41,6 +41,7 @@ use mare_shared::lua::{json_to_lua, lua_to_json};
 mod access;
 mod custom_messages;
 mod dispatch;
+mod envelope;
 mod forward_approvals;
 mod forward_ui;
 mod fs_rpc;
@@ -72,6 +73,14 @@ fn contract_methods() -> Result<std::collections::BTreeMap<String, J>> {
     Ok(mare_kernel::contracts::rpc_methods(&lua, contracts)?)
 }
 
+/// The static event catalog (`PROTOCOL_EVENTS` merged with built-in contract `events`).
+fn static_events() -> Result<std::collections::BTreeMap<String, J>> {
+    let lua = mlua::Lua::new();
+    let contracts: Value =
+        lua.load(mare_plugin::service_contracts_lua().as_ref()).set_name("@builtin/service-contracts").eval()?;
+    Ok(mare_kernel::contracts::rpc_events(&lua, contracts)?)
+}
+
 pub fn schema_text() -> Result<String> {
     let mut catalog = proto::schema();
     let methods = catalog["methods"].as_object_mut().ok_or_else(|| anyhow::anyhow!("schema has no methods"))?;
@@ -79,6 +88,8 @@ pub fn schema_text() -> Result<String> {
         anyhow::ensure!(!methods.contains_key(&name), "contract method `{name}` collides with a protocol method");
         methods.insert(name, entry);
     }
+    let events: serde_json::Map<String, J> = static_events()?.into_iter().collect();
+    catalog["events"] = J::Object(events);
     let mut text = serde_json::to_string_pretty(&catalog)?;
     text.push('\n');
     Ok(text)
@@ -96,6 +107,7 @@ struct PendingRequest {
     method: String,
     tool_call_id: Option<String>,
     params: J,
+    update_tx: Option<mpsc::Sender<J>>,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
 }
 type Pending = RefCell<HashMap<String, PendingRequest>>;
@@ -601,7 +613,17 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_tagged(method, None, params, timeout).await
+        self.call_result_tagged(method, None, None, params, timeout).await
+    }
+
+    async fn call_result_with_updates(
+        &self,
+        method: &str,
+        params: J,
+        timeout: Option<Duration>,
+        update_tx: Option<mpsc::Sender<J>>,
+    ) -> Result<J, mare_kernel::ServiceCallError> {
+        self.call_result_tagged(method, None, update_tx, params, timeout).await
     }
 
     async fn call_with_timeout_tagged(
@@ -611,13 +633,14 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Option<J> {
-        self.call_result_tagged(method, tool_call_id, params, timeout).await.ok()
+        self.call_result_tagged(method, tool_call_id, None, params, timeout).await.ok()
     }
 
     async fn call_result_tagged(
         &self,
         method: &str,
         tool_call_id: Option<String>,
+        update_tx: Option<mpsc::Sender<J>>,
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
@@ -636,7 +659,13 @@ impl Conn {
         let (tx, rx) = oneshot::channel();
         self.pending.borrow_mut().insert(
             id.clone(),
-            PendingRequest { method: method.into(), tool_call_id, params: params.clone(), reply: tx },
+            PendingRequest {
+                method: method.into(),
+                tool_call_id,
+                params: params.clone(),
+                update_tx,
+                reply: tx,
+            },
         );
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));

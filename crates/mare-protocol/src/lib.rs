@@ -27,7 +27,7 @@ pub use state_namespace::{
 
 /// Single source of truth for protocol built-in public events (`protocol_events!`).
 pub mod event_registry;
-pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventsListResult};
+pub use event_registry::{EventDelivery, EventInfo, EventMode, EventOnError, EventScope, EventsListResult};
 /// Typed built-in event payloads.
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
@@ -49,7 +49,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-pub use schema::{schema, schema_text, validate_schema_at};
+pub use schema::{protocol_components, schema, schema_text, validate_schema_at};
 mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
@@ -362,6 +362,8 @@ pub mod methods {
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
     /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
     pub const CALLBACK_CALL: &str = "callback.call";
+    /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
+    pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
     pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
     pub const PROVIDER_STREAM: &str = "provider.stream";

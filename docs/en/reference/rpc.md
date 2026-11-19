@@ -2070,6 +2070,16 @@ An event stream is incomplete and this connection will close.
 
 ## Notifications (client → mare)
 
+### `callback.update`
+
+`callback.update`: client → server notification streaming a partial update for an in-flight
+`callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `RequestId` | yes |  |
+| `partial` | `any` | yes |  |
+
 ### `provider.stream_delta`
 
 | Field | Type | Required | Description |

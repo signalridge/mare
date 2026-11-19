@@ -6,10 +6,11 @@
 
 ## ctx
 
-定義元 `types/mare/services/ctx.lua`.
+定義元 `types/mare/events.gen.lua`, `types/mare/services/ctx.lua`.
 
 | | |
 |---|---|
+| `ctx:on(name, listener, options)` |  |
 | `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
 | `ctx:spawn(fn, ...)` | Run `fn(...)` as a task of this plugin, cancelled when the plugin is disposed. |

@@ -85,13 +85,17 @@ pub struct MethodSpec {
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
-/// from the provider's positional arguments via `order`), result schema, and optionality.
+/// from the provider's positional arguments via `order`), result schema, optionality, and optional
+/// incremental `update` schema (`callback.update`, A7-1a).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackSpec {
     pub luals: String,
     pub params: Json,
     pub order: Vec<String>,
     pub result: Json,
+    /// Optional schema of partial payloads sent via `callback.update { id, partial }` while this
+    /// callback is in flight.
+    pub update: Option<Json>,
     /// a JSON caller may leave it out (the provider then sees nil)
     pub optional: bool,
 }
@@ -196,15 +200,16 @@ impl MethodSpec {
                 .remote_callbacks
                 .iter()
                 .map(|(name, spec)| {
-                    (
-                        name.clone(),
-                        json!({
-                            "params": spec.params,
-                            "order": spec.order,
-                            "result": spec.result,
-                            "optional": spec.optional,
-                        }),
-                    )
+                    let mut cb = json!({
+                        "params": spec.params,
+                        "order": spec.order,
+                        "result": spec.result,
+                        "optional": spec.optional,
+                    });
+                    if let Some(update) = &spec.update {
+                        cb["update"] = update.clone();
+                    }
+                    (name.clone(), cb)
                 })
                 .collect();
             entry["callbacks"] = Json::Object(callbacks);
@@ -595,7 +600,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
 fn parse_callback(lua: &Lua, service: &str, method: &str, name: &str, entry: Table) -> mlua::Result<CallbackSpec> {
     for key in entry.clone().pairs::<String, Value>() {
         let key = key?.0;
-        if !matches!(key.as_str(), "type" | "params" | "order" | "result" | "optional") {
+        if !matches!(key.as_str(), "type" | "params" | "order" | "result" | "update" | "optional") {
             return Err(error(service, format!("`{method}` callback `{name}` has unknown field `{key}`")));
         }
     }
@@ -613,7 +618,22 @@ fn parse_callback(lua: &Lua, service: &str, method: &str, name: &str, entry: Tab
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
     };
     compile(service, &format!("{what} result"), &result_wrapper(&result))?;
-    Ok(CallbackSpec { luals, params, order, result, optional: entry.get::<Option<bool>>("optional")?.unwrap_or(false) })
+    let update = match entry.get::<Value>("update")? {
+        Value::Nil => None,
+        value => {
+            let schema = mare_shared::lua::strict_lua_to_json(lua, value)?;
+            compile(service, &format!("{what} update"), &result_wrapper(&schema))?;
+            Some(schema)
+        }
+    };
+    Ok(CallbackSpec {
+        luals,
+        params,
+        order,
+        result,
+        update,
+        optional: entry.get::<Option<bool>>("optional")?.unwrap_or(false),
+    })
 }
 
 /// The service's own error codes, `<service>.<name>` → `{doc, data?}` (`services.list`).
@@ -687,13 +707,42 @@ fn parse_essential(name: &str, contract: &Table) -> mlua::Result<bool> {
 
 fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceContract> {
     let essential = parse_essential(name, &contract)?;
-    if contract.contains_key("methods")? {
+    let has_methods = contract.contains_key("methods")?;
+    let has_legacy = contract.contains_key("required")?
+        || contract.contains_key("optional")?
+        || contract.contains_key("poisoned")?;
+    let has_events = contract.contains_key("events")?;
+    if !has_methods && !has_legacy && has_events {
+        for key in contract.clone().pairs::<String, Value>() {
+            let key = key?.0;
+            if !matches!(key.as_str(), "doc" | "events" | "owner" | "essential") {
+                return Err(error(name, format!("unknown field `{key}`")));
+            }
+        }
+        if essential {
+            return Err(error(name, "event-only contract root cannot be `essential`"));
+        }
+        let owner: String = contract
+            .get::<Option<String>>("owner")?
+            .filter(|s| service_name(s))
+            .ok_or_else(|| error(name, "event-only contract root must declare a valid `owner` service"))?;
+        if !name.is_empty()
+            && name.len() <= 64
+            && name.as_bytes()[0].is_ascii_lowercase()
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        {
+            let events = super::contract_events::parse_events(lua, name, &owner, contract.get("events")?)?;
+            return Ok(ServiceContract { doc: contract.get("doc")?, owner: Some(owner), events, ..Default::default() });
+        }
+        return Err(error(name, "event root names are lowercase letters, digits, `_` and `-`"));
+    }
+    if has_methods {
         if !service_name(name) {
             return Err(error(name, "service names are lowercase letters, digits, `_` and `-`"));
         }
         for key in contract.clone().pairs::<String, Value>() {
             let key = key?.0;
-            if !matches!(key.as_str(), "doc" | "methods" | "errors" | "essential") {
+            if !matches!(key.as_str(), "doc" | "methods" | "errors" | "essential" | "events") {
                 return Err(error(name, format!("unknown field `{key}`")));
             }
         }
@@ -722,6 +771,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
                 return Err(error(name, format!("`{method}` authorizes `{target}`, which is not a remote method")));
             }
         }
+        let events = super::contract_events::parse_events(lua, name, name, contract.get("events")?)?;
         let poisoned_allow = if methods.values().any(|spec| spec.poisoned.is_some()) {
             Some(
                 methods
@@ -743,11 +793,13 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             full: true,
             essential,
             poisoned_allow,
+            owner: None,
+            events,
         });
     }
     for key in contract.clone().pairs::<String, Value>() {
         let (key, _) = key?;
-        if !matches!(key.as_str(), "required" | "optional" | "essential" | "poisoned" | "spi") {
+        if !matches!(key.as_str(), "required" | "optional" | "essential" | "poisoned" | "spi" | "events") {
             return Err(error(name, format!("unknown field `{key}`")));
         }
     }
@@ -823,6 +875,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
         }
         _ => return Err(error(name, "`poisoned` must be a table")),
     };
+    let events = super::contract_events::parse_events(lua, name, name, contract.get("events")?)?;
     Ok(ServiceContract {
         required,
         optional,
@@ -832,6 +885,8 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
         full: false,
         essential,
         poisoned_allow,
+        owner: None,
+        events,
     })
 }
 
@@ -841,12 +896,19 @@ pub fn parse_contracts(lua: &Lua, value: Value) -> mlua::Result<BTreeMap<String,
         return Err(mlua::Error::runtime("service contracts must be a table"));
     };
     let mut out = BTreeMap::new();
+    let mut seen_events = BTreeSet::new();
     for entry in contracts.pairs::<String, Table>() {
         let (name, contract) = entry?;
         if name.is_empty() {
             return Err(mlua::Error::runtime("service contract name is empty"));
         }
-        out.insert(name.clone(), parse_one(lua, &name, contract)?);
+        let parsed = parse_one(lua, &name, contract)?;
+        for spec in parsed.events.values() {
+            if !seen_events.insert(spec.name.clone()) {
+                return Err(error(&name, format!("duplicate event `{}` across contracts", spec.name)));
+            }
+        }
+        out.insert(name, parsed);
     }
     Ok(out)
 }
@@ -863,6 +925,78 @@ pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String,
         }
     }
     Ok(out)
+}
+
+/// Event catalog entries for `mare rpc schema` (`PROTOCOL_EVENTS` merged with built-in contract `events`).
+pub fn rpc_events(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String, Json>> {
+    let mut out = BTreeMap::new();
+    for info in mare_protocol::event_registry::list_events() {
+        let key = info.name.clone();
+        out.insert(key, serde_json::to_value(info).map_err(mlua::Error::runtime)?);
+    }
+    for (_, contract) in parse_contracts(lua, contracts)? {
+        for spec in contract.events.values() {
+            if out.contains_key(&spec.name) {
+                return Err(mlua::Error::runtime(format!("event `{}` declared twice", spec.name)));
+            }
+            out.insert(spec.name.clone(), serde_json::to_value(spec.to_info()).map_err(mlua::Error::runtime)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Expanded protocol `components` JSON Schemas serialized as a Lua table expression (no `$ref`).
+pub fn protocol_components_lua() -> String {
+    fn write_lua(val: &Json, out: &mut String) {
+        use std::fmt::Write as _;
+        match val {
+            Json::Null => out.push_str("nil"),
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Number(n) => {
+                let _ = write!(out, "{n}");
+            }
+            Json::String(s) => {
+                out.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Json::Array(items) => {
+                out.push('{');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_lua(item, out);
+                }
+                out.push('}');
+            }
+            Json::Object(map) => {
+                out.push('{');
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push('[');
+                    write_lua(&Json::String(k.clone()), out);
+                    out.push_str("] = ");
+                    write_lua(v, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    let mut out = String::new();
+    write_lua(&mare_protocol::protocol_components(), &mut out);
+    out
 }
 
 /// Positional Lua arguments → the arguments object, the inverse of [`ADAPTER`]. Each parameter
@@ -1031,6 +1165,9 @@ return function(impl, args)
 end
 "#;
 
+pub use super::contract_events::{
+    CORE_ONLY_EVENT_ROOTS, EventRetain, EventScope, EventSpec, is_protocol_reserved_event_root, valid_event_kebab_name,
+};
 pub use super::luals::{luals_events, luals_schema_type, luals_types};
 
 #[cfg(test)]

@@ -21,6 +21,15 @@ pub struct CallbackCallParams {
     pub arguments: serde_json::Value,
 }
 
+/// `callback.update`: client → server notification streaming a partial update for an in-flight
+/// `callback.call` request identified by `id` (A7-1a, SPEC §5.8.1).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CallbackUpdateParams {
+    pub id: crate::RequestId,
+    pub partial: serde_json::Value,
+}
+
 // ---------------------------------------------------------------------------
 // providers.register / providers.unregister + provider.stream / provider.stream_delta
 // ---------------------------------------------------------------------------
