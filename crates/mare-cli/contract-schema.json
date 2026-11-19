@@ -255,6 +255,338 @@
       "type": "object"
     }
   },
+  "cells.cancel": {
+    "description": "Cancel an active cell owned by this caller.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "type": "object"
+    }
+  },
+  "cells.catalog": {
+    "description": "Discover tools currently callable from code cells, including the MCP codemode tier.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "declaration": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "output_schema": {
+                "type": "object"
+              },
+              "parameters": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "parameters",
+              "output_schema",
+              "declaration"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "cells.list": {
+    "description": "List cells owned by this caller.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cell_id": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "cell_id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "cells.reset": {
+    "description": "Cancel active cells owned by this caller and release caller-owned retained VM state.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "cells.start": {
+    "description": "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cell_id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "max_output_tokens": {
+          "type": "integer"
+        },
+        "state_owner": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "const": false,
+              "type": "boolean"
+            }
+          ]
+        },
+        "yield_time_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        },
+        "cell_id": {
+          "type": "string"
+        },
+        "content": {
+          "items": {},
+          "type": "array"
+        },
+        "error": {
+          "type": "string"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "result": {},
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "terminated"
+          ],
+          "type": "string"
+        },
+        "stop_unconfirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cell_id",
+        "status",
+        "content",
+        "cancelled",
+        "is_error"
+      ],
+      "title": "mare.CellResult",
+      "type": "object"
+    }
+  },
+  "cells.status": {
+    "description": "Status of the caller's cell environment.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "retains_state": {
+          "type": "boolean"
+        },
+        "running": {
+          "type": "integer"
+        },
+        "store_durable": {
+          "type": "boolean"
+        },
+        "stored_keys": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "stored_keys",
+        "retains_state",
+        "store_durable"
+      ],
+      "type": "object"
+    }
+  },
+  "cells.wait": {
+    "description": "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cell_id": {
+          "type": "string"
+        },
+        "max_output_tokens": {
+          "type": "integer"
+        },
+        "terminate": {
+          "type": "boolean"
+        },
+        "yield_time_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cell_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        },
+        "cell_id": {
+          "type": "string"
+        },
+        "content": {
+          "items": {},
+          "type": "array"
+        },
+        "error": {
+          "type": "string"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "result": {},
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "terminated"
+          ],
+          "type": "string"
+        },
+        "stop_unconfirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cell_id",
+        "status",
+        "content",
+        "cancelled",
+        "is_error"
+      ],
+      "title": "mare.CellResult",
+      "type": "object"
+    }
+  },
   "fs.list": {
     "description": "List directory entries filtered by the active sandbox read policy.",
     "params": {
@@ -2229,6 +2561,299 @@
       "required": [
         "data"
       ],
+      "type": "object"
+    }
+  },
+  "session.archive": {
+    "description": "Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "session.delete": {
+    "description": "Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "session.label_item": {
+    "description": "Set or clear a label on a session entry (defaults to the current leaf).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id"
+      ],
+      "type": "object"
+    }
+  },
+  "session.list": {
+    "description": "List saved sessions in the index, newest first.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "loaded": {
+          "type": "boolean"
+        },
+        "parent_session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "archived": {
+                "description": "Whether the session is archived in the index.",
+                "type": "boolean"
+              },
+              "created_at": {
+                "description": "Session creation timestamp in milliseconds.",
+                "type": "integer"
+              },
+              "cwd": {
+                "description": "Working directory of the session.",
+                "type": "string"
+              },
+              "ephemeral": {
+                "description": "Whether the session is running with persistence disabled.",
+                "type": "boolean"
+              },
+              "leaf_id": {
+                "description": "Current leaf entry id when loaded.",
+                "type": "string"
+              },
+              "loaded": {
+                "description": "Whether this session is loaded in the current host.",
+                "type": "boolean"
+              },
+              "name": {
+                "description": "Optional user-assigned or generated session name.",
+                "type": "string"
+              },
+              "parent_session_id": {
+                "description": "Parent or fork-origin session id, if any.",
+                "type": "string"
+              },
+              "path": {
+                "description": "On-disk JSONL file path when saved.",
+                "type": "string"
+              },
+              "session_id": {
+                "description": "Unique session id.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Live activity status when loaded.",
+                "enum": [
+                  "idle",
+                  "busy"
+                ],
+                "type": "string"
+              },
+              "updated_at": {
+                "description": "Last update timestamp in milliseconds.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session_id",
+              "cwd",
+              "loaded",
+              "created_at",
+              "updated_at"
+            ],
+            "title": "mare.Session",
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "session.unarchive": {
+    "description": "Restore an archived session (and its child agent sessions) by id, unique prefix, or path.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "session.update": {
+    "description": "Rename the open session (optionally guarded by expected_revision) and return its Session snapshot.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_revision": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
       "type": "object"
     }
   },
