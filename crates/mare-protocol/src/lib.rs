@@ -359,7 +359,6 @@ pub mod methods {
     pub const STATE_GET: &str = "state.get";
     pub const STATE_SNAPSHOT: &str = "state.snapshot";
     pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
-    pub const COMPACT: &str = "compact";
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
@@ -570,13 +569,6 @@ pub struct EmptyParams {}
 // ---------------------------------------------------------------------------
 // options / state / compaction
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CompactParams {
-    #[serde(default)]
-    pub instructions: Option<String>,
-}
 
 /// Interrupt the active turn and cancel any pending `tool.call`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

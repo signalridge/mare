@@ -421,7 +421,7 @@ async fn queued_side_commands_do_not_start_in_a_replaced_session() {
                 &h,
                 r#"
                 CALLS = 0
-                K.run = function() CALLS = CALLS + 1; return true end
+                K.run = function() CALLS = CALLS + 1; return { status = "compacted", tokens_before = 0, tokens_after = 0 } end
                 L.complete = function()
                     CALLS = CALLS + 1
                     return { stop_reason = "stop", content = { { type = "text", text = "answer" } } }

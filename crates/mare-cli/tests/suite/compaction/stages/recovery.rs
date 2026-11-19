@@ -21,7 +21,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         let (first, first_error, second, second_error, path, replies): (bool, String, bool, String, String, String) = eval(
             &h,
             r#"
-            local first, first_error = K:run()
+            local first, first_error = pcall(K.run, K)
             local replies, complete = {}, L.complete
             L.complete = function(self, req)
                 local res = complete(self, req)
@@ -30,7 +30,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
             end
             -- A smaller target now recompresses the checkpoint during model admission.
             local second, second_error = pcall(L.set_model, L, "faux/echo2")
-            return first == true, tostring(first_error), second == true, tostring(second_error), S:info().path, mare.json.encode(replies)"#,
+            return first and first_error.status == "compacted", tostring(first_error), second == true, tostring(second_error), S:info().path, mare.json.encode(replies)"#,
         )
         .await;
         assert!(first && second, "first: {first_error}; second: {second_error}; reply lengths: {replies}");
@@ -92,8 +92,8 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
+            local r = K:run(nil, { reason = "auto" })
+            return (r.status == "compacted" or r.status == "unchanged"), ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
         .await;
@@ -380,8 +380,8 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                end)
                local ok1, err1 = pcall(K.run, K, nil)
                fail_measure = false
-               local ok2, err2 = K:run()
-               return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages())"#,
+               local ok2, err2 = pcall(K.run, K)
+               return ok1, tostring(err1), ok2 and err2.status == "compacted", tostring(err2), mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(
@@ -432,9 +432,9 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local before_est = K:measure()
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
+               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
                local after_est = K:measure()
-               return ok == true, tostring(err), before_est, after_est"#,
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), before_est, after_est"#,
         )
         .await;
         assert!(
@@ -469,8 +469,8 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    return true
                end)
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
-               return ok == true, tostring(err)"#,
+               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err)"#,
         )
         .await;
         assert!(!ok_same, "overflow must NOT report progress when local estimate is unchanged: {err_same}");
@@ -504,9 +504,9 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local b = K:measure()
                U:set_context(50000)
-               local ok, err = K:run(nil, { reason = "overflow" })
+               local ok, err = pcall(K.run, K, nil, { reason = "overflow" })
                local a = K:measure()
-               return ok == true, tostring(err), b, a"#,
+               return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), b, a"#,
         )
         .await;
         assert!(a3 < b3, "expected tool result to shrink: {b3} -> {a3}");

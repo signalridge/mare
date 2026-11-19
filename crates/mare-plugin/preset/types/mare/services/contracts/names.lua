@@ -20,27 +20,6 @@ return {
 		optional = {},
 	},
 	["changes"] = { required = { "turns", "diffs", "rewind" }, optional = {} },
-	["compact"] = {
-		required = { "run", "register_stage", "measure", "abort" },
-		optional = { "threshold", "busy", "offload_images" },
-	},
-	["context"] = {
-		required = {
-			"section",
-			"remove",
-			"variable",
-			"system_prompt",
-			"replaced",
-			"files",
-			"skills",
-			"templates",
-			"expand_template",
-			"invalidate",
-			"suppress_runtime",
-			"preview",
-		},
-		optional = {},
-	},
 	["copy"] = { required = { "last", "text", "write", "response", "blocks", "align_tables" }, optional = {} },
 	["images"] = { required = { "show" }, optional = {} },
 	["permissions"] = {

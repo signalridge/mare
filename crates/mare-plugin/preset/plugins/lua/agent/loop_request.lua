@@ -307,8 +307,13 @@ return function(D)
 			local max_rounds = cfg.max_overflow_compactions or 3
 			if S.overflow_rounds < max_rounds then
 				S.overflow_rounds = S.overflow_rounds + 1
-				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
-				if ok then
+				local called, res = pcall(K.run, K, nil, {
+					cancel = function()
+						return S.token
+					end,
+					reason = "overflow",
+				})
+				if called and type(res) == "table" and res.status == "compacted" then
 					if message_started then
 						ctx.bus:emit("agent/message-end", { message = msg, id = message_id })
 					end

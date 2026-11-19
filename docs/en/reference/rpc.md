@@ -229,13 +229,27 @@ Result:
 |---|---|---|---|
 | `result` | `any` |  |  |
 
-### `compact`
+### compact
+
+#### `compact.run`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `instructions` | `string \| null` |  |  |
+| `instructions` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `reason` | `"manual" \| "auto" \| "overflow" \| "model_switch"` |  |  |
+| `summarize_only` | `boolean` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `OkResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `dropped` | `integer` |  |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | yes |  |
+| `summary` | `string` |  |  |
+| `tokens_after` | `integer` | yes |  |
+| `tokens_before` | `integer` | yes |  |
 
 ### config
 

@@ -64,8 +64,11 @@ async fn manual_compact_command_rewrites_history() {
         expose(&h);
         let before: i64 = eval(&h, "return #A:messages()").await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, after, text): (bool, i64, String) =
-            eval(&h, "local ok = K:run(); return ok == true, #A:messages(), mare.json.encode(A:messages())").await;
+        let (ok, after, text): (bool, i64, String) = eval(
+            &h,
+            "local r = K:run(); return r.status == 'compacted', #A:messages(), mare.json.encode(A:messages())",
+        )
+        .await;
         assert!(ok);
         assert!(after < before, "{before} → {after}");
         assert!(text.contains("MANUAL-SUMMARY"), "{text}");
@@ -223,8 +226,8 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
                 { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
             })
             local before = mare.json.encode(A:messages())
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
+            local ok, res = pcall(K.run, K, nil, { reason = "auto" })
+            return ok and res.status == "compacted", REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
         h.shutdown().await;
@@ -261,8 +264,8 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
             })
             A.busy = function() return true end
             local before = mare.json.encode(A:messages())
-            local ok = K:run(nil, { reason = "auto" })
-            return ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
+            local ok, res = pcall(K.run, K, nil, { reason = "auto" })
+            return ok and res.status == "compacted", REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
                 before == mare.json.encode(A:messages())"#,
         )
         .await;
@@ -286,7 +289,7 @@ async fn provider_usage_is_void_after_compaction() {
         exec(&h, r#"C.cordis:get("bus"):emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
         let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
-        let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(); return ok == true, K:measure()").await;
+        let (ok, fresh): (bool, i64) = eval(&h, "local r = K:run(); return r.status == 'compacted', K:measure()").await;
         assert!(ok);
         assert!(fresh < 90000, "the old high-water mark no longer applies (new context version): {fresh}");
         h.shutdown().await;
@@ -313,7 +316,7 @@ async fn a_prune_stays_persisted_when_the_later_summary_fails() {
         h.prompt("read big.txt", json!({})).await.unwrap();
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, text, path): (bool, String, String) =
-            eval(&h, "local ok = K:run(); return ok == true, mare.json.encode(A:messages()), S:info().path").await;
+            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:messages()), S:info().path").await;
         assert!(!ok, "the summary failed");
         assert!(
             text.contains("tool result middle pruned"),
@@ -340,7 +343,8 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, &long_history(3)).await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(); return ok == true, tostring(err)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = pcall(K.run, K); return ok and err.status == 'compacted', tostring(err)").await;
         assert!(!ok);
         assert!(err.contains("no pressure budget") && err.contains("headroom"), "{err}");
         // selecting the model reports it right away

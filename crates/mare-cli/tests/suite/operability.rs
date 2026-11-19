@@ -268,8 +268,8 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
                  { role = "user", content = { { type = "text", text = "NEW question" } } },
                  { role = "assistant", content = { { type = "text", text = "new answer" } } },
                }
-               local s, info = K:run("summarize the branch", { summarize_only = true, messages = msgs })
-               return s, info.dropped, #A:messages()"#,
+               local res = K:run("summarize the branch", { summarize_only = true, messages = msgs })
+               return res.summary, res.dropped, #A:messages()"#,
         )
         .await;
         assert!(summary.contains("BRANCH-SUMMARY"), "{summary}");
@@ -296,8 +296,8 @@ async fn branch_summary_rejects_a_tool_call_without_its_result() {
                local msgs = {
                  { role = "assistant", content = {{ type = "tool_call", id = "missing-result", name = "read", arguments = {} }} },
                }
-               local s, err, kind = K:run("summarize", { summarize_only = true, messages = msgs })
-               return s ~= nil, tostring(err), tostring(kind), n, #A:messages()"#,
+               local ok, res = pcall(K.run, K, "summarize", { summarize_only = true, messages = msgs })
+               return ok and res.summary ~= nil, ok and "" or res.message, (not ok and res.data and res.data.kind) or "", n, #A:messages()"#,
         )
         .await;
         assert!(!summary && error.contains("missing-result") && kind == "invalid_history", "{error}: {kind}");
@@ -326,10 +326,10 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
             r#"local msgs = {{ role = "user", content = {{ type = "text", text = "branch history" }} }}
                local event = {}
                local t = mare.task.spawn(function() mare.task.sleep(20) C.cordis:get("bus"):emit("key/interrupt", event) end)
-               local s, _, kind = K:run("summarize", { summarize_only = true, messages = msgs })
+               local ok1, r1 = pcall(K.run, K, "summarize", { summarize_only = true, messages = msgs })
                t:wait()
-               local next_summary = K:run("summarize", { summarize_only = true, messages = msgs })
-               return s ~= nil, tostring(kind), event.handled == true, tostring(next_summary), #A:messages()"#,
+               local next_res = K:run("summarize", { summarize_only = true, messages = msgs })
+               return ok1 and r1.summary ~= nil, tostring(not ok1 and r1.data and r1.data.kind or ""), event.handled == true, tostring(next_res.summary), #A:messages()"#,
         )
         .await;
         assert!(!first && kind == "cancelled" && handled, "{first} {kind} {handled}");

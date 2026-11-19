@@ -1081,16 +1081,6 @@ async fn handle(
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
         }
-        methods::COMPACT => {
-            let cp: proto::CompactParams = params(p).map_err(invalid)?;
-            if host.is_busy().await {
-                return Err(rpc_err(proto::ErrorCode::Internal, "agent is busy; cannot compact"));
-            }
-            let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
-                .await
-                .map_err(internal)?;
-            Ok(json!({ "ok": !r.is_null() && r != J::Bool(false) }))
-        }
         methods::SHUTDOWN => {
             conn.cancel_pending(None, "shutdown");
             conn.shutdown_requested.set(true);

@@ -100,8 +100,8 @@ return function(D)
 	require("compact.stages.remote")(SD)
 	require("compact.stages.local_summary")(SD)
 
-	--- run(instructions?, opts?) → true | nil, reason
-	--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual)}
+	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?} | nil, reason, kind
+	--- opts: {cancel (token or fun(): Token?), reason = "auto"|"overflow"|"manual" (default manual)}
 	--- auto stops as soon as the context is below the threshold; manual / overflow continue
 	--- until a summary stage succeeds (an overflow means the estimate can't be trusted). A
 	--- cancel, a policy refusal or a persistence failure stops at once.
@@ -110,16 +110,20 @@ return function(D)
 		if S.busy then
 			return nil, "already compacting"
 		end
+		local cancel = opts.cancel
+		if type(cancel) == "function" then
+			cancel = cancel()
+		end
 		-- summarize given messages without touching the context (/tree branch summaries, SPEC
 		-- §5.5.1 part four): the same budget and oldest-first protocol-unit dropping as the
-		-- local stage → summary, {dropped = n} | nil, err
+		-- local stage → { status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped } | nil, err
 		if opts.summarize_only then
 			local units = units_of(opts.messages or {})
 			if #units == 0 then
 				return nil, "nothing to summarize"
 			end
 			S.busy = true
-			S.token = opts.cancel or mare.task.token()
+			S.token = cancel or mare.task.token()
 			local ok, summary, dropped, kind = pcall(summarize, {}, units, instructions or "")
 			local cancelled = S.token:is_cancelled()
 			S.token = nil
@@ -134,13 +138,19 @@ return function(D)
 			if not summary then
 				return nil, dropped, kind
 			end
-			return summary, { dropped = #(dropped or {}) }
+			return {
+				status = "summarized",
+				tokens_before = 0,
+				tokens_after = 0,
+				summary = summary,
+				dropped = #(dropped or {}),
+			}
 		end
 		local reason = opts.reason or "manual"
 		if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
 			return nil, "agent is busy"
 		end
-		local my_token = opts.cancel or mare.task.token()
+		local my_token = cancel or mare.task.token()
 		local released = false
 		local function release_admission()
 			if released then
@@ -169,7 +179,7 @@ return function(D)
 			if handled == false then
 				return nil, "compaction cancelled by a plugin"
 			elseif handled ~= nil then
-				return true
+				return { status = "unchanged", tokens_before = before, tokens_after = before }
 			end
 		end
 		local st = {
@@ -180,7 +190,17 @@ return function(D)
 		}
 		local version_before = S.version
 		local local_before = estimate(messages())
-		local did, summarized, errs = false, false, {}
+		local did, summarized, errs, skips = false, false, {}, {}
+		local NO_OP_REASONS = {
+			["no old tool output to prune"] = true,
+			["pruning would save too little"] = true,
+			["no older images to offload"] = true,
+			["disabled"] = true,
+			["skipped: a focus needs the local summary"] = true,
+			["nothing to compact"] = true,
+			["model switches require a text summary"] = true,
+			["unsupported"] = true,
+		}
 		local ok, perr = pcall(function()
 			if my_token:is_cancelled() then
 				errs[#errs + 1] = "cancelled"
@@ -211,7 +231,12 @@ return function(D)
 							summarized = true
 						end
 					elseif why then
-						errs[#errs + 1] = name .. ": " .. tostring(why)
+						local note = name .. ": " .. tostring(why)
+						if NO_OP_REASONS[tostring(why)] then
+							skips[#skips + 1] = note
+						else
+							errs[#errs + 1] = note
+						end
 					end
 					if my_token:is_cancelled() then
 						errs[#errs + 1] = "cancelled"
@@ -295,7 +320,9 @@ return function(D)
 		else
 			success = summarized
 		end
-		local err = not success and (#errs > 0 and table.concat(errs, "; ") or "nothing to compact") or nil
+		local err = not success
+				and (#errs > 0 and table.concat(errs, "; ") or (#skips > 0 and table.concat(skips, "; ") or "nothing to compact"))
+			or nil
 		if st.exhausted and not success and reason == "auto" and not cancelled then
 			S.stalled = true
 			local oh = D.overhead(model)
@@ -348,9 +375,16 @@ return function(D)
 			S.warned_near = false
 		end
 		if not success then
+			if #errs == 0 and not cancelled and not st.exhausted and not st.stop and reason ~= "model_switch" then
+				return { status = "nothing_to_compact", tokens_before = before, tokens_after = after }
+			end
 			return nil, err, cancelled and "cancelled" or nil
 		end
-		return true
+		return {
+			status = (did or summarized or S.version > version_before) and "compacted" or "unchanged",
+			tokens_before = before,
+			tokens_after = after,
+		}
 	end
 
 	return {

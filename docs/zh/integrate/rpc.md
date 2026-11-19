@@ -116,7 +116,7 @@ proc.wait()
 | 分组 | 方法 |
 |---|---|
 | 会话 | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
-| 提示 | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
+| 提示 | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact.run` `{session_id, instructions?}` |
 | 状态 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 扩展 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |

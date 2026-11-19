@@ -229,13 +229,27 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `result` | `any` |  |  |
 
-### `compact`
+### compact
+
+#### `compact.run`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `instructions` | `string \| null` |  |  |
+| `instructions` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `reason` | `"manual" \| "auto" \| "overflow" \| "model_switch"` |  |  |
+| `summarize_only` | `boolean` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `OkResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `dropped` | `integer` |  |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | はい |  |
+| `summary` | `string` |  |  |
+| `tokens_after` | `integer` | はい |  |
+| `tokens_before` | `integer` | はい |  |
 
 ### config
 

@@ -41,29 +41,31 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 		sync_stage(name)
 		-- the stage goes with whoever registered it (the caller's fiber); the release is the
 		-- effect's disposer (ck2-interface §14.3)
+		local function dispose()
+			if entry.disposed then
+				return
+			end
+			entry.disposed = true
+			local current = stage_stacks[name]
+			if current then
+				for i = #current, 1, -1 do
+					if current[i] == entry then
+						table.remove(current, i)
+						break
+					end
+				end
+				if #current == 0 then
+					stage_stacks[name] = nil
+				end
+			end
+			sync_stage(name)
+		end
 		if caller and caller.effect then
 			return caller:effect(function()
-				return function()
-					if entry.disposed then
-						return
-					end
-					entry.disposed = true
-					local current = stage_stacks[name]
-					if current then
-						for i = #current, 1, -1 do
-							if current[i] == entry then
-								table.remove(current, i)
-								break
-							end
-						end
-						if #current == 0 then
-							stage_stacks[name] = nil
-						end
-					end
-					sync_stage(name)
-				end
+				return dispose
 			end, "compact stage " .. name)
 		end
+		return dispose
 	end
 end
 
@@ -179,11 +181,27 @@ function M.create(ctx, cfg, S, metrics)
 		return S.busy
 	end
 
-	--- run(instructions?, opts?) → true | nil, reason
-	--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual), summarize_only,
-	--- messages}; see lua/compact/stages.lua
+	local NOT_COMPACTED = {
+		__tostring = function(e)
+			return e.message
+		end,
+	}
+
+	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
+	--- opts: {cancel (token or function returning one), reason = "auto"|"overflow"|"manual"|"model_switch",
+	--- summarize_only, messages}; see lua/compact/stages.lua.
+	--- Failures raise `compact.not_compacted` with `{ data = { kind? } }`.
 	function compact.run(_, _, instructions, opts)
-		return I().run(instructions, opts)
+		local res, err, kind = I().run(instructions, opts)
+		if res == nil then
+			local e = setmetatable({
+				code = "compact.not_compacted",
+				message = tostring(err or "compaction failed"),
+				data = kind ~= nil and { kind = tostring(kind) } or {},
+			}, NOT_COMPACTED)
+			error(e, 0)
+		end
+		return res
 	end
 
 	-- a mare.Service (SPEC 3.2, CK-3)

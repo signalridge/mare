@@ -134,15 +134,6 @@ function SessionService:rewind_conversation(before, opts) end
 
 ---@class mare.ContextService
 local ContextService = {}
----@param def mare.PromptSection
----@return fun() release idempotent: withdraws this section (also when the caller is disposed)
-function ContextService:section(def) end
---- Hide the optional runtime-context sections (`runtime = true` and not `required = true`) in the
---- matching layer until the release is called or the caller is disposed; permissions and the
---- sandbox are unchanged.
----@param opts? {scope?: "global"|"user"|"agent", agent?: string}
----@return fun() release idempotent
-function ContextService:suppress_runtime(opts) end
 --- The prompt the live registry would build with the candidate `opts.sections` (without the
 --- caller's own sections when `opts.replace`, without the runtime sections when
 --- `opts.suppress_runtime`), through the `context/system` post-hook, and each section's place in
@@ -153,15 +144,6 @@ function ContextService:suppress_runtime(opts) end
 ---@param opts? {sections?: mare.PromptSection[], replace?: boolean, suppress_runtime?: boolean}
 ---@return mare.PromptPreview
 function ContextService:preview(model, agent, opts) end
---- Hide a section by name in every scope (global and agent-specific) until the caller is
---- disposed; sections registered under that name later stay hidden too.
----@param name string
-function ContextService:remove(name) end
---- A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is
---- disposed; registered twice is an error. Built in: model, provider, cwd, os, shell.
----@param name string
----@param fn fun(info: {agent?: string, model?: table, scope: string}): any
-function ContextService:variable(name, fn) end
 --- The assembled prompt (cached per model and agent); raises when it can't be built.
 --- `agent` defaults to this VM's own (a sub-agent's label, nil in the main session).
 ---@param model? mare.Model
@@ -176,6 +158,10 @@ function ContextService:replaced() end
 function ContextService:files() end
 ---@return {name: string, description: string, path: string}[]
 function ContextService:skills() end
+---@return {path: string, message: string, skipped?: boolean}[]
+function ContextService:skill_problems() end
+---@return table
+function ContextService:report() end
 --- Prompt templates (`<config dir>/prompts/*.md`, plus `.mare/prompts/*.md` in a trusted
 --- project; option `prompt_dirs`), each registered as `/name` unless a command with that name
 --- exists (pi prompt-templates.md).
@@ -203,13 +189,6 @@ function ContextService:invalidate() end
 --- budget is ≤ 0 is a configuration error (run returns it).
 ---@class mare.CompactService
 local CompactService = {}
----@async
----@param instructions? string extra focus for the summary
---- With `summarize_only`, summarize the given messages without changing the live context; the
---- result includes the number of oldest protocol units dropped to fit the summary budget.
----@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual", summarize_only?: boolean, messages?: table[]}
----@return boolean|string|nil result, string|{dropped: integer}|nil details, string|nil kind
-function CompactService:run(instructions, opts) end
 --- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order
 --- comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a
 --- summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run.

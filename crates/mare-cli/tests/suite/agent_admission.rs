@@ -395,8 +395,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         let (compact_ok, compact_err): (bool, String) = eval(
             &h,
             r#"
-            local ok, err = K:run()
-            return ok == true, tostring(err)
+            local ok, res = pcall(K.run, K)
+            return ok and res.status == "compacted", tostring(res)
         "#,
         )
         .await;
@@ -517,7 +517,10 @@ async fn agent_abort_cancels_in_progress_compaction() {
             C.cordis:on("compact/start", function() COMPACT_STARTED = true end)
             C.cordis:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
             mare.task.spawn(function()
-                COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run()
+                local ok, res = pcall(K.run, K)
+                COMPACT_OK = ok and res.status == "compacted"
+                COMPACT_ERR = not ok and tostring(res) or nil
+                COMPACT_KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
             end)
         "#,
         )
@@ -637,18 +640,18 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let started = inbox.reply(&mut lines, id);
     assert_eq!(started["result"]["started"], true, "{started}");
     inbox.event(&mut lines, "agent/stream");
-    let id = rpc.request("compact", json!({}));
+    let id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
     let compact_while_busy = inbox.reply(&mut lines, id);
-    assert!(
-        compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
-        "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
+    assert_eq!(
+        compact_while_busy["error"]["data"]["code"], "compact.not_compacted",
+        "RPC compact.run must be rejected while agent turn is busy: {compact_while_busy}"
     );
     let id = rpc.request("abort", json!({}));
     inbox.reply(&mut lines, id);
     inbox.event(&mut lines, "agent/end");
 
     // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
-    let compact_id = rpc.request("compact", json!({}));
+    let compact_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
     inbox.event(&mut lines, "compact/start");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
     let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
@@ -676,7 +679,10 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let abort_res = inbox.reply(&mut lines, abort_id);
     assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
     let compact_res = inbox.reply(&mut lines, compact_id);
-    assert_eq!(compact_res["result"]["ok"], false, "aborted compaction must return ok=false: {compact_res}");
+    assert_eq!(
+        compact_res["error"]["data"]["code"], "compact.not_compacted",
+        "aborted compaction must fail with compact.not_compacted: {compact_res}"
+    );
 
     let id = rpc.request("shutdown", json!({}));
     inbox.reply(&mut lines, id);
@@ -895,7 +901,10 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                 if seen == 1 then
                     seed_msgs()
                     mare.task.spawn(function()
-                        SECOND_OK, SECOND_ERR, SECOND_KIND = K:run()
+                        local ok, res = pcall(K.run, K)
+                        SECOND_OK = ok and res.status == "compacted"
+                        SECOND_ERR = not ok and tostring(res) or nil
+                        SECOND_KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
                         SECOND_DONE = true
                     end)
                     -- Yield so the second compaction starts and sets S.busy / S.token
@@ -911,7 +920,8 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                     SECOND_STARTED = true
                 end
             end)
-            FIRST_OK = K:run()
+            local first_ok, first_res = pcall(K.run, K)
+            FIRST_OK = first_ok and first_res.status == "compacted"
         "#,
         )
         .await;
@@ -985,7 +995,10 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
             C.cordis:on("compact/end", function(e)
                 ENDS[#ENDS + 1] = e
             end)
-            OK, ERR, KIND = K:run()
+            local ok, res = pcall(K.run, K)
+            OK = ok and res.status == "compacted"
+            ERR = not ok and tostring(res) or nil
+            KIND = (not ok and type(res) == "table" and res.data) and res.data.kind or nil
         "#,
         )
         .await;

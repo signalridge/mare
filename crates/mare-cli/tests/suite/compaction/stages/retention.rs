@@ -22,15 +22,15 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         global(&h, "K", h.service_table("compact").unwrap());
         for want in ["empty", "token cap"] {
             let (ok, err, n): (bool, String, i64) =
-                eval(&h, "local ok, e = K:run() return ok == true, tostring(e), #A:messages()").await;
+                eval(&h, "local ok, e = pcall(K.run, K) return ok and e.status == 'compacted', tostring(e), #A:messages()").await;
             assert!(!ok && err.contains(want), "{want}: {err}");
             assert_eq!(n, 7, "{want}: history untouched");
         }
         let (ok, concurrent, n): (bool, String, i64) = eval(
             &h,
             r#"local second
-               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = K:run() second = e K:abort() end)
-               local ok = K:run()
+               local t = mare.task.spawn(function() mare.task.sleep(20) local _, e = pcall(K.run, K) second = e K:abort() end)
+               local ok = pcall(K.run, K)
                t:wait()
                return ok == true, tostring(second), #A:messages()"#,
         )
@@ -38,7 +38,7 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         assert!(!ok, "the cancelled compaction failed");
         assert!(concurrent.contains("already compacting"), "{concurrent}");
         assert_eq!(n, 7, "cancelled: history untouched");
-        let (ok, text): (bool, String) = eval(&h, "local ok = K:run() return ok == true, mare.json.encode(A:messages())").await;
+        let (ok, text): (bool, String) = eval(&h, "local r = K:run() return r.status == 'compacted', mare.json.encode(A:messages())").await;
         assert!(ok && text.contains("AFTER-TOOL-RETRY"), "{text}");
         h.shutdown().await;
     })
@@ -64,8 +64,8 @@ async fn oversized_candidates_are_not_persisted() {
             &h,
             r#"
             local before = mare.json.encode(A:messages())
-            local ok = K:run()
-            return ok == true, before, mare.json.encode(A:messages()), S:info().path"#,
+            local ok, res = pcall(K.run, K)
+            return ok and res.status == "compacted", before, mare.json.encode(A:messages()), S:info().path"#,
         )
         .await;
         assert!(!ok);
@@ -176,8 +176,8 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
             &h,
             r#"
-            local ok = K:run()
-            return ok == true, ATTEMPTS, K:measure(), S:info().path"#,
+            local r = K:run()
+            return r.status == "compacted", ATTEMPTS, K:measure(), S:info().path"#,
         )
         .await;
         assert!(ok, "a smaller retained portion should converge");
@@ -227,14 +227,14 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
-            local ok, err = K:run(nil, { reason = "auto" })
+            local ok, err = pcall(K.run, K, nil, { reason = "auto" })
             local kept = ""
             for _, m in ipairs(A:messages()) do
                 if m.preserved and m.role == "user" then
                     for _, b in ipairs(m.content or {}) do kept = kept .. (b.text or "") end
                 end
             end
-            return ok == true, tostring(err), kept, K:measure(), REQUESTS"#).await;
+            return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), kept, K:measure(), REQUESTS"#).await;
         assert!(ok, "{err}");
         assert!(latest.contains("LATEST-USER-START"), "latest user message must remain: {latest}");
         assert!(latest.contains("truncated"), "large latest user message should be truncated: {latest}");
@@ -278,7 +278,8 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
             C.cordis:on("context/transform", function(msgs, model, next)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
+                COMPACT_OK, COMPACT_ERROR = pcall(K.run, K, nil, { reason = "overflow" })
+                COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
                 for _, m in ipairs(A:messages()) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
                 end
@@ -338,7 +339,8 @@ async fn in_place_history_change_discards_the_stale_summary() {
             C.cordis:on("context/transform", function(msgs, model, next)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = K:run(nil, { reason = "overflow" })
+                COMPACT_OK, COMPACT_ERROR = pcall(K.run, K, nil, { reason = "overflow" })
+                COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
                 return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
             end)"#,
         )
@@ -380,8 +382,8 @@ async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
                 { role = "assistant", content = { { type = "text", text = string.rep("work ", 1200) } } },
                 { role = "user", content = { { type = "text", text = "tail request" } } },
             })
-            local ok, err = K:run()
-            return ok == true, tostring(err), mare.json.encode(A:messages())"#,
+            local ok, err = pcall(K.run, K)
+            return ok and err.status == "compacted", tostring(err), mare.json.encode(A:messages())"#,
         )
         .await;
         assert!(ok, "an offloadable image must not make a feasible tier look impossible: {err}");

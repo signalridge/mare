@@ -609,3 +609,39 @@ async fn cfg_root_lua_skips_rejected_mare_symlink_even_with_sibling_mcp() {
     })
     .await
 }
+
+/// API6 `context` contract: registering methods (`section`, `suppress_runtime`, `remove`,
+/// `variable`) return idempotent disposers and the full contract omits no live methods.
+#[tokio::test]
+async fn context_contract_registration_methods_return_idempotent_disposers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = context_host(&env, json!({})).await;
+        let ok: bool = eval(
+            &h,
+            r#"
+            assert(mare.contracts.permitted("context", "report"), "context.report in contract")
+            assert(mare.contracts.permitted("context", "skill_problems"), "context.skill_problems in contract")
+            local m = { id = "echo", provider = "faux" }
+            local rel_var = X:variable("custom_tag", function() return "V1" end)
+            local rel_sec = X:section({ name = "dyn_sec", text = "TAG={{custom_tag}}" })
+            assert(require("mare_lib").callable(rel_var), "context.variable must return a disposer")
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) ~= nil)
+            local rel_rem = X:remove("dyn_sec")
+            assert(require("mare_lib").callable(rel_rem), "context.remove must return a disposer")
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) == nil)
+            rel_rem()
+            rel_rem()
+            assert(X:system_prompt(m):find("TAG=V1", 1, true) ~= nil)
+            rel_sec()
+            rel_var()
+            rel_var()
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -116,7 +116,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Group | Methods |
 |---|---|
 | Sessions | `session.new`, `session.resume` `{session}`, `session.fork` `{beforeEntry?}`, `session.list` `{all?}`, `session.messages`, `session.entries` |
-| Prompting | `prompt`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact` `{instructions?}` |
+| Prompting | `prompt`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact.run` `{session_id, instructions?}` |
 | State | `state.get`, `status.get`, `models.list`, `commands.run` `{line}` |
 | Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
 | Extension | `events.list`, `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |

@@ -341,7 +341,7 @@ async fn context_overflow_400_triggers_compaction_and_retries() {
                RETRY_COUNT = 0
                C.cordis:on("llm/retry", function() RETRY_COUNT = RETRY_COUNT + 1 end)
                K = C.cordis:get("compact")
-               K.run = function() COMPACTED = COMPACTED + 1 return true end"#,
+               K.run = function() COMPACTED = COMPACTED + 1 return { status = "compacted", tokens_before = 0, tokens_after = 0 } end"#,
         )
         .await;
         let res = h.prompt("go", json!({})).await.unwrap();

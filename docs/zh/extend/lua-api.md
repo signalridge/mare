@@ -115,11 +115,11 @@
 
 ## ctx.compact
 
-定义于 `types/mare/services/session.lua`.
+定义于 `types/mare/services/compact.gen.lua`, `types/mare/services/session.lua`.
 
 | | |
 |---|---|
-| `ctx.compact:run(instructions, opts)` | With `summarize_only`, summarize the given messages without changing the live context; the result includes the number of oldest protocol units dropped to fit the summary budget. |
+| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default, auto, overflow, or model_switch); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run. |
 | `ctx.compact:measure()` | Current usage: the larger of the local estimate and the provider-reported usage while that still belongs to the current context version. |
 | `ctx.compact:threshold(model)` | Optional extension. Tokens at which auto compaction triggers for `model` (default: the current model); nil when `auto` is off or the model's budgets are invalid. |
@@ -129,19 +129,21 @@
 
 ## ctx.context
 
-定义于 `types/mare/services/session.lua`.
+定义于 `types/mare/services/context.gen.lua`, `types/mare/services/session.lua`.
 
 | | |
 |---|---|
-| `ctx.context:section(def)` |  |
-| `ctx.context:suppress_runtime(opts)` | Hide the optional runtime-context sections (`runtime = true` and not `required = true`) in the matching layer until the release is called or the caller is disposed; permissions and the sandbox are unchanged. |
+| `ctx.context:remove(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
+| `ctx.context:section(def)` | Register a prompt section (`name`, `order`, `text`, `when`, `scope`, ...); released with the caller or returned disposer. |
+| `ctx.context:suppress_runtime(opts)` | Hide non-required runtime sections (`runtime = true`, not `required = true`) in the matching layer until released. |
+| `ctx.context:variable(name, fn)` | Register a `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$) until released. |
 | `ctx.context:preview(model, agent, opts)` | The prompt the live registry would build with the candidate `opts.sections` (without the caller's own sections when `opts.replace`, without the runtime sections when `opts.suppress_runtime`), through the `context/system` post-hook, and each section's place in it. Publishes nothing; a candidate that can't be built (an unknown `{{var}}`, two complete sections) raises here instead of at the next prompt. |
-| `ctx.context:remove(name)` | Hide a section by name in every scope (global and agent-specific) until the caller is disposed; sections registered under that name later stay hidden too. |
-| `ctx.context:variable(name, fn)` | A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is disposed; registered twice is an error. Built in: model, provider, cwd, os, shell. |
 | `ctx.context:system_prompt(model, agent)` | The assembled prompt (cached per model and agent); raises when it can't be built. `agent` defaults to this VM's own (a sub-agent's label, nil in the main session). |
 | `ctx.context:replaced()` | "system prompt replaced by &lt;source&gt; — …" while SYSTEM.md or the `system` option replaces the whole default prompt (no sandbox or untrusted-content section is sent), else nil. |
 | `ctx.context:files()` |  |
 | `ctx.context:skills()` |  |
+| `ctx.context:skill_problems()` |  |
+| `ctx.context:report()` |  |
 | `ctx.context:templates()` | Prompt templates (`<config dir>/prompts/*.md`, plus `.mare/prompts/*.md` in a trusted project; option `prompt_dirs`), each registered as `/name` unless a command with that name exists (pi prompt-templates.md). |
 | `ctx.context:expand_template(body, args)` | Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, `${@:N:L}`; `args` is split shell-style. |
 | `ctx.context:invalidate()` |  |

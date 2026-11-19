@@ -100,7 +100,8 @@ async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
                 }}
                 SUMMARY_DONE = false
                 SUMMARIZER = mare.task.spawn(function()
-                    SUMMARY = K:run(nil, {{ summarize_only = true, messages = msgs }})
+                    local ok, res = pcall(K.run, K, nil, {{ summarize_only = true, messages = msgs }})
+                    SUMMARY = ok and res.summary or nil
                     SUMMARY_DONE = true
                 end)
             "###
@@ -164,7 +165,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
                    local Compact = require("cordis").class("Compact", mare.Service)
                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
                    function Compact:busy() return mare.g.fake_busy == true end
-                   function Compact:run() return true end
+                   function Compact:run() return { status = "compacted", tokens_before = 0, tokens_after = 0 } end
                    function Compact:abort() end
                    function Compact:register_stage() end
                    function Compact:measure() return 0 end

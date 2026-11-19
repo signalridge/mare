@@ -1080,7 +1080,9 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     }
 
     // Start compaction asynchronously and wait for compact/start.
-    let compact_id = s.primary.request("compact", json!({}));
+    let state = s.primary.call("state.get", json!({}), |_| json!(null));
+    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+    let compact_id = s.primary.request("compact.run", json!({ "session_id": session_id }));
     let t0 = Instant::now();
     loop {
         assert!(t0.elapsed() < Duration::from_secs(30), "compact/start never arrived");
@@ -2129,4 +2131,35 @@ return {
     assert!(!msgs["result"]["data"].as_array().unwrap().is_empty(), "{msgs}");
 
     s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_compact_run_requires_grant_and_respects_lua_only_methods() {
+    let mut denied_session = session(json!([]), "");
+    let _wd = watchdog(denied_session.child.id(), 45);
+    let state = denied_session.primary.call("state.get", json!({}), |_| json!(null));
+    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let mut ungranted_peer = denied_session.peer();
+    let denied = ungranted_peer.call("compact.run", json!({ "session_id": sid }), |_| json!(null));
+    assert_eq!(denied["error"]["data"]["code"], "denied", "ungranted peer compact.run must be refused: {denied}");
+    drop(ungranted_peer);
+    denied_session.shutdown();
+
+    let mut allowed_session = session(json!([]), r#"allow = { "compact.run" }"#);
+    let _wd2 = watchdog(allowed_session.child.id(), 45);
+    let state = allowed_session.primary.call("state.get", json!({}), |_| json!(null));
+    let sid2 = state["result"]["session_id"].as_str().unwrap().to_string();
+    let mut peer = allowed_session.peer();
+    let res = peer.call("compact.run", json!({ "session_id": sid2 }), |_| json!(null));
+    assert!(res.get("error").is_none(), "granted peer compact.run should succeed: {res}");
+    assert_eq!(res["result"]["status"], "nothing_to_compact", "{res}");
+
+    for lua_only in ["compact.measure", "compact.threshold", "compact.abort"] {
+        let resp = peer.call(lua_only, json!({}), |_| json!(null));
+        assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
+    }
+
+    drop(peer);
+    allowed_session.shutdown();
 }

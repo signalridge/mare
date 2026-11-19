@@ -115,7 +115,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
 }
 
 #[test]
-fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
+fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
     let home = tempfile::tempdir().unwrap();
     let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
@@ -127,9 +127,32 @@ fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
         .spawn()
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let res = c.call("compact", json!({}), |_| json!(null));
-    assert_eq!(res["result"], json!({ "ok": false }), "{res}");
+    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    assert!(methods.iter().any(|v| v == "compact.run"), "missing compact.run in methods");
+    assert!(!methods.iter().any(|v| v == "compact"), "legacy compact method must be gone");
+
+    let legacy = c.call("compact", json!({}), |_| json!(null));
+    assert!(legacy.get("error").is_some(), "legacy compact must fail: {legacy}");
+
+    let missing_sid = c.call("compact.run", json!({}), |_| json!(null));
+    assert_eq!(missing_sid["error"]["data"]["code"], "invalid_arguments", "{missing_sid}");
+
+    let state = c.call("state.get", json!({}), |_| json!(null));
+    let session_id = state["result"]["session_id"].as_str().unwrap().to_string();
+
+    let res = c.call("compact.run", json!({ "session_id": session_id }), |_| json!(null));
+    assert!(res.get("error").is_none(), "{res}");
+    assert_eq!(res["result"]["status"], json!("nothing_to_compact"), "{res}");
+    assert!(res["result"]["tokens_before"].is_i64(), "{res}");
+    assert_eq!(res["result"]["tokens_after"], res["result"]["tokens_before"], "{res}");
+
+    let empty_sum =
+        c.call("compact.run", json!({ "session_id": session_id, "summarize_only": true, "messages": [] }), |_| {
+            json!(null)
+        });
+    assert_eq!(empty_sum["error"]["data"]["code"], "compact.not_compacted", "{empty_sum}");
+
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

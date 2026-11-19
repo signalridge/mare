@@ -89,7 +89,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, inline, refs): (bool, i64, Vec<String>) = eval(
             &h,
-            r#"local ok = K:run(nil, { reason = "auto" })
+            r#"local res = K:run(nil, { reason = "auto" })
                local inline, refs = 0, {}
                for _, m in ipairs(A:messages()) do
                    for _, b in ipairs(m.content) do
@@ -100,7 +100,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
                        end
                    end
                end
-               return ok == true, inline, refs"#,
+               return res.status == "compacted", inline, refs"#,
         )
         .await;
         assert!(ok);
@@ -169,12 +169,12 @@ async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
                end
                history("")
                local before = mare.json.encode(A:messages())
-               local _, first = K:run()
+               local _, first = pcall(K.run, K)
                local intact1 = before == mare.json.encode(A:messages())
                history(mare.crypto.base64_encode("PNG"))
                before = mare.json.encode(A:messages())
                S.append_prune = function() return nil, "disk full" end
-               local _, second = K:run()
+               local _, second = pcall(K.run, K)
                return tostring(first), tostring(second), #SENT, intact1 and before == mare.json.encode(A:messages())"#,
         )
         .await;
@@ -274,9 +274,9 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, a, b): (bool, String, String) = eval(
             &h,
-            r#"local ok = K:run(nil, { reason = "auto" })
+            r#"local res = K:run(nil, { reason = "auto" })
                local m = A:messages()
-               return ok ~= nil, mare.json.encode(m[3].content), mare.json.encode(m[4].content)"#,
+               return res.status == "compacted", mare.json.encode(m[3].content), mare.json.encode(m[4].content)"#,
         )
         .await;
         let _ = ok;

@@ -116,7 +116,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | グループ | メソッド |
 |---|---|
 | セッション | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
-| プロンプト | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
+| プロンプト | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact.run` `{session_id, instructions?}` |
 | 状態 | `state.get`、`status.get`、`models.list`、`commands.run` `{line}` |
 | オプション | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |

@@ -32,7 +32,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
 
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'manual' }); return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "manual compaction failed: {err}");
 
         let (post_compact_usage, post_compact_measure, has_kept_assistant): (i64, i64, bool) = eval(
@@ -107,7 +107,7 @@ async fn resume_after_prune_invalidates_stale_pre_prune_usage() {
         h.prompt("read the big file", json!({})).await.unwrap();
         let pre_prune_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'overflow' }); return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "prune compaction failed: {err}");
         let (post_prune_usage, post_prune_measure): (i64, i64) =
             eval(&h, "return U:get().context_tokens, K:measure()").await;
@@ -153,7 +153,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
 
         h.prompt("read the big file", json!({})).await.unwrap();
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'overflow' }); return ok == true, tostring(err)")
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'overflow' }); return ok and r.status == 'compacted', tostring(r)")
                 .await;
         assert!(ok, "prune failed: {err}");
         h.prompt("one more turn", json!({})).await.unwrap();
@@ -203,7 +203,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         h.prompt("turn 2", json!({})).await.unwrap();
         let pre_compact_context: i64 = eval(&h, "return U:get().context_tokens").await;
         let (ok, err): (bool, String) =
-            eval(&h, "local ok, err = K:run(nil, { reason = 'manual' }); return ok == true, tostring(err)").await;
+            eval(&h, "local ok, r = pcall(K.run, K, nil, { reason = 'manual' }); return ok and r.status == 'compacted', tostring(r)").await;
         assert!(ok, "manual compaction failed: {err}");
         h.shutdown().await;
 

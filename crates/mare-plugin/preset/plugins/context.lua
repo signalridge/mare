@@ -176,11 +176,11 @@ return {
 		--- remove(name): hide a section in every layer until the caller is disposed — sections
 		--- registered later under that name stay hidden too.
 		function context.remove(_, caller, name)
-			registry.remove(caller, name)
+			return registry.remove(caller, name)
 		end
 		--- variable(name, fn(info) -> value?): a `{{name}}` for interpolated sections
 		function context.variable(_, caller, name, fn)
-			registry.variable(caller, name, fn)
+			return registry.variable(caller, name, fn)
 		end
 
 		-- this plugin's sections: persona and suffix, rules, project context, skills, runtime

@@ -2,7 +2,7 @@
 
 use crate::{
     AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, BaselineSnapshotParams, CallbackCallParams,
-    CancelRequestParams, CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
+    CancelRequestParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
     EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
     FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams,
     InitializeResult, MarkdownPresentation, McpElicitationParams, McpElicitationResult, Message, ModelsListResult,
@@ -169,7 +169,6 @@ pub fn schema() -> Value {
             STATE_GET: m(s::<EmptyParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
             STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
             STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Primary),
-            COMPACT: m(s::<CompactParams>(), s::<OkResult>(), MethodAccess::Peer),
             SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>(), MethodAccess::PeerDefault),
             EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>(), MethodAccess::Peer),
             EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>(), MethodAccess::PeerDefault),

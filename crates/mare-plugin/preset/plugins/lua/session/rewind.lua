@@ -35,24 +35,28 @@ return function(D)
 		local summary, ferr
 		if K and K.run then
 			-- the compact service's budget and oldest-first protocol-unit dropping
-			local info
-			summary, info = K:run(prompt, { summarize_only = true, messages = msgs })
-			if summary and type(info) == "table" and (info.dropped or 0) > 0 then
-				summary = summary
-					.. ("\n\n_Note: the oldest %d message unit(s) did not fit in this summary; the originals are in the session log and can be recovered with /tree (source branch: %s)._"):format(
-						info.dropped,
-						tostring(from_id)
-					)
-				if mare.ui.connected() then
-					ui.notify(
-						("Branch summary: the %d oldest message unit(s) didn't fit the summary budget"):format(
-							info.dropped
-						),
-						"info"
-					)
+			local ok_s, res = pcall(K.run, K, prompt, { summarize_only = true, messages = msgs })
+			if ok_s and type(res) == "table" and res.summary ~= nil then
+				summary = res.summary
+				if (res.dropped or 0) > 0 then
+					summary = summary
+						.. ("\n\n_Note: the oldest %d message unit(s) did not fit in this summary; the originals are in the session log and can be recovered with /tree (source branch: %s)._"):format(
+							res.dropped,
+							tostring(from_id)
+						)
+					if mare.ui.connected() then
+						ui.notify(
+							("Branch summary: the %d oldest message unit(s) didn't fit the summary budget"):format(
+								res.dropped
+							),
+							"info"
+						)
+					end
 				end
-			elseif not summary then
-				ferr = info
+			else
+				local kind = type(res) == "table" and res.data and res.data.kind or nil
+				ferr = kind == "cancelled" and "compaction cancelled"
+					or (type(res) == "table" and res.message or tostring(res))
 			end
 		else
 			local parts = {}

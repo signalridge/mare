@@ -51,7 +51,7 @@ async fn remote_with_image(supported: bool) -> (bool, String, String) {
              called, sent = true, mare.json.encode(req.messages)
              return nil, "server down", "server"
            end
-           K:run()
+           pcall(K.run, K)
            return called, tostring(sent), mare.json.encode(A:messages())"#,
     )
     .await;
@@ -105,7 +105,7 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let h = openai_host(&mut env, &server).await;
         global(&h, "U", h.service_table("usage").unwrap());
         let (ok, method): (bool, String) =
-            eval(&h, "local ok = K:run(); return ok == true, tostring(A:messages()[1].method)").await;
+            eval(&h, "local r = K:run(); return r.status == 'compacted', tostring(A:messages()[1].method)").await;
         assert!(ok);
         assert_eq!(method, "remote");
         assert_eq!(server.count("/openai/responses/compact"), 1);
@@ -163,7 +163,7 @@ async fn local_summary_is_the_fallback_when_remote_compaction_fails() {
         let h = openai_host(&mut env, &server).await;
         let (ok, method, text): (bool, String, String) = eval(
             &h,
-            "local ok = K:run(); local m = A:messages(); return ok == true, tostring(m[1].method), mare.json.encode(m)",
+            "local r = K:run(); local m = A:messages(); return r.status == 'compacted', tostring(m[1].method), mare.json.encode(m)",
         )
         .await;
         assert!(ok, "the local summary took over");
@@ -184,7 +184,7 @@ async fn a_compact_focus_skips_remote_compaction() {
         server.route("/openai/responses/compact", vec![Resp::status(200, r#"{"output":[]}"#)]);
         server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
         let h = openai_host(&mut env, &server).await;
-        assert!(eval::<bool>(&h, r#"return K:run("FOCUS") == true"#).await);
+        assert!(eval::<bool>(&h, r#"return K:run("FOCUS").status == "compacted""#).await);
         assert_eq!(server.count("/openai/responses/compact"), 0, "remote never sees a focus it would ignore");
         h.shutdown().await;
     })
@@ -228,9 +228,9 @@ async fn remote_compaction_discards_an_async_in_place_history_change() {
                 expected = mare.json.encode(A:messages())
                 changed = true
             end)
-            local ok, err = K:run()
+            local ok, err = pcall(K.run, K)
             editor:wait()
-            return ok == true, tostring(err), expected, mare.json.encode(A:messages()), calls
+            return ok, tostring(err), expected, mare.json.encode(A:messages()), calls
         "#,
         )
         .await;
@@ -269,11 +269,11 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
             local hash = mare.crypto.sha256
             mare.crypto.sha256 = function() error("fingerprint unavailable") end
             local original = A:messages()[1]
-            local ok, err = K:run()
+            local ok, err = pcall(K.run, K)
             local same = A:messages()[1] == original
             mare.crypto.sha256 = hash
             local after = mare.json.encode(A:messages())
-            return ok == true, tostring(err), same, after, called
+            return ok, tostring(err), same, after, called
         "#,
         )
         .await;
@@ -318,7 +318,7 @@ async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
                 return original(...)
             end
             local result_tx,result_rx=mare.task.channel()
-            local task=mare.task.spawn(function() result_tx:send(table.pack(K:run())) end)
+            local task=mare.task.spawn(function() result_tx:send(table.pack(pcall(K.run, K))) end)
             entered_rx:recv()
             A:messages()[2].content[1].text='EDITED-AFTER-INITIAL-VALIDATION'
             release_tx:send(true)

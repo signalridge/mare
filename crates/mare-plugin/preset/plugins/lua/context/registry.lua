@@ -156,14 +156,19 @@ return function(D)
 		end, "context runtime suppression")
 	end
 
-	--- remove(caller, name): hide a section in every layer until `caller` is disposed — sections
-	--- registered later under that name stay hidden too
+	--- remove(caller, name): hide a section in every layer until the release is called or `caller`
+	--- is disposed — sections registered later under that name stay hidden too
 	function R.remove(caller, name)
 		name = LEGACY[name] or name
 		removed[name] = (removed[name] or 0) + 1
 		invalidate()
-		caller:effect(function()
+		local released = false
+		return caller:effect(function()
 			return function()
+				if released then
+					return
+				end
+				released = true
 				removed[name] = (removed[name] or 1) - 1
 				if removed[name] <= 0 then
 					removed[name] = nil
@@ -188,7 +193,7 @@ return function(D)
 		local var = { fn = fn, owner = owner_of(caller) }
 		variables[name] = var
 		invalidate()
-		caller:effect(function()
+		return caller:effect(function()
 			return function()
 				if variables[name] == var then
 					variables[name] = nil

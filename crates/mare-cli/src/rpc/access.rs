@@ -10,7 +10,7 @@ pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[methods::STATUS_CHANGED];
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
 /// approvals), so it does not run in the peer's caller scope.
 pub(super) const AGENT_WORK: &[&str] =
-    &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
+    &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, "compact.run"];
 
 pub(super) fn has_method(method: &str) -> bool {
     mare_protocol::protocol_methods().contains_key(method)
