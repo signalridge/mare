@@ -589,8 +589,10 @@ fn append_refuses_a_credential_in_base64_or_split_across_sse_events() {
     const TEST: &str = "http_record::tests::append_refuses_a_credential_in_base64_or_split_across_sse_events";
     const KEY: &str = "MARE_COV_DEEP_SECRET_7F3A19";
     const VALUE: &str = "deep-secret-token-7f3a19+/_=";
+    const ESC_KEY: &str = "MARE_COV_DEEP_SECRET_ESC_7F3A19";
+    const ESC_VALUE: &str = r#"esc-secret-"q\-7f3a19"#;
     if std::env::var("MARE_COV_HTTP_RECORD_CHILD").as_deref() != Ok(TEST) {
-        run_isolated(TEST, &[(KEY, std::ffi::OsStr::new(VALUE))]);
+        run_isolated(TEST, &[(KEY, std::ffi::OsStr::new(VALUE)), (ESC_KEY, std::ffi::OsStr::new(ESC_VALUE))]);
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -662,6 +664,37 @@ fn append_refuses_a_credential_in_base64_or_split_across_sse_events() {
         ("sse-openai-tool", sse_openai_tool),
         ("sse-anthropic-text", sse_anthropic_text),
         ("sse-responses-b64", sse_responses_b64),
+        (
+            "sse-single-event-b64",
+            concat_sse(&[json!({"type":"response.output_text.delta","output_index":0,"delta":std_b64})]),
+        ),
+        (
+            "sse-single-event-basic",
+            concat_sse(&[
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("u:{VALUE}")))}}),
+            ]),
+        ),
+        (
+            "sse-split-auth-basic",
+            concat_sse(&[
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Authorization: "}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("u:{VALUE}")))}}),
+            ]),
+        ),
+        (
+            "sse-single-event-nested-json",
+            concat_sse(&[
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":json!({"pw":std_b64}).to_string()}}),
+            ]),
+        ),
+        (
+            "sse-single-chunk-preceded-by-empty-args",
+            concat_sse(&[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]}}]}),
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":json!({"secret":std_b64}).to_string()}}]}}]}),
+            ]),
+        ),
+        ("sse-bom-first-line", format!("\u{FEFF}{}", concat_sse(&[json!({"delta":std_b64})]))),
     ] {
         let (req, ct, body) = sse_resp(sse);
         cases.push((name, req, ct, body));
@@ -680,22 +713,44 @@ fn append_refuses_a_credential_in_base64_or_split_across_sse_events() {
     }
     assert!(leaked.is_empty(), "not refused for deep credential: {leaked:?}");
 
+    let esc_sse = concat_sse(&[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":ESC_VALUE}}]}}]}),
+    ]);
+    let (esc_req, esc_ct, esc_body) = sse_resp(esc_sse);
+    let esc_err = interaction(&esc_req, 200, Some(esc_ct), &[(0, Bytes::from(esc_body))], None)
+        .and_then(|it| append(&path, it, None))
+        .unwrap_err();
+    assert!(
+        esc_err.contains(&format!("value of ${ESC_KEY}")),
+        "single-event JSON-escaped secret must be refused: {esc_err}"
+    );
+
     let sk_sse = concat_sse(&[
         json!({"choices":[{"index":0,"delta":{"content":"here is sk-ant-01234"}}]}),
         json!({"choices":[{"index":0,"delta":{"content":"56789abcdef"}}]}),
     ]);
     let (sk_req, sk_ct, sk_body) = sse_resp(sk_sse);
-    let err = interaction(&sk_req, 200, Some(sk_ct), &[(0, Bytes::from(sk_body))], None)
-        .and_then(|it| append(&path, it, None))
-        .unwrap_err();
-    assert!(err.contains("sk- key"), "split sk- key across SSE events must be refused: {err}");
+    let mid = sk_body.len() / 2;
+    let err = interaction(
+        &sk_req,
+        200,
+        Some(sk_ct),
+        &[(0, Bytes::from(sk_body.as_bytes()[..mid].to_vec())), (10, Bytes::from(sk_body.as_bytes()[mid..].to_vec()))],
+        None,
+    )
+    .and_then(|it| append(&path, it, None))
+    .unwrap_err();
+    assert!(err.contains("sk- key"), "split sk- key across multi-chunk SSE events must be refused: {err}");
 
     let safe_b64 = base64::engine::general_purpose::STANDARD.encode(b"ordinary non-secret payload");
+    let png_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode([0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xD8, 0xFF, 0xE0, 0x80, 0xFE, 0xFF]);
     let safe_sse = concat_sse(&[
         json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \""}}]}}]}),
         json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Paris\"}"}}]}}]}),
+        json!({"thought_signature": png_b64}),
     ]);
-    let safe_req = req_only(json!({"note": safe_b64}).to_string());
+    let safe_req = req_only(json!({"note": safe_b64, "img": format!("data:image/png;base64,{png_b64}")}).to_string());
     let it = interaction(&safe_req, 200, Some("text/event-stream"), &[(0, Bytes::from(safe_sse))], None).unwrap();
     append(&path, it, None).unwrap();
 }

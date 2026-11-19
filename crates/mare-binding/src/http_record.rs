@@ -319,9 +319,26 @@ fn decode_base64_text(raw: &str) -> Option<String> {
     if candidate.len() < 11 {
         return None;
     }
-    let decoded = [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD]
-        .into_iter()
-        .find_map(|engine| engine.decode(candidate).ok())?;
+    let mut has_url_safe = false;
+    let mut has_std_only = false;
+    for b in candidate.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'=' => {}
+            b'+' | b'/' => has_std_only = true,
+            b'-' | b'_' => has_url_safe = true,
+            _ => return None,
+        }
+    }
+    if has_std_only && has_url_safe {
+        return None;
+    }
+    let engine = match (has_url_safe, candidate.ends_with('=')) {
+        (true, true) => &URL_SAFE,
+        (true, false) => &URL_SAFE_NO_PAD,
+        (false, true) => &STANDARD,
+        (false, false) => &STANDARD_NO_PAD,
+    };
+    let decoded = engine.decode(candidate).ok()?;
     if decoded.len() < 8 {
         return None;
     }
@@ -331,36 +348,55 @@ fn decode_base64_text(raw: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-/// Reassemble multi-event JSON SSE string deltas (`data: {...}`) by stream slot & field path so
-/// credentials split across streamed chunks or tool-call arguments cannot evade scanning.
+fn embedded_basic_auths(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i + 6 <= bytes.len() {
+        if bytes[i..i + 6].eq_ignore_ascii_case(b"basic ") && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let rest = raw[i + 6..].trim_start();
+            let token = rest
+                .split(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')'))
+                .next()
+                .unwrap_or("");
+            if let Some(decoded) = decode_base64_text(token) {
+                out.push(decoded);
+            }
+            i += 6;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Reassemble JSON SSE string deltas (`data: {...}`) by stream slot & field path so credentials in
+/// single-event or split streamed chunks cannot evade deep decoding and secret scanning.
 fn sse_assembled_streams(raw: &str) -> Vec<String> {
+    let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     if !raw.contains("data:") {
         return Vec::new();
     }
-    let events: Vec<Value> = raw
+    let mut streams: BTreeMap<String, String> = BTreeMap::new();
+    let mut path = String::new();
+    for payload in raw
         .lines()
         .filter_map(|line| line.trim_end_matches('\r').strip_prefix("data:"))
         .map(str::trim)
         .filter(|payload| !payload.is_empty() && *payload != "[DONE]")
-        .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
-        .collect();
-    if events.len() < 2 {
-        return Vec::new();
+    {
+        if let Ok(event) = serde_json::from_str::<Value>(payload) {
+            path.clear();
+            collect_sse_strings(&event, &mut path, &mut streams);
+        }
     }
-    let mut streams: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let mut path = String::new();
-    for event in &events {
-        collect_sse_strings(event, &mut path, &mut streams);
-    }
-    streams.into_values().filter_map(|(count, buf)| (count > 1).then_some(buf)).collect()
+    streams.into_values().collect()
 }
 
-fn collect_sse_strings(value: &Value, path: &mut String, out: &mut BTreeMap<String, (usize, String)>) {
+fn collect_sse_strings(value: &Value, path: &mut String, out: &mut BTreeMap<String, String>) {
     match value {
         Value::String(s) if !s.is_empty() => {
-            let entry = out.entry(path.clone()).or_insert_with(|| (0, String::new()));
-            entry.0 += 1;
-            entry.1.push_str(s);
+            out.entry(path.clone()).or_default().push_str(s);
         }
         Value::Array(items) => {
             let base = path.len();
@@ -433,6 +469,10 @@ fn decoded_secrets(value: &Value, depth: usize, hits: &mut Vec<String>) {
             }
             if let Some(decoded) = decode_base64_text(s) {
                 decoded_secrets(&Value::String(decoded), depth + 1, hits);
+            } else if s.as_bytes().windows(6).any(|w| w.eq_ignore_ascii_case(b"basic ")) {
+                for decoded in embedded_basic_auths(s) {
+                    decoded_secrets(&Value::String(decoded), depth + 1, hits);
+                }
             }
             for assembled in sse_assembled_streams(s) {
                 decoded_secrets(&Value::String(assembled), depth + 1, hits);
