@@ -30,8 +30,8 @@ function mare.keymap.del(context, key) end
 --- Declare a plugin subcontext (`name` must be `parent .. "." .. seg` with `seg` matching
 --- `^[a-z][a-z0-9_-]*$`). `handle:remove()` deletes the context, its descendants, and their bindings.
 ---@param name string
----@param opts {parent: mare.KeyContext}
----@return {name: string, remove: fun(self?)}
+---@param opts {parent: mare.KeyContext, swallow_printable?: boolean, active?: boolean}
+---@return {name: string, remove: fun(self?), set_active: fun(self?, active: boolean): boolean, is_active: fun(self?): boolean}
 function mare.keymap.context(name, opts) end
 --- The topmost binding of each unmasked key in each context.
 ---@return {key: string, context: mare.KeyContext, desc: string, action: string, when?: mare.KeyWhen|mare.KeyWhen[]}[]

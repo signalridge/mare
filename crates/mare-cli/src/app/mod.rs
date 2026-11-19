@@ -25,6 +25,7 @@ use mare_tui::term_input::{decode_keys, is_dark};
 use mare_tui::term_input::{parse_osc11, strip_replies};
 
 mod constructor;
+mod editor_bridge;
 mod event_loop;
 mod input;
 mod startup;
@@ -37,11 +38,13 @@ mod term;
 pub mod testkit;
 mod view;
 
+use editor_bridge::SharedEditor;
 use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
 use input::completion::{CompletionItem, CompletionState};
 use input::prompt_history::PromptHistory;
+use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
@@ -120,7 +123,9 @@ struct App {
     working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards, auto-dismissed (SPEC §6.3.1)
     notices: Notices,
-    editor: Editor,
+    editor: SharedEditor,
+    last_editor_revision: u64,
+    last_editor_text: String,
     /// the startup gate (ready / blocked / recovered, the command-line prompt)
     startup: StartupGate,
     hint: Option<String>,
@@ -199,6 +204,59 @@ struct App {
 }
 
 impl App {
+    pub(in crate::app) fn ed(&self) -> std::sync::MutexGuard<'_, Editor> {
+        self.editor.lock()
+    }
+
+    pub(in crate::app) fn sync_editor_state(&mut self) {
+        let snap = self.editor.snapshot();
+        let snapshot_differs = {
+            let cur = self.ui.editor_snapshot.read().unwrap();
+            cur.text != snap.text
+                || cur.cursor != snap.cursor
+                || cur.selection != snap.selection
+                || cur.revision != snap.revision
+        };
+        if !snapshot_differs && snap.revision == self.last_editor_revision {
+            return;
+        }
+        if snapshot_differs {
+            *self.ui.editor_snapshot.write().unwrap() = snap.clone();
+        }
+        if self.editor.take_changed() {
+            let live = self.ed().referenced_element_ids();
+            self.attachments.retain(|(id, _, _)| live.contains(id));
+            if snap.text != self.last_editor_text {
+                self.history.reset();
+                self.request_completion(false);
+            }
+        }
+        self.last_editor_text = snap.text.clone();
+        if snap.revision != self.last_editor_revision {
+            self.last_editor_revision = snap.revision;
+            let sel = snap.selection.map(|((sr, sc), (er, ec))| {
+                let (ar, ac) = snap.anchor.unwrap_or((sr, sc));
+                let (hr, hc) = snap.head.unwrap_or((er, ec));
+                serde_json::json!({
+                    "start": { "row": sr, "col": sc },
+                    "end": { "row": er, "col": ec },
+                    "anchor": { "row": ar, "col": ac },
+                    "head": { "row": hr, "col": hc },
+                    "text": snap.selected_text,
+                })
+            });
+            self.emit(
+                "editor/changed",
+                serde_json::json!({
+                    "text": snap.text,
+                    "cursor": { "row": snap.cursor.0, "col": snap.cursor.1 },
+                    "selection": sel,
+                    "revision": snap.revision,
+                }),
+            );
+        }
+    }
+
     /// The shared theme, cloned once per change instead of once per frame (its ~100 named styles
     /// were a per-frame allocation cost): reused while [`mare_shared::style::theme_gen`] holds.
     fn theme(&self) -> Arc<Theme> {
@@ -250,7 +308,7 @@ impl App {
             self.interrupted = Some(Instant::now());
         }
         // double-Esc opens the /undo picker only with an empty input (Codex app_backtrack.rs:150)
-        self.emit("key/interrupt", serde_json::json!({ "editor_empty": self.editor.is_empty() }));
+        self.emit("key/interrupt", serde_json::json!({ "editor_empty": self.ed().is_empty() }));
     }
 
     /// The interrupted work hasn't stopped yet (SPEC §6.8.1 row 4): its working line is still
@@ -267,5 +325,11 @@ impl App {
     /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).
     fn layout_width(&self, w: u16) -> u16 {
         w.saturating_sub(self.margin as u16).max(1)
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.ui.clear_editor_bridge();
     }
 }

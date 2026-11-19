@@ -164,6 +164,15 @@ return function(D)
 		return release
 	end
 
+	--- completion_register(spec) — plugin-scoped mare.ui.completion.register; retracted on dispose
+	function service.completion_register(_, caller, spec)
+		local release = U.completion.register(spec)
+		caller:effect(function()
+			return release
+		end, "ui completion " .. tostring(type(spec) == "table" and spec.name or ""))
+		return release
+	end
+
 	-- passthrough helpers (dynamic lookup: replaced mare.ui.select etc. are honoured)
 	for _, k in ipairs({
 		"notify",
@@ -171,6 +180,14 @@ return function(D)
 		"input",
 		"confirm",
 		"editor",
+		"get_editor",
+		"editor_state",
+		"editor_cursor",
+		"set_editor_cursor",
+		"editor_selection",
+		"set_editor_selection",
+		"editor_insert",
+		"editor_replace",
 		"questions",
 		"overlay",
 		"print",

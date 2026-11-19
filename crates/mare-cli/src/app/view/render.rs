@@ -43,7 +43,8 @@ impl App {
             return None;
         }
         let chain = self.current_editor_chain();
-        let key = *self.keymap.hint("background", &chain).first()?;
+        let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
+        let key = *self.keymap.hint("background", &chain_refs).first()?;
         Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
         } else {
@@ -414,7 +415,15 @@ impl App {
         let (list, scroll) = frame::list_rows(&rows, Some(c.selected), true, height, cw - 4, theme);
         let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareBorder"));
         let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
-        o.title = vec![Span::styled(if commands { "Commands" } else { "Files" }, theme.style("MareTitle"))];
+        let files = c.items.first().is_some_and(|i| i.insert.starts_with('@') || i.label.contains('/'));
+        let title = if commands {
+            "Commands"
+        } else if files {
+            "Files"
+        } else {
+            "Completions"
+        };
+        o.title = vec![Span::styled(title, theme.style("MareTitle"))];
         o.footer = Some(format!("{} of {}", c.selected + 1, c.items.len()));
         o.scroll = Some(scroll);
         o.scrollbar_style = theme.style("MareScrollbar");
@@ -436,8 +445,12 @@ impl App {
             return None;
         }
         let (p, focus) = self.pending_prefix.as_ref()?;
+        let ed_chain;
         let chain: Vec<&str> = match focus {
-            KeyFocus::Editor => self.current_editor_chain(),
+            KeyFocus::Editor => {
+                ed_chain = self.current_editor_chain();
+                ed_chain.iter().map(String::as_str).collect()
+            }
             KeyFocus::Transcript => self.transcript_chain(),
             KeyFocus::Select => vec!["select"],
         };
@@ -476,7 +489,7 @@ impl App {
         };
         // shell mode (SPEC §6.8, Claude Code bash mode; the look comes from the plugin that owns
         // it): `!` on an empty input enters it; the marks become the prompt (`! ` / `!! `)
-        let shell = self.editor.shell_level();
+        let shell = self.ed().shell_level();
         let style = self.shell_style.as_ref().filter(|_| shell > 0);
         let placeholder = match style {
             None => placeholder,
@@ -501,7 +514,7 @@ impl App {
                 None => self.editor_border.clone(),
             },
         };
-        let mut r = self.editor.render(w, theme, &opts);
+        let mut r = self.ed().render(w, theme, &opts);
         let mut cr = r.cursor.0 as usize;
         let cc = r.cursor.1 as usize;
         if let Some(mh) = max_height

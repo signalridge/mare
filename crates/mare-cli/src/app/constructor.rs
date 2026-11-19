@@ -15,6 +15,8 @@ impl App {
         let keymap = ui.keymap.read().unwrap().clone();
         let startup_hint = crate::terminal::first_launch_hint(&mare_shared::paths::state_dir());
         let layout = ui.layout.read().unwrap().clone();
+        let editor = SharedEditor::default();
+        ui.install_editor_bridge(Arc::new(editor.clone()));
         let mut app = Self {
             host,
             ui,
@@ -25,7 +27,9 @@ impl App {
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
             notices: Notices::new(startup_hint),
-            editor: Editor::new(),
+            editor,
+            last_editor_revision: 0,
+            last_editor_text: String::new(),
             startup: StartupGate::new(),
             hint: None,
             modal: None,

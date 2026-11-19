@@ -363,6 +363,13 @@ impl Editor {
         if anchor <= head { Some((anchor, head)) } else { Some((head, anchor)) }
     }
 
+    /// Raw `(anchor, head)` selection endpoints when non-empty.
+    pub fn selection_endpoints(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let head = (self.row, self.col);
+        (anchor != head).then_some((anchor, head))
+    }
+
     /// Raw buffer text currently selected, joining lines with `\n`.
     pub fn selected_text(&self) -> Option<String> {
         let ((sr, sc), (er, ec)) = self.selection()?;

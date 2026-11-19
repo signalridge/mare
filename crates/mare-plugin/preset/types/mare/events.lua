@@ -85,7 +85,7 @@
 --   Refused/unstarted calls skip it. Budgets include the current model's smaller byte budget.
 --   output_notice is reserved by later built-in truncation; keep it concise and within budget.
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
--- workspace/changed, input/submit, input/follow-up, input/complete (bail),
+-- workspace/changed, editor/changed {text, cursor, selection?, revision}, input/submit, input/follow-up,
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?, params_only?} (process-local;
 --   params_only: the same model with a changed effort — recorded for resume, not a model switch),

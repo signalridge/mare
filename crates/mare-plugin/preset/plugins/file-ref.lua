@@ -61,24 +61,32 @@ return {
 			indexes, files = nil, nil
 		end)
 
-		ctx:on("input/complete", function(ev)
-			local tok = ev.token or ""
-			if string.sub(tok, 1, 1) ~= "@" then
-				return nil
-			end
-			-- `@"my dir/fi`: the quote only opens a path with spaces
-			local q = string.gsub(string.sub(tok, 2), '^"', "")
-			local items = {}
-			for _, p in ipairs(mare.text.fuzzy(q, all_files() or {}, cfg.limit)) do
-				local ref = string.find(p, "%s") and ('@"' .. p .. '"') or ("@" .. p)
-				items[#items + 1] = {
-					label = ref,
-					insert = ref .. (string.sub(p, -1) == "/" and "" or " "),
-					icon = ui.file_icon(p),
-					style = ui.filetype_style(p),
-				}
-			end
-			return items
+		ctx:inject({ "ui" }, function(sub)
+			sub.ui:completion_register({
+				name = "files",
+				triggers = { "@" },
+				min_prefix = 0,
+				score_offset = 5,
+				enabled = function(ev)
+					return string.sub(ev.token or "", 1, 1) == "@"
+				end,
+				complete = function(ev)
+					local tok = ev.token or ""
+					-- `@"my dir/fi`: the quote only opens a path with spaces
+					local q = string.gsub(string.sub(tok, 2), '^"', "")
+					local items = {}
+					for _, p in ipairs(mare.text.fuzzy(q, all_files() or {}, cfg.limit)) do
+						local ref = string.find(p, "%s") and ('@"' .. p .. '"') or ("@" .. p)
+						items[#items + 1] = {
+							label = ref,
+							insert = ref .. (string.sub(p, -1) == "/" and "" or " "),
+							icon = ui.file_icon(p),
+							style = ui.filetype_style(p),
+						}
+					end
+					return items
+				end,
+			})
 		end)
 
 		--- the `@` references of `text`, in order: @"quoted path", @'quoted path', @plain

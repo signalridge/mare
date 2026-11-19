@@ -263,6 +263,7 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "copy/done",
     "copy/request",
     "doctor",
+    "editor/changed",
     "fs/changes-inexact",
     "fs/observed",
     "input/queue-cancel",

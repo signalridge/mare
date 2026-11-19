@@ -22,6 +22,7 @@ use crate::common::*;
 mod agents;
 mod components;
 mod dialogs;
+mod editor_api;
 mod images;
 mod input;
 mod keys;

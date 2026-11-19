@@ -3,6 +3,7 @@
 //! renders cached nodes every frame without calling back into Lua.
 
 mod chrome;
+pub mod completion;
 mod modals;
 mod surface;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     surface::install(lua, &ui, &shared)?;
     modals::install(lua, &ui, &shared)?;
     chrome::install(lua, &ui, &shared)?;
+    completion::install(lua, &ui, &shared)?;
     mare.set("ui", ui)?;
     Ok(())
 }

@@ -293,6 +293,10 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::Flag { .. }
             | UiCmd::SetBindings { .. }
             | UiCmd::SetContext { .. }
+            | UiCmd::SetContextActive { .. }
+            | UiCmd::EditorOp(_)
+            | UiCmd::SyncEditorChanged
+            | UiCmd::CompletionSourceRemoved { .. }
             | UiCmd::ThemeChanged
             | UiCmd::Widget { .. }
             | UiCmd::Status { .. }

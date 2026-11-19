@@ -79,7 +79,8 @@ fn init_app(
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
     if let Some(input) = boot_input {
         // what was typed on the install screen stays in the input box (nothing was sent)
-        app.editor = input.editor;
+        app.editor.replace_editor(input.editor);
+        app.sync_editor_state();
         app.renderer = input.renderer;
     }
     app.renderer.height = h as usize;
@@ -298,7 +299,10 @@ fn handle_app_msg(app: &mut App, msg: AppMsg) {
         AppMsg::StartupReady => app.startup_ready(),
         AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
         AppMsg::StartupRecovered => app.startup_recovered(),
-        AppMsg::SetEditor(text) => app.editor.set_text(&text),
+        AppMsg::SetEditor(text) => {
+            app.ed().set_text(&text);
+            app.sync_editor_state();
+        }
         AppMsg::Caps(caps) => app.apply_caps(caps),
         AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
         AppMsg::Completions(seq, items) => app.completion.apply(seq, items),

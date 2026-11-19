@@ -52,7 +52,7 @@ impl PromptHistory {
     }
 
     /// Stop browsing.
-    pub(super) fn reset(&mut self) {
+    pub(in crate::app) fn reset(&mut self) {
         self.cursor = None;
     }
 
@@ -105,13 +105,14 @@ impl App {
     /// Ctrl+C on a draft (SPEC §6.8.1 row 2, Kimi editor-keyboard.ts, jcode's recoverable clear):
     /// the draft goes into the history first and the editor's undo (Ctrl+_) brings it back.
     pub(super) fn clear_draft(&mut self) {
-        let text = self.editor.text();
+        let text = self.ed().text();
         // a bare `!` / `!!` (shell mode, nothing typed) is no entry worth keeping
         if !matches!(text.trim(), "" | "!" | "!!") {
             self.history.record(&text);
         }
         self.history.reset();
-        self.editor.clear_undoable();
+        self.ed().clear_undoable();
+        self.sync_editor_state();
     }
 
     /// Ctrl+R: reverse history search (Claude Code). Reuses the filterable select popup:

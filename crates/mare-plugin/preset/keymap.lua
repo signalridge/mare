@@ -307,11 +307,16 @@ function mare.keymap.remove(handle)
 end
 
 --- context(name, { parent }) -> handle: declare a plugin subcontext (`name` = `parent .. "." .. seg`).
+local raw_keymap_context = ui._keymap_context
 --- Removing the handle deletes the context, its descendants, and all bindings in them.
 function mare.keymap.context(name, opts)
 	if type(name) ~= "string" or type(opts) ~= "table" or type(opts.parent) ~= "string" then
 		error("mare.keymap.context: expected (name, { parent = string })", 2)
 	end
+	local ctx_opts = {
+		swallow_printable = opts.swallow_printable == true,
+		active = opts.active == true,
+	}
 	local stage = in_config() and rawget(mare, "_config_stage")
 	local prev_list = stage and rawget(mare, "_config_previous_contexts") or nil
 	local reused = false
@@ -339,13 +344,27 @@ function mare.keymap.context(name, opts)
 		if name:sub(1, #opts.parent + 1) ~= opts.parent .. "." or not seg:match("^[a-z][a-z0-9_-]*$") then
 			error(('mare.keymap.context: invalid context "%s" under "%s"'):format(name, opts.parent), 2)
 		end
+		raw_keymap_context(name, { active = ctx_opts.active })
 	else
-		local ok, err = pcall(ui._keymap_context, name, opts.parent)
+		local ok, err = pcall(raw_keymap_context, name, opts.parent, ctx_opts)
 		if not ok then
 			error(("mare.keymap.context: %s"):format(tostring(err)), 2)
 		end
 	end
 	local handle = { name = name, _removed = false }
+	function handle.set_active(first, second)
+		if handle._removed then
+			return false
+		end
+		local on = first == handle and second or first
+		return raw_keymap_context(name, { active = on == true })
+	end
+	function handle.is_active()
+		if handle._removed then
+			return false
+		end
+		return raw_keymap_context(name, {})
+	end
 	function handle.remove()
 		if handle._removed then
 			return
@@ -377,6 +396,8 @@ function mare.keymap.context(name, opts)
 		table.insert(mare._config_contexts, {
 			name = name,
 			parent = opts.parent,
+			swallow_printable = ctx_opts.swallow_printable,
+			active = ctx_opts.active,
 			_added = not reused,
 			handle = handle,
 		})
@@ -402,7 +423,7 @@ function mare.keymap._config_commit_contexts(previous, current)
 	for i = #(previous or {}), 1, -1 do
 		local p = previous[i]
 		local c = cur_by_name[p.name]
-		if not c or c.parent ~= p.parent then
+		if not c or c.parent ~= p.parent or c.swallow_printable ~= p.swallow_printable then
 			if p.handle then
 				p.handle.remove()
 			end
@@ -411,7 +432,7 @@ function mare.keymap._config_commit_contexts(previous, current)
 	end
 	for _, c in ipairs(current or {}) do
 		if deleted[c.name] then
-			ui._keymap_context(c.name, c.parent)
+			ui._keymap_context(c.name, c.parent, { swallow_printable = c.swallow_printable, active = c.active })
 		end
 	end
 end

@@ -362,10 +362,32 @@ function UiService:editor(t) end
 ---@param text string
 ---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 function UiService:set_editor(text, opts) end
+---@return string
+function UiService:get_editor() end
+---@return mare.EditorState
+function UiService:editor_state() end
+---@return mare.EditorPos
+function UiService:editor_cursor() end
+---@param row integer|mare.EditorPos
+---@param col? integer
+function UiService:set_editor_cursor(row, col) end
+---@return mare.EditorSelection|nil
+function UiService:editor_selection() end
+---@param anchor? mare.EditorPos|{anchor?: mare.EditorPos, head?: mare.EditorPos}
+---@param head? mare.EditorPos
+function UiService:set_editor_selection(anchor, head) end
+---@param text string
+function UiService:editor_insert(text) end
+---@param range? mare.EditorRange
+---@param text string
+function UiService:editor_replace(range, text) end
 ---@param text string
 function UiService:editor_hint(text) end
 ---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: string, shell?: table|false}
 function UiService:editor_config(t) end
+---@param spec mare.CompletionSource
+---@return fun() release
+function UiService:completion_register(spec) end
 ---@async
 ---@param t {title?: string, questions: mare.UiQuestionItem[], cancel?: mare.Token}
 ---@return mare.UiQuestionsResult|nil, string? error

@@ -447,12 +447,90 @@ function ui.transcript_title() end
 --- their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen.
 ---@param title? string
 function ui.transcript_close(title) end
+---@class mare.EditorPos
+---@field row integer 0-based line index
+---@field col integer 0-based UTF-8 byte offset on the line
+
+---@class mare.EditorRange
+---@field start mare.EditorPos
+---@field end mare.EditorPos
+
+---@class mare.EditorSelection
+---@field start mare.EditorPos
+---@field end mare.EditorPos
+---@field anchor mare.EditorPos
+---@field head mare.EditorPos
+---@field text? string
+
+---@class mare.EditorState
+---@field text string
+---@field cursor mare.EditorPos
+---@field selection mare.EditorSelection|nil
+---@field empty boolean
+---@field revision integer
+
+---@class mare.CompletionItem
+---@field label string
+---@field insert? string
+---@field detail? string
+---@field hint? string
+---@field icon? string
+---@field style? string
+---@field auto_execute? boolean
+---@field score? number
+
+---@class mare.CompletionContext
+---@field token string
+---@field start integer
+---@field line_index integer
+---@field text string
+---@field force boolean
+
+---@class mare.CompletionSource
+---@field name string
+---@field triggers? string[]
+---@field complete fun(ctx: mare.CompletionContext): mare.CompletionItem[]|nil
+---@field enabled? boolean|fun(ctx: mare.CompletionContext): boolean
+---@field min_prefix? integer
+---@field score_offset? number
+---@field timeout_ms? integer
+
 --- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
 ---@param text string
 --- `prepend = true` restores before any newer draft. `images` contains attachment blocks in
 --- marker order; colliding image markers are remapped while preserving the newer draft.
 ---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 function ui.set_editor(text, opts) end
+---@return string
+function ui.get_editor() end
+---@return mare.EditorState
+function ui.editor_state() end
+---@return mare.EditorPos
+function ui.editor_cursor() end
+---@param row integer|mare.EditorPos
+---@param col? integer
+function ui.set_editor_cursor(row, col) end
+---@return mare.EditorSelection|nil
+function ui.editor_selection() end
+---@param anchor? mare.EditorPos|{anchor?: mare.EditorPos, head?: mare.EditorPos}
+---@param head? mare.EditorPos
+function ui.set_editor_selection(anchor, head) end
+---@param text string
+function ui.editor_insert(text) end
+---@param range? mare.EditorRange
+---@param text string
+function ui.editor_replace(range, text) end
+
+---@class mare.ui.completion
+ui.completion = {}
+---@param spec mare.CompletionSource
+---@return fun() release
+function ui.completion.register(spec) end
+---@param ev mare.CompletionContext
+---@return mare.CompletionItem[]
+function ui.completion.collect(ev) end
+---@return table[]
+function ui.completion.list() end
 --- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
 --- "expand_all" (the Ctrl+O compact/expanded view).
 ---@param name string

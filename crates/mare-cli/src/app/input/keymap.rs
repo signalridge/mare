@@ -57,7 +57,7 @@ impl App {
     /// The `when` predicates that hold now, as bits (`mare_shared::bindings`).
     fn key_state(&self) -> u8 {
         let bit = |on: bool, b: u8| if on { b } else { 0 };
-        bit(self.editor.is_empty(), EDITOR_EMPTY)
+        bit(self.ed().is_empty(), EDITOR_EMPTY)
             | bit(self.completion.is_open(), COMPLETION_OPEN)
             | bit(self.burst_enabled && self.burst.active(Instant::now()), PASTE_BURST)
             | bit(self.working.is_some(), WORKING)
@@ -67,7 +67,10 @@ impl App {
     /// with `set`) runs now; any other name is the event `key/<name>` for plugins (which can't
     /// decline). False when the Lua action declined.
     pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
-        match self.invoke_lua(action, key) {
+        let res = self.invoke_lua(action, key);
+        self.keymap.sync_from(&self.ui.keymap.read().unwrap());
+        self.sync_editor_state();
+        match res {
             Ok(Some(taken)) => taken,
             // a function binding whose function is gone: the key is still taken
             Ok(None) if action.starts_with("fn:") => true,

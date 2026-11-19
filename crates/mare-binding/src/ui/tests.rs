@@ -257,3 +257,60 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
 
     assert!(shared.theme.read().unwrap().syntax.is_none());
 }
+
+#[test]
+fn editor_state_and_completion_registry_apis_validate_and_track_state() {
+    let (lua, shared, mut rx) = setup_ui();
+    lua.load(
+        r##"
+        local ui = mare.ui
+        -- M9-ED2 editor state accessors + mutators (headless/UiShared fallback)
+        assert(type(ui.get_editor) == "function")
+        assert(type(ui.editor_state) == "function")
+        assert(type(ui.editor_cursor) == "function")
+        assert(type(ui.set_editor_cursor) == "function")
+        assert(type(ui.editor_selection) == "function")
+        assert(type(ui.set_editor_selection) == "function")
+        assert(type(ui.editor_insert) == "function")
+        assert(type(ui.editor_replace) == "function")
+
+        assert(ui.get_editor() == "")
+        local st = ui.editor_state()
+        assert(st.text == "" and st.cursor.row == 0 and st.cursor.col == 0 and st.selection == nil)
+        ui.set_editor_cursor(0, 0)
+        ui.set_editor_selection({ row = 0, col = 0 }, { row = 0, col = 0 })
+        ui.set_editor_selection(nil)
+        ui.editor_insert("abc")
+        ui.editor_replace({ start = { row = 0, col = 0 }, ["end"] = { row = 0, col = 1 } }, "A")
+        assert(not pcall(ui.set_editor_cursor, -1, 0))
+
+        -- M9-ED2 swallow_printable context option & activation
+        ui._keymap_context("editor.vim_normal", "editor", { swallow_printable = true, active = false })
+        ui._keymap_context("editor.vim_normal", { active = true })
+        assert(ui._keymap_context("editor.vim_normal", {}) == true)
+        ui._keymap_context("editor.vim_normal", { active = false })
+        assert(ui._keymap_context("editor.vim_normal", {}) == false)
+        ui._keymap_context("editor.vim_normal", nil)
+
+        -- M9-AC1 completion registry validation and release
+        assert(type(ui.completion) == "table" and type(ui.completion.register) == "function")
+        assert(not pcall(ui.completion.register, {}))
+        assert(not pcall(ui.completion.register, { name = "x", complete = 123 }))
+        local rel = ui.completion.register({
+            name = "custom",
+            triggers = { "#" },
+            min_prefix = 1,
+            score_offset = 25,
+            timeout_ms = 200,
+            complete = function() return { { label = "#one", insert = "#one " } } end,
+        })
+        assert(type(rel) == "function")
+        rel()
+        rel() -- idempotent
+    "##,
+    )
+    .exec()
+    .unwrap();
+    drop(shared);
+    assert!(rx.try_recv().is_ok());
+}

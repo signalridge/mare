@@ -123,6 +123,8 @@ fn unknown_context_err(context: &str) -> String {
 pub struct Keymap {
     contexts: HashMap<String, ContextDef>,
     maps: HashMap<String, LayerMap>,
+    /// Activated plugin subcontexts, most recently activated first.
+    active_subcontexts: Vec<String>,
 }
 
 impl Default for Keymap {
@@ -139,13 +141,18 @@ impl Keymap {
         for &(name, parents, bindable) in CORE_CONTEXTS {
             contexts.insert(
                 name.to_string(),
-                ContextDef { parents: parents.iter().map(|&p| p.to_string()).collect(), core: true, bindable },
+                ContextDef {
+                    parents: parents.iter().map(|&p| p.to_string()).collect(),
+                    core: true,
+                    bindable,
+                    swallow_printable: false,
+                },
             );
             if bindable {
                 maps.insert(name.to_string(), LayerMap::default());
             }
         }
-        Self { contexts, maps }
+        Self { contexts, maps, active_subcontexts: Vec::new() }
     }
 
     /// Check that `context` exists and can be bound in this wave.
@@ -208,6 +215,17 @@ impl Keymap {
 
     /// Declare a plugin subcontext `name` under bindable `parent` (`parent.<seg>`).
     pub fn register_context(&mut self, name: String, parent: String) -> Result<(), String> {
+        self.register_context_with(name, parent, false, false)
+    }
+
+    /// Declare a plugin subcontext `name` under bindable `parent` (`parent.<seg>`) with options.
+    pub fn register_context_with(
+        &mut self,
+        name: String,
+        parent: String,
+        swallow_printable: bool,
+        active: bool,
+    ) -> Result<(), String> {
         self.check_bindable(&parent)?;
         let Some(seg) = name.strip_prefix(&parent).and_then(|rest| rest.strip_prefix('.')) else {
             return Err(format!("context \"{name}\" must start with \"{parent}.\""));
@@ -218,9 +236,61 @@ impl Keymap {
         if self.contexts.contains_key(&name) {
             return Err(format!("context \"{name}\" already exists"));
         }
-        self.contexts.insert(name.clone(), ContextDef { parents: vec![parent], core: false, bindable: true });
-        self.maps.insert(name, LayerMap::default());
+        self.contexts
+            .insert(name.clone(), ContextDef { parents: vec![parent], core: false, bindable: true, swallow_printable });
+        self.maps.insert(name.clone(), LayerMap::default());
+        if active {
+            self.active_subcontexts.retain(|c| c != &name);
+            self.active_subcontexts.insert(0, name);
+        }
         Ok(())
+    }
+
+    /// Toggle whether a declared plugin subcontext is active in focus lookup chains.
+    pub fn set_context_active(&mut self, name: &str, active: bool) -> Result<(), String> {
+        let Some(def) = self.contexts.get(name) else {
+            return Err(unknown_context_err(name));
+        };
+        if def.core {
+            return Err(format!("core context \"{name}\" activation is managed by the TUI"));
+        }
+        self.active_subcontexts.retain(|c| c != name);
+        if active {
+            self.active_subcontexts.insert(0, name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Whether a plugin subcontext is currently active.
+    pub fn is_context_active(&self, name: &str) -> bool {
+        self.active_subcontexts.iter().any(|c| c == name)
+    }
+
+    /// Active plugin subcontexts that inherit from `base`, most recently activated first.
+    pub fn active_subcontexts_for(&self, base: &str) -> Vec<String> {
+        self.active_subcontexts
+            .iter()
+            .filter(|name| self.chain_for(name).is_ok_and(|chain| chain.contains(&base)))
+            .cloned()
+            .collect()
+    }
+
+    /// Replace active subcontexts from another `Keymap` snapshot (for immediate post-Lua sync).
+    pub fn sync_from(&mut self, other: &Self) {
+        for (name, def) in &other.contexts {
+            if !def.core && !self.contexts.contains_key(name) {
+                self.contexts.insert(name.clone(), def.clone());
+                self.maps.entry(name.clone()).or_default();
+            }
+        }
+        self.contexts.retain(|k, def| def.core || other.contexts.contains_key(k));
+        self.maps.retain(|k, _| self.contexts.contains_key(k));
+        self.active_subcontexts = other.active_subcontexts.clone();
+    }
+
+    /// Whether any context in `chain` requests swallowing unbound printable keys.
+    pub fn should_swallow_printable(&self, chain: &[&str]) -> bool {
+        chain.iter().any(|&ctx| self.contexts.get(ctx).is_some_and(|d| d.swallow_printable))
     }
 
     /// Remove a non-core context and all its descendants, returning the removed names.
@@ -239,19 +309,28 @@ impl Keymap {
             self.contexts.remove(c);
             self.maps.remove(c);
         }
+        self.active_subcontexts.retain(|c| !doomed.contains(c));
         doomed
     }
 
     /// Apply a `UiCmd::SetContext` delta on the TUI's local copy.
-    pub fn set_context(&mut self, name: String, parent: Option<String>) {
+    pub fn set_context(&mut self, name: String, parent: Option<String>, swallow_printable: bool, active: bool) {
         match parent {
             Some(p) => {
                 self.contexts.entry(name.clone()).or_insert(ContextDef {
                     parents: vec![p],
                     core: false,
                     bindable: true,
+                    swallow_printable,
                 });
-                self.maps.entry(name).or_default();
+                if let Some(def) = self.contexts.get_mut(&name) {
+                    def.swallow_printable = swallow_printable;
+                }
+                self.maps.entry(name.clone()).or_default();
+                self.active_subcontexts.retain(|c| c != &name);
+                if active {
+                    self.active_subcontexts.insert(0, name);
+                }
             }
             None => {
                 self.remove_context(&name);

@@ -113,8 +113,13 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
             eval(&h, &format!("local ok, e = pcall(S.load, S, {:?}) return tostring(e)", path.to_str().unwrap())).await;
         assert!(err.contains("--no-session"), "{err}");
         // completion keeps the command, dimmed
-        let menu = h.bail_json("input/complete", json!({ "token": "/resu", "start": 0, "line_index": 0 })).await;
-        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        let raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/resu", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let menu: Value = serde_json::from_str(&raw).unwrap();
+        let item = menu.as_array().and_then(|a| a.first().cloned()).expect("a menu item");
         assert_eq!(item["style"], "MareDim");
         assert!(item["detail"].as_str().unwrap().ends_with("(unavailable here)"), "{item}");
         // a child agent: the store belongs to the parent; "main" refuses too

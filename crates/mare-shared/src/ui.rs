@@ -451,6 +451,21 @@ pub enum UiCmd {
     SetContext {
         name: String,
         parent: Option<String>,
+        swallow_printable: bool,
+        active: bool,
+    },
+    /// Toggle whether a declared plugin keymap subcontext is active.
+    SetContextActive {
+        name: String,
+        active: bool,
+    },
+    /// Synchronous editor mutation when no `EditorBridge` was attached yet (headless / unit test).
+    EditorOp(EditorSyncOp),
+    /// Notification to `App` that `EditorBridge::apply` modified the live editor.
+    SyncEditorChanged,
+    /// A registered completion source was released or disposed; retract its items from any open popup.
+    CompletionSourceRemoved {
+        id: u64,
     },
     ThemeChanged,
     Print {
@@ -483,6 +498,48 @@ pub enum UiCmd {
     Layout(crate::layout::LayoutConfig),
 }
 
+/// Snapshot of the main editor state exposed synchronously to Lua (`mare.ui.get_editor` /
+/// `mare.ui.editor_state` / `editor/changed`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorStateSnapshot {
+    pub text: String,
+    pub cursor: (usize, usize),
+    pub selection: Option<((usize, usize), (usize, usize))>,
+    pub anchor: Option<(usize, usize)>,
+    pub head: Option<(usize, usize)>,
+    pub selected_text: Option<String>,
+    pub empty: bool,
+    pub revision: u64,
+}
+
+/// Synchronous mutation requested by `mare.ui` editor manipulation APIs.
+#[derive(Clone, Debug)]
+pub enum EditorSyncOp {
+    SetText(String),
+    SetCursor { row: usize, col: usize },
+    SetSelection { anchor: Option<(usize, usize)>, head: Option<(usize, usize)> },
+    Insert(String),
+    Replace { start: Option<(usize, usize)>, end: Option<(usize, usize)>, text: String },
+}
+
+/// Bridge allowing `mare-binding` to read/mutate the live TUI `Editor` synchronously when attached.
+pub trait EditorBridge: Send + Sync {
+    fn snapshot(&self) -> EditorStateSnapshot;
+    fn apply(&self, op: EditorSyncOp) -> Result<EditorStateSnapshot, String>;
+    fn take_changed(&self) -> bool;
+}
+
+/// Metadata for a registered completion source (`mare.ui.completion.register`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionSourceMeta {
+    pub id: u64,
+    pub name: String,
+    pub triggers: Vec<String>,
+    pub min_prefix: usize,
+    pub score_offset: i32,
+    pub timeout_ms: u64,
+}
+
 pub struct UiShared {
     pub responder: AtomicBool,
     pub theme: RwLock<Theme>,
@@ -492,6 +549,12 @@ pub struct UiShared {
     pub next_id: AtomicU64,
     /// key bindings by layer, kept in step with `mare.keymap` (doctor, `mare.ui.keymap()`)
     pub keymap: RwLock<crate::bindings::Keymap>,
+    /// latest snapshot of the live editor (updated on every edit or bridge op)
+    pub editor_snapshot: RwLock<EditorStateSnapshot>,
+    /// live synchronous editor bridge when a TUI `App` is attached
+    pub editor_bridge: RwLock<Option<Arc<dyn EditorBridge>>>,
+    /// active completion source descriptors (`mare.ui.completion.register`)
+    pub completion_sources: RwLock<Vec<CompletionSourceMeta>>,
     /// terminal focus (tracked via focus-change reporting); meaningful only once `focus_known`
     pub focused: AtomicBool,
     /// the terminal has reported a focus change at least once: until then focus is unknown (many
@@ -541,6 +604,9 @@ impl UiShared {
             tx: RwLock::new(None),
             next_id: AtomicU64::new(1),
             keymap: RwLock::new(crate::bindings::Keymap::default()),
+            editor_snapshot: RwLock::new(EditorStateSnapshot::default()),
+            editor_bridge: RwLock::new(None),
+            completion_sources: RwLock::new(Vec::new()),
             focused: AtomicBool::new(true),
             focus_known: AtomicBool::new(false),
             queued: std::sync::atomic::AtomicUsize::new(0),
@@ -581,5 +647,113 @@ impl UiShared {
             Some(h) => (h.normalize_key)(k),
             None => k.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase(),
         }
+    }
+
+    pub fn install_editor_bridge(&self, bridge: Arc<dyn EditorBridge>) {
+        let snap = bridge.snapshot();
+        *self.editor_snapshot.write().unwrap() = snap;
+        *self.editor_bridge.write().unwrap() = Some(bridge);
+    }
+
+    pub fn clear_editor_bridge(&self) {
+        *self.editor_bridge.write().unwrap() = None;
+    }
+
+    pub fn read_editor_snapshot(&self) -> EditorStateSnapshot {
+        let bridge = self.editor_bridge.read().unwrap().clone();
+        if let Some(b) = bridge {
+            let snap = b.snapshot();
+            *self.editor_snapshot.write().unwrap() = snap.clone();
+            snap
+        } else {
+            self.editor_snapshot.read().unwrap().clone()
+        }
+    }
+
+    pub fn apply_editor_op(&self, op: EditorSyncOp) -> Result<EditorStateSnapshot, String> {
+        let bridge = self.editor_bridge.read().unwrap().clone();
+        if let Some(b) = bridge {
+            let snap = b.apply(op)?;
+            *self.editor_snapshot.write().unwrap() = snap.clone();
+            self.send(UiCmd::SyncEditorChanged);
+            Ok(snap)
+        } else {
+            let snap = self.apply_headless_editor_op(op);
+            Ok(snap)
+        }
+    }
+
+    fn apply_headless_editor_op(&self, op: EditorSyncOp) -> EditorStateSnapshot {
+        let mut snap = self.editor_snapshot.write().unwrap();
+        match &op {
+            EditorSyncOp::SetText(t) => {
+                snap.text = t.clone();
+                snap.empty = t.is_empty();
+                let row = t.matches('\n').count();
+                let col = t.rsplit('\n').next().map_or(0, str::len);
+                snap.cursor = (row, col);
+                snap.selection = None;
+                snap.anchor = None;
+                snap.head = None;
+            }
+            EditorSyncOp::SetCursor { row, col } => {
+                let lines: Vec<&str> = snap.text.split('\n').collect();
+                let r = (*row).min(lines.len().saturating_sub(1));
+                let mut c = (*col).min(lines.get(r).map_or(0, |l| l.len()));
+                if let Some(line) = lines.get(r) {
+                    while c > 0 && !line.is_char_boundary(c) {
+                        c -= 1;
+                    }
+                }
+                snap.cursor = (r, c);
+                snap.selection = None;
+                snap.anchor = None;
+                snap.head = None;
+            }
+            EditorSyncOp::SetSelection { anchor, head } => {
+                snap.anchor = *anchor;
+                snap.head = *head;
+                if let (Some(a), Some(h)) = (anchor, head) {
+                    if a != h {
+                        snap.selection = Some(if a <= h { (*a, *h) } else { (*h, *a) });
+                        snap.cursor = *h;
+                    } else {
+                        snap.selection = None;
+                    }
+                } else {
+                    snap.selection = None;
+                }
+                snap.selected_text = None;
+            }
+            EditorSyncOp::Insert(text) => {
+                snap.text.push_str(text);
+                snap.empty = snap.text.is_empty();
+                let row = snap.text.matches('\n').count();
+                let col = snap.text.rsplit('\n').next().map_or(0, str::len);
+                snap.cursor = (row, col);
+                snap.selection = None;
+                snap.anchor = None;
+                snap.head = None;
+            }
+            EditorSyncOp::Replace { start: _, end: _, text } => {
+                if snap.text.is_empty() {
+                    snap.text = text.clone();
+                } else {
+                    snap.text.push_str(text);
+                }
+                snap.empty = snap.text.is_empty();
+                let row = snap.text.matches('\n').count();
+                let col = snap.text.rsplit('\n').next().map_or(0, str::len);
+                snap.cursor = (row, col);
+                snap.selection = None;
+                snap.anchor = None;
+                snap.head = None;
+            }
+        }
+        snap.revision += 1;
+        let out = snap.clone();
+        drop(snap);
+        self.send(UiCmd::EditorOp(op));
+        out
     }
 }

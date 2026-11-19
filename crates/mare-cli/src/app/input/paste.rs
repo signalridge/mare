@@ -10,7 +10,7 @@ impl App {
             self.image_counter += 1;
             let marker = format!("[Image #{}]", self.image_counter);
             if !reserved.contains(&marker)
-                && !self.editor.text().contains(&marker)
+                && !self.ed().text().contains(&marker)
                 && !self.attachments.iter().any(|(_, existing, _)| existing == &marker)
             {
                 return marker;
@@ -21,8 +21,9 @@ impl App {
     pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
         let token = self.fresh_image_marker("");
         let block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
-        let id = self.editor.insert_token(&token, &token);
+        let id = self.ed().insert_token(&token, &token);
         self.attachments.push((id, token, block));
+        self.sync_editor_state();
     }
 
     /// Attachments whose tracked editor element survived submission (deleted elements are dropped).
@@ -42,7 +43,7 @@ impl App {
             })
             .collect();
         selected.sort_by_key(|(position, _, _)| *position);
-        let live = self.editor.referenced_element_ids();
+        let live = self.ed().referenced_element_ids();
         self.attachments.retain(|(id, _, _)| live.contains(id));
         let mut images = Vec::new();
         let mut markers = Vec::new();
@@ -61,7 +62,7 @@ impl App {
         images: Vec<serde_json::Value>,
         markers: Vec<serde_json::Value>,
     ) -> (String, Vec<(std::ops::Range<usize>, String, serde_json::Value)>) {
-        let (editor_text, active_elements) = self.editor.text_with_elements();
+        let (editor_text, active_elements) = self.ed().text_with_elements();
         let mut restored = String::new();
         let mut ranges = Vec::new();
         let mut rest = text;
@@ -154,19 +155,22 @@ impl App {
                             Ok(img) => loaded.push(img),
                             Err(e) => {
                                 self.notices.push((format!("image: {e}"), "warning".into(), Instant::now()));
-                                return self.editor.handle_paste(text);
+                                self.ed().handle_paste(text);
+                                self.sync_editor_state();
+                                return;
                             }
                         }
                     }
                     for (i, img) in loaded.into_iter().enumerate() {
                         if i > 0 {
-                            self.editor.insert_str(" ");
+                            self.ed().insert_str(" ");
                         }
                         self.attach(img);
                     }
                     return;
                 }
-                self.editor.handle_paste(text)
+                self.ed().handle_paste(text);
+                self.sync_editor_state();
             }
         }
     }

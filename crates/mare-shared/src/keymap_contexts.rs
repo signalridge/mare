@@ -143,6 +143,9 @@ pub struct ContextDef {
     pub parents: Vec<String>,
     pub core: bool,
     pub bindable: bool,
+    /// When true, unbound unmodified printable keys stop at the `before_global` editor chain
+    /// instead of falling through to text insertion or `global`.
+    pub swallow_printable: bool,
 }
 
 /// Core contexts installed in every `Keymap`: `(name, parents, bindable)`.

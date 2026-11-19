@@ -18,8 +18,8 @@ impl App {
             "interrupt" => {
                 if self.completion.is_open() {
                     self.completion.popup = None;
-                } else if self.working.is_none() && matches!(self.editor.raw_text().trim(), "!" | "!!") {
-                    self.editor.clear();
+                } else if self.working.is_none() && matches!(self.ed().raw_text().trim(), "!" | "!!") {
+                    self.ed().clear();
                 } else {
                     self.interrupt();
                 }
@@ -52,7 +52,7 @@ impl App {
                 if self.completion.is_open() {
                     return true;
                 }
-                if !self.editor.is_empty() {
+                if !self.ed().is_empty() {
                     return false;
                 }
                 if self.working.is_some() {
@@ -97,7 +97,7 @@ impl App {
                 }
             }
             "newline" => {
-                let act = self.editor.apply(mare_tui::editor::TextOp::Newline);
+                let act = self.ed().apply(mare_tui::editor::TextOp::Newline);
                 return self.apply_editor_action(act);
             }
             "external-editor" => self.external_editor(),
@@ -113,7 +113,7 @@ impl App {
                 if self.modal.is_some() {
                     return false;
                 }
-                let act = self.editor.enter();
+                let act = self.ed().enter();
                 return self.apply_editor_action(act);
             }
             "input.accept" => {
@@ -143,7 +143,7 @@ impl App {
                     if self.modal.is_some() {
                         return false;
                     }
-                    let act = self.editor.apply(op);
+                    let act = self.ed().apply(op);
                     return self.apply_editor_action(act);
                 }
                 return self
@@ -156,29 +156,31 @@ impl App {
     }
 
     /// Context lookup chain when the main editor has focus.
-    pub(in crate::app) fn editor_chain(&self, select_active: bool) -> Vec<&'static str> {
-        let mut chain = Vec::with_capacity(7);
+    pub(in crate::app) fn editor_chain(&self, select_active: bool) -> Vec<String> {
+        let mut chain = Vec::with_capacity(8);
         if self.completion.is_open() {
-            chain.push("editor.completion");
+            chain.push("editor.completion".into());
         }
         if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) != mare_tui::queue_keys::OFF {
-            chain.push("editor.queue");
+            chain.push("editor.queue".into());
         }
         if self.history.browsing() {
-            chain.push("editor.history");
+            chain.push("editor.history".into());
         }
         if select_active {
-            chain.push("editor.selection");
+            chain.push("editor.selection".into());
         }
-        chain.push("editor");
-        chain.push("text");
-        chain.push("global");
+        chain.extend(self.keymap.active_subcontexts_for("editor"));
+        chain.push("editor".into());
+        chain.push("text".into());
+        chain.push("global".into());
         chain
     }
 
     /// Active context lookup chain for the focused editor (`select` mode or text selection).
-    pub(in crate::app) fn current_editor_chain(&self) -> Vec<&'static str> {
-        self.editor_chain(self.select.active() || self.editor.selection().is_some())
+    pub(in crate::app) fn current_editor_chain(&self) -> Vec<String> {
+        let has_sel = self.ed().selection().is_some();
+        self.editor_chain(self.select.active() || has_sel)
     }
 
     /// Start a key sequence when `ks` is a bound prefix along `chain`.
@@ -209,6 +211,11 @@ impl App {
     }
 
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {
+        self.handle_key_inner(key);
+        self.sync_editor_state();
+    }
+
+    fn handle_key_inner(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
         }
@@ -240,14 +247,16 @@ impl App {
                 return;
             }
         }
+        self.keymap.sync_from(&self.ui.keymap.read().unwrap());
         let ks = key_to_string(&key);
         let chain = self.current_editor_chain();
+        let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
-        if self.complete_prefix(KeyFocus::Editor, &key, &ks, &chain) {
+        if self.complete_prefix(KeyFocus::Editor, &key, &ks, &chain_refs) {
             return;
         }
-        if self.try_prefix(&chain, &ks, KeyFocus::Editor) {
+        if self.try_prefix(&chain_refs, &ks, KeyFocus::Editor) {
             return;
         }
         if self.handle_completion_popup_key(&key) {
@@ -264,11 +273,16 @@ impl App {
         }
         // Editor/text bindings and the line editor's kernel keys take priority over `global` so
         // `global` bindings (e.g. `<Up>`) cannot steal editor navigation or typing.
-        let (before_global, has_global) = match chain.last() {
-            Some(&"global") => (&chain[..chain.len() - 1], true),
-            _ => (&chain[..], false),
+        let (before_global, has_global) = match chain_refs.last() {
+            Some(&"global") => (&chain_refs[..chain_refs.len() - 1], true),
+            _ => (&chain_refs[..], false),
         };
         if self.dispatch_bindings_stops(before_global, &ks, false) {
+            return;
+        }
+        let printable =
+            mare_tui::keys::printable_char(&key).is_some() || mare_shared::bindings::is_printable_key_name(&ks);
+        if printable && self.keymap.should_swallow_printable(before_global) {
             return;
         }
         if self.handle_editor_key(key) {
@@ -324,7 +338,7 @@ impl App {
         if self.stopping() {
             mare_binding::stopping::force();
             self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
-        } else if !self.editor.is_empty() {
+        } else if !self.ed().is_empty() {
             self.clear_draft();
         } else if self.working.is_some() {
             self.interrupt();
@@ -349,7 +363,7 @@ impl App {
                     return true;
                 }
                 if self.burst_enabled && self.modal.is_none() && self.burst.enter_is_newline(now) {
-                    self.editor.insert_str("\n");
+                    self.ed().insert_str("\n");
                     return true;
                 }
             }
@@ -380,11 +394,11 @@ impl App {
                 let c = self.completion.popup.take().unwrap();
                 let auto = c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
                 self.accept_completion(c);
-                if auto && self.editor.raw_text().split_whitespace().count() == 1 {
+                if auto && self.ed().raw_text().split_whitespace().count() == 1 {
                     // run a bare command immediately
-                    let (text, elements) = self.editor.text_with_elements();
-                    self.editor.set_submitted_elements(elements);
-                    self.editor.clear();
+                    let (text, elements) = self.ed().text_with_elements();
+                    self.ed().set_submitted_elements(elements);
+                    self.ed().clear();
                     self.submit(text.trim_end().to_string());
                 }
                 true
@@ -395,10 +409,11 @@ impl App {
 
     /// Queued messages (SPEC §6.8): ↑ selects one, Enter edits it in place (`queue_keys`).
     fn route_queue_key(&mut self, key: &KeyEvent) -> bool {
+        let empty = self.ed().is_empty();
         match mare_tui::queue_keys::route(
             self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed),
             self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
-            self.editor.is_empty(),
+            empty,
             self.history.browsing(),
             self.completion.is_open(),
             key,
@@ -425,13 +440,14 @@ impl App {
                 self.request_completion(false);
             }
             EditorAction::HistoryPrev => {
-                if let Some(text) = self.history.prev(|| self.editor.raw_text()) {
-                    self.editor.recall(&text, true);
+                let raw = self.ed().raw_text();
+                if let Some(text) = self.history.prev(|| raw) {
+                    self.ed().recall(&text, true);
                 }
             }
             EditorAction::HistoryNext => match self.history.next() {
-                HistNav::Recall(text) => self.editor.recall(&text, false),
-                HistNav::Draft(d) => self.editor.set_text(&d),
+                HistNav::Recall(text) => self.ed().recall(&text, false),
+                HistNav::Draft(d) => self.ed().set_text(&d),
                 HistNav::Stay => {}
             },
             EditorAction::None => {}
@@ -444,7 +460,7 @@ impl App {
         let Some(c) = mare_tui::keys::printable_char(&key) else {
             return false;
         };
-        let act = self.editor.insert_char(c);
+        let act = self.ed().insert_char(c);
         self.apply_editor_action(act)
     }
 }

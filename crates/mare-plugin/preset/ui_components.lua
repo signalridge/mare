@@ -74,6 +74,24 @@ local function stage_registration(commit, remove)
 	end
 	return remove
 end
+local raw_comp_reg = ui.completion.register
+function ui.completion.register(spec)
+	local release
+	local cancelled = false
+	local function remove()
+		cancelled = true
+		if release then
+			local fn = release
+			release = nil
+			fn()
+		end
+	end
+	return stage_registration(function()
+		if not cancelled then
+			release = raw_comp_reg(spec)
+		end
+	end, remove)
+end
 --- renderer(kind, { compact = fn, expanded = fn }) -> remove()
 function ui.renderer(kind, r)
 	local st, cancelled

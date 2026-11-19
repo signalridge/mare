@@ -27,7 +27,11 @@ impl App {
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
             | UiCmd::SetBindings { .. }
-            | UiCmd::SetContext { .. } => self.handle_editor_cmd(cmd),
+            | UiCmd::SetContext { .. }
+            | UiCmd::SetContextActive { .. }
+            | UiCmd::EditorOp(_)
+            | UiCmd::SyncEditorChanged
+            | UiCmd::CompletionSourceRemoved { .. } => self.handle_editor_cmd(cmd),
             UiCmd::Flag { name, value } => match name.as_str() {
                 "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
                 "expand_all" => self.expand_all = value,
@@ -274,19 +278,22 @@ impl App {
     fn handle_editor_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
-                let (text, restored_elements) = if prepend || !keep_draft || self.editor.is_empty() {
+                let empty = self.ed().is_empty();
+                let (text, restored_elements) = if prepend || !keep_draft || empty {
                     self.restore_images(&text, images, image_markers)
                 } else {
                     (text, Vec::new())
                 };
                 if prepend {
-                    crate::not_sent::restore(&mut self.editor, &text);
+                    crate::not_sent::restore(&mut self.ed(), &text);
                     for (range, marker, image) in restored_elements {
-                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                        let registered = self.ed().register_element_in_text(&text, range, &marker);
+                        if let Some(id) = registered {
                             self.attachments.push((id, marker, image));
                         }
                     }
-                } else if keep_draft && !self.editor.is_empty() {
+                    self.sync_editor_state();
+                } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
                         self.notices.push((
@@ -296,14 +303,16 @@ impl App {
                         ));
                     }
                 } else {
-                    self.editor.set_text(&text);
-                    let live = self.editor.referenced_element_ids();
+                    self.ed().set_text(&text);
+                    let live = self.ed().referenced_element_ids();
                     self.attachments.retain(|(id, _, _)| live.contains(id));
                     for (range, marker, image) in restored_elements {
-                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                        let registered = self.ed().register_element_in_text(&text, range, &marker);
+                        if let Some(id) = registered {
                             self.attachments.push((id, marker, image));
                         }
                     }
+                    self.sync_editor_state();
                 }
             }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
@@ -321,21 +330,44 @@ impl App {
                 }
                 match shell {
                     Some(Some(style)) => {
-                        self.editor.enable_shell_mode();
+                        self.ed().enable_shell_mode();
                         self.shell_style = Some(style);
                     }
                     Some(None) => {
-                        self.editor.disable_shell_mode();
+                        self.ed().disable_shell_mode();
                         self.shell_style = None;
                     }
                     None => {}
                 }
+                self.sync_editor_state();
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
             UiCmd::SetBindings { context, key, entries } => {
                 self.keymap.set(&context, key, entries);
             }
-            UiCmd::SetContext { name, parent } => self.keymap.set_context(name, parent),
+            UiCmd::SetContext { name, parent, swallow_printable, active } => {
+                self.keymap.set_context(name, parent, swallow_printable, active);
+            }
+            UiCmd::SetContextActive { name, active } => {
+                let _ = self.keymap.set_context_active(&name, active);
+            }
+            UiCmd::EditorOp(op) => {
+                let _ = self.editor.apply(op);
+                self.sync_editor_state();
+            }
+            UiCmd::SyncEditorChanged => {
+                self.sync_editor_state();
+            }
+            UiCmd::CompletionSourceRemoved { id } => {
+                if let Some(c) = &mut self.completion.popup {
+                    c.items.retain(|it| it.source_id != id);
+                    if c.items.is_empty() {
+                        self.completion.popup = None;
+                    } else {
+                        c.selected = c.selected.min(c.items.len() - 1);
+                    }
+                }
+            }
             _ => unreachable!("non-editor UiCmd routed to handle_editor_cmd"),
         }
     }
