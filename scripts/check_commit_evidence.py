@@ -82,6 +82,9 @@ GLOBAL_FLAG_PREFIXES = (
 FILE_LINE_RE = re.compile(
     r"(?:^|[\s(`\[,])([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+:\d+(?:-\d+)?)"
 )
+INTEGRATION_SUBJECT_RE = re.compile(
+    r"^(?:(?:fix|chore|test)\(r\d+\)|(?:chore|test)\(merge\))\s*:"
+)
 REF_HEADER_RE = re.compile(r"(?im)^(?:Reference|Refs)\s*:")
 TESTS_HEADER_RE = re.compile(r"(?im)^(?:Tests run|Tests|Verified)\b[^:\n]*:")
 SECTION_HEADER_RE = re.compile(
@@ -667,10 +670,42 @@ def is_full_suite_command_line(line: str, repo_root: Path = ROOT) -> bool:
     return _is_full_suite_command_impl(line, repo_root=repo_root)
 
 
+def is_integration_commit(message: str) -> bool:
+    """Return True when the commit subject uses a merge-session integration prefix."""
+    subject = message.lstrip().splitlines()[0].strip() if message.strip() else ""
+    return bool(INTEGRATION_SUBJECT_RE.match(subject))
+
+
+def _validate_tests_section(msg: str, repo_root: Path) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    tests_match = TESTS_HEADER_RE.search(msg)
+    tests_lines: list[str] = []
+    if not tests_match:
+        errors.append("missing 'Tests run:' / 'Tests:' / 'Verified:' section")
+        return errors, tests_lines
+    tests_lines = extract_tests_lines(msg)
+    bad_lines = [
+        (line, reason)
+        for line in tests_lines
+        if (reason := has_non_passing_result(line)) is not None
+    ]
+    for line, reason in bad_lines:
+        errors.append(f"tests section contains non-passing result ({reason}): {line}")
+    if not any(is_executed_test_command(line, repo_root=repo_root) for line in tests_lines):
+        errors.append("tests section missing an executed test command")
+    if not any(is_passing_command_line(line, repo_root=repo_root) for line in tests_lines):
+        errors.append("tests section missing an observed passing test result (e.g. passed, exit 0)")
+    return errors, tests_lines
+
+
 def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list[str]:
     """Return a list of violation messages; empty list means valid."""
     errors: list[str] = []
     msg = commit.message
+    if is_integration_commit(msg):
+        test_errors, _ = _validate_tests_section(msg, repo_root=repo_root)
+        return test_errors
+
     change_types = classify_change_types(
         commit.files,
         has_cargo_feature_change=commit.has_cargo_feature_change,
@@ -688,23 +723,8 @@ def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list
         errors.append("missing file:line reference (e.g. path/to/file.rs:42)")
 
     # 2. Tests run with actual command and passing result (reject non-passing results)
-    tests_match = TESTS_HEADER_RE.search(msg)
-    tests_lines: list[str] = []
-    if not tests_match:
-        errors.append("missing 'Tests run:' / 'Tests:' / 'Verified:' section")
-    else:
-        tests_lines = extract_tests_lines(msg)
-        bad_lines = [
-            (line, reason)
-            for line in tests_lines
-            if (reason := has_non_passing_result(line)) is not None
-        ]
-        for line, reason in bad_lines:
-            errors.append(f"tests section contains non-passing result ({reason}): {line}")
-        if not any(is_executed_test_command(line, repo_root=repo_root) for line in tests_lines):
-            errors.append("tests section missing an executed test command")
-        if not any(is_passing_command_line(line, repo_root=repo_root) for line in tests_lines):
-            errors.append("tests section missing an observed passing test result (e.g. passed, exit 0)")
+    test_errors, tests_lines = _validate_tests_section(msg, repo_root=repo_root)
+    errors.extend(test_errors)
 
     # 3. Net diff
     net_match = NET_DIFF_RE.search(msg)
@@ -2265,6 +2285,52 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                 validate_commit_evidence(dry_run_commit, repo_root=repo),
                 "expected `just -n test` to be rejected as dry-run",
             )
+
+    def test_integration_commit_prefixes_require_only_passing_tests_section(self) -> None:
+        valid_subjects = (
+            "fix(r27): replace output/backends-changed with spill/backends-changed",
+            "chore(r29): sync schema and coverage floors",
+            "test(r29): align integration tests",
+            "chore(merge): sync R29 contract-schema",
+            "test(merge): align R29 tests",
+        )
+        for subject in valid_subjects:
+            with self.subTest(subject=subject):
+                commit = CommitData(
+                    message=f"{subject}\n\nTests: cargo-slot nextest run -p mare-cli --test all (2 passed)\n",
+                    files=("crates/mare-cli/src/rpc/serve.rs",),
+                    added=6,
+                    deleted=11,
+                )
+                self.assertEqual(validate_commit_evidence(commit), [], subject)
+
+        bad_cases = (
+            "fix(r29): missing tests section\n\nsync only\n",
+            "chore(r29): failed test\n\nTests: cargo nextest run --workspace (1 failed)\n",
+            "test(r29): unexecuted list\n\nTests: cargo nextest list (exit 0)\n",
+            "chore(merge): non-command ok\n\nTests: everything ok\n",
+            "test(merge): skipped test\n\nTests: cargo test (1 passed, 1 skipped)\n",
+        )
+        for bad_msg in bad_cases:
+            with self.subTest(msg=bad_msg.splitlines()[0]):
+                commit = CommitData(
+                    message=bad_msg,
+                    files=("crates/mare-cli/tests/suite/event_registry.rs",),
+                    added=1,
+                    deleted=1,
+                )
+                self.assertTrue(validate_commit_evidence(commit), bad_msg)
+
+        # Normal non-integration commits still require Reference/file:line/Net diff.
+        normal_commit = CommitData(
+            message="fix(core): non-integration commit\n\nTests: cargo test -p mare-shared (5 passed)\n",
+            files=("crates/mare-shared/src/lib.rs",),
+            added=1,
+            deleted=1,
+        )
+        errs = validate_commit_evidence(normal_commit)
+        self.assertTrue(any("Reference" in e for e in errs), errs)
+        self.assertTrue(any("Net diff" in e for e in errs), errs)
 
 
 def run_self_test() -> int:

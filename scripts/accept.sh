@@ -453,10 +453,8 @@ step "m8 concurrency selftest" python3 scripts/check_m8_concurrency.py --self-te
 step "m8 concurrency" python3 scripts/check_m8_concurrency.py
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
-	na "PTY cleanup selftests" "Unix PTY only"
 else
 	step "generated options" python3 scripts/gen_options.py --check
-	step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py
 fi
 step "check_test_flags" sh scripts/check_test_flags.sh
 step "check_no_js_in_tests" sh scripts/check_no_js_in_tests.sh

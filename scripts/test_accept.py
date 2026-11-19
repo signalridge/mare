@@ -194,7 +194,6 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("m8 concurrency selftest", result.stdout)
                         self.assertIn("m8 concurrency", result.stdout)
                         self.assertIn("pending snapshots", result.stdout)
-                        self.assertIn("PTY cleanup selftests", result.stdout)
                         self.assertIn("(standard):", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
@@ -224,10 +223,6 @@ class AcceptanceTempTests(unittest.TestCase):
                             self.assertNotIn(
                                 "scripts/check_core_literals.py", invocations
                             )
-                            self.assertNotIn(
-                                "crates/mare-cli/tests/test_pty_cleanup.py", invocations
-                            )
-                            self.assertIn("Unix PTY only", result.stdout)
                         else:
                             self.assertIn("core service literals selftest", result.stdout)
                             self.assertIn("core service literals", result.stdout)
@@ -236,9 +231,6 @@ class AcceptanceTempTests(unittest.TestCase):
                             )
                             self.assertIn(
                                 "scripts/check_core_literals.py", invocations
-                            )
-                            self.assertIn(
-                                "crates/mare-cli/tests/test_pty_cleanup.py", invocations
                             )
                         self.assertEqual(
                             f"new {shell_path(legacy_tmp)} residue:"
@@ -1040,9 +1032,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             "triage.py",
         ):
             (scripts / py_name).write_text("import sys; sys.exit(0)\n")
-        pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
-        pty_test.parent.mkdir(parents=True)
-        pty_test.write_text("import sys; sys.exit(0)\n")
 
         commands = root / "bin"
         commands.mkdir()
@@ -1442,9 +1431,6 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 (scripts / "triage.py").write_text("import sys; sys.exit(0)\n")
                 for name in ("check_seams.py", "check_file_size.py", "check_spec_rules.py", "check_exec_ctx_ratchet.py", "check_core_literals.py", "check_persist.py", "check_m8_concurrency.py"):
                     (scripts / name).write_text("import sys; sys.exit(0)\n")
-                pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
-                pty_test.parent.mkdir(parents=True)
-                pty_test.write_text("import sys; sys.exit(0)\n")
 
                 commands = root / "bin"
                 commands.mkdir()
@@ -1611,7 +1597,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$1" in\n'
-            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+            '  scripts/test_accept.py|scripts/test_gen_docs.py|scripts/check_commit_evidence.py|scripts/check_exec_ctx_ratchet.py|scripts/check_core_literals.py|scripts/check_persist.py|scripts/check_ui_ratchet.py|scripts/check_m8_concurrency.py|scripts/gen_options.py|scripts/gen_docs.py|scripts/check_coverage_floors.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
