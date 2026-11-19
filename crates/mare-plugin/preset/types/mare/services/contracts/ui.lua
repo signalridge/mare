@@ -131,6 +131,7 @@ return {
 			card = { optional = true },
 			renderer = { optional = true },
 			style = { optional = true },
+			override = { optional = true },
 			artifact_image = { optional = true },
 			markdown_presenter = { optional = true },
 			editor = { optional = true },

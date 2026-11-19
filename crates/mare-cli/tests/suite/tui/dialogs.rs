@@ -52,6 +52,8 @@ async fn the_approval_dialog_allows_and_denies() {
 mod approvals_and_select;
 #[path = "dialogs/questions_and_child.rs"]
 mod questions_and_child;
+#[path = "dialogs/ui_override.rs"]
+mod ui_override;
 
 /// Select modal keys route through `select` bindings and its hint bar follows rebinds/unbinds
 /// (reference: Codex `list_selection_view.rs:3012,2617`).

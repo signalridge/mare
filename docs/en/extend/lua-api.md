@@ -574,6 +574,7 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
 | `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
+| `ctx.ui:override(name, fn)` | Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose. |
 | `ctx.ui:notify(text, level)` |  |
 | `ctx.ui:select(t)` |  |
 | `ctx.ui:input(t)` |  |

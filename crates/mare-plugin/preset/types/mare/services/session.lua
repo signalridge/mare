@@ -331,6 +331,11 @@ function UiService:renderer(kind, r) end
 ---@param name mare.StyleName
 ---@param spec mare.Style|string
 function UiService:style(name, spec) end
+--- Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose.
+---@param name "select"|"input"|"confirm"|"notify"
+---@param fn fun(opts: table, next: fun(opts?: table, ...): ...): ...
+---@return fun() release
+function UiService:override(name, fn) end
 ---@param text string
 ---@param level? "info"|"success"|"warning"|"error"
 function UiService:notify(text, level) end

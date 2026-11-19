@@ -529,6 +529,12 @@ function ui.style_overrides() end
 ---@param name string
 ---@param spec? table
 function ui.reset_style(name, spec) end
+--- Wrap or replace `select`, `input`, `confirm`, or `notify`; layers stack (`next` delegates down)
+--- and `release()` removes this layer while preserving lower ones.
+---@param name "select"|"input"|"confirm"|"notify"
+---@param fn fun(opts: table, next: fun(opts?: table, ...): ...): ...
+---@return fun() release
+function ui.override(name, fn) end
 --- Returns true for Yes, false for No, or nil and the dismissal reason (`"cancelled"`, `"interrupted"`, or `"unavailable"`).
 ---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
 ---@param default? boolean

@@ -728,19 +728,169 @@ end
 do
 	local WAIT = { select = true, input = true, confirm = true, editor = true, questions = true, approve = true }
 	local INTERACTION = { select = true, input = true, confirm = true, editor = true, questions = true }
+	local OVERRIDABLE = { select = true, input = true, confirm = true, notify = true }
+	local MANAGED = {}
+	for k in pairs(WAIT) do
+		MANAGED[k] = true
+	end
+	for k in pairs(OVERRIDABLE) do
+		MANAGED[k] = true
+	end
 	local impl, cache = {}, {}
+	local override_stacks = { select = {}, input = {}, confirm = {}, notify = {} }
 	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
 	-- nesting is per coroutine: two plugins asking at once are two waits, each ending its own
 	-- (a shared counter folded them into one, and `ui/wait-end` closed the wrong one)
 	local depth = setmetatable({}, { __mode = "k" }) -- coroutine -> nesting depth
+	local in_base = setmetatable({}, { __mode = "k" }) -- coroutine -> { [kind] = depth }
 	local next_id = 0
+	local function shallow_copy(t)
+		local out = {}
+		for k, v in pairs(t) do
+			out[k] = v
+		end
+		return out
+	end
+	local function normalize_opts(kind, a1, a2, a3)
+		if kind == "confirm" then
+			if type(a1) == "table" then
+				local opts = shallow_copy(a1)
+				if opts.prompt == nil and opts.title ~= nil then
+					opts.prompt = opts.title
+				end
+				if opts.title == nil and opts.prompt ~= nil then
+					opts.title = opts.prompt
+				end
+				return opts
+			end
+			local opts = type(a3) == "table" and shallow_copy(a3) or {}
+			opts.prompt = a1
+			if opts.title == nil then
+				opts.title = a1
+			end
+			if a2 ~= nil then
+				opts.default = a2
+			end
+			return opts
+		elseif kind == "notify" then
+			if type(a1) == "table" then
+				return shallow_copy(a1)
+			end
+			return { text = a1, level = a2 }
+		end
+		return type(a1) == "table" and a1 or {}
+	end
+	local function call_raw_base(kind, base_fn, ...)
+		if not base_fn then
+			return nil, "unavailable"
+		end
+		local co = coroutine.running()
+		local t = in_base[co]
+		if not t then
+			t = {}
+			in_base[co] = t
+		end
+		t[kind] = (t[kind] or 0) + 1
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				local n = t[kind] - 1
+				t[kind] = n > 0 and n or nil
+			end,
+		})
+		return base_fn(...)
+	end
+	local function call_base(kind, base_fn, cur_opts)
+		if kind == "notify" then
+			if type(cur_opts) == "table" then
+				return call_raw_base(kind, base_fn, cur_opts.text, cur_opts.level)
+			end
+			return call_raw_base(kind, base_fn, cur_opts)
+		end
+		return call_raw_base(kind, base_fn, cur_opts)
+	end
+	local function dispatch_override(kind, base_fn, ...)
+		local co = coroutine.running()
+		local st = override_stacks[kind]
+		if not st or #st == 0 or (in_base[co] and (in_base[co][kind] or 0) > 0) then
+			return call_raw_base(kind, base_fn, ...)
+		end
+		-- Snapshot active entries so mid-call release (including self-release) steps cleanly.
+		local chain = {}
+		for i = 1, #st do
+			chain[i] = st[i]
+		end
+		local cur_opts = normalize_opts(kind, ...)
+		local function invoke(idx, opts_in)
+			while idx >= 1 and chain[idx].released do
+				idx = idx - 1
+			end
+			if idx < 1 then
+				return call_base(kind, base_fn, opts_in)
+			end
+			local entry = chain[idx]
+			local before_prompt = kind == "confirm" and type(opts_in) == "table" and opts_in.prompt or nil
+			local before_title = kind == "confirm" and type(opts_in) == "table" and opts_in.title or nil
+			local function next_fn(...)
+				local next_opts = select("#", ...) == 0 and opts_in or normalize_opts(kind, ...)
+				if kind == "confirm" and type(next_opts) == "table" then
+					if
+						next_opts.prompt == before_prompt
+						and next_opts.title ~= before_title
+						and next_opts.title ~= nil
+					then
+						next_opts.prompt = next_opts.title
+					elseif
+						next_opts.title == before_title
+						and next_opts.prompt ~= before_prompt
+						and next_opts.prompt ~= nil
+					then
+						next_opts.title = next_opts.prompt
+					end
+				end
+				return invoke(idx - 1, next_opts)
+			end
+			return entry.fn(opts_in, next_fn)
+		end
+		return invoke(#chain, cur_opts)
+	end
+	--- override(name, fn(opts, next)) -> release(): wrap or replace select/input/confirm/notify.
+	function ui.override(name, fn)
+		assert(
+			type(name) == "string" and OVERRIDABLE[name],
+			"ui.override: expected one of select, input, confirm, notify"
+		)
+		assert(type(fn) == "function", "ui.override: fn must be a function")
+		local entry = { fn = fn, released = false }
+		local committed = false
+		local function commit()
+			if not entry.released then
+				committed = true
+				table.insert(override_stacks[name], entry)
+			end
+		end
+		local function release()
+			if entry.released then
+				return
+			end
+			entry.released = true
+			if not committed then
+				return
+			end
+			local st = override_stacks[name]
+			local i = table.find(st, entry)
+			if i then
+				table.remove(st, i)
+			end
+		end
+		return stage_registration(commit, release)
+	end
 	local function hook(phase, info, interaction)
 		local h = rawget(ui, "_wait_hook")
 		if h then
 			pcall(h, phase, info, interaction)
 		end
 	end
-	local function wrap(kind, f)
+	local function wrap(kind, f, underlying)
 		local w = function(...)
 			local a = ...
 			local title = type(a) == "table" and (a.wait_title or a.title or a.prompt) or a
@@ -820,10 +970,10 @@ do
 			end
 			return f(...)
 		end
-		wrapped[w] = f
+		wrapped[w] = underlying or f
 		return w
 	end
-	for k in pairs(WAIT) do
+	for k in pairs(MANAGED) do
 		impl[k] = rawget(ui, k)
 		rawset(ui, k, nil)
 	end
@@ -845,18 +995,46 @@ do
 	end
 	setmetatable(ui, {
 		__index = function(_, k)
-			if WAIT[k] and impl[k] then
-				cache[k] = cache[k] or wrap(k, impl[k])
+			if MANAGED[k] and impl[k] then
+				if not cache[k] then
+					local cur_base = impl[k]
+					local target = OVERRIDABLE[k]
+							and function(...)
+								return dispatch_override(k, cur_base, ...)
+							end
+						or cur_base
+					if WAIT[k] then
+						cache[k] = wrap(k, target, cur_base)
+					else
+						wrapped[target] = cur_base
+						cache[k] = target
+					end
+				end
 				return cache[k]
 			end
 		end,
 		__newindex = function(t, k, v)
-			if WAIT[k] then
+			if MANAGED[k] then
 				-- restoring a value read earlier hands back our own wrapper: unwrap it
 				impl[k] = wrapped[v] or v
 				cache[k] = nil
 			else
 				rawset(t, k, v)
+			end
+		end,
+		__pairs = function(t)
+			local extra = impl.notify and rawget(t, "notify") == nil and { notify = t.notify } or {}
+			local phase = 0
+			return function(_, prev)
+				if phase == 0 then
+					local k, v = next(t, prev)
+					if k ~= nil then
+						return k, v
+					end
+					phase = 1
+					prev = nil
+				end
+				return next(extra, prev)
 			end
 		end,
 	})

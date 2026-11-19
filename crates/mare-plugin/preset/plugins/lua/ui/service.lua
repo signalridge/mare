@@ -155,6 +155,15 @@ return function(D)
 		end, "ui style " .. tostring(name))
 	end
 
+	--- override(name, fn) — plugin-scoped mare.ui.override; released when caller is disposed
+	function service.override(_, caller, name, fn)
+		local release = U.override(name, fn)
+		caller:effect(function()
+			return release
+		end, "ui override " .. tostring(name))
+		return release
+	end
+
 	-- passthrough helpers (dynamic lookup: replaced mare.ui.select etc. are honoured)
 	for _, k in ipairs({
 		"notify",
