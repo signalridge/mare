@@ -564,6 +564,51 @@ async fn login_subcommands() {
     assert_registered(env.home.path());
 }
 
+/// Non-openai providers declaring `oauth_key` receive `method = "auto"` on `mare login <provider>`
+/// without a core provider-name special case (SPEC §3.3.2).
+#[tokio::test]
+async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
+    let env = TestEnv::new().await;
+    let plugins = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("acme_oauth.lua"),
+        r#"return {
+  name = "acme-oauth",
+  inject = { "llm" },
+  apply = function(ctx)
+    ctx.llm:register_provider({
+      name = "acme",
+      label = "Acme",
+      oauth_key = "acme-oauth",
+      oauth_label = "Acme OAuth",
+      login = function(lio)
+        lio.say("acme-method=" .. tostring(lio.method))
+      end,
+    })
+  end,
+}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut c = mare_cmd();
+        c.args(args)
+            .current_dir(&env.cwd)
+            .env("MARE_HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let o = c.output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let (code, out) = run(&["login", "acme"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("acme-method=auto"), "expected method=auto from oauth_key declaration, got: {out}");
+    let (code, out) = run(&["login", "acme", "--device-auth"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("acme-method=device"), "{out}");
+}
+
 /// mare.provider{ proxy }: the request goes through that proxy; NO_PROXY still applies
 /// (reqwest's own NoProxy, SPEC §2).
 #[tokio::test]

@@ -58,9 +58,6 @@ pub async fn run(cwd: &std::path::Path, req: Request) -> Result<i32> {
             t.set("key", key)?;
             if *device_auth {
                 t.set("method", "device")?;
-            } else if provider.as_deref().is_none_or(|p| p == "openai") && t.get::<Option<String>>("key")?.is_none() {
-                // `mare login` / `mare login openai`: the ChatGPT login; device code without a browser
-                t.set("method", "auto")?;
             }
         }
         Request::Status => t.set("action", "status")?,

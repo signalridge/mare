@@ -264,6 +264,10 @@ return function(D)
 			-- API-key providers: the key comes from stdin, never typed visibly on a terminal
 			return fail(("pass the key on stdin: printenv KEY | mare login %s --with-api-key"):format(name), 2)
 		end
+		if not lio.method and p and p.oauth_key and not req.key then
+			-- OAuth-capable providers default CLI login without --with-api-key/--device-auth to auto
+			lio.method = "auto"
+		end
 		local ok, err = pcall(llm.login, llm, ctx, name, lio)
 		if not ok then
 			return fail(
