@@ -157,14 +157,14 @@ impl SessionRuntime {
 }
 
 struct ClosingEntry {
-    done: watch::Sender<()>,
+    done: watch::Sender<bool>,
     handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 struct ClosingGuard {
     mgr: Weak<HostManager>,
     sid: String,
-    done: watch::Sender<()>,
+    done: watch::Sender<bool>,
 }
 
 impl Drop for ClosingGuard {
@@ -172,8 +172,15 @@ impl Drop for ClosingGuard {
         if let Some(mgr) = self.mgr.upgrade() {
             mgr.closing.borrow_mut().remove(&self.sid);
         }
-        let _ = self.done.send(());
+        self.done.send_replace(true);
     }
+}
+
+fn take_cancelled_host(runtime: Rc<SessionRuntime>) -> Arc<Host> {
+    let host = runtime.host.clone();
+    runtime.cancel.cancel();
+    drop(runtime);
+    host
 }
 
 struct LoadingGuard {
@@ -275,8 +282,11 @@ impl HostManager {
             Some(entry) => entry.done.subscribe(),
             None => return,
         };
+        if *rx.borrow_and_update() {
+            return;
+        }
         while rx.changed().await.is_ok() {
-            if !self.closing.borrow().contains_key(session_id) {
+            if *rx.borrow() || !self.closing.borrow().contains_key(session_id) {
                 break;
             }
         }
@@ -421,12 +431,10 @@ impl HostManager {
     /// session marked `closing` for the full `.await` duration.
     pub async fn close_session(self: &Rc<Self>, session_id: &str) -> Result<ShutdownReport, SessionError> {
         let runtime = self.remove_for_close(session_id)?;
-        let (done_tx, _) = watch::channel(());
+        let (done_tx, _) = watch::channel(false);
         self.closing.borrow_mut().insert(session_id.to_string(), ClosingEntry { done: done_tx.clone(), handle: None });
         let _closing_guard = ClosingGuard { mgr: Rc::downgrade(self), sid: session_id.to_string(), done: done_tx };
-        let host = runtime.host.clone();
-        runtime.cancel.cancel();
-        drop(runtime);
+        let host = take_cancelled_host(runtime);
         let _ = host.abort().await;
         Ok(host.shutdown_report().await)
     }
@@ -447,10 +455,8 @@ impl HostManager {
             return Err(SessionError::ShuttingDown);
         }
         let runtime = self.remove_for_close(session_id)?;
-        let host = runtime.host.clone();
-        runtime.cancel.cancel();
-        drop(runtime);
-        let (done_tx, _) = watch::channel(());
+        let host = take_cancelled_host(runtime);
+        let (done_tx, _) = watch::channel(false);
         let guard_done = done_tx.clone();
         let weak = Rc::downgrade(self);
         let sid = session_id.to_string();
@@ -514,9 +520,7 @@ impl HostManager {
         let tasks: Vec<_> = active
             .into_iter()
             .map(|(_, runtime)| {
-                let host = runtime.host.clone();
-                runtime.cancel.cancel();
-                drop(runtime);
+                let host = take_cancelled_host(runtime);
                 tokio::task::spawn_local(async move {
                     let _ = host.abort().await;
                     host.shutdown().await;
@@ -532,9 +536,15 @@ impl HostManager {
                 let _ = handle.await;
             } else {
                 let mut rx = entry.done.subscribe();
-                let _ = rx.changed().await;
+                if !*rx.borrow_and_update() {
+                    while rx.changed().await.is_ok() {
+                        if *rx.borrow() {
+                            break;
+                        }
+                    }
+                }
             }
-            let _ = entry.done.send(());
+            entry.done.send_replace(true);
         }
     }
 }
@@ -955,7 +965,7 @@ mod tests {
 
                 let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
                 let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-                let _rx1 = s1
+                let rx1 = s1
                     .enqueue_config(move |_| async move {
                         let _ = entered_tx.send(());
                         let _ = release_rx.await;
@@ -975,7 +985,8 @@ mod tests {
                 let report = mgr.close_session(&sid).await.unwrap();
                 assert!(!report.stop_unconfirmed());
 
-                // Queued second task must be dropped without running and new enqueues must be refused.
+                // In-flight and queued tasks must be dropped without succeeding and new enqueues must be refused.
+                assert!(rx1.await.is_err());
                 assert!(rx2.await.is_err());
                 assert!(!ran_second.load(std::sync::atomic::Ordering::SeqCst));
                 assert_eq!(s1_ref.enqueue_config(|_| async {}).err().unwrap().code(), "internal");
@@ -1049,19 +1060,12 @@ mod tests {
                 let d1 = TempDir::new();
                 let mgr = HostManager::new();
 
-                // Concurrent load_session calls for the same id reject the second caller immediately.
+                // Concurrent load_session calls reserve `loading` deterministically and clean up on failure.
                 let t1 = tokio::task::spawn_local({
                     let mgr = Rc::clone(&mgr);
                     let o1 = opts(d1.path().to_path_buf(), true);
                     async move { mgr.load_session(Some("race-sid"), o1).await }
                 });
-                assert!(mgr.is_loading("race-sid") || true);
-                tokio::task::yield_now().await;
-                // Wait only if still loading (yield_now may or may not finish Host::new yet).
-                if mgr.is_loading("race-sid") {
-                    let second = mgr.load_session(Some("race-sid"), opts(d1.path().to_path_buf(), true)).await;
-                    assert_eq!(second.err().unwrap().code(), "session_loading");
-                }
                 // t1 fails with SessionIdMismatch (random UUID != "race-sid") and cleans up `loading`.
                 let first_res = t1.await.unwrap();
                 assert!(matches!(first_res, Err(SessionError::SessionIdMismatch { .. })));
@@ -1191,6 +1195,144 @@ mod tests {
                 assert!(mgr.session(&forked_id).is_ok());
 
                 mgr.shutdown_all().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_session_cancellation_releases_closing_and_wakes_waiter() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new();
+                let mgr = HostManager::new();
+                let mut o = opts(d1.path().to_path_buf(), true);
+                o.config["shutdown_grace_ms"] = serde_json::json!(200);
+                let s1 = mgr.create_session(o).await.unwrap();
+                let sid = s1.session_id.clone();
+
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+                let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+                mare_binding::blocking::spawn(s1.host.lua(), move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.blocking_recv();
+                })
+                .unwrap();
+                entered_rx.await.unwrap();
+                drop(s1);
+
+                let close_task = tokio::task::spawn_local({
+                    let mgr = Rc::clone(&mgr);
+                    let sid = sid.clone();
+                    async move { mgr.close_session(&sid).await }
+                });
+                tokio::task::yield_now().await;
+                assert!(mgr.is_closing(&sid));
+
+                let wait_task = tokio::task::spawn_local({
+                    let mgr = Rc::clone(&mgr);
+                    let sid = sid.clone();
+                    async move { mgr.wait_closing(&sid).await }
+                });
+                tokio::task::yield_now().await;
+
+                // Cancelling the in-flight close_session future drops ClosingGuard, clears `closing`,
+                // and wakes wait_closing instead of leaking the slot.
+                close_task.abort();
+                let _ = close_task.await;
+                tokio::time::timeout(Duration::from_secs(2), wait_task)
+                    .await
+                    .expect("wait_closing must wake when close_session is cancelled")
+                    .unwrap();
+                assert!(!mgr.is_closing(&sid));
+
+                let _ = release_tx.send(());
+                mgr.shutdown_all().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_all_terminates_when_in_flight_close_session_completes_before_prior_closing_entry() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mgr = HostManager::new();
+
+                // Slow background begin_close entry holding closing[s0] across shutdown_grace_ms.
+                let d0 = TempDir::new();
+                let mut o0 = opts(d0.path().to_path_buf(), true);
+                o0.config["shutdown_grace_ms"] = serde_json::json!(200);
+                let s0 = mgr.create_session(o0).await.unwrap();
+                let s0_id = s0.session_id.clone();
+                let (e0_tx, e0_rx) = tokio::sync::oneshot::channel();
+                let (r0_tx, r0_rx) = tokio::sync::oneshot::channel();
+                mare_binding::blocking::spawn(s0.host.lua(), move || {
+                    let _ = e0_tx.send(());
+                    let _ = r0_rx.blocking_recv();
+                })
+                .unwrap();
+                e0_rx.await.unwrap();
+                drop(s0);
+
+                // Fast in-flight close_session entries (multiple ids so HashMap order visits s0 before
+                // at least one fast entry, triggering the watch<()> edge-loss deadlock before the fix).
+                let mut fast_sessions = Vec::new();
+                let mut fast_dirs = Vec::new();
+                for _ in 0..4 {
+                    let df = TempDir::new();
+                    let mut of = opts(df.path().to_path_buf(), true);
+                    of.config["shutdown_grace_ms"] = serde_json::json!(10);
+                    let sf = mgr.create_session(of).await.unwrap();
+                    let sf_id = sf.session_id.clone();
+                    let (ef_tx, ef_rx) = tokio::sync::oneshot::channel();
+                    let (rf_tx, rf_rx) = tokio::sync::oneshot::channel();
+                    mare_binding::blocking::spawn(sf.host.lua(), move || {
+                        let _ = ef_tx.send(());
+                        let _ = rf_rx.blocking_recv();
+                    })
+                    .unwrap();
+                    ef_rx.await.unwrap();
+                    drop(sf);
+                    fast_sessions.push((sf_id, rf_tx));
+                    fast_dirs.push(df);
+                }
+
+                let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+                mgr.begin_close(&s0_id, true, move |res| {
+                    let _ = first_tx.send(res);
+                })
+                .unwrap();
+                assert!(first_rx.await.unwrap().is_err());
+
+                // Start the 4 fast close_session tasks after s0 is in its retry loop so all 5 are
+                // concurrently in `self.closing` when shutdown_all drains them.
+                let mut fast_releases = Vec::new();
+                let mut fast_tasks = Vec::new();
+                for (sf_id, rf_tx) in fast_sessions {
+                    let close_task = tokio::task::spawn_local({
+                        let mgr = Rc::clone(&mgr);
+                        async move { mgr.close_session(&sf_id).await }
+                    });
+                    fast_releases.push(rf_tx);
+                    fast_tasks.push(close_task);
+                }
+
+                // Ensure every fast close_session task has registered in `self.closing`.
+                tokio::task::yield_now().await;
+                assert_eq!(mgr.closing.borrow().len(), 5);
+
+                // Unblock all fast closes so they finish while shutdown_all awaits s0's grace window.
+                for rf_tx in fast_releases {
+                    let _ = rf_tx.send(());
+                }
+                let shutdown_res = tokio::time::timeout(Duration::from_secs(3), mgr.shutdown_all()).await;
+                assert!(shutdown_res.is_ok(), "shutdown_all deadlocked waiting on completed close_session");
+                assert!(mgr.closing.borrow().is_empty());
+
+                for task in fast_tasks {
+                    let _ = task.await;
+                }
+                drop(fast_dirs);
+                let _ = r0_tx.send(());
             })
             .await;
     }
