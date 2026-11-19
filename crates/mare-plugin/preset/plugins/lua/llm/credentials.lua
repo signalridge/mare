@@ -272,12 +272,18 @@ return function(D)
 		end
 		local k = provider_cfg(name).api_key
 		if type(k) == "table" and k.cmd then
-			local resolved = llm.api_key(llm, nil, name, known_envs[name])
+			-- Never execute a key command during passive cache-scope checks (e.g. startup):
+			-- unresolved cmd credentials return nil so disk caches are skipped until resolved.
+			local c = D.api_keys and D.api_keys.key_cache and D.api_keys.key_cache[name]
+			if c and c.expires and mare.task.now() >= c.expires then
+				c = nil
+			end
+			local resolved = c and c.key or nil
 			if type(resolved) == "string" and resolved ~= "" then
 				parts[#parts + 1] =
 					mare.crypto.sha256(mare.json.encode_strict({ source = "cmd", cmd = k.cmd, key = resolved }))
 			else
-				parts[#parts + 1] = mare.crypto.sha256(mare.json.encode_strict({ source = "cmd", cmd = k.cmd }))
+				return nil
 			end
 		elseif is_env_name(k) then
 			local v = mare.env(k)

@@ -167,37 +167,32 @@ return {
 					),
 				}
 			end,
-			-- GET /v1/models (SPEC §3.3.2 model catalogue); limits and prices come from models.dev
-			list_models = function()
-				local key = api_key()
-				if not key then
-					return nil
-				end
-				local resp = mare.http.request({
-					method = "GET",
+			-- GET /v1/models (SPEC §3.3.2 model catalogue); declarative catalog fetched via llm catalog.fetch
+			catalog = function(for_fetch)
+				return {
+					label = "Anthropic GET /v1/models",
 					url = llm:base_url("anthropic", cfg.base_url) .. "/v1/models?limit=1000",
-					headers = { ["x-api-key"] = key, ["anthropic-version"] = M.VERSION, accept = "application/json" },
-					timeout_ms = 15000,
-					redirect = "same-origin",
-				})
-				if not resp.ok then
-					error(("Anthropic GET /v1/models: HTTP %s"):format(tostring(resp.status)))
-				end
-				local items, _, decoded =
-					require("mare_lib").decode_models_envelope(resp:text(), "data", "id", "Anthropic GET /v1/models")
-				if type(decoded) == "table" and decoded.type == "error" then
-					error("Anthropic GET /v1/models: invalid response")
-				end
-				local out = {}
-				for _, m in ipairs(items) do
-					out[#out + 1] = {
-						id = m.id,
-						name = type(m.display_name) == "string" and m.display_name or nil,
-						context_window = tonumber(m.max_input_tokens),
-						max_output = tonumber(m.max_tokens),
-					}
-				end
-				return out
+					headers = { ["anthropic-version"] = M.VERSION },
+					auth = "x-api-key",
+					key = for_fetch and api_key() or nil,
+					decode = function(raw)
+						local items, _, decoded =
+							require("mare_lib").decode_models_envelope(raw, "data", "id", "Anthropic GET /v1/models")
+						if type(decoded) == "table" and decoded.type == "error" then
+							error("Anthropic GET /v1/models: invalid response")
+						end
+						local out = {}
+						for _, m in ipairs(items) do
+							out[#out + 1] = {
+								id = m.id,
+								name = type(m.display_name) == "string" and m.display_name or nil,
+								context_window = tonumber(m.max_input_tokens),
+								max_output = tonumber(m.max_tokens),
+							}
+						end
+						return out
+					end,
+				}
 			end,
 			login_label = "API key (console.anthropic.com)",
 			default_model = "claude-sonnet-5-5",

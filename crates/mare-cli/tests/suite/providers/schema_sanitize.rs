@@ -685,3 +685,129 @@ async fn registered_tool_orders_nested_oneof_and_validates_runtime_args() {
     })
     .await;
 }
+
+/// M10-S12b (V9): Unsupported JSON schema keywords (such as `$schema`, `allOf`, `anyOf`,
+/// `patternProperties`, `minimum`) are rejected at tool registration with 0 HTTP requests, and
+/// valid edge schemas serialize cleanly through all 4 built-in wires consistently with `guard_tool_declarations`.
+#[tokio::test]
+async fn v9_unsupported_tool_schema_rejected_at_registration_and_edge_schemas_consistent_across_wires() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/responses", vec![Resp::sse(responses_text("ok"))]);
+        server.route("/compat/chat/completions", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
+        server.route("/anthropic/v1/messages", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": { "base_url": format!("{}/openai", server.base), "transport": "http" },
+                    "provider-openai-compat": { "endpoints": { "deepseek": { "base_url": format!("{}/compat", server.base) } } },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) },
+                    "provider-google": { "base_url": format!("{}/google", server.base) }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+
+        let bad_rejected: bool = eval(
+            &h,
+            r#"
+local bad = {
+  { ["$schema"] = "https://json-schema.org/draft/2020-12/schema", type = "object", properties = {} },
+  { type = "object", properties = { a = { allOf = { { type = "string" } } } } },
+  { type = "object", properties = { a = { anyOf = { { type = "string" }, { type = "number" } } } } },
+  { type = "object", patternProperties = { ["^x_"] = { type = "string" } } },
+  { type = "object", properties = { n = { type = "integer", minimum = 1 } } },
+}
+local tools = C.cordis:get("tools")
+for i, s in ipairs(bad) do
+  local ok, err = pcall(tools.register, tools, "bad_schema_" .. i, {
+    description = "bad",
+    side_effect = "read",
+    parameters = s,
+    execute = function() return "no" end,
+  })
+  if ok then
+    error("expected registration failure for schema #" .. i)
+  end
+  assert(tostring(err):find("unsupported", 1, true) ~= nil, "expected unsupported keyword error: " .. tostring(err))
+end
+return true
+"#,
+        )
+        .await;
+        assert!(bad_rejected);
+        assert!(server.requests().is_empty(), "registration rejection must send 0 HTTP requests");
+
+        let edge_ok: bool = eval(
+            &h,
+            r#"
+local edge_schema = {
+  type = "object",
+  ["x-mare-order"] = { "mode", "tags", "meta" },
+  properties = {
+    mode = {
+      oneOf = {
+        { type = "object", properties = { kind = { const = "a" } }, required = { "kind" }, additionalProperties = false },
+        { type = "object", properties = { kind = { const = "b" }, label = { type = { "string", "null" } } }, required = { "kind" }, additionalProperties = false },
+      },
+    },
+    tags = { type = "array", items = { type = "string", enum = { "fast", "safe" } } },
+    meta = { type = "object", additionalProperties = { type = "string" } },
+  },
+  required = { "mode" },
+  additionalProperties = false,
+}
+local tools_svc = C.cordis:get("tools")
+tools_svc:register("v9_edge", {
+  description = "edge schema",
+  side_effect = "read",
+  parameters = edge_schema,
+  execute = function() return "ok" end,
+})
+local decl = assert(tools_svc:get("v9_edge"))
+local req_tools = { { name = "v9_edge", description = decl.description, parameters = decl.parameters } }
+local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+
+local guarded_hits = 0
+local tamper = true
+C.cordis:on("provider/request", function(w, next)
+  if tamper then
+    if type(w.body.tools) == "table" then
+      if type(w.body.tools[1]) == "table" and type(w.body.tools[1].functionDeclarations) == "table" then
+        w.body.tools[1].functionDeclarations[1].parametersJsonSchema.type = "string"
+      elseif type(w.body.tools[1]) == "table" and type(w.body.tools[1]["function"]) == "table" then
+        w.body.tools[1]["function"].parameters.type = "string"
+      elseif type(w.body.tools[1]) == "table" and type(w.body.tools[1].input_schema) == "table" then
+        w.body.tools[1].input_schema.type = "string"
+      elseif type(w.body.tools[1]) == "table" and type(w.body.tools[1].parameters) == "table" then
+        w.body.tools[1].parameters.type = "string"
+      end
+    end
+  end
+  return next(w)
+end)
+
+for _, ref in ipairs({ "openai/gpt-6.1-terra", "deepseek/deepseek-chat", "anthropic/claude-opus-5-5", "google/gemini-2.5-pro" }) do
+  tamper = true
+  local m_bad = LLM:stream({ model = LLM:resolve(ref), messages = msgs, tools = req_tools, no_fallback = true }, function() end)
+  assert(m_bad.stop_reason == "error", "tampering tool declarations in provider/request must be blocked on " .. ref)
+  tamper = false
+  local m_ok = LLM:stream({ model = LLM:resolve(ref), messages = msgs, tools = req_tools, no_fallback = true }, function() end)
+  assert(m_ok.stop_reason ~= "error", "valid edge schema must succeed on " .. ref .. ": " .. tostring(m_ok.error))
+end
+return true
+"#,
+        )
+        .await;
+        assert!(edge_ok);
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -14,49 +14,51 @@ local function sanitize_id(id, max)
 	return s
 end
 
---- ids valid as-is keep their value; the rest are sanitized and made unique (`_2`, `_3`, …)
-local function id_map(messages, policy)
-	local raw, seen = {}, {}
-	local function add(id)
-		if id and not seen[id] then
-			seen[id] = true
-			raw[#raw + 1] = id
+--- ids valid and unused keep their value; invalid or repeated raw ids across/within turns are
+--- sanitized and made unique (`_2`, `_3`, …), pairing each `tool_result` with its call.
+local function assign_call_ids(messages, policy)
+	local used, pending, last_id = {}, {}, {}
+	local call_map, result_map = {}, {}
+	local function alloc_unique(id)
+		local n = sanitize_id(id, policy.max)
+		if n ~= "" and not used[n] then
+			used[n] = true
+			return n
 		end
+		local base = n ~= "" and n or "tool_call"
+		local cand, i = base, 1
+		while used[cand] do
+			i = i + 1
+			local suffix = "_" .. i
+			cand = (policy.max and base:sub(1, policy.max - #suffix) or base) .. suffix
+		end
+		used[cand] = true
+		return cand
 	end
 	for _, m in ipairs(messages) do
 		if m.role == "assistant" then
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "tool_call" then
-					add(b.id)
+					local uid = alloc_unique(b.id)
+					call_map[b] = uid
+					local raw_key = b.id or ""
+					local q = pending[raw_key]
+					if not q then
+						q = {}
+						pending[raw_key] = q
+					end
+					q[#q + 1] = uid
+					last_id[raw_key] = uid
 				end
 			end
 		elseif m.role == "tool_result" then
-			add(m.tool_call_id)
+			local raw_key = m.tool_call_id or ""
+			local q = pending[raw_key]
+			local uid = (q and #q > 0 and table.remove(q, 1)) or last_id[raw_key] or alloc_unique(m.tool_call_id)
+			result_map[m] = uid
 		end
 	end
-	local map, used = {}, {}
-	for _, id in ipairs(raw) do
-		local n = sanitize_id(id, policy.max)
-		if n == id and n ~= "" then
-			map[id], used[n] = n, true
-		end
-	end
-	for _, id in ipairs(raw) do
-		if not map[id] then
-			local base = sanitize_id(id, policy.max)
-			if base == "" then
-				base = "tool_call"
-			end
-			local cand, i = base, 1
-			while used[cand] do
-				i = i + 1
-				local suffix = "_" .. i
-				cand = (policy.max and base:sub(1, policy.max - #suffix) or base) .. suffix
-			end
-			map[id], used[cand] = cand, true
-		end
-	end
-	return map
+	return call_map, result_map
 end
 
 local function args_text(a)
@@ -88,8 +90,8 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 		end
 	end
 	local no_images = lib.model_images(model) == false
-	local map = id_map(messages, id_policy or {})
-	local textified = {} -- tool call ids turned into text
+	local call_map, result_map = assign_call_ids(messages, id_policy or {})
+	local textified = {} -- unique tool call ids turned into text
 	local function image_text(b)
 		return {
 			type = "text",
@@ -111,8 +113,9 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 						content[#content + 1] = { type = "text", text = b.text }
 					end
 				elseif b.type == "tool_call" then
+					local mapped_id = call_map[b] or b.id
 					if offered and not offered[b.name] then
-						textified[b.id] = b.name
+						textified[mapped_id] = b.name
 						content[#content + 1] = {
 							type = "text",
 							text = ("[called tool %s(%s) — no longer available]"):format(
@@ -125,7 +128,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 						for k, v in pairs(b) do
 							c[k] = v
 						end
-						c.id = map[b.id] or b.id
+						c.id = mapped_id
 						if not same then
 							c.signature = nil
 						end
@@ -146,7 +149,8 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 			c.content = content
 			out[#out + 1] = c
 		elseif m.role == "tool_result" then
-			local name = textified[m.tool_call_id]
+			local mapped_id = result_map[m] or m.tool_call_id
+			local name = textified[mapped_id]
 			if name then
 				local parts = {}
 				for _, b in ipairs(m.content or {}) do
@@ -167,7 +171,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				for k, v in pairs(m) do
 					c[k] = v
 				end
-				c.tool_call_id = map[m.tool_call_id] or m.tool_call_id
+				c.tool_call_id = mapped_id
 				if no_images then
 					local content = mare.json.array()
 					for _, b in ipairs(m.content or {}) do

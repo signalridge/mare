@@ -863,3 +863,101 @@ fn no_vendor_name_branches_outside_provider_plugins() {
     );
     assert_eq!(seen_allowed.len(), allowlist.len(), "allowlist check mismatch");
 }
+
+/// M10-S2 + S1: Providers declare `catalog()` instead of custom HTTP list_models loops; `llm` executes
+/// one shared `MareHttp` GET with `same-origin` redirect protection and `provider/request`, and
+/// effective config changes invalidate cached in-memory catalog entries.
+#[tokio::test]
+async fn s2_declarative_provider_catalog_uses_shared_fetch_and_invalidates_on_config_change() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/decl-a/models", vec![Resp::status(200, r#"{"data":[{"id":"decl-model-a","name":"Decl A"}]}"#)]);
+        server.route("/decl-b/models", vec![Resp::status(200, r#"{"data":[{"id":"decl-model-b","name":"Decl B"}]}"#)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 86400000 }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        let base = server.base.clone();
+        let (builtins_use_catalog, has_a, req_hook_saw_a, has_b_after_cfg, a_gone_after_cfg): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            &format!(
+                r#"
+local builtins_use_catalog = true
+for _, pname in ipairs({{ "openai", "anthropic", "google", "opencode-go", "deepseek" }}) do
+  local p = assert(LLM:provider(pname))
+  if type(p.catalog) ~= "function" then
+    builtins_use_catalog = false
+  end
+end
+
+local hook_urls = {{}}
+C.cordis:on("provider/request", function(w, next)
+  hook_urls[#hook_urls + 1] = w.url
+  return next(w)
+end)
+
+local base = "{base}/decl-a"
+local cred = "k-decl"
+LLM:register_provider({{
+  name = "decl-prov",
+  route = "chat",
+  stream = function() error("unused") end,
+  is_configured = function() return true end,
+  catalog_target = function() return {{ url = base .. "/models" }} end,
+  catalog_scope = function() return "decl:" .. mare.crypto.sha256(cred) end,
+  catalog = function(for_fetch)
+    return {{
+      label = "decl-prov GET /models",
+      url = base .. "/models",
+      auth = "bearer",
+      key = for_fetch and cred or nil,
+      decode = function(raw)
+        local items = require("mare_lib").decode_models_envelope(raw, "data", "id", "decl-prov GET /models")
+        local out = {{}}
+        for _, m in ipairs(items) do out[#out + 1] = {{ id = m.id, name = m.name }} end
+        return out
+      end,
+    }}
+  end,
+}})
+
+LLM:refresh_catalog({{ name = "decl-prov", force = true }})
+local ma = LLM:resolve("decl-prov/decl-model-a")
+local has_a = ma ~= nil and ma.listed == true
+local saw_a = (#hook_urls == 1 and hook_urls[1] == "{base}/decl-a/models")
+
+base = "{base}/decl-b"
+LLM:refresh_catalog({{ name = "decl-prov" }})
+local mb = LLM:resolve("decl-prov/decl-model-b")
+local ma_after = LLM:resolve("decl-prov/decl-model-a")
+local has_b = mb ~= nil and mb.listed == true
+local a_gone = (ma_after == nil or ma_after.listed ~= true)
+return builtins_use_catalog, has_a, saw_a, has_b, a_gone
+"#
+            ),
+        )
+        .await;
+        assert!(builtins_use_catalog, "all built-in providers must declare provider.catalog()");
+        assert!(has_a && req_hook_saw_a, "declarative catalog() must fetch through shared provider/request pipeline");
+        assert!(
+            has_b_after_cfg && a_gone_after_cfg,
+            "effective catalog target change must invalidate memory cache and fetch new URL"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

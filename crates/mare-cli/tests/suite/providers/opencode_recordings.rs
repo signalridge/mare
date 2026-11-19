@@ -169,7 +169,6 @@ async fn opencode_compat_reasoning_and_tool_edges() {
 /// Real Mistral native `thinking` array content chunks:
 /// `mistral-chat/replays-native-reasoning.json` (`interactions[0]`).
 #[tokio::test]
-#[ignore = "BUG: provider-openai-compat drops Mistral array delta.content thinking blocks (opencode mistral-chat/replays-native-reasoning.json)"]
 async fn opencode_mistral_native_reasoning_content_array() {
     local(async {
         let mut env = TestEnv::new().await;

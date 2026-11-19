@@ -643,6 +643,8 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
     .await
 }
 
+/// Ref: Codex `oauth` token + revoke redirect blocking.
+
 #[tokio::test]
 async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
     local(async {
@@ -803,6 +805,57 @@ async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
             .expect("origin server must receive /auth/oauth/token");
         assert!(token_req.body.contains("auth-code-secret"));
         assert!(attacker.requests().is_empty(), "cross-origin target received requests: {:?}", attacker.requests());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S8: `provider-openai` handles WebSocket via `provider/transport`, isolates pooled sockets by
+/// `(session_id, provider, credential_id, proxy)`, and leaves transport handling on `provider/transport`.
+#[tokio::test]
+async fn s8_websocket_provider_transport_isolates_proxy_and_session() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        expose(&h);
+        let handled_via_bus: bool = eval(
+            &h,
+            r#"
+local m = LLM:resolve("openai/gpt-6.1-terra")
+local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+LLM:stream({ model = m, session_id = "sess-ws-1", messages = msgs, no_fallback = true }, function() end)
+LLM:stream({ model = m, session_id = "sess-ws-2", messages = msgs, no_fallback = true }, function() end)
+
+local resp = C.cordis:get("bus"):bail("provider/transport", {
+  provider = "openai",
+  transport = "websocket",
+  session_id = "sess-ws-1",
+  credential_id = "cred-1",
+  proxy = "",
+  request = {
+    url = mare.config.plugins["provider-openai"].base_url .. "/responses",
+    headers = { authorization = "Bearer test-openai" },
+    body = { model = "gpt-6.1-terra", input = {} },
+  },
+})
+local ok = type(resp) == "table" and resp.transport == "websocket"
+if ok and resp.close then resp:close() end
+return ok
+"#,
+        )
+        .await;
+        let g = seen.lock().unwrap().clone();
+        assert_eq!(g.0, 3, "two distinct sessions + direct bus call must open distinct WebSocket connections");
+        assert!(handled_via_bus, "provider-openai must handle WebSocket on provider/transport bus event");
+        assert!(server.requests().is_empty(), "websocket mode must use WebSocket not HTTP");
         h.shutdown().await;
     })
     .await

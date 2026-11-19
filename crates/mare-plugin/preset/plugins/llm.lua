@@ -274,6 +274,9 @@ return {
 		end)
 
 		ctx:on("ui/ready", function()
+			if mare.mode == "child" then
+				return
+			end
 			ctx:spawn(function()
 				llm.refresh_catalog(llm, ctx, {})
 			end)

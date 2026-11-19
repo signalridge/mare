@@ -134,20 +134,13 @@ return function(D)
 	-- wires: name → { spec, stream = fn(endpoint, req, sink), plugin, describe }. A provider plugin that
 	-- speaks a wire format registers it; a provider routing a model over that format looks it up
 	-- per request, so a disabled or failed wire plugin only affects the models on its route.
-	--- register_wire(spec), or temporarily register_wire(name, stream, describe?). The spec's
-	--- route, path and auth describe gateway routing; a legacy stream keeps its current behavior.
-	function llm.register_wire(_, caller, name, stream, describe)
-		local spec
+	--- register_wire(spec) or register_wire(name, spec). The spec's route, path and auth
+	--- describe gateway routing; encode and decoder are required (SPEC §4 S9).
+	function llm.register_wire(_, caller, name, spec)
 		if type(name) == "table" then
 			spec, name = name, name.name
-		elseif type(stream) == "table" then
-			spec = stream
-		else
-			-- Temporary adapter for the old three-argument registration; S9 removes it.
-			spec = { legacy_stream = stream }
-			for k, v in pairs(describe or {}) do
-				spec[k] = v
-			end
+		elseif type(spec) ~= "table" then
+			spec = nil
 		end
 		local validate = require("llm.validate")
 		local caller_plugin = validate.plugin_caller(caller, D.ctx, require("mare_lib").caller_name(caller))
@@ -161,10 +154,9 @@ return function(D)
 			error(reason, 2)
 		end
 		validate.clear_problem(caller_plugin, key)
-		local wire_stream = spec.legacy_stream
-			or function(endpoint, req, sink)
-				return D.send(spec, endpoint, req, sink)
-			end
+		local wire_stream = function(endpoint, req, sink)
+			return D.send(spec, endpoint, req, sink)
+		end
 		local description = { route = spec.route, path = spec.path, auth = spec.auth }
 		local w = {
 			spec = spec,

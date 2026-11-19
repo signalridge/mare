@@ -175,28 +175,22 @@ return function(D)
 				url = mare.http.build_url(responses_base(routes().responses or {}) .. "/models"),
 			}
 		end,
-		list_models = function()
-			local key = api_key()
-			if not key then
-				return nil
-			end
-			local resp = mare.http.request({
-				method = "GET",
+		catalog = function(for_fetch)
+			return {
+				label = ("%s GET /models"):format(NAME),
 				url = responses_base(routes().responses or {}) .. "/models",
-				headers = { authorization = "Bearer " .. key, accept = "application/json" },
-				timeout_ms = 15000,
-				redirect = "same-origin",
-			})
-			if not resp.ok then
-				error(("%s GET /models: HTTP %s"):format(NAME, tostring(resp.status)))
-			end
-			local items =
-				require("mare_lib").decode_models_envelope(resp:text(), "data", "id", ("%s GET /models"):format(NAME))
-			local out = {}
-			for _, m in ipairs(items) do
-				out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
-			end
-			return out
+				auth = "bearer",
+				key = for_fetch and api_key() or nil,
+				decode = function(raw)
+					local items =
+						require("mare_lib").decode_models_envelope(raw, "data", "id", ("%s GET /models"):format(NAME))
+					local out = {}
+					for _, m in ipairs(items) do
+						out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
+					end
+					return out
+				end,
+			}
 		end,
 		login_label = "opencode Go subscription (API key)",
 		default_model = "glm-5.3-flash",

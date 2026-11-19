@@ -220,6 +220,8 @@ return {
 			cancel_side_requests = { optional = true },
 			side_requests_pending = { optional = true, access = "peer" },
 			capabilities = { optional = true, access = "peer" },
+			model_sources = { optional = true, access = "peer" },
+			invalidate_catalog = { optional = true },
 			auth_status = { optional = true, access = "peer" },
 			constrain_tools = {},
 			constrain_request = {},

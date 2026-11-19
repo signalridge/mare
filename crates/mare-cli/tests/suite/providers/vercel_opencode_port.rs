@@ -12,7 +12,6 @@ fn retrying() -> Value {
 /// `usageMetadata.toolUsePromptTokenCount` is prompt input too: input =
 /// `promptTokenCount + toolUsePromptTokenCount - cachedContentTokenCount`.
 #[tokio::test]
-#[ignore = "BUG: provider-google.lua usage ignores toolUsePromptTokenCount (ref vercel/ai packages/google/src/convert-google-usage.test.ts:5-49)"]
 async fn google_usage_counts_tool_use_prompt_tokens_as_input() {
     local(async {
         let mut env = TestEnv::new().await;

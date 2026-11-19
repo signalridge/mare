@@ -282,7 +282,7 @@
 | `ctx.llm:explain_lines(ref)` |  |
 | `ctx.llm:route_of(model)` | The route a model's requests take and the layer that chose it ("mare.model", `model_routes "<glob>"`, "built-in catalogue", "models.dev (&lt;protocol&gt;)", "provider default", or "provider" for a provider with one route). |
 | `ctx.llm:login_api_key(name, title, lio)` |  |
-| `ctx.llm:register_wire(spec)` | Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another provider can route models over; dropped when the plugin is disposed. `spec` provides `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}` (`encode` and `decoder` required). The old three-argument registration `register_wire(name, stream, describe?)` remains available via a temporary adapter during migration (removed in S9). `route` makes that params route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway route's address, `auth` lists the key styles it sends (the default first). Declare the name in the plugin's definition too (`wires = { name }`). |
+| `ctx.llm:register_wire(spec)` | Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another provider can route models over; dropped when the plugin is disposed. `spec` provides `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}` (`encode` and `decoder` required). `route` makes that params route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway route's address, `auth` lists the key styles it sends (the default first). Declare the name in the plugin's definition too (`wires = { name }`). |
 | `ctx.llm:wire(name)` | The registered wire `name` and the plugin that registered it, or nil. |
 | `ctx.llm:describe_wire(name)` | The registered wire's `describe` (a copy), or nil when no plugin registers it now. |
 | `ctx.llm:wire_owner(name)` | The plugin of wire `name`: the one that registered it, else the first whose definition declares it (`wires = { name }`, also while that plugin is off or failed), or nil. |
@@ -323,6 +323,8 @@
 | `ctx.llm:api_key(provider, env_names)` |  |
 | `ctx.llm:has_api_key(provider, env_names)` |  |
 | `ctx.llm:base_url(provider, default)` |  |
+| `ctx.llm:model_sources(ref)` | Per-field provenance (`"user"` \| `"measured"` \| `"server"` \| `"static"` \| `"models_dev"` \| `"default"`) for debugging and `/doctor`. |
+| `ctx.llm:invalidate_catalog(name)` | Invalidate in-memory catalog models for `name` (or all providers when omitted). |
 
 ## ctx.mcp
 

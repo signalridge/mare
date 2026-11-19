@@ -247,7 +247,12 @@ async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
             &h,
             r#"
             local llm = assert(C.cordis:get("llm"))
-            llm:register_wire("route-probe-wire", function() end, { route = "responses" })
+            llm:register_wire({
+                name = "route-probe-wire",
+                route = "responses",
+                encode = function() return {}, {} end,
+                decoder = function() return { event = function() return true end, finish = function() return {} end } end,
+            })
             llm:register_provider({
                 name = "route-probe-provider",
                 is_configured = function() return true end,

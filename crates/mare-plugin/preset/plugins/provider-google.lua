@@ -122,57 +122,50 @@ return {
 					url = mare.http.build_url(llm:base_url("google", cfg.base_url) .. "/models", { pageSize = "1000" }),
 				}
 			end,
-			-- GET {base}/models (SPEC §3.3.2 model catalogue): the generateContent models, with
-			-- their token limits and thinking support
-			list_models = function()
-				local key = api_key()
-				if not key then
-					return nil
-				end
-				local resp = mare.http.request({
-					method = "GET",
+			-- GET {base}/models (SPEC §3.3.2 model catalogue): declarative catalog fetched via llm catalog.fetch
+			catalog = function(for_fetch)
+				return {
+					label = "Google GET /models",
 					url = llm:base_url("google", cfg.base_url) .. "/models?pageSize=1000",
-					headers = { ["x-goog-api-key"] = key, accept = "application/json" },
-					timeout_ms = 15000,
-					redirect = "same-origin",
-				})
-				if not resp.ok then
-					error(("Google GET /models: HTTP %s"):format(tostring(resp.status)))
-				end
-				local items, lossless_items =
-					require("mare_lib").decode_models_envelope(resp:text(), "models", "name", "Google GET /models")
-				local out = {}
-				for i, m in ipairs(items) do
-					local id = m.name:gsub("^models/", "")
-					if id == "" then
-						error("Google GET /models: invalid response", 0)
-					end
-					local gen = false
-					local lossless_m = lossless_items and lossless_items[i]
-					local lossless_methods = lossless_m and lossless_m.supportedGenerationMethods
-					if lossless_methods ~= nil then
-						if type(lossless_methods) ~= "table" or not mare.json.is_array(lossless_methods) then
-							error("Google GET /models: invalid response", 0)
-						end
-						for j = 1, #lossless_methods do
-							local meth = lossless_methods[j]
-							if type(meth) ~= "string" or meth == "" then
+					auth = "x-goog-api-key",
+					key = for_fetch and api_key() or nil,
+					decode = function(raw)
+						local items, lossless_items =
+							require("mare_lib").decode_models_envelope(raw, "models", "name", "Google GET /models")
+						local out = {}
+						for i, m in ipairs(items) do
+							local id = m.name:gsub("^models/", "")
+							if id == "" then
 								error("Google GET /models: invalid response", 0)
 							end
-							gen = gen or meth == "generateContent"
+							local gen = false
+							local lossless_m = lossless_items and lossless_items[i]
+							local lossless_methods = lossless_m and lossless_m.supportedGenerationMethods
+							if lossless_methods ~= nil then
+								if type(lossless_methods) ~= "table" or not mare.json.is_array(lossless_methods) then
+									error("Google GET /models: invalid response", 0)
+								end
+								for j = 1, #lossless_methods do
+									local meth = lossless_methods[j]
+									if type(meth) ~= "string" or meth == "" then
+										error("Google GET /models: invalid response", 0)
+									end
+									gen = gen or meth == "generateContent"
+								end
+							end
+							if gen then
+								out[#out + 1] = {
+									id = id,
+									name = type(m.displayName) == "string" and m.displayName or nil,
+									context_window = tonumber(m.inputTokenLimit),
+									max_output = tonumber(m.outputTokenLimit),
+									reasoning = m.thinking == true or nil,
+								}
+							end
 						end
-					end
-					if gen then
-						out[#out + 1] = {
-							id = id,
-							name = type(m.displayName) == "string" and m.displayName or nil,
-							context_window = tonumber(m.inputTokenLimit),
-							max_output = tonumber(m.outputTokenLimit),
-							reasoning = m.thinking == true or nil,
-						}
-					end
-				end
-				return out
+						return out
+					end,
+				}
 			end,
 			login_label = "API key (aistudio.google.com)",
 			default_model = "gemini-2.5-pro",
