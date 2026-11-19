@@ -7,7 +7,9 @@ return function(D)
 	local providers, llm = D.providers, D.llm
 	local read_auth = D.auth_store.read_auth
 	local key_cache = D.api_keys.key_cache
+	local known_envs = D.api_keys.known_envs
 	local auth_keys = D.credentials.auth_keys
+	local all_providers = D.all_providers
 
 	--- headless browsers can't open a login page: SSH sessions and Linux without a display
 	--- (device-code login is offered first there; Codex cli/src/login.rs)
@@ -82,7 +84,7 @@ return function(D)
 					tostring(name),
 					(function()
 						local n = {}
-						for _, x in ipairs(D.all_providers()) do
+						for _, x in ipairs(all_providers()) do
 							if x.login then
 								n[#n + 1] = x.name
 							end
@@ -158,7 +160,7 @@ return function(D)
 	function llm.logged_in(_, caller)
 		local t = read_auth() or {}
 		local out = {}
-		for _, p in ipairs(D.all_providers()) do
+		for _, p in ipairs(all_providers()) do
 			for _, key in ipairs(auth_keys(p.name)) do
 				if t[key] ~= nil then
 					out[#out + 1] = p.name
@@ -252,6 +254,28 @@ return function(D)
 					end
 				end
 			end
+		end
+		if req.with_api_key_tty then
+			local target = name
+			if not target or target == "" or not (providers[target] and providers[target].login) then
+				for _, prov in ipairs(all_providers()) do
+					if prov.login and not prov.oauth_key then
+						target = prov.name
+						break
+					end
+				end
+			end
+			local p_hint = target and providers[target]
+			if p_hint and p_hint.is_configured and not known_envs[target] then
+				pcall(p_hint.is_configured)
+			end
+			local env_name = (target and known_envs[target] and known_envs[target][1]) or "API_KEY"
+			req.tty_hint = ("mare: --with-api-key reads the key from stdin: printenv %s | mare login %s --with-api-key"):format(
+				env_name,
+				target or "<provider>"
+			)
+			req.code = 2
+			return
 		end
 		if name == nil or name == "" then
 			return fail("specify a provider: mare login <provider>", 2)

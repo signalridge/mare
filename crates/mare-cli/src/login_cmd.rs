@@ -19,19 +19,18 @@ pub enum Request {
 
 pub async fn run(cwd: &std::path::Path, req: Request) -> Result<i32> {
     let mut key = None;
+    let mut with_api_key_tty = false;
     if let Request::Login { with_api_key: true, .. } = &req {
         if std::io::stdin().is_terminal() {
-            eprintln!(
-                "mare: --with-api-key reads the key from stdin: printenv OPENAI_API_KEY | mare login openai --with-api-key"
-            );
-            return Ok(2);
+            with_api_key_tty = true;
+        } else {
+            let mut s = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut s) {
+                eprintln!("mare: --with-api-key: could not read stdin: {e}");
+                return Ok(2);
+            }
+            key = Some(s.trim().to_string());
         }
-        let mut s = String::new();
-        if let Err(e) = std::io::stdin().read_to_string(&mut s) {
-            eprintln!("mare: --with-api-key: could not read stdin: {e}");
-            return Ok(2);
-        }
-        key = Some(s.trim().to_string());
     }
     let opts = HostOptions {
         cwd: cwd.to_path_buf(),
@@ -56,6 +55,9 @@ pub async fn run(cwd: &std::path::Path, req: Request) -> Result<i32> {
             t.set("action", "login")?;
             t.set("provider", provider.clone())?;
             t.set("key", key)?;
+            if with_api_key_tty {
+                t.set("with_api_key_tty", true)?;
+            }
             if *device_auth {
                 t.set("method", "device")?;
             }
@@ -100,8 +102,19 @@ pub async fn run(cwd: &std::path::Path, req: Request) -> Result<i32> {
         })?,
     )?;
     t.set("code", 0)?;
-    host.kernel.emit("login/cli", mlua::MultiValue::from_vec(vec![mlua::Value::Table(t.clone())])).await;
-    let code: i32 = t.get("code")?;
+    let emit_res =
+        host.kernel.emit_checked("login/cli", mlua::MultiValue::from_vec(vec![mlua::Value::Table(t.clone())])).await;
+    if let Ok(Some(hint)) = t.get::<Option<String>>("tty_hint") {
+        eprintln!("{hint}");
+    }
+    let code: i32 = match emit_res {
+        Ok(()) => t.get("code")?,
+        Err(e) => {
+            eprintln!("mare: {e}");
+            let c: i32 = t.get("code")?;
+            if c == 0 { 1 } else { c }
+        }
+    };
     host.shutdown().await;
     Ok(code)
 }

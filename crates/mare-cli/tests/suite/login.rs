@@ -604,9 +604,48 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
     let (code, out) = run(&["login", "acme"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("acme-method=auto"), "expected method=auto from oauth_key declaration, got: {out}");
+    let (code, out) = run(&["login"]);
+    assert_eq!(code, 0, "bare `mare login` must resolve oauth provider via D.all_providers(): {out}");
+    assert!(out.contains("acme-method=auto"), "expected bare `mare login` to select acme with method=auto, got: {out}");
     let (code, out) = run(&["login", "acme", "--device-auth"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("acme-method=device"), "{out}");
+
+    // TTY --with-api-key hint must derive env/provider from provider declarations rather than hardcoding openai.
+    local(async {
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        let hint: String = eval(
+            &h,
+            r#"
+        local req = { action = "login", provider = "anthropic", with_api_key_tty = true, say = function() end, code = 0 }
+        C.cordis:get("bus"):emit_checked("login/cli", req)
+        assert(req.code == 2, "expected exit code 2")
+        return req.tty_hint
+        "#,
+        )
+        .await;
+        assert!(
+            hint.contains("printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key"),
+            "expected provider-derived TTY hint, got: {hint}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+
+    // Any error thrown by a login/cli listener must fail the CLI with non-zero exit code.
+    std::fs::write(
+        plugins.join("fail_cli.lua"),
+        r#"return {
+  name = "fail-cli",
+  apply = function(ctx)
+    ctx:on("login/cli", function() error("login listener boom") end)
+  end,
+}"#,
+    )
+    .unwrap();
+    let (code, out) = run(&["login", "acme"]);
+    assert_ne!(code, 0, "erroring login/cli handler must return non-zero exit code; stdout={out}");
 }
 
 /// mare.provider{ proxy }: the request goes through that proxy; NO_PROXY still applies
