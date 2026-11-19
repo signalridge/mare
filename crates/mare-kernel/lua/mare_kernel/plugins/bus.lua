@@ -25,8 +25,7 @@ local BusService = cordis.class("BusService", cordis.Service)
 -- waterfall its value unchanged — without dispatching through Rust; only the Rust entry's emitter
 -- check is kept (a closed owner cannot emit). A plugin emits unconditionally; the bus pays for it
 -- only when someone is there (a stream chunk's provider/event costs nothing unobserved). `bail`
--- and `emit_checked` always go through: the Rust entry answers a blocked turn (frontend/*) or a
--- persistent write's missing record owner with a result of its own.
+-- `bail` and `emit_checked` always go through the Rust entry.
 local FAST = { emit = true, waterfall = true, waterfall_checked = true }
 
 function BusService:constructor(ctx, config)

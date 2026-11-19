@@ -692,7 +692,7 @@ pub(super) async fn serve_inner<R, W>(
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if owns_process_lifecycle {
         if input_closed {
-            // A disconnected client cannot receive drafts returned by frontend/abort.
+            // A disconnected client cannot receive drafts returned by agent.abort.
             // Use the transport-loss cancellation path so acknowledged inbox entries
             // remain durable and can be resumed by the next connection.
             let state = host.state().await;
@@ -710,7 +710,7 @@ pub(super) async fn serve_inner<R, W>(
                 };
                 if conn.output_lost.get() && busy {
                     if let Some(id) = state.get("turn_id").and_then(J::as_str)
-                        && host.kernel.listener_count("frontend/abort-turn") > 0
+                        && host.supports_abort_turn()
                     {
                         let _ = host.abort_turn(id).await;
                     } else {
@@ -797,6 +797,9 @@ mod custom_messages_tests;
 #[cfg(test)]
 #[path = "baseline_tests.rs"]
 mod baseline_tests;
+#[cfg(test)]
+#[path = "admission_race_tests.rs"]
+mod admission_race_tests;
 
 #[cfg(test)]
 #[path = "approval_capability_tests.rs"]

@@ -706,7 +706,7 @@ async fn handle(
             if pp.expected_epoch.as_deref().is_some_and(|e| e.trim().is_empty()) {
                 return Err(invalid("expected_epoch must not be empty".into()));
             }
-            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
+            if conn.is_owner() && !host.supports_abort_turn() {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             if conn.output_lost.get() {
@@ -917,7 +917,7 @@ async fn handle(
             check_open()?;
             // A replacement agent must support conditional abort before this connection may own
             // a turn; falling back to a global abort could cancel an unrelated peer's turn.
-            if conn.is_owner() && host.kernel.listener_count("frontend/abort-turn") == 0 {
+            if conn.is_owner() && !host.supports_abort_turn() {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
             }
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of

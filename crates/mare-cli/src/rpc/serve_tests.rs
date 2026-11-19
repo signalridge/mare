@@ -435,14 +435,6 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
             let prompt_started = Arc::new(AtomicBool::new(false));
             {
                 let lua = host.lua();
-                let ctx = host.kernel.host_ctx().unwrap();
-                let owner = host.kernel.host_owner().unwrap();
-
-                let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                host.kernel
-                    .host_on(&ctx, owner, "frontend/abort-turn", abort_turn_fn, mare_kernel::HostOn::default())
-                    .unwrap();
-
                 let started = prompt_started.clone();
                 let prompt_fn = lua
                     .create_function(move |lua, _: mlua::MultiValue| {
@@ -450,10 +442,7 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                         mare_shared::lua::json_to_lua(lua, &json!({ "text": "unexpected" }))
                     })
                     .unwrap();
-                // a bail: answers before the agent's own frontend/prompt handler
-                host.kernel
-                    .host_on(&ctx, owner, "frontend/prompt", prompt_fn, mare_kernel::HostOn { prepend: true })
-                    .unwrap();
+                host.service_table("agent").unwrap().set("prompt", prompt_fn).unwrap();
             }
 
             let (client, server) = tokio::io::duplex(65536);
@@ -1072,15 +1061,6 @@ async fn rpc_session_scoped_request_observes_session_cancellation() {
             .unwrap();
 
             let entered = Arc::new(tokio::sync::Notify::new());
-            {
-                let lua = host.lua();
-                let ctx = host.kernel.host_ctx().unwrap();
-                let owner = host.kernel.host_owner().unwrap();
-                let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                host.kernel
-                    .host_on(&ctx, owner, "frontend/abort-turn", abort_turn, mare_kernel::HostOn::default())
-                    .unwrap();
-            }
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);

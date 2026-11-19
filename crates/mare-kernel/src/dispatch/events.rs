@@ -48,20 +48,9 @@ impl Kernel {
         self.handler_failed(plugin, &format!("listener for `{event}`"), Some(event), &e.to_string());
     }
 
-    fn blocked_turn(&self, event: &str) -> Option<String> {
-        if matches!(event, "frontend/prompt" | "frontend/continue" | "frontend/steer" | "frontend/follow-up") {
-            mare_shared::session_barrier::barrier(self.lua()).reason()
-        } else {
-            None
-        }
-    }
-
     /// Notify every listener in order. Oversized or unencodable events never enter the bounded log
     /// and never throw an error back to the emitter (`SPEC §5.8.3`).
     pub async fn emit(&self, event: &str, args: MultiValue) {
-        if self.blocked_turn(event).is_some() {
-            return;
-        }
         record_event(event);
         let ev = self.tap_event(event, &args).await;
         self.tree_emit(event, &ev, args).await;
@@ -71,9 +60,6 @@ impl Kernel {
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort).
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        if let Some(reason) = self.blocked_turn(event) {
-            return Err(mlua::Error::runtime(reason));
-        }
         record_event(event);
         let ev = self.tap_event(event, &args).await;
         self.tree_emit_checked(event, &ev, args).await
@@ -81,13 +67,6 @@ impl Kernel {
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
-        if let Some(reason) = self.blocked_turn(event) {
-            if let Ok(result) = self.lua().create_table() {
-                let _ = result.set("error", reason);
-                return Value::Table(result);
-            }
-            return Value::Nil;
-        }
         record_event(event);
         let ev = self.tap_event(event, &args).await;
         self.tree_bail(event, &ev, None, args).await

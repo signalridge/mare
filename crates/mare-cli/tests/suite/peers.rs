@@ -1824,8 +1824,8 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
 /// was rejected (with a reason), never "delivered".
 #[test]
 fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
-    let refuse = r#"return { name = "refuse-follow-up", apply = function(ctx)
-        ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { prepend = true })
+    let refuse = r#"return { name = "refuse-follow-up", inject = { "policy" }, apply = function(ctx)
+        ctx.policy:voter("session/commit-ready", function() return { decision = "deny", reason = "refused by test" } end)
     end }"#;
     let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);
     let _wd = watchdog(s.child.id(), 60);

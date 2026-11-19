@@ -131,9 +131,9 @@
 --   changed: drop or recompute change summaries / diffs derived from these files),
 -- changes/rewound {turn, restored, conflicts, missing, refused, failed} (/rewind restored files)
 -- pkg/done {action, name?, ok}; pkg/extra {name, enabled} (the /pkg panel)
--- frontend/abort-turn {turn_id} (bail: atomically cancel only the currently active turn whose
---   ID matches; a replacement agent must implement this alongside frontend/abort and expose
---   the active turn_id in frontend/state to support disconnect cancellation),
+-- agent:abort_turn {turn_id} (atomically cancel only the currently active turn whose
+--   ID matches; a replacement agent must implement this alongside abort and expose
+--   the active turn_id in state() to support disconnect cancellation),
 -- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
 --   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
 --   such as approvals or sudo prompts emit them with their own kind),

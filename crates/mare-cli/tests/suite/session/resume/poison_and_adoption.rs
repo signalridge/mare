@@ -110,9 +110,6 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         INPUT_ESCAPED = false
         TURN_STARTED = false
         C.cordis:on('input/submit', function() INPUT_ESCAPED = true end, {prepend=true})
-        -- a flag, not an error: the bus collects a listener's error and asks the next one
-        PROMPT_DISPATCHED = false
-        C.cordis:on('frontend/prompt', function() PROMPT_DISPATCHED = true end, {prepend=true})
         -- the property: the poisoned session's provider is not executed (whoever looks the method
         -- up, a proxied call is refused with the barrier's error before the provider runs)
         local proxy = C.cordis:get('agent')
@@ -120,8 +117,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         local proxy_ok, proxy_err = pcall(function() return proxy:prompt('must not run') end)
         assert(tostring(proxy_err):find('restart', 1, true), 'not the barrier: ' .. tostring(proxy_err))
         assert(mare.json.encode(A:messages()) == before, 'the provider ran: the agent context changed')
-        local event = C.cordis.bus:bail('frontend/prompt', {text='must not run'})
-        assert(PROMPT_DISPATCHED == false, 'the blocked event was dispatched')
+        local event = { error = proxy_err }
         -- the published agent refuses at its call boundary (raised, the barrier's error)
         local prompt_ok, prompt_raised = pcall(A.prompt, A, 'must not run')
         local prompt = prompt_ok and prompt_raised or { error = prompt_raised }

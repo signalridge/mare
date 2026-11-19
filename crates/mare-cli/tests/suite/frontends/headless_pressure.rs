@@ -32,13 +32,24 @@ impl Pressure {
         let prepare = configure(home.path());
         let notice_count = if timeout { "16" } else { "6000" };
         std::fs::write(config.join("plugins/pressure.lua"), r#"
-            return { name = "pressure", inject = { "bus" }, apply = function(ctx)
-                ctx:on("frontend/abort", function() return {ok=true,cancelled=mare.json.array()} end)
-                ctx:on("frontend/busy", function() return false end)
-                local held
-                ctx:on("frontend/prompt", function(req)
+            return { name = "pressure", inject = { "bus" }, provide = { "agent" }, apply = function(ctx)
+                local noop = function() return {} end
+                local svc = {}
+                for _, m in ipairs({
+                    "try_prompt", "steer", "follow_up", "abort_turn", "queued", "edit_queued",
+                    "move_queued", "queue_list", "queue_remove", "queue_clear", "prepare_commit",
+                    "halt", "messages", "activity", "register_activity", "set_messages",
+                    "adopt_session", "session_revision", "check_session_revision",
+                    "set_tool_states", "set_pending_request", "pending_request", "append",
+                    "persist_error", "notify", "interrupted", "set_session_id", "set_queued",
+                }) do svc[m] = noop end
+                function svc:abort() return {ok=true,cancelled=mare.json.array()} end
+                function svc:busy() return false end
+                function svc:state() return { busy = false } end
+                function svc:prompt(text, opts)
+                    opts = opts or {}
                     __PREPARE__
-                    ctx.bus:emit("agent/start", {turn_id=req.opts.turn_id or "pressure-turn",text=req.text})
+                    ctx.bus:emit("agent/start", {turn_id=opts.turn_id or "pressure-turn",text=text})
                     ctx.bus:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
                     for i=1,__NOTICE_COUNT__ do ctx.bus:emit("agent/notice", {level="info",text="pressure:" .. i}) end
                     mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
@@ -46,7 +57,8 @@ impl Pressure {
                     ctx.bus:emit("agent/message", {message=message})
                     ctx.bus:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
                     return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
-                end)
+                end
+                require("mare_lib").service(ctx, "agent", svc)
             end }
         "# .replace("__PREPARE__", &prepare).replace("__NOTICE_COUNT__", notice_count).replace("__FLOOD_BARRIER__", &json!(flood_url).to_string())).unwrap();
         let mut fds = [0; 2];

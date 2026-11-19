@@ -68,7 +68,7 @@ return function(S)
 			require("mare_lib").fail("stale_session", "agent context changed during session preparation")
 		end
 		-- Build everything that can fail before the first mutation.
-		local follow = {}
+		local follow = mare.json.array()
 		for _, t in ipairs(steer) do
 			follow[#follow + 1] = t
 		end
@@ -79,7 +79,7 @@ return function(S)
 		A.messages = snapshot.messages
 		A.tool_states = snapshot.tool_states
 		A.resume_request = nil
-		A.steer, A.follow = {}, follow
+		A.steer, A.follow = mare.json.array(), follow
 		A.next_turn, A.pending_custom = {}, {}
 	end
 

@@ -151,8 +151,8 @@ return function(D)
 				local q = batch.queue
 				local payload = mare.projection.project({
 					items = build_queue_items(q),
-					steer = q.steer or mare.json.array(),
-					follow = q.follow or mare.json.array(),
+					steer = array_copy(q.steer or {}),
+					follow = array_copy(q.follow or {}),
 					action = batch.action,
 				})
 				ctx.bus:emit("queue/changed", payload)
@@ -400,7 +400,7 @@ return function(D)
 			require("mare_lib").validate_inbox(q)
 			q = copy(q)
 			normalize(q)
-			A.steer, A.follow = {}, list_entries(q)
+			A.steer, A.follow = mare.json.array(), list_entries(q)
 			revision = revision + 1
 		end,
 		mutate = mutate,

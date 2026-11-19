@@ -82,7 +82,6 @@ function M.runner(ctx)
 		end
 		return false
 	end
-	ctx:on("frontend/abort", cancel)
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("interrupt", "pkg", { order = 10 }, cancel)
 	end)

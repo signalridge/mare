@@ -54,8 +54,8 @@ return {
 	apply = function(ctx, cfg)
 		local A = {
 			messages = {},
-			steer = {},
-			follow = {},
+			steer = mare.json.array(),
+			follow = mare.json.array(),
 			notes = {}, -- notifications (e.g. finished background jobs) for the next step
 			next_turn = {}, -- custom messages queued for the next turn
 			pending_custom = {}, -- custom messages deferred until the active turn ends

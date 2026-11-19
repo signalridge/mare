@@ -5,6 +5,8 @@ use mlua::{Function, MultiValue, Value};
 
 use crate::Host;
 
+const AGENT_SERVICE: &str = "agent";
+
 impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
         // a mare.Service, called on the service itself: its caller is the traced ctx
@@ -21,7 +23,8 @@ impl Host {
 
     /// Call `service:method(...)` with the root ctx as caller.
     pub async fn call_service(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
-        if (service == "agent" && matches!(method, "prompt" | "continue" | "steer" | "follow_up" | "append" | "notify"))
+        if (service == AGENT_SERVICE
+            && matches!(method, "prompt" | "continue" | "steer" | "follow_up" | "append" | "notify"))
             || (service == "session" && matches!(method, "new" | "load" | "fork" | "record"))
             || service == "tools"
         {
@@ -35,70 +38,100 @@ impl Host {
         Ok(mare_shared::lua::json_to_lua(self.lua(), v)?)
     }
 
-    // Frontend contract (dsh-style): the host does not know which plugin runs the agent loop.
-    // It speaks `frontend/*` events — prompt / steer / follow-up / abort / busy / state — and
-    // whichever plugin implements the contract (the builtin `agent`) answers them.
-
-    async fn frontend(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
-        self.frontend_with_cancel(event, payload, None).await
+    /// Whether the active `agent` service supports conditional turn-scoped cancellation.
+    pub fn supports_abort_turn(&self) -> bool {
+        self.service_table(AGENT_SERVICE).and_then(|t| t.get::<Function>("abort_turn").ok()).is_some()
     }
 
-    async fn frontend_with_cancel(
+    fn prepare_agent_opts(
         &self,
-        event: &str,
-        payload: serde_json::Value,
+        opts: serde_json::Value,
         cancel: Option<tokio_util::sync::CancellationToken>,
-    ) -> Result<serde_json::Value> {
-        if matches!(event, "frontend/prompt" | "frontend/continue" | "frontend/steer" | "frontend/follow-up") {
-            mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+    ) -> Result<Value> {
+        let output_schema = opts.get("output_schema").filter(|s| !s.is_null()).cloned();
+        let v = self.json(&opts)?;
+        if let Some(schema) = output_schema
+            && let Value::Table(opts_t) = &v
+        {
+            opts_t.raw_set("output_schema", mare_shared::lua::json_to_lua_lossless(self.lua(), &schema)?)?;
         }
-        // queued input waits out a reload in progress; a prompt or continue does not (a reload in
-        // progress refuses it: the request gate, SPEC §3.6), nor do abort, abort-turn, busy and
-        // state (a turn must stay cancellable while a reload runs)
-        if matches!(event, "frontend/steer" | "frontend/follow-up") {
-            match &cancel {
-                Some(cancel) => tokio::select! {
-                    _ = self.kernel.reload_barrier() => {}
-                    _ = cancel.cancelled() => anyhow::bail!("cancelled"),
-                },
-                None => self.kernel.reload_barrier().await,
+        if let Some(token) = cancel {
+            let tbl = match v {
+                Value::Table(t) => t,
+                _ => self.lua().create_table()?,
+            };
+            tbl.set("cancel", self.lua().create_userdata(mare_binding::task::Token(token))?)?;
+            return Ok(Value::Table(tbl));
+        }
+        Ok(v)
+    }
+
+    async fn wait_reload_with_cancel(&self, cancel: Option<&tokio_util::sync::CancellationToken>) -> Result<()> {
+        match cancel {
+            Some(cancel) => tokio::select! {
+                _ = self.kernel.reload_barrier() => Ok(()),
+                _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+            },
+            None => {
+                self.kernel.reload_barrier().await;
+                Ok(())
             }
         }
-        if self.kernel.listener_count(event) == 0 {
-            // requests are blocked (a core plugin failed) and the agent waits for what failed
-            // (PENDING on the tree): answer as the agent would have, not sent (SPEC §3.3)
-            if matches!(event, "frontend/prompt" | "frontend/continue")
-                && let Some(reason) = self.blocked_reason()
-            {
+    }
+
+    async fn run_agent_turn(
+        &self,
+        method: &str,
+        text: Option<&str>,
+        opts: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+        if self.service_table(AGENT_SERVICE).is_none() {
+            if let Some(reason) = self.blocked_reason() {
                 return Ok(serde_json::json!({ "text": "", "error": reason, "not_sent": true }));
             }
-            anyhow::bail!("no plugin implements `{event}` (is the agent plugin disabled?)");
+            anyhow::bail!("no plugin implements `agent` service (is the agent plugin disabled?)");
         }
-        let v = self.json(&payload)?;
-        if let Some(schema) = payload.get("opts").and_then(|o| o.get("output_schema")).filter(|s| !s.is_null())
-            && let Value::Table(t) = &v
-            && let Ok(Value::Table(opts_t)) = t.get::<Value>("opts")
-        {
-            opts_t.raw_set("output_schema", mare_shared::lua::json_to_lua_lossless(self.lua(), schema)?)?;
+        let opts_val = self.prepare_agent_opts(opts, None)?;
+        let mut args = MultiValue::new();
+        if let Some(text) = text {
+            args.push_back(Value::String(self.lua().create_string(text)?));
         }
-        if let (Some(token), Value::Table(tbl)) = (cancel, &v) {
-            let opts = match tbl.get::<Value>("opts")? {
-                Value::Table(t) => t,
-                _ => {
-                    let t = self.lua().create_table()?;
-                    tbl.set("opts", t.clone())?;
-                    t
-                }
-            };
-            opts.set("cancel", self.lua().create_userdata(mare_binding::task::Token(token))?)?;
+        args.push_back(opts_val);
+        let res = self.call_service(AGENT_SERVICE, method, args).await?;
+        let first = res.into_iter().next().unwrap_or(Value::Nil);
+        Ok(mare_shared::lua::lua_to_json(self.lua(), first)?)
+    }
+
+    async fn queue_agent_input(
+        &self,
+        method: &str,
+        text: &str,
+        opts: serde_json::Value,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<()> {
+        mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+        self.wait_reload_with_cancel(cancel.as_ref()).await?;
+        if self.service_table(AGENT_SERVICE).is_none() {
+            anyhow::bail!("no plugin implements `agent` service (is the agent plugin disabled?)");
         }
-        let r = self.kernel.bail(event, MultiValue::from_vec(vec![v])).await;
-        Ok(mare_shared::lua::lua_to_json(self.lua(), r)?)
+        let opts_val = self.prepare_agent_opts(opts, cancel)?;
+        let args = MultiValue::from_vec(vec![Value::String(self.lua().create_string(text)?), opts_val]);
+        let res = self.call_service(AGENT_SERVICE, method, args).await?;
+        let first = res.into_iter().next().unwrap_or(Value::Nil);
+        let reply = mare_shared::lua::lua_to_json(self.lua(), first)?;
+        if let Some(error) = reply.get("error") {
+            anyhow::bail!("agent.{method}: {error}");
+        }
+        if reply != serde_json::Value::Bool(true) {
+            anyhow::bail!("agent.{method}: missing acknowledgement");
+        }
+        Ok(())
     }
 
     /// Run one prompt to completion. Returns `{text, messages, usage, error?}` as JSON.
     pub async fn prompt(&self, text: &str, opts: serde_json::Value) -> Result<serde_json::Value> {
-        self.frontend("frontend/prompt", serde_json::json!({ "text": text, "opts": opts })).await
+        self.run_agent_turn("prompt", Some(text), opts).await
     }
 
     /// Continue an interrupted turn from the existing context (no new user message).
@@ -108,7 +141,7 @@ impl Host {
 
     /// Continue an interrupted turn from the existing context with prompt options.
     pub async fn continue_turn_with(&self, opts: serde_json::Value) -> Result<serde_json::Value> {
-        self.frontend("frontend/continue", serde_json::json!({ "opts": opts })).await
+        self.run_agent_turn("continue", None, opts).await
     }
 
     pub async fn steer(&self, text: &str) -> Result<()> {
@@ -117,9 +150,7 @@ impl Host {
 
     /// Queue a steering message with explicit options (e.g. `source`).
     pub async fn steer_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        self.frontend_ack_with_cancel("frontend/steer", serde_json::json!({ "text": text, "opts": opts }), None)
-            .await
-            .map(|_| ())
+        self.queue_agent_input("steer", text, opts, None).await
     }
 
     /// `steer_with`, abandoned when `cancel` fires.
@@ -129,9 +160,7 @@ impl Host {
         opts: serde_json::Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<()> {
-        self.frontend_ack_with_cancel("frontend/steer", serde_json::json!({ "text": text, "opts": opts }), Some(cancel))
-            .await
-            .map(|_| ())
+        self.queue_agent_input("steer", text, opts, Some(cancel)).await
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {
@@ -140,9 +169,7 @@ impl Host {
 
     /// Queue a complete follow-up, including image blocks in `opts.images`.
     pub async fn follow_up_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        self.frontend_ack_with_cancel("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts }), None)
-            .await
-            .map(|_| ())
+        self.queue_agent_input("follow_up", text, opts, None).await
     }
 
     pub async fn follow_up_with_cancel(
@@ -151,29 +178,7 @@ impl Host {
         opts: serde_json::Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<()> {
-        self.frontend_ack_with_cancel(
-            "frontend/follow-up",
-            serde_json::json!({ "text": text, "opts": opts }),
-            Some(cancel),
-        )
-        .await
-        .map(|_| ())
-    }
-
-    async fn frontend_ack_with_cancel(
-        &self,
-        event: &str,
-        payload: serde_json::Value,
-        cancel: Option<tokio_util::sync::CancellationToken>,
-    ) -> Result<serde_json::Value> {
-        let reply = self.frontend_with_cancel(event, payload, cancel).await?;
-        if let Some(error) = reply.get("error") {
-            anyhow::bail!("{event}: {error}");
-        }
-        if reply != serde_json::Value::Bool(true) {
-            anyhow::bail!("{event}: missing acknowledgement");
-        }
-        Ok(reply)
+        self.queue_agent_input("follow_up", text, opts, Some(cancel)).await
     }
 
     pub async fn abort(&self) -> Result<()> {
@@ -192,15 +197,49 @@ impl Host {
             Some(rid) => serde_json::json!({ "request_id": rid }),
             None => serde_json::json!({}),
         };
-        let reply = self.frontend("frontend/abort", payload).await?;
+        let args = MultiValue::from_vec(vec![self.json(&payload)?]);
+        let mut iter = self.call_service(AGENT_SERVICE, "abort", args).await?.into_iter();
+        let first = iter.next().unwrap_or(Value::Nil);
+        let reply = if let Value::Table(tbl) = &first
+            && (tbl.contains_key("ok")? || tbl.contains_key("error")?)
+        {
+            mare_shared::lua::lua_to_json(self.lua(), first)?
+        } else {
+            let err_val = iter.next().unwrap_or(Value::Nil);
+            let conflict_val = iter.next().unwrap_or(Value::Nil);
+            let replayed_val = iter.next().unwrap_or(Value::Nil);
+            if matches!(first, Value::Nil | Value::Boolean(false)) {
+                let err_str = match err_val {
+                    Value::String(s) => s.to_string_lossy(),
+                    Value::Nil => "nil".to_owned(),
+                    other => mare_shared::lua::lua_to_json(self.lua(), other)
+                        .map(|j| j.to_string())
+                        .unwrap_or_else(|_| "unknown error".into()),
+                };
+                serde_json::json!({
+                    "error": err_str,
+                    "conflict": matches!(conflict_val, Value::Boolean(true)),
+                })
+            } else {
+                let cancelled = mare_shared::lua::lua_to_json(self.lua(), first)?;
+                let mut obj = serde_json::json!({
+                    "ok": true,
+                    "cancelled": if cancelled.is_array() { cancelled } else { serde_json::Value::Array(Vec::new()) },
+                });
+                if matches!(replayed_val, Value::Boolean(true)) {
+                    obj["replayed"] = serde_json::Value::Bool(true);
+                }
+                obj
+            }
+        };
         if let Some(error) = reply.get("error") {
             if reply.get("conflict").and_then(serde_json::Value::as_bool) == Some(true) {
                 anyhow::bail!("REQUEST_ID_CONFLICT: {error}");
             }
-            anyhow::bail!("frontend/abort: {error}");
+            anyhow::bail!("agent.abort: {error}");
         }
         let Some(entries) = reply.get("cancelled").and_then(serde_json::Value::as_array) else {
-            anyhow::bail!("frontend/abort: missing cancelled inputs");
+            anyhow::bail!("agent.abort: missing cancelled inputs");
         };
         let mut ids = std::collections::HashSet::new();
         if reply.get("ok") != Some(&serde_json::Value::Bool(true))
@@ -212,18 +251,22 @@ impl Host {
                     || entry.get("images").is_some_and(|images| !images.is_array())
             })
         {
-            anyhow::bail!("frontend/abort: invalid cancelled inputs acknowledgement");
+            anyhow::bail!("agent.abort: invalid cancelled inputs acknowledgement");
         }
         Ok(reply)
     }
 
     /// Abort only the named turn. A frontend that cannot verify the ID must decline.
     pub async fn abort_turn(&self, turn_id: &str) -> Result<()> {
-        self.frontend("frontend/abort-turn", serde_json::json!({ "turn_id": turn_id })).await.map(|_| ())
+        let args = MultiValue::from_vec(vec![self.json(&serde_json::json!({ "turn_id": turn_id }))?]);
+        self.call_service(AGENT_SERVICE, "abort_turn", args).await.map(|_| ())
     }
 
     pub async fn is_busy(&self) -> bool {
-        matches!(self.frontend("frontend/busy", serde_json::json!({})).await, Ok(serde_json::Value::Bool(true)))
+        let Ok(res) = self.call_service(AGENT_SERVICE, "busy", MultiValue::new()).await else {
+            return false;
+        };
+        matches!(res.into_iter().next(), Some(Value::Boolean(true)))
     }
 
     /// User input from an interactive frontend (commands, steer, prompt...). Handled by plugins.
@@ -305,8 +348,11 @@ impl Host {
 
     /// Snapshot of agent state for RPC `get_state`.
     pub async fn state(&self) -> serde_json::Value {
-        self.frontend("frontend/state", serde_json::json!({}))
-            .await
+        let Ok(res) = self.call_service(AGENT_SERVICE, "state", MultiValue::new()).await else {
+            return serde_json::json!({ "error": "agent service is not available" });
+        };
+        let first = res.into_iter().next().unwrap_or(Value::Nil);
+        mare_shared::lua::lua_to_json(self.lua(), first)
             .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
     }
 }

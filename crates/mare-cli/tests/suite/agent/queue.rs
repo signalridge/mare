@@ -93,12 +93,13 @@ async fn frontend_queue_rejects_missing_or_invalid_acknowledgements() {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
+        global(&h, "A_RAW", h.service_table("agent").unwrap());
         exec(
             &h,
             r#"
             REPLY = {}
-            C.cordis:on('frontend/follow-up', function() return REPLY end, {prepend=true})
-            C.cordis:on('frontend/abort', function() return REPLY end, {prepend=true})
+            A_RAW.follow_up = function() return REPLY end
+            A_RAW.abort = function() return REPLY end
         "#,
         )
         .await;
@@ -617,11 +618,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
-                assert(C.cordis:get("bus"):bail("frontend/abort-turn", {
-                    turn_id = A:state().turn_id,
-                    cause = "user",
-                    keep_inbox = true,
-                }))
+                assert(A:abort_turn({ turn_id = A:state().turn_id }))
             end)
             assert(started_rx:recv())
             release_tx:send(true)
