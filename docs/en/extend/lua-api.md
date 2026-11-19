@@ -440,11 +440,11 @@ Defined in `types/mare/services/spill.gen.lua`, `types/mare/services/spill.lua`.
 | `ctx.spill:register(name, backend)` | Register a named spill backend; removed automatically on disposal. |
 | `ctx.spill:remove(handle)` | Invalidate and remove a session-owned spill handle. |
 | `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
-| `ctx.spill:save_owned(session_id, content, opts)` |  |
-| `ctx.spill:save_bytes(session_id, bytes, opts)` |  |
-| `ctx.spill:read_owned(session_id, handle, opts)` |  |
-| `ctx.spill:read_bytes(session_id, handle, opts)` |  |
-| `ctx.spill:remove_owned(session_id, handle)` |  |
+| `ctx.spill:save_owned(session_id, content, opts)` | Save UTF-8 recovery text under an explicit owning `session_id`. |
+| `ctx.spill:save_bytes(session_id, bytes, opts)` | Save raw binary bytes under an explicit owning `session_id`. |
+| `ctx.spill:read_owned(session_id, handle, opts)` | Read a page of UTF-8 text from `handle` owned by `session_id`. |
+| `ctx.spill:read_bytes(session_id, handle, opts)` | Read raw bytes from `handle` owned by `session_id`. |
+| `ctx.spill:remove_owned(session_id, handle)` | Remove a stored spill handle owned by `session_id`. |
 
 ## ctx.status
 

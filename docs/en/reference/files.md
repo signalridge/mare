@@ -57,7 +57,7 @@ Things mare writes about your use of it. Deleting any of these is safe; you lose
 | `snapshots/run-<pid>/` | File snapshots for the changes view, per running process. |
 | `attachments/<session id>/` | Images offloaded from a session during compaction. |
 | `spill/<prefix>-*.log` | The full output of long commands, named by their writer: `bash-*.log` for shell commands, `hooks-*.log` for hook commands. |
-| `spill-results/` | Recoverable tool output, private to the owning session (see the `output.*` methods in [RPC](../integrate/rpc.md)). |
+| `spill-results/` | Recoverable tool output, private to the owning session (see the `spill.*` methods in [RPC](../integrate/rpc.md)). |
 | `mcp.log` | Output of MCP servers. |
 | `mcp-output/` | The full form of truncated MCP results. |
 | `mcp-oauth/<server>-<hash>.json` | OAuth tokens for MCP servers. |

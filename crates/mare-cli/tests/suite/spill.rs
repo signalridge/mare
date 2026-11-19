@@ -600,7 +600,7 @@ async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
 }
 
 /// A raw `mare.spill` handle (what a producer gets from `mare.spill.save` / `save_bytes`) is read
-/// through the output service and the UI's output image resolver like an `output:v1:` locator;
+/// through the `spill` service and the UI's artifact image resolver like a `spill:v1:` locator;
 /// the handle stays opaque to the caller (flip batch: plugin producers return raw spill handles).
 #[tokio::test]
 async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
@@ -642,11 +642,11 @@ async fn raw_spill_handles_read_through_the_output_service_and_ui_images() {
     .await;
 }
 
-/// `output.read` / `output.readBytes` over RPC accept a raw spill handle (Mermaid's artifact
-/// images, read_spill's large events).
-#[test]
-fn raw_spill_handles_read_over_rpc() {
-    use base64::Engine as _;
+fn spawn_spill_rpc(
+    extra_args: &[&str],
+    init_lua: Option<&str>,
+    plugin: Option<(&str, &str)>,
+) -> (tempfile::TempDir, std::path::PathBuf, crate::common::rpc::RpcClient, serde_json::Value) {
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -654,13 +654,42 @@ fn raw_spill_handles_read_over_rpc() {
     let work = tmp.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     let script = tmp.path().join("faux.json");
-    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "owner" }])).unwrap()).unwrap();
+    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "spill session" }])).unwrap()).unwrap();
     let home = tmp.path().join("home");
-    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
-    // a producer that returns the raw handle of mare.spill.save_bytes, like the migrated plugins
-    std::fs::write(
-        home.join("config/plugins/raw-producer.lua"),
-        r#"return {name="raw-producer",inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
+    let config = home.join("config");
+    std::fs::create_dir_all(config.join("plugins")).unwrap();
+    let spill_root = tmp.path().join("configured-spill");
+    let default_lua =
+        format!("mare.plugin(\"spill\", {{root={},cleanup_period_days=0}})\n", json!(spill_root.display().to_string()));
+    std::fs::write(config.join("init.lua"), init_lua.unwrap_or(&default_lua)).unwrap();
+    if let Some((filename, body)) = plugin {
+        std::fs::write(config.join("plugins").join(filename), body).unwrap();
+    }
+    let env = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut args = vec!["--rpc", "--yolo", "--model", "faux/echo"];
+    args.extend_from_slice(extra_args);
+    let mut client = crate::common::rpc::RpcClient::spawn(&args, &env, &work);
+    let init = client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
+    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+    (tmp, home, client, init)
+}
+
+/// `spill.read` over RPC accepts a raw `mare.spill` handle (Mermaid's artifact images,
+/// read_spill's large events).
+#[test]
+fn raw_spill_handles_read_over_rpc() {
+    use base64::Engine as _;
+    use serde_json::json;
+
+    let (_tmp, _home, mut client, _init) = spawn_spill_rpc(
+        &[],
+        None,
+        Some((
+            "raw-producer.lua",
+            r#"return {name="raw-producer",inject={"session"},provide={"raw-producer"},contracts={["raw-producer"]={methods={save={doc="save",expose="both",
     params={type="object",properties={data={type="string"}},required={"data"},additionalProperties=false},
     order={"data"},result={type="string"}}}}},apply=function(ctx)
     local Raw = require("cordis").class("Raw", mare.Service)
@@ -671,15 +700,8 @@ fn raw_spill_handles_read_over_rpc() {
     ctx:plugin(Raw)
 end}
 "#,
-    )
-    .unwrap();
-    let env = BTreeMap::from([
-        ("MARE_HOME".to_string(), home.display().to_string()),
-        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
-    ]);
-    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
-    client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
-    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+        )),
+    );
     let session_id = client.call("session.fork", json!({}))["id"].as_str().expect("id").to_owned();
     let handle = client.call(
         "services.call",
@@ -698,29 +720,8 @@ end}
 fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     use base64::Engine as _;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
-    let tmp = tempfile::tempdir().unwrap();
-    let work = tmp.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    let script = tmp.path().join("faux.json");
-    std::fs::write(&script, serde_json::to_string(&json!([{ "text": "spill session" }])).unwrap()).unwrap();
-    let home = tmp.path().join("home");
-    let config = home.join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let spill_root = tmp.path().join("configured-spill");
-    std::fs::write(
-        config.join("init.lua"),
-        format!("mare.plugin(\"spill\", {{root={},cleanup_period_days=0}})\n", json!(spill_root.display().to_string())),
-    )
-    .unwrap();
-    let env = BTreeMap::from([
-        ("MARE_HOME".to_string(), home.display().to_string()),
-        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
-    ]);
-    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
-    client.call("initialize", json!({ "protocolVersion": "2.0" }));
-    client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
+    let (_tmp, home, mut client, init) = spawn_spill_rpc(&["--peer"], None, None);
 
     assert_eq!(
         client.call("spill.list_backends", json!({})),
@@ -731,28 +732,108 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     assert_eq!(missing_sid["code"], json!(-32602), "{missing_sid}");
 
     let original = client.call("session.fork", json!({}));
-    let text_saved = client.call("spill.save", json!({ "session_id": original["id"], "content": "hello spill" }));
+    let sid = original["id"].as_str().unwrap().to_owned();
+    let text_saved = client.call("spill.save", json!({ "session_id": sid, "content": "hello spill" }));
     assert_eq!(text_saved["size"], json!(11));
     assert!(text_saved.get("path").is_none(), "{text_saved}");
-    let text_read = client.call("spill.read", json!({ "session_id": original["id"], "handle": text_saved["handle"] }));
+    let text_read = client.call("spill.read", json!({ "session_id": sid, "handle": text_saved["handle"] }));
     assert_eq!(text_read["content"], json!("hello spill"));
     assert_eq!(text_read["more"], json!(false));
     assert_eq!(text_read["next_byte"], json!(11));
+
+    // Text mode multi-page cursor pagination over a >50 KiB single line.
+    let long_utf8 = "界".repeat(25_000);
+    let long_saved = client.call("spill.save", json!({ "session_id": sid, "content": long_utf8 }));
+    let mut recovered_text = String::new();
+    let mut cursor: Option<u64> = None;
+    let mut pages = 0usize;
+    loop {
+        let mut params = json!({ "session_id": sid, "handle": long_saved["handle"] });
+        if let Some(byte_pos) = cursor {
+            params["cursor"] = json!(byte_pos);
+        }
+        let page = client.call("spill.read", params);
+        pages += 1;
+        recovered_text.push_str(page["content"].as_str().unwrap());
+        if !page["more"].as_bool().unwrap() {
+            break;
+        }
+        cursor = Some(page["next_byte"].as_u64().unwrap());
+    }
+    assert!(pages >= 2, "expected multiple pages for 75 KB UTF-8 text, got {pages}");
+    assert_eq!(recovered_text, long_utf8);
+
+    // Mid-UTF-8 cursor is invalid_arguments, not spill.invalid_handle.
+    let mid_utf8 =
+        client.call_err("spill.read", json!({ "session_id": sid, "handle": long_saved["handle"], "cursor": 1 }));
+    assert_eq!(mid_utf8["data"]["code"], json!("invalid_arguments"), "{mid_utf8}");
+
+    // Multi-line offset/limit pagination and parameter boundary checks.
+    let lined = client.call("spill.save", json!({ "session_id": sid, "content": "line1\nline2\nline3\nline4" }));
+    let lined_page =
+        client.call("spill.read", json!({ "session_id": sid, "handle": lined["handle"], "offset": 2, "limit": 2 }));
+    assert_eq!(lined_page["content"], json!("line2\nline3\n"));
+    assert_eq!(lined_page["more"], json!(true));
+    let lined_tail =
+        client.call("spill.read", json!({ "session_id": sid, "handle": lined["handle"], "offset": 4, "limit": 2 }));
+    assert_eq!(lined_tail["content"], json!("line4"));
+    assert_eq!(lined_tail["more"], json!(false));
+
+    for bad_read in [
+        json!({ "session_id": sid, "handle": lined["handle"], "limit": 0 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "limit": 2001 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "offset": 0 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "cursor": -1 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "limit": 0 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "limit": 8_388_609 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "offset": 1 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "cursor": -1 }),
+        json!({ "session_id": sid, "handle": lined["handle"], "encoding": "base64", "cursor": 100 }),
+    ] {
+        let err = client.call_err("spill.read", bad_read.clone());
+        assert_eq!(err["data"]["code"], json!("invalid_arguments"), "{bad_read} -> {err}");
+    }
+
+    // Exact 8 MiB boundary: 8,388,608 decoded bytes succeed; 8,388,609 bytes and 11,184,813 base64 chars fail.
+    let exact_max = vec![b'Z'; 8 * 1024 * 1024];
+    let max_b64 = base64::engine::general_purpose::STANDARD.encode(&exact_max);
+    assert_eq!(max_b64.len(), 11_184_812);
+    let max_saved = client.call("spill.save", json!({ "session_id": sid, "data_base64": max_b64 }));
+    assert_eq!(max_saved["size"], json!(8_388_608));
+    let max_read = client.call(
+        "spill.read",
+        json!({ "session_id": sid, "handle": max_saved["handle"], "encoding": "base64", "limit": 8_388_608 }),
+    );
+    assert_eq!(max_read["more"], json!(false));
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(max_read["data_base64"].as_str().unwrap()).unwrap().len(),
+        8_388_608
+    );
+
+    let over_max_b64 = base64::engine::general_purpose::STANDARD.encode(vec![b'Z'; 8 * 1024 * 1024 + 1]);
+    let over_err = client.call_err("spill.save", json!({ "session_id": sid, "data_base64": over_max_b64 }));
+    assert_eq!(over_err["data"]["code"], json!("invalid_arguments"), "{over_err}");
+    let over_chars_err =
+        client.call_err("spill.save", json!({ "session_id": sid, "data_base64": "A".repeat(11_184_813) }));
+    assert_eq!(over_chars_err["data"]["code"], json!("invalid_arguments"), "{over_chars_err}");
 
     let payload = b"\x00\xffPNG\n";
     let bin_saved = client.call(
         "spill.save",
         json!({
-            "session_id": original["id"],
+            "session_id": sid,
             "data_base64": base64::engine::general_purpose::STANDARD.encode(payload),
             "backend": "local"
         }),
     );
     assert_eq!(bin_saved["size"], json!(payload.len()));
+    let bin_as_text = client.call_err("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"] }));
+    assert_eq!(bin_as_text["data"]["code"], json!("invalid_arguments"), "{bin_as_text}");
+
     let bin_head = client.call(
         "spill.read",
         json!({
-            "session_id": original["id"],
+            "session_id": sid,
             "handle": bin_saved["handle"],
             "encoding": "base64",
             "cursor": 0,
@@ -766,7 +847,7 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     let bin_tail = client.call(
         "spill.read",
         json!({
-            "session_id": original["id"],
+            "session_id": sid,
             "handle": bin_saved["handle"],
             "encoding": "base64",
             "cursor": bin_head["next_byte"]
@@ -779,35 +860,57 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     );
     assert_eq!(recovered, payload);
 
-    client.call_err("spill.save", json!({ "session_id": original["id"] }));
-    client.call_err("spill.save", json!({ "session_id": original["id"], "content": "a", "data_base64": "YQ==" }));
+    client.call_err("spill.save", json!({ "session_id": sid }));
+    client.call_err("spill.save", json!({ "session_id": sid, "content": "a", "data_base64": "YQ==" }));
     for encoded in ["!", "AA", "AA==\n", "AB=="] {
-        client.call_err("spill.save", json!({ "session_id": original["id"], "data_base64": encoded }));
+        client.call_err("spill.save", json!({ "session_id": sid, "data_base64": encoded }));
     }
+
+    // Domain error codes: spill.unknown_backend and spill.invalid_handle.
+    let unknown_save =
+        client.call_err("spill.save", json!({ "session_id": sid, "content": "x", "backend": "no-such-backend" }));
+    assert_eq!(unknown_save["data"]["code"], json!("spill.unknown_backend"), "{unknown_save}");
+    let unknown_read =
+        client.call_err("spill.read", json!({ "session_id": sid, "handle": "spill:v1:no-such-backend:eA:eQ" }));
+    assert_eq!(unknown_read["data"]["code"], json!("spill.unknown_backend"), "{unknown_read}");
+    let bogus_handle = client.call_err("spill.read", json!({ "session_id": sid, "handle": "not-a-handle" }));
+    assert_eq!(bogus_handle["data"]["code"], json!("spill.invalid_handle"), "{bogus_handle}");
 
     let fork = client.call("session.fork", json!({}));
     assert_ne!(fork["id"], original["id"]);
-    client.call_err(
+    let fork_read = client.call_err(
         "spill.read",
         json!({ "session_id": fork["id"], "handle": bin_saved["handle"], "encoding": "base64" }),
     );
+    assert_eq!(fork_read["data"]["code"], json!("spill.invalid_handle"), "{fork_read}");
     client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": "foreign" }));
     client.call("session.resume", json!({ "session": original["path"] }));
     client.call_err("spill.read", json!({ "handle": bin_saved["handle"], "session_id": fork["id"] }));
-    let resumed_page = client.call(
-        "spill.read",
-        json!({ "session_id": original["id"], "handle": bin_saved["handle"], "encoding": "base64" }),
-    );
+    let resumed_page =
+        client.call("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"], "encoding": "base64" }));
     assert_eq!(
         base64::engine::general_purpose::STANDARD.decode(resumed_page["data_base64"].as_str().unwrap()).unwrap(),
         payload
     );
 
-    assert_eq!(
-        client.call("spill.remove", json!({ "session_id": original["id"], "handle": text_saved["handle"] })),
-        json!({})
-    );
-    client.call_err("spill.read", json!({ "session_id": original["id"], "handle": text_saved["handle"] }));
+    assert_eq!(client.call("spill.remove", json!({ "session_id": sid, "handle": text_saved["handle"] })), json!({}));
+    let removed_read = client.call_err("spill.read", json!({ "session_id": sid, "handle": text_saved["handle"] }));
+    assert_eq!(removed_read["data"]["code"], json!("spill.invalid_handle"), "{removed_read}");
+    let removed_again = client.call_err("spill.remove", json!({ "session_id": sid, "handle": text_saved["handle"] }));
+    assert_eq!(removed_again["data"]["code"], json!("spill.invalid_handle"), "{removed_again}");
+
+    // access = "primary": peer clients are denied on every spill.* RPC method.
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    for (method, params) in [
+        ("spill.list_backends", json!({})),
+        ("spill.save", json!({ "session_id": sid, "content": "from peer" })),
+        ("spill.read", json!({ "session_id": sid, "handle": bin_saved["handle"] })),
+        ("spill.remove", json!({ "session_id": sid, "handle": bin_saved["handle"] })),
+    ] {
+        let denied = peer.call(method, params);
+        assert_eq!(denied["error"]["data"]["code"], json!("denied"), "{method} -> {denied}");
+    }
 
     let old_err = client.call_err("output.backends", json!({}));
     assert_eq!(old_err["code"], json!(-32601), "legacy output.backends must return METHOD_NOT_FOUND: {old_err}");

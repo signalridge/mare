@@ -84,14 +84,14 @@ async fn image_resources_resolve_readonly_on_demand_and_revoke_native_and_wire_i
 async fn output_resource_pressure_evicts_and_rematerializes_without_history_bytes() {
     local(async {
         let env=TestEnv::new().await;
-        // the test provides its own `output` reader below: with one service slot (CK-2) the built-in
-        // output plugin is turned off so the slot is free, and the provider is a user plugin (the root
+        // the test provides its own `spill` reader below: with one service slot (CK-2) the built-in
+        // spill plugin is turned off so the slot is free, and the provider is a user plugin (the root
         // ctx is kernel-held: its provide never reaches the cordis registry)
         let plugins = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
-            plugins.join("test-output.lua"),
-            r#"return { name = "test-output", provide = { "spill" }, apply = function(ctx)
+            plugins.join("test-spill.lua"),
+            r#"return { name = "test-spill", provide = { "spill" }, apply = function(ctx)
   -- a lightweight spill reader so artifact_image exercises its spill resolver
   require("mare_lib").service(ctx, "spill", {
     register = function() return function() end end,
@@ -153,8 +153,8 @@ end }"#,
         exec(&h,"assert(READS[REFS[1].key]==2,'evicted bytes were not read again'); CLOSE_PRESSURE()").await;
         assert!(references[0].load().is_err());
         exec(&h,r#"
-            -- Provide a lightweight output reader so artifact_image exercises its output resolver.
-            -- the test's output reader (plugin test-output, below) reads these bytes
+            -- Provide a lightweight spill reader so artifact_image exercises its spill resolver.
+            -- the test's spill reader (plugin test-spill, below) reads these bytes
             mare._backing = BACKING
             local ref=mare.json.decode(REFS[1].key)
             DEFAULT_IMAGE=C.cordis:get("ui"):artifact_image({session_id=ref.session_id,handle=ref.handle,sha256=ref.sha256,width=32,height=16},

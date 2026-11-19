@@ -113,33 +113,41 @@ return {
 		local function spilled(handle)
 			return type(handle) == "string" and handle:sub(1, #PREFIX) ~= PREFIX
 		end
-		local function read_text_for(owner, handle, opts)
-			if spilled(handle) then
-				local ok, res = pcall(mare.spill.read, owner, handle, strip_backend(opts))
-				if not ok then
-					lib.fail("spill.invalid_handle", tostring(res))
-				end
-				return res
+		local function classify_read_error(err)
+			if type(err) == "table" and type(err.code) == "string" then
+				error(err, 0)
 			end
-			local name, raw = unpack_handle(handle)
-			local ok, res = pcall(backend(name).read, owner, raw, strip_backend(opts) or {})
-			if not ok then
-				lib.fail("spill.invalid_handle", tostring(res))
+			local msg = tostring(err)
+			local lower = msg:lower()
+			if
+				lower:find("cursor exceeds", 1, true)
+				or lower:find("limit must be", 1, true)
+				or lower:find("offset >= 1", 1, true)
+				or lower:find("utf-8", 1, true)
+				or lower:find("utf8", 1, true)
+			then
+				lib.fail("invalid_arguments", msg)
 			end
-			return res
+			if
+				lower:find("sandbox:", 1, true)
+				or lower:find("deny_read", 1, true)
+				or lower:find("access denied", 1, true)
+				or lower:find("permission denied", 1, true)
+			then
+				lib.fail("denied", msg)
+			end
+			lib.fail("spill.invalid_handle", msg)
 		end
-		local function read_bytes_for(owner, handle, opts)
+		local function read_for(method, owner, handle, opts)
+			local ok, res
 			if spilled(handle) then
-				local ok, res = pcall(mare.spill.read_bytes, owner, handle, strip_backend(opts))
-				if not ok then
-					lib.fail("spill.invalid_handle", tostring(res))
-				end
-				return res
+				ok, res = pcall(mare.spill[method], owner, handle, strip_backend(opts))
+			else
+				local name, raw = unpack_handle(handle)
+				ok, res = pcall(backend(name)[method], owner, raw, strip_backend(opts) or {})
 			end
-			local name, raw = unpack_handle(handle)
-			local ok, res = pcall(backend(name).read_bytes, owner, raw, strip_backend(opts) or {})
 			if not ok then
-				lib.fail("spill.invalid_handle", tostring(res))
+				classify_read_error(res)
 			end
 			return res
 		end
@@ -151,9 +159,14 @@ return {
 			end
 			return removed ~= false
 		end
-		local function non_negative_int(v, name)
-			if v ~= nil and (type(v) ~= "number" or v % 1 ~= 0 or v < 0) then
-				lib.fail("invalid_arguments", name .. " must be a non-negative integer")
+		local function bounded_int(v, name, min, max)
+			if v == nil then
+				return
+			end
+			if type(v) ~= "number" or v % 1 ~= 0 or v < min or (max and v > max) then
+				local msg = max and string.format("%s must be between %d and %d", name, min, max)
+					or string.format("%s must be >= %d", name, min)
+				lib.fail("invalid_arguments", msg)
 			end
 		end
 
@@ -189,11 +202,9 @@ return {
 				captured.dispose()
 			end
 			-- the backend is withdrawn with the registering plugin's fiber (SPEC 3.2, CK-3)
-			caller:effect(function()
-				return remove
-			end, "spill backend " .. name)
+			local release = lib.owned(caller, remove, "spill backend " .. name)
 			changed(name, "registered")
-			return remove
+			return release
 		end
 
 		function service.list_backends()
@@ -245,18 +256,13 @@ return {
 			local owner = active_session_id()
 			opts = opts or {}
 			local encoding = opts.encoding or "text"
-			non_negative_int(opts.cursor, "cursor")
+			bounded_int(opts.cursor, "cursor", 0)
 			if encoding == "base64" then
 				if opts.offset ~= nil then
 					lib.fail("invalid_arguments", "offset is only valid for text reads")
 				end
-				if opts.limit ~= nil then
-					non_negative_int(opts.limit, "limit")
-					if opts.limit < 1 or opts.limit > MAX_SPILL_BYTES then
-						lib.fail("invalid_arguments", "base64 read limit must be between 1 and 8388608")
-					end
-				end
-				local page = read_bytes_for(owner, handle, { cursor = opts.cursor, limit = opts.limit })
+				bounded_int(opts.limit, "base64 read limit", 1, MAX_SPILL_BYTES)
+				local page = read_for("read_bytes", owner, handle, { cursor = opts.cursor, limit = opts.limit })
 				return {
 					data_base64 = mare.crypto.base64_encode(page.bytes),
 					more = page.more,
@@ -264,20 +270,10 @@ return {
 					size = page.size,
 				}
 			elseif encoding == "text" then
-				if opts.offset ~= nil then
-					non_negative_int(opts.offset, "offset")
-					if opts.offset < 1 then
-						lib.fail("invalid_arguments", "text offset must be >= 1")
-					end
-				end
-				if opts.limit ~= nil then
-					non_negative_int(opts.limit, "limit")
-					if opts.limit < 1 or opts.limit > MAX_TEXT_LIMIT then
-						lib.fail("invalid_arguments", "text read limit must be between 1 and 2000")
-					end
-				end
+				bounded_int(opts.offset, "text offset", 1)
+				bounded_int(opts.limit, "text read limit", 1, MAX_TEXT_LIMIT)
 				local page =
-					read_text_for(owner, handle, { offset = opts.offset, limit = opts.limit, cursor = opts.cursor })
+					read_for("read", owner, handle, { offset = opts.offset, limit = opts.limit, cursor = opts.cursor })
 				return {
 					content = page.content,
 					more = page.more,
@@ -303,10 +299,10 @@ return {
 			return save_for("save_bytes", owner, content, opts)
 		end
 		function service.read_owned(_, _, owner, handle, opts)
-			return read_text_for(owner, handle, opts)
+			return read_for("read", owner, handle, opts)
 		end
 		function service.read_bytes(_, _, owner, handle, opts)
-			return read_bytes_for(owner, handle, opts)
+			return read_for("read_bytes", owner, handle, opts)
 		end
 		function service.remove_owned(_, _, owner, handle)
 			return remove_for(owner, handle)
