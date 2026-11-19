@@ -670,8 +670,6 @@ pub(super) async fn serve_inner<R, W>(
         conn.closed.set(true);
     }
     conn.conn_cancel.cancel();
-    conn.cancel_pending(None, "disconnected");
-    host.answerer.release(host.lua(), conn.id, "disconnected");
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
@@ -683,8 +681,20 @@ pub(super) async fn serve_inner<R, W>(
     if input_closed {
         tests::notify_test_input_eof();
     }
+    // Withdraw registrations/hooks and dispose the connection's kernel ctx before waking any
+    // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
+    // race ahead of registration cleanup.
     services::withdraw_all(&conn).await;
     providers::withdraw_all(&conn).await;
+    fs_rpc::cleanup_watches(&conn).await;
+    super::tree_hooks::disconnect(&conn).await;
+    let deferred_callback_tokens = host.kernel.dispose_ctx_defer_callbacks(conn.ctx_id).await;
+    conn.owned_disposers.borrow_mut().clear();
+    conn.cancel_pending(None, "disconnected");
+    host.answerer.release(host.lua(), conn.id, "disconnected");
+    for token in deferred_callback_tokens {
+        token.cancel();
+    }
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if owns_process_lifecycle {
@@ -740,10 +750,6 @@ pub(super) async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     host.kernel.release_baselines_for_owner(conn.ctx_id);
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
-    fs_rpc::cleanup_watches(&conn).await;
-    super::tree_hooks::disconnect(&conn).await;
-    host.kernel.dispose_ctx(conn.ctx_id).await;
-    conn.owned_disposers.borrow_mut().clear();
     conn.subscriptions.borrow_mut().clear();
     events.abort();
     let _ = events.await;

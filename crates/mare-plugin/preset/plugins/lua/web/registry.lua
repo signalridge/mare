@@ -154,8 +154,13 @@ return function(ctx, cfg, svc)
 					conn_counts[conn_id] = nil
 				end
 			end
-			for token in pairs(entry.calls) do
-				token:cancel()
+			-- Remote registrations defer callback cancellation across disconnect so
+			-- `conn.cancel_pending` can report `"disconnected"` (`WEB_CALLBACK_DISCONNECTED`)
+			-- instead of racing ahead with `WEB_PROVIDER_REMOVED`.
+			if conn_id == nil then
+				for token in pairs(entry.calls) do
+					token:cancel()
+				end
 			end
 			ctx.bus:emit("web/providers-changed", { kind = kind, id = entry.id, action = "removed" })
 		end
@@ -300,7 +305,8 @@ return function(ctx, cfg, svc)
 			assert(#mare.json.encode(value) <= 2000000, "WEB_RESULT_TOO_LARGE")
 			return value
 		end)
-		if not e.active then
+		local is_disconnect = not ok and tostring(result):find("WEB_CALLBACK_DISCONNECTED", 1, true) ~= nil
+		if not e.active and not is_disconnect then
 			fail_web_error("WEB_PROVIDER_REMOVED: " .. e.id)
 		end
 		if not ok then
