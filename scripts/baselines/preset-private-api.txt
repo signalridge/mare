@@ -88,9 +88,9 @@ crates/mare-plugin/preset/keymap.lua:ui._keymap_check:2
 crates/mare-plugin/preset/keymap.lua:ui._keymap_context:3
 crates/mare-plugin/preset/keymap.lua:ui._keymap_contexts:1
 crates/mare-plugin/preset/keymap.lua:ui._set_bindings:1
-crates/mare-plugin/preset/ui_components.lua:mare._config_components:4
+crates/mare-plugin/preset/ui_components.lua:mare._config_components:2
 crates/mare-plugin/preset/ui_components.lua:mare._config_coroutine:1
-crates/mare-plugin/preset/ui_components.lua:mare._config_stage:6
+crates/mare-plugin/preset/ui_components.lua:mare._config_stage:2
 crates/mare-plugin/preset/ui_components.lua:mare._in_config:1
 crates/mare-plugin/preset/ui_components.lua:ui._markdown_transforms:7
 crates/mare-plugin/preset/ui_components.lua:ui._raw_style:1

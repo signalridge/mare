@@ -1,6 +1,5 @@
 ---
-source: crates/mare-cli/tests/suite/tui.rs
-assertion_line: 337
+source: crates/mare-cli/tests/suite/tui/screen.rs
 expression: t.snap().await
 ---
 
@@ -26,4 +25,4 @@ worked Ns · 28 tokens · HH:MM
 ╭──────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)               │
 ╰──────────────────────────────────────────────────────────╯
-   READ        Faux Echo medium · ▱▱▱▱▱▱ 49/100k 0% · $0.00
+   READ              Faux Echo thinking: medium · ▱▱▱▱▱▱ 0%

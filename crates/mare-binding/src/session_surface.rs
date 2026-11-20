@@ -1,5 +1,4 @@
 //! Deterministic surface projection and event-lineage tracing over a session's log entries.
-use mare_shared::lua::rt_err;
 use mlua::Result;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -100,7 +99,7 @@ pub fn project(entries: &[Value]) -> Result<Projection> {
     let mut cur = leaf.and_then(|id| id_to_seq.get(id).copied());
     while let Some(seq) = cur {
         if !seen.insert(seq) {
-            return Err(rt_err("QUERY_INVALID_LINEAGE: session tree contains a parent cycle"));
+            return Err(crate::session_query::query_err("QUERY_INVALID_LINEAGE: session tree contains a parent cycle"));
         }
         active_path.push(seq);
         cur = entries[seq]["parent"].as_str().and_then(|pid| id_to_seq.get(pid).copied());
@@ -224,7 +223,7 @@ pub fn project(entries: &[Value]) -> Result<Projection> {
 
 pub fn trace_event(entries: &[Value], seq: usize, event_id: &str, summary: &str) -> Result<Value> {
     if seq == 0 || seq >= entries.len() {
-        return Err(rt_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
+        return Err(crate::session_query::query_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
     }
     let proj = project(entries)?;
     let entry = &entries[seq];

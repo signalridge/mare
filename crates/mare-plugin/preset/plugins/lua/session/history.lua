@@ -141,7 +141,7 @@ return function(D)
 		if disabled or not S.path or S.readonly then
 			return
 		end
-		local e = { id = S.id, path = S.path, cwd = mare.cwd }
+		local e = { id = S.id, path = S.path, cwd = S.cwd or mare.cwd }
 		ctx:spawn(function()
 			local ok, err = pcall(mare.store.index_append, e)
 			if not ok then

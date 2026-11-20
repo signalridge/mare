@@ -278,7 +278,7 @@ async fn powershell_backslash_path_does_not_borrow_allow_and_still_matches_deny_
                    "C:\\tools\\git.exe push",
                    ".\\sudo id",
                }) do
-                   local v = VOTE(PWSH(s))
+                   local v = VOTE(PWSH(s), { command_tool = true, command = { shell = "powershell", arg = "command" } })
                    out[#out + 1] = s .. " => " .. tostring(v.decision) .. "/" .. (v.sandbox == "danger-full-access" and "unsandboxed" or "sandboxed")
                end
                return out"#,

@@ -91,9 +91,9 @@ async fn direct_session_switches_refuse_a_running_turn_without_cross_session_wri
                 &h,
                 r#"
                 local ok, err = pcall(function()
-                    if SWITCH == "new" then return S:new() end
-                    if SWITCH == "load" then return S:load(OLD_PATH) end
-                    return S:fork(true)
+                    if SWITCH == "new" then return S:create() end
+                    if SWITCH == "load" then return S:load({ path = OLD_PATH }) end
+                    return S:fork({ session_id = S:info().id })
                 end)
                 return ok, tostring(err), S:info().id"#,
             )
@@ -133,7 +133,7 @@ async fn session_switch_waits_for_agent_end_listeners_to_finish() {
             &h,
             r#"
             local busy = A:busy()
-            local ok, err = pcall(S.new, S)
+            local ok, err = pcall(S.create, S)
             return busy, ok, tostring(err)"#,
         )
         .await;
@@ -168,7 +168,7 @@ async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() 
         let loading = tokio::task::spawn_local(async move {
             eval::<(bool, String)>(
                 &load_host,
-                r#"local ok, err = pcall(S.load, S, LOAD_PATH) return ok, tostring(err)"#,
+                r#"local ok, err = pcall(S.load, S, { path = LOAD_PATH }) return ok, tostring(err)"#,
             )
             .await
         });
@@ -240,7 +240,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             A.busy = function() return BUSY end
             A.cancel = function() BUSY = false end
             CM:run("/new")
-            S:new()
+            S:create()
             CHANGED_ID = S:info().id
             C.cordis:get("bus"):emit("turn/completed", { turn_id = "t-1", status = "completed" })"#,
         )
@@ -347,9 +347,9 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
                 async move { eval::<bool>(&h, "return SIDE_STARTED").await }
             }).await;
             let command = match action {
-                "new" => "S:new()",
-                "load" => "S:load(TARGET)",
-                "fork" => "S:fork(nil, true)",
+                "new" => "S:create()",
+                "load" => "S:load({ path = TARGET })",
+                "fork" => "S:fork({ session_id = S:info().id })",
                 _ => unreachable!(),
             };
             exec(&h, command).await;
@@ -501,7 +501,7 @@ async fn reloading_current_session_accepts_an_equivalent_path_spelling() {
         let (ok, error, count): (bool, String, i64) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, ALIAS_PATH)
+            local ok, err = pcall(S.load, S, { path = ALIAS_PATH })
             return ok, tostring(err), #A:messages()
         "#,
         )
@@ -528,7 +528,7 @@ async fn cancelled_new_during_side_request_drain_releases_switch_lease() {
             local pending, cancel = L.side_requests_pending, L.cancel_side_requests
             L.side_requests_pending = function() return true end
             L.cancel_side_requests = function() end
-            local finished = mare.task.timeout(40, function() S:new() end)
+            local finished = mare.task.timeout(40, function() S:create() end)
             L.side_requests_pending, L.cancel_side_requests = pending, cancel
             return finished, S:switching(), S:info().id
         "#,

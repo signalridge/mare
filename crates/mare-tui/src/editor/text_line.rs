@@ -4,10 +4,10 @@
 
 use std::borrow::Borrow;
 use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
-pub(super) struct TextLine(Rc<String>);
+pub(super) struct TextLine(Arc<String>);
 
 impl Deref for TextLine {
     type Target = String;
@@ -19,13 +19,13 @@ impl Deref for TextLine {
 /// Every mutation goes through here: a line still held by a snapshot is copied first.
 impl DerefMut for TextLine {
     fn deref_mut(&mut self) -> &mut String {
-        Rc::make_mut(&mut self.0)
+        Arc::make_mut(&mut self.0)
     }
 }
 
 impl From<String> for TextLine {
     fn from(s: String) -> Self {
-        Self(Rc::new(s))
+        Self(Arc::new(s))
     }
 }
 

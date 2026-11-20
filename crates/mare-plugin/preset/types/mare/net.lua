@@ -168,7 +168,7 @@ function PeerClient:status(opts) end
 --- Requires receiver confirmation. held/handled are not agent completion. An outcome_unknown
 --- result may already have been accepted: do not resend automatically.
 ---@async
----@param message {text: string, notify_when_idle?: boolean, queue_only?: boolean}
+---@param message {text: string, queue_only?: boolean}
 ---@param opts? mare.PeerWaitOptions
 ---@return {id: string, status: "held"|"handled"}|nil receipt, mare.PeerClientError? error
 function PeerClient:send(message, opts) end

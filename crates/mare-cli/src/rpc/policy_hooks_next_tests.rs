@@ -17,13 +17,6 @@ async fn request(
     }
 }
 
-fn start_request_build_waterfall(host: &Arc<Host>) -> tokio::task::JoinHandle<mlua::Result<mlua::Value>> {
-    let lua = host.lua().clone();
-    tokio::task::spawn_local(async move {
-        lua.load(r#"return rb_ctx:get("bus"):waterfall_checked("request/build", { model = "m" })"#).eval_async().await
-    })
-}
-
 async fn next_hook_call(cr: &mut Reader) -> J {
     loop {
         let msg = rpc_read(cr).await;

@@ -15,6 +15,7 @@ mod commands;
 mod compaction;
 mod config;
 mod context;
+mod conversations;
 mod copy;
 mod custom_messages;
 mod daily_scenarios;

@@ -71,16 +71,10 @@ fn ws(cwd: &Path, extra: &[&Path]) -> Policy {
 }
 
 #[test]
-fn levels_and_escalation() {
+fn levels_and_markers() {
     use Level::*;
     assert_eq!(Level::parse("full-access").unwrap(), FullAccess);
-    let e = |c, r: &str| escalate(c, Some(r), Some("needs to write the build cache"));
-    assert!(!e(WorkspaceWrite, "workspace-write").unwrap().needs_approval);
-    assert!(e(ReadOnly, "danger-full-access").unwrap().needs_approval);
-    assert!(e(WorkspaceWrite, "read-only").unwrap_err().contains("not strictly wider"));
-    assert!(escalate(ReadOnly, Some("workspace-write"), None).unwrap_err().contains("requires a justification"));
-    assert!(escalate(ReadOnly, None, Some("x")).is_err());
-    assert!(escalate(ReadOnly, Some("workspace-write"), Some("  ")).is_err());
+    assert!(ReadOnly < WorkspaceWrite && WorkspaceWrite < FullAccess);
     assert_eq!(WorkspaceWrite.marker(), "[sandbox: file access denied under workspace-write mode]");
 }
 

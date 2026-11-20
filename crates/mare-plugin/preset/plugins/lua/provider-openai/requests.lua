@@ -9,7 +9,6 @@ return function(D)
 		D.auth.llm, D.auth.oauth, D.auth.api_key, D.auth.has_key, D.auth.fresh_oauth
 	local has_oauth = D.auth.has_oauth
 	local login, revoke = D.login.login, D.login.revoke
-	local ws_off, ws_wanted, ws_response = D.websocket.ws_off, D.websocket.ws_wanted, D.websocket.ws_response
 
 	-- the Responses route's parameter mappings (llm/params, SPEC §3.3.2 模型参数): the effort
 	-- level as `reasoning.effort`, off as "none" (Codex client.rs); verbosity as
@@ -35,28 +34,39 @@ return function(D)
 
 	local codex_models = require("provider-openai.codex_models")
 
-	--- GET {base}/models with an API key
-	local function list_models_at(name, base, key)
-		if not key then
-			return nil
+	local function decode_openai_models(name)
+		return function(raw)
+			local _, lossless_data =
+				require("mare_lib").decode_models_envelope(raw, "data", "id", ("%s GET /models"):format(name))
+			local out = {}
+			for _, m in ipairs(lossless_data) do
+				out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
+			end
+			return out
 		end
-		local resp = mare.http.request({
-			method = "GET",
-			url = base .. "/models",
-			headers = { authorization = "Bearer " .. key, accept = "application/json" },
-			timeout_ms = 15000,
-			redirect = "same-origin",
-		})
-		if not resp.ok then
-			error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)), 0)
+	end
+
+	local function openai_catalog_descriptor(name, base_fn, key_fn, include_snapshot)
+		return function(for_fetch)
+			local base = base_fn()
+			local key = for_fetch and key_fn() or nil
+			return {
+				label = ("%s GET /models"):format(name),
+				url = base .. "/models",
+				auth = "bearer",
+				key = key,
+				decode = decode_openai_models(name),
+				snapshot = include_snapshot and function()
+					return {
+						auth = (key and key ~= "") and ("api_key:" .. mare.crypto.sha256(key)) or nil,
+						target = {
+							mode = "api_key",
+							url = mare.http.build_url(base .. "/models"),
+						},
+					}
+				end or nil,
+			}
 		end
-		local _, lossless_data =
-			require("mare_lib").decode_models_envelope(resp:text(), "data", "id", ("%s GET /models"):format(name))
-		local out = {}
-		for _, m in ipairs(lossless_data) do
-			out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
-		end
-		return out
 	end
 
 	local function codex_request_snapshot(access_token, account_id)
@@ -134,69 +144,79 @@ return function(D)
 		}
 	end
 
-	--- GET {codex_base_url}/codex/models?client_version=... with ChatGPT OAuth (Codex models_endpoint.rs)
-	local function list_models_codex()
+	--- Declarative GET {codex_base_url}/codex/models?client_version=... descriptor for ChatGPT OAuth.
+	local function codex_catalog_descriptor(for_fetch)
 		local pc = llm:provider_config("openai") or {}
-		local ok_auth, a = pcall(fresh_oauth, false, nil, {
-			proxy = pc.proxy,
-			connect_timeout_ms = pc.connect_timeout_ms,
-		})
-		if not ok_auth then
-			error(type(a) == "table" and a.message or tostring(a), 0)
-		end
-		if not a or type(a.access) ~= "string" or a.access == "" then
-			return nil
-		end
-		local wire, berr, base_url, auto_auth = codex_request_snapshot(a.access, a.account_id)
-		if not wire then
-			error(berr, 0)
-		end
-		local expected_origin = codex_models.origin(base_url)
-		local ok_url, uerr = codex_models.valid_base(wire.url)
-		if not ok_url then
-			error(uerr, 0)
-		end
-		local actual_origin = codex_models.origin(wire.url)
-		if not expected_origin or not actual_origin or actual_origin ~= expected_origin then
-			error("openai GET /codex/models: provider/request changed origin", 0)
-		end
-		local resp = mare.http.request({
-			method = "GET",
-			url = wire.url,
-			headers = wire.headers,
-			proxy = wire.proxy,
-			connect_timeout_ms = wire.connect_timeout_ms,
-			timeout_ms = wire.timeout_ms or 15000,
-			redirect = "same-origin",
-		})
-		if not resp.ok then
-			error(("openai GET /codex/models: HTTP %s"):format(tostring(resp.status)), 0)
-		end
-		local raw = resp:text()
-		local lossless = mare.json.decode_lossless(raw)
-		if
-			type(lossless) ~= "table"
-			or codex_models.is_array(lossless)
-			or codex_models.has_error_field(lossless)
-			or not codex_models.validate_models_payload(lossless.models)
-		then
-			error("openai GET /codex/models: invalid response", 0)
-		end
-		local j = mare.json.decode(raw)
-		if type(j) ~= "table" or type(j.models) ~= "table" then
-			error("openai GET /codex/models: invalid response", 0)
-		end
-		local out, seen = {}, {}
-		for _, m in ipairs(j.models) do
-			local entry = codex_models.entry(m)
-			if entry and not seen[entry.id] then
-				seen[entry.id] = true
-				out[#out + 1] = entry
+		local base, berr = codex_models.valid_base(cfg.codex_base_url)
+		if not base then
+			if for_fetch then
+				error(berr, 0)
 			end
+			return { label = "openai GET /codex/models", url = cfg.codex_base_url or "" }
 		end
-		return out, {
-			auth = codex_auth_scope(a),
-			target = codex_target_from_wire(wire, auto_auth),
+		local a
+		if for_fetch then
+			local ok_auth, res_a = pcall(fresh_oauth, false, nil, {
+				proxy = pc.proxy,
+				connect_timeout_ms = pc.connect_timeout_ms,
+			})
+			if not ok_auth then
+				error(type(res_a) == "table" and res_a.message or tostring(res_a), 0)
+			end
+			a = res_a
+			if not a or type(a.access) ~= "string" or a.access == "" then
+				return nil
+			end
+		else
+			a = oauth()
+		end
+		local headers = {
+			["chatgpt-account-id"] = (a and a.account_id) or "",
+			["openai-beta"] = "responses=experimental",
+			["originator"] = cfg.originator,
+		}
+		for k, v in pairs(cfg.headers or {}) do
+			headers[k] = v
+		end
+		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
+		return {
+			label = "openai GET /codex/models",
+			url = url,
+			headers = headers,
+			auth = "bearer",
+			key = for_fetch and a.access or nil,
+			check_origin = true,
+			validate_url = codex_models.valid_base,
+			decode = function(raw)
+				local lossless = mare.json.decode_lossless(raw)
+				if
+					type(lossless) ~= "table"
+					or codex_models.is_array(lossless)
+					or codex_models.has_error_field(lossless)
+					or not codex_models.validate_models_payload(lossless.models)
+				then
+					error("openai GET /codex/models: invalid response", 0)
+				end
+				local j = mare.json.decode(raw)
+				if type(j) ~= "table" or type(j.models) ~= "table" then
+					error("openai GET /codex/models: invalid response", 0)
+				end
+				local out, seen = {}, {}
+				for _, m in ipairs(j.models) do
+					local entry = codex_models.entry(m)
+					if entry and not seen[entry.id] then
+						seen[entry.id] = true
+						out[#out + 1] = entry
+					end
+				end
+				return out
+			end,
+			snapshot = function(wire, auto_auth)
+				return {
+					auth = codex_auth_scope(a),
+					target = codex_target_from_wire(wire, auto_auth),
+				}
+			end,
 		}
 	end
 
@@ -205,23 +225,65 @@ return function(D)
 		return cred ~= nil and cred.kind == "oauth"
 	end
 
-	local function endpoint(prov)
-		if prov and prov.endpoint then
-			return prov.endpoint()
+	local function merge_cfg_headers(base)
+		local h = {}
+		for k, v in pairs(base or {}) do
+			h[k] = v
 		end
+		for k, v in pairs(cfg.headers or {}) do
+			h[k] = v
+		end
+		return h
+	end
+
+	local function openai_endpoint(_req)
 		if use_oauth() then
 			local o = oauth()
 			if o then
 				local a = fresh_oauth()
-				return cfg.codex_base_url .. "/codex/responses",
-					{
-						["authorization"] = "Bearer " .. a.access,
+				local cred_parts = {}
+				if type(a) == "table" then
+					for _, k in ipairs({ "id", "account_id", "email" }) do
+						if a[k] ~= nil and tostring(a[k]) ~= "" then
+							cred_parts[#cred_parts + 1] = tostring(a[k])
+						end
+					end
+				end
+				local cred_id = #cred_parts > 0 and table.concat(cred_parts, ":") or nil
+				return {
+					provider = "openai",
+					label = "OpenAI",
+					url = cfg.codex_base_url .. "/codex/responses",
+					auth = "bearer",
+					key = a.access,
+					credential_id = cred_id and ("oauth:" .. cred_id) or nil,
+					headers = merge_cfg_headers({
 						["chatgpt-account-id"] = a.account_id or "",
 						["openai-beta"] = "responses=experimental",
 						["originator"] = cfg.originator,
 						["accept"] = "text/event-stream",
-					},
-					true
+					}),
+					codex = true,
+					codex_headers = true,
+					official_openai = true,
+					websocket = true,
+					transport = cfg.transport,
+					idle_timeout_ms = cfg.stream_idle_timeout_ms,
+					hosted_tools = OPENAI_HOSTED_TOOLS,
+					on_unauthorized = function(ev)
+						-- Codex: on 401 re-read credentials from disk (another process may have rotated the
+						-- refresh token); if unchanged, force a refresh; then let send.lua re-encode and retry once
+						local used = ev.wire and ev.wire.headers and ev.wire.headers["authorization"]
+						local disk = oauth()
+						if disk and ("Bearer " .. disk.access) == used then
+							local okr, rerr = pcall(fresh_oauth, true)
+							if not okr then
+								mare.log("warn", "openai: token refresh after a 401 failed: " .. tostring(rerr))
+							end
+						end
+						return true
+					end,
+				}
 			end
 		end
 		local key = api_key()
@@ -231,12 +293,21 @@ return function(D)
 				retryable = false,
 			})
 		end
-		return llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1") .. "/responses",
-			{
-				["authorization"] = "Bearer " .. key,
-				["accept"] = "text/event-stream",
-			},
-			false
+		return {
+			provider = "openai",
+			label = "OpenAI",
+			url = llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1") .. "/responses",
+			auth = "bearer",
+			key = key,
+			headers = merge_cfg_headers({ ["accept"] = "text/event-stream" }),
+			codex = false,
+			codex_headers = true,
+			official_openai = true,
+			websocket = true,
+			transport = cfg.transport,
+			idle_timeout_ms = cfg.stream_idle_timeout_ms,
+			hosted_tools = OPENAI_HOSTED_TOOLS,
+		}
 	end
 
 	-- Keep endpoint credentials away from parameter mapping functions. Custom endpoint headers
@@ -345,11 +416,34 @@ return function(D)
 
 	local function apply_prompt_cache(body, prov, req, model, codex, url, is_compact)
 		local lib = require("mare_lib")
-		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
+		local prov_name = prov.provider or prov.name
+		local prov_cfg = prov.provider_config or (prov_name and (mare.config.providers or {})[prov_name] or nil)
 		local route_cfg = prov.route_cfg
+			or (
+				(
+						prov.route_cache_retention ~= nil
+						or prov.route_supports_long_cache_retention ~= nil
+						or prov.route_supports_explicit_prompt_cache_mode ~= nil
+					)
+					and {
+						cache_retention = prov.route_cache_retention,
+						supports_long_cache_retention = prov.route_supports_long_cache_retention,
+						supports_explicit_prompt_cache_mode = prov.route_supports_explicit_prompt_cache_mode,
+					}
+				or nil
+			)
 		local plugin_cfg = prov.plugin_cfg
+			or (prov_name == "openai" and (prov.wire_config or cfg))
+			or (
+				(prov.plugin_cache_retention ~= nil or prov.plugin_supports_long_cache_retention ~= nil)
+					and {
+						cache_retention = prov.plugin_cache_retention,
+						supports_long_cache_retention = prov.plugin_supports_long_cache_retention,
+					}
+				or nil
+			)
 		local retention, read_only, supports_long, source =
-			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg)
+			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg, prov.global_config)
 		local is_openai_endpoint = (prov.official_openai == true) or is_openai_host(url)
 		local explicit_mode =
 			lib.resolve_cache_cap("supports_explicit_prompt_cache_mode", nil, model, prov_cfg, route_cfg, plugin_cfg)
@@ -383,7 +477,7 @@ return function(D)
 					lib.warn_cache_limitation(
 						ctx,
 						("provider-openai: %s/%s %s"):format(
-							tostring(prov.name or "openai"),
+							tostring(prov_name or "openai"),
 							tostring(model.id or "?"),
 							reason
 						)
@@ -397,7 +491,7 @@ return function(D)
 				lib.warn_cache_limitation(
 					ctx,
 					("provider-openai: %s/%s does not support disabling server-side automatic prompt caching; omitting prompt_cache_key only"):format(
-						tostring(prov.name or "openai"),
+						tostring(prov_name or "openai"),
 						tostring(model.id or "?")
 					)
 				)
@@ -417,7 +511,7 @@ return function(D)
 				lib.warn_cache_limitation(
 					ctx,
 					("provider-openai: %s/%s does not support long prompt cache retention"):format(
-						tostring(prov.name or "openai"),
+						tostring(prov_name or "openai"),
 						tostring(model.id or "?")
 					)
 				)
@@ -429,7 +523,7 @@ return function(D)
 				lib.warn_cache_limitation(
 					ctx,
 					("provider-openai: %s/%s does not support in_memory prompt cache retention; omitting prompt_cache_retention"):format(
-						tostring(prov.name or "openai"),
+						tostring(prov_name or "openai"),
 						tostring(model.id or "?")
 					)
 				)
@@ -437,9 +531,13 @@ return function(D)
 		end
 	end
 
-	local function stream_for(prov, req, sink, retried_auth)
-		local url, headers, codex = endpoint(prov)
-		local auth = take_auth(headers)
+	-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
+	-- the sticky-routing token of this turn and the sub-agent kind
+	local function encode(req, ep)
+		local prov_name = ep.provider or ep.name or "openai"
+		local url = ep.url
+		local codex = ep.codex == true
+		local headers = { ["accept"] = "text/event-stream" }
 		local model = req.model
 		local body = {
 			model = model.id,
@@ -447,7 +545,7 @@ return function(D)
 			input = M.convert_messages(
 				req.messages,
 				model.id,
-				prov.name,
+				prov_name,
 				{ has_tools = type(req.tools) == "table" and #req.tools > 0 }
 			),
 			stream = true,
@@ -456,10 +554,8 @@ return function(D)
 			parallel_tool_calls = true,
 			include = { "reasoning.encrypted_content" },
 		}
-		apply_prompt_cache(body, prov, req, model, codex, url)
-		-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
-		-- the sticky-routing token of this turn and the sub-agent kind
-		if prov.codex_headers then
+		apply_prompt_cache(body, ep, req, model, codex, url)
+		if ep.codex_headers then
 			if req.session_id then
 				headers["session-id"] = req.session_id
 				headers["thread-id"] = req.session_id
@@ -474,17 +570,17 @@ return function(D)
 			end
 		end
 		-- endpoints that want the session id in their own header (opencode Go)
-		local sh = prov.session_header or cfg.session_header
+		local sh = ep.session_header or (ep.official_openai and cfg.session_header)
 		if sh and session_value(req) then
 			headers[sh] = session_value(req)
 		end
 		local schema_sanitize = require("mare_lib.schema_sanitize")
-		local oai_dialect = schema_sanitize.detect_dialect(prov.name or "openai", prov.base_url, model.id)
+		local oai_dialect = schema_sanitize.detect_dialect(prov_name, ep.base_url, model.id)
 		local tools = M.convert_tools(req.tools, function(name)
 			return follow.tools and follow.tools:get(name)
-		end, { custom = prov.custom_tools ~= false, dialect = oai_dialect })
-		local reg_prov = prov.name and llm:provider(prov.name) or nil
-		local ht = prov.hosted_tools or (reg_prov and reg_prov.hosted_tools) or nil
+		end, { custom = ep.custom_tools ~= false, dialect = oai_dialect })
+		local reg_prov = prov_name and llm:provider(prov_name) or nil
+		local ht = ep.hosted_tools or (reg_prov and reg_prov.hosted_tools) or nil
 		local ws_decl = type(ht) == "table" and ht.web_search or nil
 		local ws_supported, ws_decl_mode, ws_decl_cfg = false, nil, nil
 		if type(ws_decl) == "table" then
@@ -523,7 +619,6 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
-		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		-- the main loop's cap, min(max_output, window room), before the parameters so an option
 		-- can raise it (`at_least`); an explicit cap (compaction) still wins below. Never for the
 		-- ChatGPT login (Codex sends none); `drop_fields` turns it off per endpoint
@@ -532,8 +627,8 @@ return function(D)
 		end
 		if req.output_schema ~= nil then
 			local out_dialect = schema_sanitize.detect_dialect(
-				prov.name or "openai",
-				prov.base_url,
+				prov_name,
+				ep.base_url,
 				model.id,
 				{ output_schema = true, strict = true }
 			)
@@ -545,98 +640,41 @@ return function(D)
 				schema = schema_sanitize.sanitize(req.output_schema, out_dialect),
 			}
 		end
-		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
-		-- for models that have them; Codex client.rs); reasoning.summary only when the model
-		-- supports summaries; no service_tier
-		llm:apply_params(req, { body = body, headers = headers })
-		local mapped_headers = headers
-		headers = {}
-		for name, value in next, mapped_headers do
-			headers[name] = value
-		end
-		put_auth(headers, auth)
-		if body.reasoning and model.reasoning_summary then
-			body.reasoning.summary = cfg.reasoning_summary or "auto"
-		end
-		if not codex and req.max_tokens then
-			body.max_output_tokens = req.max_tokens
-		end
 		local can_cap_reply = not codex
-		for _, f in ipairs(prov.drop_fields or {}) do
-			body[f] = nil
+		for _, f in ipairs(ep.drop_fields or {}) do
 			if f == "max_output_tokens" then
 				can_cap_reply = false
 			end
 		end
-		for k, v in pairs(cfg.headers or {}) do
-			headers[k] = v
+		return {
+			method = "POST",
+			url = url,
+			headers = headers,
+			body = body,
+			model = model.id,
+		}, { codex = codex, no_reply_left = not can_cap_reply }
+	end
+
+	local function finalize(req, ep, wire, st)
+		local body, model = wire.body, req.model
+		local codex = type(st) == "table" and st.codex == true
+		local summary_cfg = (ep.wire_config and ep.wire_config.reasoning_summary) or cfg.reasoning_summary or "auto"
+		if body.reasoning and model.reasoning_summary then
+			body.reasoning.summary = summary_cfg
 		end
-		-- extension points (SPEC §1): rewrite the wire request (waterfall), then let a
-		-- transport plugin take it (bail → a response with :next_event()); default: HTTP SSE
-		local wire = { provider = prov.name, url = url, headers = headers, body = body, model = model.id }
-		wire = ctx.bus:waterfall("provider/request", wire) or wire
-		guard_tools(wire)
-		local ok, resp
-		local custom = ctx.bus:bail(
-			"provider/transport",
-			{ provider = prov.name, transport = cfg.transport, request = wire, cancel = req.cancel }
-		)
-		guard_tools(wire)
-		if custom == nil and ws_wanted(prov, wire.url) then
-			local r, why = ws_response(prov, wire, req, can_cap_reply)
-			if r then
-				custom = r
-			else
-				-- can't connect / not supported: HTTP streaming for the rest of the session
-				-- (Codex responses_retry.rs falls back to HTTPS the same way)
-				ws_off[prov.name] = why
-				mare.log("info", ("openai: WebSocket unavailable (%s), using HTTP"):format(why))
-			end
+		if not codex and req.max_tokens then
+			body.max_output_tokens = req.max_tokens
 		end
-		if custom ~= nil then
-			ok, resp = true, custom
-		else
-			ok, resp = pcall(mare.http.request, {
-				method = "POST",
-				url = wire.url,
-				headers = wire.headers,
-				json = wire.body,
-				cancel = req.cancel,
-				fresh = req.fresh_connection,
-				-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
-				proxy = wire.proxy,
-				connect_timeout_ms = wire.connect_timeout_ms,
-				idle_timeout_ms = req.idle_timeout_ms or cfg.stream_idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
-				sse_max_line_bytes = req.sse_max_line_bytes,
-				sse_max_event_bytes = req.sse_max_event_bytes,
-				redirect = "same-origin",
-			})
+		for _, f in ipairs(ep.drop_fields or {}) do
+			body[f] = nil
 		end
-		if not ok then
-			error({ message = tostring(resp) })
-		end
-		if not resp.ok and resp.status == 401 and codex and not retried_auth then
-			-- Codex: on 401 re-read credentials from disk (another process may have rotated the
-			-- refresh token); if unchanged, force a refresh; then retry once
-			local used = headers["authorization"]
-			local disk = oauth()
-			if disk and ("Bearer " .. disk.access) == used then
-				local okr, rerr = pcall(fresh_oauth, true)
-				if not okr then
-					mare.log("warn", "openai: token refresh after a 401 failed: " .. tostring(rerr))
-				end
-			end
-			llm:close_response(resp)
-			return stream_for(prov, req, sink, true)
-		end
-		if not resp.ok then
-			error(llm:http_error(prov.label, resp, {
-				provider = prov.name,
-				wire_errors = M.ERRORS,
-				no_reply_left = not can_cap_reply,
-			}))
-		end
+	end
+
+	local function decoder(sink, context)
+		local ep = context.endpoint or {}
+		local resp = context.response or {}
+		local st = type(context.state) == "table" and context.state or {}
+		local prov_name = ep.provider or ep.name or "openai"
 		-- sticky routing (Codex x-codex-turn-state): replayed on every request of this turn
 		local ts = resp.headers and resp.headers["x-codex-turn-state"]
 		if ts and ts ~= "" then
@@ -644,98 +682,52 @@ return function(D)
 		end
 		local limits = M.parse_rate_limits(resp.headers or {})
 		if limits then
-			ctx.bus:emit("llm/rate-limits", { provider = prov.name, limits = limits })
+			ctx.bus:emit("llm/rate-limits", { provider = prov_name, limits = limits })
 		end
 		local P = M.new_parser(sink, function(raw)
-			return llm:stream_error(prov.label, raw, {
-				provider = prov.name,
-				wire_errors = M.ERRORS,
-				no_reply_left = not can_cap_reply,
-			})
+			return { source = "stream", payload = raw }
 		end)
-		-- the bus and its waterfall method, read once for the stream: a traced read costs per access
-		local bus = ctx.bus
-		local waterfall = bus.waterfall
-		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
-		local msg = require("mare_lib").with_response(llm, resp, function()
-			while true do
-				-- the idle watchdog lives in mare.http (any byte counts, heartbeats included) and
-				-- raises a retryable `transport:` error (Codex stream_idle_timeout)
-				local ev = resp:next_event()
-				if not ev then
-					break
-				end
-				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces
-				-- it. The bus returns at once when nobody listens or streams it (plugins/bus.lua):
-				-- this runs per stream chunk
-				local wf = waterfall(bus, "provider/event", { event = ev, provider = prov.name })
-				ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
-				if P.feed(ev) then
-					break
-				end
-			end
-			return P.finish()
-		end)
-		msg.subscription = codex or nil -- ChatGPT plan: no per-token cost
-		return msg
-	end
-	local function stream(req, sink)
-		return stream_for(OPENAI, req, sink)
+		return {
+			event = P.feed,
+			finish = function()
+				local msg = P.finish()
+				msg.subscription = st.codex or nil -- ChatGPT plan: no per-token cost
+				return msg
+			end,
+		}
 	end
 
-	--- M.stream(endpoint, req, sink): one Responses request on another provider's endpoint, the
-	--- wire "openai-responses" (provider-opencode-go routes models over it). endpoint = {provider,
-	--- label, url (…/responses), key? (sent as Bearer), headers, session_header, drop_fields,
-	--- custom_tools}; Codex-only headers and the WebSocket stay with OpenAI
-	function M.stream(e, req, sink)
-		local route_cfg = (
-			e.route_cache_retention ~= nil
-			or e.route_supports_long_cache_retention ~= nil
-			or e.route_supports_explicit_prompt_cache_mode ~= nil
-		)
-				and {
-					cache_retention = e.route_cache_retention,
-					supports_long_cache_retention = e.route_supports_long_cache_retention,
-					supports_explicit_prompt_cache_mode = e.route_supports_explicit_prompt_cache_mode,
-				}
-			or nil
-		local plugin_cfg = (e.plugin_cache_retention ~= nil or e.plugin_supports_long_cache_retention ~= nil)
-				and {
-					cache_retention = e.plugin_cache_retention,
-					supports_long_cache_retention = e.plugin_supports_long_cache_retention,
-				}
-			or nil
-		return stream_for({
-			name = e.provider,
-			label = e.label or e.provider,
-			session_header = e.session_header,
-			drop_fields = e.drop_fields,
-			custom_tools = e.custom_tools,
-			route_cfg = route_cfg,
-			plugin_cfg = plugin_cfg,
-			endpoint = function()
-				local h = { ["accept"] = "text/event-stream" }
-				if e.key then
-					h["authorization"] = "Bearer " .. e.key
-				end
-				for k, v in pairs(e.headers or {}) do
-					h[k] = v
-				end
-				return e.url, h, false
-			end,
-		}, req, sink)
+	llm:register_wire({
+		name = "openai-responses",
+		config = cfg,
+		route = "responses",
+		path = "/responses",
+		auth = { "bearer" },
+		errors = M.ERRORS,
+		encode = encode,
+		finalize = finalize,
+		decoder = decoder,
+	})
+	M.stream = llm:wire("openai-responses")
+
+	local function stream(req, sink)
+		return M.stream(openai_endpoint, req, sink)
 	end
-	llm:register_wire("openai-responses", function(e, req, sink)
-		return M.stream(e, req, sink)
-	end, { route = "responses", path = "/responses", auth = { "bearer" } })
 
 	--- /responses/compact (Codex endpoint/compact.rs + compact_remote.rs): the server compacts
 	--- the whole input into a replacement history. Returns {items, model} | nil, err.
 	local function compact(req)
-		local url, headers, codex = endpoint()
-		local auth = take_auth(headers)
-		url = url .. "/compact"
+		local ep = openai_endpoint(req)
+		local url, codex = ep.url .. "/compact", ep.codex == true
+		local headers = {}
+		for k, v in pairs(ep.headers or {}) do
+			headers[k] = v
+		end
 		headers["accept"] = "application/json"
+		local auth = take_auth(headers)
+		if not auth["authorization"] and ep.key then
+			auth["authorization"] = "Bearer " .. ep.key
+		end
 		local model = req.model
 		local instructions = req.system ~= "" and req.system or "You are a helpful assistant."
 		local input = M.trim_outputs_to_window(M.convert_messages(req.messages, model.id), instructions, model)
@@ -832,24 +824,13 @@ return function(D)
 		revoke = revoke,
 		hosted_tools = OPENAI_HOSTED_TOOLS,
 		model_defaults = { ["*"] = { edit_tool = "apply_patch", gpt_rules = true } },
-		list_models = function()
+		catalog = function(for_fetch)
 			if use_oauth() then
-				return list_models_codex()
+				return codex_catalog_descriptor(for_fetch)
 			end
-			local base = llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1")
-			local key = api_key()
-			local list = list_models_at("openai", base, key)
-			if list == nil then
-				return nil
-			end
-			return list,
-				{
-					auth = (key and key ~= "") and ("api_key:" .. mare.crypto.sha256(key)) or nil,
-					target = {
-						mode = "api_key",
-						url = mare.http.build_url(base .. "/models"),
-					},
-				}
+			return openai_catalog_descriptor("openai", function()
+				return llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1")
+			end, api_key, false)(for_fetch)
 		end,
 		default_model = "gpt-6.1-terra",
 		default_context = 400000,
@@ -909,13 +890,11 @@ return function(D)
 			if use_oauth() then
 				return codex_auth_scope(oauth())
 			end
-			local key = api_key()
-			if key and key ~= "" then
-				return "api_key:" .. mare.crypto.sha256(key)
-			end
 			return nil
 		end,
 		route = "responses",
+		wire = "openai-responses",
+		endpoint = openai_endpoint,
 		stream = stream,
 		errors = {
 			codes = {
@@ -1049,20 +1028,19 @@ return function(D)
 		then
 			local envs = type(pc.api_key_env) == "string" and { pc.api_key_env } or {}
 			local hosted = normalize_hosted_tools(pc, false)
-			local PROV = {
-				name = name,
-				label = pc.label or name,
-				custom_tools = pc.custom_tools == true,
-				hosted_tools = hosted,
-				endpoint = function()
-					local key = llm:api_key(name, envs)
-					local h = { ["accept"] = "text/event-stream" }
-					if key then
-						h["authorization"] = "Bearer " .. key
-					end
-					return llm:base_url(name, pc.base_url) .. "/responses", h, false
-				end,
-			}
+			local function custom_endpoint(_req)
+				local key = llm:api_key(name, envs)
+				return {
+					provider = name,
+					label = pc.label or name,
+					url = llm:base_url(name, pc.base_url) .. "/responses",
+					auth = "bearer",
+					key = key,
+					headers = { ["accept"] = "text/event-stream" },
+					custom_tools = pc.custom_tools == true,
+					hosted_tools = hosted,
+				}
+			end
 			local decl, err = llm:provider_from_config(name, pc, {
 				login = function(lio)
 					llm:login_api_key(name, nil, lio)
@@ -1076,17 +1054,21 @@ return function(D)
 					return llm:has_api_key(name, envs)
 				end,
 				route = "responses",
+				wire = "openai-responses",
+				endpoint = custom_endpoint,
 				stream = function(req, sink)
-					return stream_for(PROV, req, sink)
+					return M.stream(custom_endpoint, req, sink)
 				end,
 				catalog_target = pc.list_models ~= false and function()
 					return {
 						url = mare.http.build_url(llm:base_url(name, pc.base_url) .. "/models"),
 					}
 				end or nil,
-				list_models = pc.list_models ~= false and function()
-					return list_models_at(name, llm:base_url(name, pc.base_url), llm:api_key(name, envs))
-				end or nil,
+				catalog = pc.list_models ~= false and openai_catalog_descriptor(name, function()
+					return llm:base_url(name, pc.base_url)
+				end, function()
+					return llm:api_key(name, envs)
+				end, false) or nil,
 				models = {},
 			})
 			if decl then

@@ -293,6 +293,10 @@ return function(S)
 		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
 	function agent.state(_, _)
+		local handled, routed = S.route_frontend("state")
+		if handled then
+			return routed
+		end
 		local m = ctx.llm:current()
 		return {
 			busy = A.busy,

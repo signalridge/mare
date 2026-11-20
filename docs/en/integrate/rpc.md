@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.3",
+    "protocolVersion": "3.0",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,7 +87,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.3",
+  "protocolVersion":"3.0",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
   "callbackTimeoutMs":30000,
@@ -123,7 +123,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Services | `services.list`, `services.call`, `services.register`, `services.unregister`, `registrations.release`; every remote contract method as `service.method` (`theme.*`, `llm.*`, `usage.get`; see `mare rpc schema`) |
 | Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.remove` |
 | Lifecycle | `initialize`, `shutdown` |
-| Peer | `peer.info`, `peer.message`, `peer.notify_when_idle` (see [Peer sockets](#peer-sockets)) |
+| Peer | `peer.info`, `peer.message` (see [Peer sockets](#peer-sockets)) |
 
 ### Prompting
 
@@ -206,11 +206,11 @@ mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss i
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | Sent immediately after `events.subscribe` when `mode = "baseline"`, and immediately after `lagged` for an evicted cursor. |
 | `lagged` | `{from_seq, to_seq}` | Evicted cursor gap before the host cuts and sends a fresh `snapshot`. |
-| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
+| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`, and also selectable via `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
 | `$/cancelRequest` | `{id}` | A callback was cancelled. |
-| `peer.idle`, `peer.message_status` | see below | Peer sockets only. |
+| `peer.message_status` | see below | Peer sockets only. |
 
 By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)). The `public_events` option adds plugin event names for both. `events.subscribe {include: [...]}` opts into more JSON kernel events by name or `prefix*`. Process-local and provider-private events are never delivered.
 
@@ -252,15 +252,12 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 
 ## Peer sockets
 
-Outbound clients opened with `peer.client_connect` belong to the RPC connection and remain open
-across session switches. Close them with `peer.client_close`; they also close when the RPC
-connection disconnects. Each message identifies the session current at send time in
-`from.sessionId`.
+Outbound peer clients are constructed in Lua through `mare.peers` (owned by the `peers` plugin contract; idle waiting uses `status/changed`). Each message identifies the session current at send time in `from.sessionId`.
 
 An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
 
 - The socket is mode 0600 in a 0700 directory. mare checks the connecting process's user id and disconnects other users. On Windows the transport is a named pipe owned by the current user, with a random name written to the endpoint file at the socket path.
-- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that connection). Everything else fails with `-32601`.
+- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `events.subscribe` (explicitly `status/changed` only), and `shutdown` (which ends only that connection). Everything else fails with `-32601` (or `denied` for broader `events.subscribe` filters).
 - To allow more, list method names or `prefix*` entries, and `"events"` for the event stream, in the `peer` option:
 
 ```lua
@@ -277,8 +274,7 @@ A peer granted `options.set` may change `model` and `effort` only with the `llm.
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | The unified status, the same shape as `status/changed`. |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` |
-| `peer.notify_when_idle` | `{}` | `{ok}`, then one `peer.idle {pid, name, state}` notification the next time the session goes idle or exits. |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` |
 
 What the sender says about itself in `from` and `policy` is shown to the receiving user and never grants anything. An empty `text` fails with `-32602`. A message is held until the receiving user accepts or rejects it, and the answer arrives as a `peer.message_status {id, status}` notification with `delivered` or `rejected`. A delivered message reaches the agent as a follow-up inside a data boundary that marks it as coming from another session.
 

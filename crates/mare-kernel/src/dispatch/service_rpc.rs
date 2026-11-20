@@ -516,7 +516,11 @@ impl Kernel {
         arguments: Json,
         cancel: CancellationToken,
     ) -> Result<Json, ServiceCallError> {
-        mare_shared::session_barrier::check_unpoisoned(self.lua())?;
+        if let Err(err) = mare_shared::session_barrier::check_unpoisoned(self.lua())
+            && !self.allows_when_poisoned(name, method)
+        {
+            return Err(err.into());
+        }
         let (_, caller_cancel) = self.service_caller(caller)?;
         let (implementation, definition, provider_cancel, unconfined, errors) = {
             let state = self.st();
@@ -546,6 +550,8 @@ impl Kernel {
         let implementation = self.export_receiver(name, implementation, reader)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let mut lifetime = None;
+        // A call that does not end in a held registration cancels its callbacks' lifetime on exit.
+        let mut lifetime_guard = CancelOnDrop(None);
         if !wanted.is_empty() {
             let channel = self.st().callback_channels.get(&caller).cloned().ok_or_else(|| {
                 ServiceCallError::coded("unsupported", "this connection does not answer callback.call")
@@ -556,7 +562,10 @@ impl Kernel {
                 state.next_id += 1;
                 id
             };
-            let token = caller_cancel.child_token();
+            // Decouple from `caller_cancel` once held so `dispose_ctx_inner` cancels this only
+            // after `release_all` finishes running the registration's disposer.
+            let token = CancellationToken::new();
+            lifetime_guard.0 = Some(token.clone());
             if let Value::Table(object) = &arguments {
                 for cb_name in &wanted {
                     let spec = definition.spec.remote_callbacks[cb_name].clone();
@@ -566,8 +575,6 @@ impl Kernel {
             }
             lifetime = Some((id, token));
         }
-        // A call that does not end in a held registration cancels its callbacks' lifetime on exit.
-        let _lifetime_guard = CancelOnDrop(lifetime.as_ref().map(|(_, token)| token.clone()));
         let context = mare_shared::exec_ctx::current(self.lua());
         let thread = Rc::new(RefCell::new(None));
         let _binding = CallBinding { lua: self.lua().clone(), thread: thread.clone() };
@@ -627,9 +634,9 @@ impl Kernel {
         let mut result = if definition.spec.registration {
             let held =
                 self.hold_registration(caller, name, result, lifetime.as_ref().map(|(id, _)| id.clone())).await?;
+            lifetime_guard.0 = None;
             if let Some((id, token)) = &lifetime {
                 self.st().callback_lifetimes.insert(id.clone(), token.clone());
-                std::mem::forget(_lifetime_guard);
             }
             held
         } else {
@@ -1033,10 +1040,10 @@ impl Kernel {
                     };
                     let reply = tokio::select! {
                         biased;
+                        reply = channel.call(id, name, call_id, params, update_tx) => reply,
                         _ = lifetime.cancelled() => {
                             return raise(ServiceCallError::coded("cancelled", format!("{label} ended with its registration")));
                         }
-                        reply = channel.call(id, name, call_id, params, update_tx) => reply,
                     };
                     if let Some(mut handle) = worker.0.take() {
                         tokio::select! {

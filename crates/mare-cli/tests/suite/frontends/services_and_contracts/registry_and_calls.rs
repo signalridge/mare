@@ -239,8 +239,8 @@ end}
         json!({ "name": "usage", "replace": true, "methods": empty }),
         Some("already_provided"),
     );
-    let switched_to = client.call("session.new", json!({}));
-    let session = switched_to["id"].as_str().unwrap().to_string();
+    let switched_to = client.call("session.create", json!({}));
+    let session = switched_to["session_id"].as_str().unwrap().to_string();
     *handler.lock().unwrap() = Box::new(|_, msg| ServiceReply::Result(msg["params"]["arguments"]["text"].clone()));
     let mut where_method = echo.clone();
     where_method["scope"] = json!("session");

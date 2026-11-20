@@ -63,7 +63,7 @@ async fn native_effect_client_sends_current_session_and_closes_on_unload() {
         let owned: mlua::AnyUserData = eval(&host, "return mare._native_client").await;
         let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
 
-        exec(&host, "S:new()").await;
+        exec(&host, "S:create()").await;
         let second: String = eval(&host, "return S:info().id").await;
         assert_ne!(first, second);
         let received: Value = serde_json::from_str(&std::fs::read_to_string(record.path()).unwrap()).unwrap();
@@ -227,49 +227,70 @@ async fn lua_client_capacity_is_process_wide_and_close_releases_a_slot() {
 }
 
 #[cfg(unix)]
-#[test]
-fn rpc_client_survives_switch_and_closes_with_rpc_connection() {
+#[tokio::test]
+async fn plugin_client_survives_switch_and_closes_with_owner_reload() {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
 
-    let receiver = session(json!([]), r#"name = "rpc-lifetime-receiver""#);
-    let sender = session(json!([]), r#"name = "rpc-lifetime-sender""#);
-    let _receiver_watch = watchdog(receiver.child.id(), 90);
-    let _sender_watch = watchdog(sender.child.id(), 90);
-    let proxy_dir = tempfile::tempdir().unwrap();
-    let proxy_path = proxy_dir.path().join("proxy.sock");
-    let listener = UnixListener::bind(&proxy_path).unwrap();
-    let target_path = receiver.sock.clone();
-    let (closed_tx, closed_rx) = mpsc::channel();
-    let proxy = std::thread::spawn(move || {
-        let (mut client, _) = listener.accept().unwrap();
-        let mut remote = UnixStream::connect(target_path).unwrap();
-        let mut from_remote = remote.try_clone().unwrap();
-        let mut to_client = client.try_clone().unwrap();
-        let response = std::thread::spawn(move || std::io::copy(&mut from_remote, &mut to_client));
-        let result = std::io::copy(&mut client, &mut remote);
-        let _ = remote.shutdown(std::net::Shutdown::Both);
-        let _ = response.join();
-        closed_tx.send(()).unwrap();
-        result.unwrap();
-    });
-    let mut entry: Value = serde_json::from_str(&std::fs::read_to_string(&receiver.json_path).unwrap()).unwrap();
-    entry["socket"] = json!(proxy_path);
-    let destination = sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap());
-    std::fs::write(destination, entry.to_string()).unwrap();
-    let Session { mut child, mut primary, _home, .. } = sender;
-    let opened = primary.call_raw("peer.client_connect", json!({"target":"rpc-lifetime-receiver"}), |_| json!(null));
-    let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    let switched = primary.call_raw("session.new", json!({}), |_| json!(null));
-    assert!(switched["result"]["id"].is_string(), "{switched}");
-    let status = primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
-    assert!(status["result"]["value"].is_object(), "{status}");
-    assert!(closed_rx.try_recv().is_err(), "client closed during session switch");
-    drop(primary);
-    closed_rx.recv_timeout(Duration::from_secs(30)).expect("client did not close with RPC connection");
-    proxy.join().unwrap();
-    let _ = child.wait();
-    receiver.shutdown();
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let receiver = session(json!([]), r#"name = "rpc-lifetime-receiver""#);
+        let _receiver_watch = watchdog(receiver.child.id(), 90);
+        let proxy_dir = tempfile::tempdir().unwrap();
+        let proxy_path = proxy_dir.path().join("proxy.sock");
+        let listener = UnixListener::bind(&proxy_path).unwrap();
+        let target_path = receiver.sock.clone();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let proxy = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut remote = UnixStream::connect(target_path).unwrap();
+            let mut from_remote = remote.try_clone().unwrap();
+            let mut to_client = client.try_clone().unwrap();
+            let response = std::thread::spawn(move || std::io::copy(&mut from_remote, &mut to_client));
+            let result = std::io::copy(&mut client, &mut remote);
+            let _ = remote.shutdown(std::net::Shutdown::Both);
+            let _ = response.join();
+            closed_tx.send(()).unwrap();
+            result.unwrap();
+        });
+        let mut entry: Value = serde_json::from_str(&std::fs::read_to_string(&receiver.json_path).unwrap()).unwrap();
+        entry["socket"] = json!(proxy_path);
+        let directory = mare_binding::peers::dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join(receiver.json_path.file_name().unwrap());
+        std::fs::write(destination, entry.to_string()).unwrap();
+
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let plugin = plugins.join("owner_lifetime.lua");
+        std::fs::write(
+            &plugin,
+            r#"return { name = 'owner_lifetime', apply = function(ctx)
+              ctx:effect(function()
+                local client = assert(mare.peers.connect('rpc-lifetime-receiver'))
+                mare._lifetime_client = client
+                return function() client:close() end
+              end)
+            end }"#,
+        )
+        .unwrap();
+
+        let host = env.host().user_plugins().build().await;
+        expose(&host);
+        exec(&host, "S:create()").await;
+        let state: String = eval(&host, "return assert(mare._lifetime_client:status()).state").await;
+        assert_eq!(state, "idle");
+        assert!(closed_rx.try_recv().is_err(), "client closed during session switch");
+
+        std::fs::remove_file(&plugin).unwrap();
+        host.reload_all().await.unwrap();
+        closed_rx.recv_timeout(Duration::from_secs(30)).expect("client did not close with owner reload");
+        host.shutdown().await;
+        proxy.join().unwrap();
+        receiver.shutdown();
+    })
+    .await;
 }
 
 #[tokio::test]

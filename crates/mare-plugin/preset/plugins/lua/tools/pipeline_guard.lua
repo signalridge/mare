@@ -2,7 +2,8 @@
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
 return function(D, projection)
 	local ctx = D.ctx
-	local policy_binding = require("mare_lib").policy_binding
+	local mare_lib = require("mare_lib")
+	local policy_binding = mare_lib.policy_binding
 	local clone = D.results.clone
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
@@ -27,12 +28,56 @@ return function(D, projection)
 		return ok and current == true
 	end
 
+	local function command_equal(a, b)
+		if a == b then
+			return true
+		end
+		if type(a) ~= "table" or type(b) ~= "table" then
+			return false
+		end
+		if a.shell ~= b.shell or a.arg ~= b.arg then
+			return false
+		end
+		local aa, ba = a.argv, b.argv
+		if (aa == nil) ~= (ba == nil) then
+			return false
+		end
+		if aa then
+			if #aa ~= #ba then
+				return false
+			end
+			for i = 1, #aa do
+				if aa[i] ~= ba[i] then
+					return false
+				end
+			end
+		end
+		local ad, bd = a.defaults, b.defaults
+		if (ad == nil) ~= (bd == nil) then
+			return false
+		end
+		if ad then
+			for k, v in pairs(ad) do
+				if bd[k] ~= v then
+					return false
+				end
+			end
+			for k in pairs(bd) do
+				if ad[k] == nil then
+					return false
+				end
+			end
+		end
+		return true
+	end
+
 	local function metadata_current(def, info)
 		return info.side_effect == def.side_effect
 			and info.idempotent == def.idempotent
 			and info.unconfined == def.unconfined
 			and info.permission_request == (def.permission_request == true)
 			and info.command_tool == (def.command_tool == true)
+			and command_equal(info.command, def.command)
 	end
 
 	local function admission_context_for(call, opts)
@@ -170,12 +215,7 @@ return function(D, projection)
 						arguments = snap.arguments,
 						snapshot = snap.hash,
 						approval_key = approval_key,
-					}, {
-						side_effect = def.side_effect,
-						idempotent = def.idempotent,
-						unconfined = def.unconfined,
-						permission_request = def.permission_request == true,
-					})
+					}, mare_lib.tool_policy_info(def))
 				end
 				local before_info = table.copy(info)
 				before_info.model = admit_model

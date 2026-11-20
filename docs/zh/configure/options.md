@@ -9,7 +9,6 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
-| `ambiwidth` | string |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
 | `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
 | `cache_retention` | string | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
@@ -40,17 +39,17 @@
 | `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config, cache_retention, supports_long_cache_retention, supports_prompt_cache_key } |
-| `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead (SPEC §6.5) |
 | `shutdown_grace_ms` | number | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
 | `slow_callback_ms` | number | `2` | Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation |
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
 | `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
+| `terminal` | table | `{ ambiwidth = "single", color = "auto", probe = { background = true, enabled = true } }` | terminal capability, probing, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background}}`) |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask\|trust\|distrust |
-| `ui` | table | `{ layout = { regions = {  } } }` | UI layout configuration: { layout = { order = { ... }, regions = { ... } } } |
+| `ui` | table | `{ layout = { regions = {  } }, working = { glyph = "swell", preset = "combined" } }` | UI configuration: { layout = { ... }, working = ... } |
 | `update_check` | boolean | `true` | check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent) |
 | `watchdog_ms` | number | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
-| `working_indicator` | string or table | `"spinner"` | the working line: a preset (spinner \| codex \| cc \| kimi \| combined \| shimmer \| pulse \| dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion |
+| `working_indicator` | string or table |  | alias for `ui.working`: a preset (spinner \| codex \| cc \| kimi \| combined \| shimmer \| pulse \| dots \| wave \| foam \| sail \| sea) or override table |

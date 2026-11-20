@@ -2,7 +2,8 @@ use super::*;
 
 /// Seed two sessions whose ids share the prefix `abcd` and a third, `Secret Gamma`, to archive.
 fn seed_ambiguous_sessions(s: &Session) {
-    let dir = s._home.path().join("state/sessions/seeded");
+    let work = dunce::canonicalize(s._home.path().join("work")).unwrap_or_else(|_| s._home.path().join("work"));
+    let dir = s._home.path().join("state/sessions").join(mare_store::cwd_slug(&work));
     std::fs::create_dir_all(&dir).unwrap();
     for (n, id, name) in [
         (1, "abcd1111-0000-0000-0000-000000000001", "Secret Alpha"),
@@ -13,7 +14,7 @@ fn seed_ambiguous_sessions(s: &Session) {
             dir.join(format!("2026-01-0{n}T00-00-00_{n}.jsonl")),
             format!(
                 "{}\n{}\n",
-                json!({ "type": "session", "version": 2, "id": id, "cwd": "/tmp" }),
+                json!({ "type": "session", "version": 2, "id": id, "cwd": work }),
                 json!({ "type": "name", "name": name }),
             ),
         )
@@ -46,7 +47,7 @@ fn assert_names_no_other_session(resp: &Value, ctx: &str) {
 #[test]
 fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
     for (grant, may_list) in
-        [(r#"allow = { "session.resume" }"#, false), (r#"allow = { "session.resume", "session.list" }"#, true)]
+        [(r#"allow = { "session.load" }"#, false), (r#"allow = { "session.load", "session.list" }"#, true)]
     {
         let mut s = session(json!([]), grant);
         seed_ambiguous_sessions(&s);
@@ -58,10 +59,10 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
         assert!(archived.get("error").is_none(), "{archived}");
         let mut c = s.peer();
 
-        let ambiguous = c.call_raw("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        let ambiguous = c.call_raw("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
         assert_eq!(ambiguous["error"]["data"]["code"], "invalid_arguments", "{ambiguous}");
         assert!(ambiguous["error"]["message"].as_str().unwrap().contains("give more of the id"), "{ambiguous}");
-        let by_name = c.call_raw("session.resume", json!({ "session": "Secret Gamma" }), |_| json!(null));
+        let by_name = c.call_raw("session.load", json!({ "session_id": "Secret Gamma" }), |_| json!(null));
         assert_eq!(by_name["error"]["data"]["code"], "invalid_arguments", "{by_name}");
         assert!(by_name["error"]["message"].as_str().unwrap().contains("archived"), "{by_name}");
         if may_list {
@@ -74,10 +75,10 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
             assert_names_no_other_session(&ambiguous, "ambiguous, resume-only grant");
             assert_names_no_other_session(&by_name, "archived, resume-only grant");
         }
-        let none = c.call_raw("session.resume", json!({ "session": "zzzz-none" }), |_| json!(null));
+        let none = c.call_raw("session.load", json!({ "session_id": "zzzz-none" }), |_| json!(null));
         assert_eq!(none["error"]["data"]["code"], "invalid_arguments", "{none}");
         assert!(none["error"]["message"].as_str().unwrap().contains("zzzz-none"), "{none}");
-        let empty = c.call_raw("session.resume", json!({ "session": "" }), |_| json!(null));
+        let empty = c.call_raw("session.load", json!({ "session_id": "" }), |_| json!(null));
         assert_eq!(empty["error"]["data"]["code"], "invalid_arguments", "{empty}");
         s.shutdown();
     }
@@ -89,12 +90,12 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
 /// before and after its access changes).
 #[test]
 fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connection() {
-    let mut s = session(json!([]), r#"allow = { "session.resume", "session.list" }"#);
+    let mut s = session(json!([]), r#"allow = { "session.load", "session.list" }"#);
     seed_ambiguous_sessions(&s);
     let mut c = s.peer();
     // granted: every detail is there; revoked: none of them anywhere in the error object
     let ambiguous = |c: &mut Sock| {
-        let r = c.call_raw("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+        let r = c.call_raw("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "invalid_arguments", "{r}");
         r
     };
@@ -109,9 +110,9 @@ fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connectio
         let r = s.primary.call_raw("options.set", json!({ "values": { "peer": { "allow": allow } } }), |_| json!(null));
         assert!(r.get("error").is_none(), "{r}");
     };
-    set(&mut s, json!(["session.resume"]));
+    set(&mut s, json!(["session.load"]));
     assert_names_no_other_session(&ambiguous(&mut c), "revoked on the same connection");
-    set(&mut s, json!(["session.resume", "session.list"]));
+    set(&mut s, json!(["session.load", "session.list"]));
     assert_detailed(&ambiguous(&mut c), "granted again");
     s.shutdown();
 }
@@ -132,13 +133,13 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     );
     let s = session_env(
         json!([]),
-        r#"allow = { "session.resume", "session.list" }"#,
+        r#"allow = { "session.load", "session.list" }"#,
         false,
         &[],
         &[("session.lua", plugin.as_str())],
     );
     let mut c = s.peer();
-    let r = c.call_raw("session.resume", json!({ "session": "abcd" }), |_| json!(null));
+    let r = c.call_raw("session.load", json!({ "session_id": "abcd" }), |_| json!(null));
     assert!(marker.exists(), "the injected listing failure was never reached: {r}");
     assert_eq!(r["error"]["data"]["code"], "internal", "{r}");
     let whole = r["error"].to_string();
@@ -328,8 +329,8 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
         };
 
         // Switch session while ui.select is pending; then approve the stale ui.select prompt.
-        let switched = s.primary.call_raw("session.new", json!({}), |_| json!(null));
-        assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.new failed: {switched}");
+        let switched = s.primary.call_raw("session.create", json!({}), |_| json!(null));
+        assert!(switched.get("error").is_none(), "queue_only={queue_only}: session.create failed: {switched}");
         s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
 
         let t0 = Instant::now();
@@ -349,10 +350,13 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
             "queue_only={queue_only}: expected non-empty rejection reason on session switch: {status}"
         );
 
-        let entries = s.primary.call_raw("session.entries", json!({}), |_| json!(null));
-        let messages = entries["result"]["entries"]
+        let entries =
+            s.primary.call_raw("session.list_items", json!({ "session_id": switched["result"]["session_id"] }), |_| {
+                json!(null)
+            });
+        let messages = entries["result"]["data"]
             .as_array()
-            .expect("session.entries array")
+            .expect("session.list_items data array")
             .iter()
             .filter(|e| e["type"] == "message")
             .count();
@@ -391,4 +395,305 @@ fn events_list_peer_requires_grant_and_matches_primary() {
     assert_eq!(peer_list["result"], primary_list["result"]);
     drop(peer);
     allowed_session.shutdown();
+}
+
+#[test]
+fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
+    let mut s = session(json!([]), r#"allow = { "ui.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let mut peer = s.peer();
+
+    let presenters = peer.call_raw("ui.list_markdown_presenters", json!({}), |_| json!(null));
+    assert!(presenters.get("error").is_none(), "peer ui.list_markdown_presenters should pass: {presenters}");
+    assert!(presenters["result"]["data"].is_array(), "{presenters}");
+
+    let transformed = peer.call_raw("ui.transform_markdown", json!({ "text": "hello" }), |_| json!(null));
+    assert!(transformed.get("error").is_none(), "peer ui.transform_markdown should pass: {transformed}");
+    assert_eq!(transformed["result"]["text"], "hello");
+
+    let info = s.primary.call_raw("peer.info", json!({}), |_| json!(null));
+    let _ = info;
+    for (method, params) in [
+        ("ui.render_markdown", json!({ "session_id": "s", "document_id": "d", "source": "x" })),
+        ("ui.get_markdown", json!({ "session_id": "s", "document_id": "d" })),
+        ("ui.cancel_markdown", json!({ "session_id": "s", "document_id": "d" })),
+        ("ui.delete_markdown", json!({ "session_id": "s", "document_id": "d" })),
+    ] {
+        let resp = peer.call_raw(method, params, |_| json!(null));
+        assert_eq!(resp["error"]["data"]["code"], "denied", "primary-only {method} must be denied: {resp}");
+    }
+
+    for lua_only in ["ui.widget", "ui.status"] {
+        let resp = peer.call_raw(lua_only, json!({}), |_| json!(null));
+        assert_eq!(err_code(&resp), METHOD_NOT_FOUND, "Lua-only {lua_only} must not be RPC-callable: {resp}");
+    }
+
+    drop(peer);
+    s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_session_list_and_primary_session_mutations() {
+    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let p_res = s.primary.call_raw("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
+    assert!(p_res.get("error").is_none(), "{p_res}");
+
+    let primary_list = s.primary.call_raw("session.list", json!({}), |_| json!(null));
+    let sid = primary_list["result"]["data"][0]["session_id"]
+        .as_str()
+        .expect("primary session.list must include { data: [{ session_id }] }")
+        .to_string();
+
+    let mut peer = s.peer();
+    let peer_list = peer.call_raw("session.list", json!({}), |_| json!(null));
+    assert!(peer_list.get("error").is_none(), "peer must be allowed session.list: {peer_list}");
+    assert_eq!(peer_list["result"], primary_list["result"]);
+
+    for (method, params) in [
+        ("session.update", json!({ "session_id": sid, "name": "hijack" })),
+        ("session.label_item", json!({ "session_id": sid, "label": "hijack" })),
+        ("session.archive", json!({ "session_id": sid })),
+        ("session.unarchive", json!({ "session_id": sid })),
+        ("session.delete", json!({ "session_id": sid })),
+        ("session.search", json!({ "query": "hello" })),
+        ("session.search_items", json!({ "session_id": sid, "query": "hello" })),
+        ("session.get_item", json!({ "item_id": "invalid" })),
+        ("session.trace", json!({ "session_id": sid })),
+        ("session.trace_item", json!({ "session_id": sid, "seq": 1 })),
+        ("session.fork", json!({ "session_id": sid })),
+        ("session.close", json!({ "session_id": sid })),
+        ("session.rewind", json!({ "session_id": sid })),
+        ("session.add_record", json!({ "session_id": sid, "kind": "x/y", "data": {} })),
+    ] {
+        let denied = peer.call_raw(method, params, |_| json!(null));
+        assert_eq!(
+            denied["error"]["data"]["code"], "denied",
+            "primary-only {method} must be refused to peer even under session.*: {denied}"
+        );
+    }
+
+    let spi = peer.call_raw("session.persist_message", json!({ "message": {} }), |_| json!(null));
+    assert_eq!(spi["error"]["code"], -32601, "SPI method must stay non-RPC: {spi}");
+
+    drop(peer);
+    s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
+    let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
+    let _wd = watchdog(s.child.id(), 45);
+    let p_res = s.primary.call_raw("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
+    assert!(p_res.get("error").is_none(), "{p_res}");
+
+    let work_dir = dunce::canonicalize(s._home.path().join("work")).unwrap();
+    let other_dir = s._home.path().join("other-project");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_dir = dunce::canonicalize(&other_dir).unwrap();
+    let other_faux = s._home.path().join("other-faux.json");
+    std::fs::write(&other_faux, "[]").unwrap();
+    let mut other_child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", s._home.path())
+        .env("MARE_FAUX_SCRIPT", &other_faux)
+        .current_dir(&other_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut other_rpc =
+        RpcClient::new(BufReader::new(other_child.stdout.take().unwrap()), other_child.stdin.take().unwrap());
+    assert!(other_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    assert!(
+        other_rpc
+            .call_raw("prompt", json!({ "text": "other-proj-secret", "wait": true }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+    let other_listed = other_rpc.call_raw("session.list", json!({}), |_| json!(null));
+    let other_sid = other_listed["result"]["data"][0]["session_id"].as_str().unwrap().to_string();
+    let _ = other_rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    drop(other_rpc);
+    assert!(other_child.wait().unwrap().success());
+
+    let primary_all = s.primary.call_raw("session.list", json!({ "all": true }), |_| json!(null));
+    let all_rows = primary_all["result"]["data"].as_array().unwrap();
+    assert!(
+        all_rows.iter().any(|r| r["session_id"] == other_sid),
+        "primary all=true sees other project: {primary_all}"
+    );
+
+    let primary_other =
+        s.primary.call_raw("session.list", json!({ "cwd": other_dir.to_string_lossy() }), |_| json!(null));
+    let other_rows = primary_other["result"]["data"].as_array().unwrap();
+    assert_eq!(other_rows.len(), 1, "{primary_other}");
+    assert_eq!(other_rows[0]["session_id"], other_sid, "{primary_other}");
+
+    let mut peer = s.peer();
+    let peer_default = peer.call_raw("session.list", json!({}), |_| json!(null));
+    assert!(peer_default.get("error").is_none(), "{peer_default}");
+    let default_rows = peer_default["result"]["data"].as_array().unwrap();
+    assert_eq!(default_rows.len(), 1, "{peer_default}");
+    assert_ne!(default_rows[0]["session_id"], other_sid, "{peer_default}");
+
+    let peer_same_cwd = peer.call_raw("session.list", json!({ "cwd": work_dir.to_string_lossy() }), |_| json!(null));
+    assert!(peer_same_cwd.get("error").is_none(), "peer must be allowed same-project cwd: {peer_same_cwd}");
+    assert_eq!(peer_same_cwd["result"], peer_default["result"]);
+
+    let peer_all = peer.call_raw("session.list", json!({ "all": true }), |_| json!(null));
+    assert_eq!(peer_all["error"]["data"]["code"], "denied", "peer session.list(all=true) must be denied: {peer_all}");
+
+    let peer_other_cwd = peer.call_raw("session.list", json!({ "cwd": other_dir.to_string_lossy() }), |_| json!(null));
+    assert_eq!(
+        peer_other_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=other_project) must be denied: {peer_other_cwd}"
+    );
+
+    // Symlink and relative (`..`) `cwd` paths pointing outside the project must also be denied.
+    let symlink_dir = s._home.path().join("work-link");
+    std::os::unix::fs::symlink(&other_dir, &symlink_dir).unwrap();
+    let peer_symlink_cwd =
+        peer.call_raw("session.list", json!({ "cwd": symlink_dir.to_string_lossy() }), |_| json!(null));
+    assert_eq!(
+        peer_symlink_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=symlink) must be denied: {peer_symlink_cwd}"
+    );
+    let peer_dotdot_cwd = peer.call_raw("session.list", json!({ "cwd": "../other-project" }), |_| json!(null));
+    assert_eq!(
+        peer_dotdot_cwd["error"]["data"]["code"], "denied",
+        "peer session.list(cwd=../other-project) must be denied: {peer_dotdot_cwd}"
+    );
+
+    // Same cwd_slug bucket with a different header cwd (or missing cwd) must be excluded for peers.
+    let same_slug_dir = s._home.path().join("state/sessions").join(mare_store::cwd_slug(&work_dir));
+    std::fs::write(
+        same_slug_dir.join("2026-01-01T00-00-01_slug-collision.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "id": "slug-collision-other",
+                "cwd": "/collision/other/project",
+                "created": 100
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        same_slug_dir.join("2026-01-01T00-00-02_missing-cwd.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "id": "missing-cwd-session",
+                "created": 101
+            })
+        ),
+    )
+    .unwrap();
+    let peer_after_collision = peer.call_raw("session.list", json!({}), |_| json!(null));
+    assert!(peer_after_collision.get("error").is_none(), "{peer_after_collision}");
+    let collision_rows = peer_after_collision["result"]["data"].as_array().unwrap();
+    assert!(
+        !collision_rows
+            .iter()
+            .any(|r| r["session_id"] == "slug-collision-other" || r["session_id"] == "missing-cwd-session"),
+        "peer session.list must filter out cwd_slug collisions and unknown-cwd rows: {peer_after_collision}"
+    );
+
+    // peer session.get must fail closed with `unknown_session` on cross-project, collision,
+    // missing-cwd rows, and ambiguous cross-project prefixes.
+    for target in [other_sid.as_str(), "slug-collision-other", "missing-cwd-session", "missing-cwd"] {
+        let resp = peer.call_raw("session.get", json!({ "session_id": target }), |_| json!(null));
+        assert_eq!(
+            resp["error"]["data"]["code"], "unknown_session",
+            "peer session.get({target}) must return unknown_session without leaking boundary: {resp}"
+        );
+    }
+
+    drop(peer);
+    s.shutdown();
+}
+
+#[test]
+fn rpc_poisoned_diagnostic_reads_remain_available_after_session_poison() {
+    let poison_plugin = r#"
+return {
+    name = "rpc-poison-trigger",
+    inject = { "session", "commands" },
+    apply = function(ctx)
+        ctx.commands:register("poison-for-test", {
+            description = "poisons the session barrier on demand",
+            run = function()
+                mare.task.fail_session("simulated-rpc-poison-failure")
+            end,
+        })
+    end,
+}
+"#;
+    let script = json!([
+        { "text": "healthy initial reply" },
+        { "text": "unreachable" }
+    ]);
+    let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
+    let _wd = watchdog(s.child.id(), 45);
+
+    let ok_turn = s.primary.call_raw("prompt", json!({ "text": "hello healthy", "wait": true }), |_| json!(null));
+    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
+
+    let pre = s.primary.call_raw("state.get", json!({}), |_| json!(null));
+    let sid = pre["result"]["session_id"].as_str().unwrap().to_string();
+
+    let rec_res = s.primary.call_raw(
+        "session.add_record",
+        json!({ "session_id": sid, "kind": "test/diag-record", "data": { "marker": "kept-before-poison" }, "sync": true }),
+        |_| json!(null),
+    );
+    assert!(rec_res.get("error").is_none(), "{rec_res}");
+
+    // Trip the session barrier outside tool execution context via /poison-for-test.
+    let trip = s.primary.call_raw("commands.run", json!({ "line": "/poison-for-test" }), |_| json!(null));
+    assert!(trip.get("error").is_none(), "{trip}");
+
+    // Mutating operations must now be refused by the poison barrier.
+    let blocked =
+        s.primary.call_raw("session.update", json!({ "session_id": sid, "name": "blocked" }), |_| json!(null));
+    assert!(blocked.get("error").is_some(), "mutating RPC must fail once poisoned: {blocked}");
+
+    // All 5 read-only diagnostic RPCs marked `poisoned = "allow"` must succeed.
+    let listed = s.primary.call_raw("session.list", json!({}), |_| json!(null));
+    assert!(listed.get("error").is_none(), "session.list must work while poisoned: {listed}");
+    assert!(
+        listed["result"]["data"].as_array().unwrap().iter().any(|r| r["session_id"] == sid),
+        "session.list missing active session while poisoned: {listed}"
+    );
+
+    let got = s.primary.call_raw("session.get", json!({ "session_id": sid }), |_| json!(null));
+    assert!(got.get("error").is_none(), "session.get must work while poisoned: {got}");
+    assert_eq!(got["result"]["session_id"], sid);
+
+    let items = s.primary.call_raw("session.list_items", json!({ "session_id": sid }), |_| json!(null));
+    assert!(items.get("error").is_none(), "session.list_items must work while poisoned: {items}");
+    assert!(!items["result"]["data"].as_array().unwrap().is_empty(), "{items}");
+
+    let recs =
+        s.primary.call_raw("session.list_records", json!({ "session_id": sid, "kind": "test/diag-record" }), |_| {
+            json!(null)
+        });
+    assert!(recs.get("error").is_none(), "session.list_records must work while poisoned: {recs}");
+    let rec_arr = recs["result"]["data"].as_array().unwrap();
+    assert_eq!(rec_arr.len(), 1, "expected diagnostic custom record while poisoned: {recs}");
+    assert_eq!(rec_arr[0]["marker"], "kept-before-poison");
+
+    let msgs = s.primary.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    assert!(msgs.get("error").is_none(), "agent.list_messages must work while poisoned: {msgs}");
+    assert!(!msgs["result"]["data"].as_array().unwrap().is_empty(), "{msgs}");
+
+    s.shutdown();
 }

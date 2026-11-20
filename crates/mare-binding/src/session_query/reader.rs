@@ -24,12 +24,12 @@ pub(super) fn read_projected(
         .sessions
         .iter_mut()
         .find(|e| e[0]["id"] == p.session_id)
-        .ok_or_else(|| rt_err("event unavailable in this workspace"))?;
+        .ok_or_else(|| super::coded_err("unavailable", "event unavailable in this workspace"))?;
     if p.generation != digest(entries) {
-        return Err(rt_err("stale history event; repeat search"));
+        return Err(super::coded_err("stale_session", "stale history event; repeat search"));
     }
     if p.seq == 0 || p.seq >= entries.len() {
-        return Err(rt_err("event unavailable in this workspace"));
+        return Err(super::coded_err("unavailable", "event unavailable in this workspace"));
     }
     for entry in entries.iter_mut() {
         projector.project_json(entry);
@@ -37,7 +37,7 @@ pub(super) fn read_projected(
     let e = &entries[p.seq];
     let (before, after) = (args.before.unwrap_or(0), args.after.unwrap_or(0));
     if before > 10 || after > 10 {
-        return Err(rt_err("event neighborhood must be 0..10"));
+        return Err(super::coded_err("invalid_arguments", "event neighborhood must be 0..10"));
     }
     let encoded = serde_json::to_string(e).map_err(rt_err)?;
     let start = p.seq.saturating_sub(before).max(1);
@@ -104,8 +104,8 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             let guard = CancelOnDrop(cancel.clone());
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
-                let args: Read =
-                    serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                let args: Read = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
+                    .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
                 let source = scope(&lua)?;
                 let projector = crate::projection::JsonProjector::from_lua(&lua)?;
                 Ok((args, source, live, projector))

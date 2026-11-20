@@ -22,7 +22,7 @@ pub fn set_width_overrides(mut ranges: Vec<(u32, u32, u8)>) {
     theme_changed();
 }
 
-/// `mare.o.ambiwidth` (Vim's `ambiwidth`, SPEC §6.5.3): East Asian *ambiguous*-width characters
+/// `mare.o.terminal.ambiwidth` (Vim's `ambiwidth`, SPEC §6.5.3): East Asian *ambiguous*-width characters
 /// (`•`, `◦`, `▪`, `✓`, `ⓘ`, `⚠`, box drawing in some fonts, …) take two cells when "double".
 static AMBI_DOUBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

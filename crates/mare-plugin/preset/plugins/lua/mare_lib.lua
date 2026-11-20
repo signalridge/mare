@@ -197,10 +197,22 @@ function M.parse_reply_left(msg)
 	return nil
 end
 
+--- Policy-relevant subset of a tool definition (or call info), copied deeply for command declarations.
+function M.tool_policy_info(src)
+	src = src or {}
+	return {
+		side_effect = src.side_effect,
+		idempotent = src.idempotent,
+		unconfined = src.unconfined,
+		permission_request = src.permission_request == true,
+		command_tool = src.command_tool == true,
+		command = type(src.command) == "table" and M.copy_deep(src.command) or nil,
+	}
+end
+
 --- Canonical binding of a policy-facing call to its execution declaration. This is data,
 --- never an approval token: the caller retains its own authoritative expected binding.
 function M.policy_binding(call, info)
-	info = info or {}
 	return mare.crypto.sha256(mare.json.encode_strict({
 		id = call.id,
 		name = call.name,
@@ -208,13 +220,60 @@ function M.policy_binding(call, info)
 		arguments = call.arguments,
 		snapshot = call.snapshot,
 		approval_key = call.approval_key,
-		info = {
-			side_effect = info.side_effect,
-			idempotent = info.idempotent,
-			unconfined = info.unconfined,
-			permission_request = info.permission_request == true,
-		},
+		info = M.tool_policy_info(info),
 	}))
+end
+
+--- Expand a `command.argv` placeholder template with `args` and optional `defaults`.
+--- Used both at execution time (`tools/command_tools.lua`) and by permission rules (`permissions/rules.lua`).
+function M.expand_argv_template(tpl, defaults, args)
+	if type(tpl) ~= "table" or type(tpl[1]) ~= "string" or tpl[1] == "" or tpl[1]:find("{", 1, true) then
+		return nil, "command template executable must be a literal string"
+	end
+	args = type(args) == "table" and args or {}
+	defaults = type(defaults) == "table" and defaults or nil
+	local argv = { tpl[1] }
+	for i = 2, #tpl do
+		local item = tpl[i]
+		if type(item) ~= "string" then
+			return nil, "command template item must be a string"
+		end
+		local only = string.match(item, "^{([%w_]+)}$")
+		if only then
+			local v = args[only]
+			if v == nil and defaults then
+				v = defaults[only]
+			end
+			if v ~= nil then
+				local vt = type(v)
+				if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
+					return nil, "command template argument is not analyzable"
+				end
+				argv[#argv + 1] = tostring(v)
+			end
+		else
+			local bad = false
+			local replaced = string.gsub(item, "{([%w_]+)}", function(k)
+				local v = args[k]
+				if v == nil and defaults then
+					v = defaults[k]
+				end
+				if v ~= nil then
+					local vt = type(v)
+					if vt ~= "string" and vt ~= "number" and vt ~= "boolean" then
+						bad = true
+						return ""
+					end
+				end
+				return v ~= nil and tostring(v) or ""
+			end)
+			if bad then
+				return nil, "command template argument is not analyzable"
+			end
+			argv[#argv + 1] = replaced
+		end
+	end
+	return argv
 end
 
 --- Recursive copy of a table (non-tables are returned as they are).
@@ -1272,6 +1331,35 @@ function M.caller_name(caller)
 	return ok and type(n) == "string" and n or nil
 end
 
+--- The RPC connection id if `caller` (or an ancestor fiber) belongs to an active RPC connection.
+---@param caller any
+---@return any|nil
+function M.rpc_caller_id(caller)
+	if type(caller) ~= "table" then
+		return nil
+	end
+	local ok, id = pcall(function()
+		local rpc = caller:get("rpc")
+		if not rpc or not rpc.ids then
+			return nil
+		end
+		local f = caller.fiber
+		while f do
+			local conn_id = rpc.ids[f]
+			if conn_id ~= nil then
+				return conn_id
+			end
+			local parent = f.parent and f.parent.fiber
+			if parent == f then
+				break
+			end
+			f = parent
+		end
+		return nil
+	end)
+	return ok and id or nil
+end
+
 --- Follow the optional service `name` (SPEC 3.2, handoff ck2-interface §14.4): set up in `apply`,
 --- returns a getter for the service while it is up, nil otherwise. The getter reads the active
 --- provider on each call (`ctx:get(name)`: strict, only while the provider's fiber is ACTIVE), as
@@ -1609,6 +1697,73 @@ function M.paginate(items, opts)
 	end
 	local next_cursor = end_idx < #items and tostring(end_idx + 1) or nil
 	return { data = mare.json.array(data), next_cursor = next_cursor }
+end
+
+local function strip_json_nulls(value, seen)
+	local json_null = mare.json and mare.json.null
+	if value == nil or (json_null ~= nil and value == json_null) then
+		return nil
+	end
+	if type(value) ~= "table" then
+		return value
+	end
+	seen = seen or {}
+	if seen[value] then
+		error("cyclic render node", 0)
+	end
+	seen[value] = true
+	local out = {}
+	local is_array = mare.json and mare.json.is_array and mare.json.is_array(value)
+	for k, v in pairs(value) do
+		if json_null == nil or v ~= json_null then
+			local cleaned = strip_json_nulls(v, seen)
+			if cleaned ~= nil then
+				out[k] = cleaned
+			end
+		end
+	end
+	seen[value] = nil
+	if is_array and mare.json and mare.json.array then
+		return mare.json.array(out)
+	end
+	return out
+end
+
+--- Normalize a custom message or entry renderer result: unwrap `{node}` / treat `json.null` or `{}`
+--- as `nil`, recursively strip `json.null` optional fields, project secrets, optionally decode wire
+--- images via `node_from_wire`, and validate via `mare.ui.validate_node`.
+function M.normalize_render_result(res, opts)
+	local json_null = mare.json and mare.json.null
+	if res == nil or (json_null ~= nil and res == json_null) then
+		return nil
+	end
+	if type(res) == "table" then
+		if res.node ~= nil then
+			if json_null ~= nil and res.node == json_null then
+				return nil
+			end
+			res = res.node
+		elseif next(res) == nil then
+			return nil
+		end
+	end
+	res = strip_json_nulls(res)
+	if res == nil then
+		return nil
+	end
+	if mare.projection and mare.projection.project then
+		res = mare.projection.project(res, { preserve_invalid = true })
+	end
+	if opts and opts.wire and mare.ui and mare.ui.node_from_wire then
+		res = mare.ui.node_from_wire(res)
+	end
+	if mare.ui and mare.ui.validate_node then
+		local ok, info = mare.ui.validate_node(res)
+		if not ok then
+			error(type(info) == "string" and info or "invalid render node", 0)
+		end
+	end
+	return res
 end
 
 return M

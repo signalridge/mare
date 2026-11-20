@@ -59,6 +59,8 @@ pub(in crate::app) enum Modal {
         title: String,
         node: Node,
         scroll: usize,
+        context: Option<String>,
+        cursor: Option<(usize, usize)>,
     },
 }
 
@@ -104,6 +106,15 @@ impl App {
             *last_hl = Some((*tab, i));
             let _ = h.send((*tab, i));
         }
+    }
+
+    /// Keymap context chain for a `Modal::Info` overlay, falling back to `["info"]` if a custom
+    /// plugin subcontext was removed while the overlay remained open.
+    pub(in crate::app) fn info_context_chain(&self, context: Option<&str>) -> Vec<String> {
+        context
+            .and_then(|c| self.keymap.chain_for(c).ok())
+            .map(|v| v.into_iter().map(str::to_owned).collect())
+            .unwrap_or_else(|| vec!["info".to_string()])
     }
 
     fn modal_hint_entry(
@@ -169,9 +180,15 @@ impl App {
                     }
                 }
             }
-            Some(Modal::Info { .. }) => {
-                push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &["info"], "scroll"));
-                h.push(("any key".to_string(), "close"));
+            Some(Modal::Info { context, .. }) => {
+                let owned = self.info_context_chain(context.as_deref());
+                let chain: Vec<&str> = owned.iter().map(String::as_str).collect();
+                push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &chain, "scroll"));
+                if context.is_some() {
+                    push(&mut h, self.modal_hint_entry(&["info.close"], &chain, "close"));
+                } else {
+                    h.push(("any key".to_string(), "close"));
+                }
             }
             None if self.select.active() => {
                 h.push(("drag".to_string(), "select text"));
@@ -193,6 +210,11 @@ impl App {
         theme: &Theme,
         frame: usize,
     ) -> (Vec<Line>, Option<(usize, usize)>, usize) {
+        if self.modal.is_none() {
+            self.component_caches.select_row.borrow_mut().clear();
+            *self.component_caches.modal_frame.borrow_mut() = None;
+            return (Vec::new(), None, 0);
+        }
         let set = frame::BorderSet::named(&theme.border);
         let mut boxed: Vec<Line> = vec![];
         let mut pop_cursor: Option<(usize, usize)> = None;
@@ -206,23 +228,25 @@ impl App {
          -> (Vec<Line>, frame::Scroll, usize) {
             let visible = filter_items(items, filter);
             let hl = theme.style("MareAccent").bold();
-            // an item is one row (`label  detail`), or its own `lines` (a card)
+            // an item is one row (`label  detail`), or its own `lines` (a card), via `mare.ui.SelectRow:render`
             let rows: Vec<Vec<Line>> = visible
                 .iter()
-                .map(|&i| {
+                .enumerate()
+                .map(|(vis_idx, &i)| {
                     let it = &items[i];
-                    if it.header {
-                        return vec![Line::styled(it.label.clone(), theme.fg("MareDim"))];
-                    }
                     if !it.lines.is_empty() {
                         return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
                     }
-                    let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
-                    if let Some(d) = &it.detail {
-                        l.push(Span::styled("  ", Style::new()));
-                        l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
+                    if let Some(lines) = self.select_row_lines(it, i, vis_idx == selected, filter, inner, theme, frame)
+                    {
+                        return lines;
                     }
-                    vec![l]
+                    let mut raw = it.label.clone();
+                    if let Some(d) = &it.detail {
+                        raw.push_str("  ");
+                        raw.push_str(d);
+                    }
+                    mare_tui::fallback::render(&mare_tui::fallback::Fallback::lines(vec![Line::raw(raw)]), inner, theme)
                 })
                 .collect();
             let n = rows.len();
@@ -231,8 +255,31 @@ impl App {
             let (list, scroll) = frame::list_items(&rows, highlighted, true, cap_h.min(total.max(1)), inner, theme);
             (list, scroll, n)
         };
+        let decode_frame = |comp: &str, v: mlua::Value| -> Option<super::lua_components::ModalFrameSpec> {
+            let mlua::Value::Table(t) = v else {
+                self.record_component_failure(comp, "frame", "expected table");
+                return None;
+            };
+            self.clear_component_failure(comp, "frame");
+            let spans = |k: &str| {
+                t.get::<mlua::Value>(k)
+                    .ok()
+                    .and_then(|v| mare_binding::ui::node_from(theme, v).ok())
+                    .map(super::lua_components::node_spans)
+            };
+            let st = |k: &str, d: &str| t.get::<Option<String>>(k).ok().flatten().unwrap_or_else(|| d.into());
+            Some(super::lua_components::ModalFrameSpec {
+                title: spans("title").unwrap_or_default(),
+                border: st("border", "MareBorderActive"),
+                footer_style: st("footer_style", "MareDim"),
+                search: spans("search").unwrap_or_default(),
+                cursor: spans("cursor").unwrap_or_default(),
+                empty: Line::new(spans("empty").unwrap_or_default()),
+            })
+        };
         let mut body_scroll_max = 0;
         let mut preview_scroll_max = 0;
+        let mut info_scroll_max = self.info_scroll_max;
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, body_scroll, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
@@ -416,21 +463,39 @@ impl App {
             Some(Modal::Help { items, filter, selected, .. }) => {
                 let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
                 let (mut rows, scroll, n) = render_list(items, filter, *selected, pop_w - 4, cap_h);
-                let fr = self.select_frame("Keys", &[], 0, !filter.is_empty(), theme);
-                let mut l = Line::new(fr.search.clone());
-                l.push(Span::raw(filter.clone()));
-                l.spans.extend(fr.cursor.iter().cloned());
-                rows.insert(0, l);
-                if n == 0 {
-                    rows.push(fr.empty.clone());
+                let searching = !filter.is_empty();
+                let key = format!("{}|Help|{searching}", mare_shared::style::theme_gen());
+                let arg = serde_json::json!({ "title": "Keys", "tabs": [], "tab": 1, "searching": searching });
+                let fr = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
+                    self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", v))
+                });
+                if let Some(fr) = fr {
+                    let mut l = Line::new(fr.search.clone());
+                    l.push(Span::raw(filter.clone()));
+                    l.spans.extend(fr.cursor.iter().cloned());
+                    rows.insert(0, l);
+                    if n == 0 {
+                        rows.push(fr.empty.clone());
+                    }
+                    let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
+                    o.title = fr.title;
+                    o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
+                    o.footer_style = theme.style(&fr.footer_style);
+                    o.scroll = Some(scroll);
+                    o.scrollbar_style = theme.style("MareScrollbar");
+                    boxed = frame::boxed(&rows, pop_w, &o);
+                } else {
+                    rows.insert(
+                        0,
+                        Line::new(vec![Span::styled("/ ", theme.style("MareBorderSearch")), Span::raw(filter.clone())]),
+                    );
+                    let fb = mare_tui::fallback::Fallback::frame(
+                        vec![Span::styled("Keys", theme.style("MareTitle"))],
+                        if searching { "MareBorderSearch" } else { "MareBorderActive" },
+                        vec![mare_tui::fallback::Fallback::lines(rows)],
+                    );
+                    boxed = mare_tui::fallback::render(&fb, pop_w, theme);
                 }
-                let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
-                o.title = fr.title.clone();
-                o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
-                o.footer_style = theme.style(&fr.footer_style);
-                o.scroll = Some(scroll);
-                o.scrollbar_style = theme.style("MareScrollbar");
-                boxed = frame::boxed(&rows, pop_w, &o);
             }
             Some(Modal::Input { title, editor, secret, placeholder, .. }) => {
                 let iw = pop_w - 4;
@@ -447,30 +512,67 @@ impl App {
                     editor.render(iw, theme, &opts)
                 };
                 pop_cursor = Some((r.cursor.0 as usize, r.cursor.1 as usize));
-                let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-                o.title = vec![Span::styled(title.clone(), theme.style("MareTitle"))];
-                boxed = frame::boxed(&r.lines, pop_w, &o);
+                let key = format!("{}|Input|{title}|{secret}|{placeholder}", mare_shared::style::theme_gen());
+                let arg = serde_json::json!({ "title": title, "placeholder": placeholder, "secret": secret });
+                if let Some(fr) = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
+                    self.lua_component("InputModal", "frame", &[arg]).and_then(|v| decode_frame("InputModal", v))
+                }) {
+                    let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
+                    o.title = fr.title;
+                    boxed = frame::boxed(&r.lines, pop_w, &o);
+                } else {
+                    let fb = mare_tui::fallback::Fallback::frame(
+                        vec![Span::styled(title.clone(), theme.style("MareTitle"))],
+                        "MareBorderActive",
+                        vec![mare_tui::fallback::Fallback::lines(r.lines)],
+                    );
+                    boxed = mare_tui::fallback::render(&fb, pop_w, theme);
+                }
             }
-            Some(Modal::Info { title, node, scroll }) => {
+            Some(Modal::Info { title, node, scroll, cursor, .. }) => {
                 let lines = render_node(node, pop_w - 4, theme, frame);
                 let max = self.height.saturating_sub(8).max(5).min(max_h.saturating_sub(2).max(1));
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
-                self.info_scroll_max = lines.len().saturating_sub(max);
-                let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-                o.title = vec![Span::styled(title.clone(), theme.style("MareTitle"))];
-                if lines.len() > max {
-                    o.scroll = Some(frame::Scroll { top: sc, visible: max, total: lines.len() });
-                    o.scrollbar_style = theme.style("MareScrollbar");
-                    o.footer = Some(format!("{} of {}", (sc + max).min(lines.len()), lines.len()));
-                    o.footer_style = theme.style("MareDim");
-                }
+                info_scroll_max = lines.len().saturating_sub(max);
                 let shown: Vec<Line> = lines.iter().skip(sc).take(max).cloned().collect();
-                boxed = frame::boxed(&shown, pop_w, &o);
+                if let Some((cr, cc)) = cursor
+                    && !shown.is_empty()
+                    && *cr >= sc
+                    && *cr - sc < shown.len()
+                {
+                    let inner_w = pop_w.saturating_sub(4);
+                    pop_cursor = Some((*cr - sc, (*cc).min(inner_w)));
+                }
+                let key =
+                    format!("{}|Info|{title}|{}|{}|{sc}", mare_shared::style::theme_gen(), lines.len(), shown.len());
+                let arg =
+                    serde_json::json!({ "title": title, "total": lines.len(), "shown": shown.len(), "scroll": sc });
+                if let Some(fr) = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
+                    self.lua_component("InfoModal", "frame", &[arg]).and_then(|v| decode_frame("InfoModal", v))
+                }) {
+                    let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
+                    o.title = fr.title;
+                    if lines.len() > max {
+                        o.scroll = Some(frame::Scroll { top: sc, visible: max, total: lines.len() });
+                        o.scrollbar_style = theme.style("MareScrollbar");
+                        o.footer = Some(format!("{} of {}", (sc + max).min(lines.len()), lines.len()));
+                        o.footer_style = theme.style(&fr.footer_style);
+                    }
+                    boxed = frame::boxed(&shown, pop_w, &o);
+                } else {
+                    let fb = mare_tui::fallback::Fallback::frame(
+                        vec![Span::styled(title.clone(), theme.style("MareTitle"))],
+                        "MareBorderActive",
+                        vec![mare_tui::fallback::Fallback::lines(shown)],
+                    );
+                    boxed = mare_tui::fallback::render(&fb, pop_w, theme);
+                }
             }
             None => {}
         }
         self.modal_body_scroll_max = body_scroll_max;
         self.modal_preview_scroll_max = preview_scroll_max;
+        self.info_scroll_max = info_scroll_max;
         (boxed, pop_cursor, pop_w)
     }
 }

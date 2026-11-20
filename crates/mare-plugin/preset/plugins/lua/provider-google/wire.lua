@@ -360,11 +360,13 @@ return function(M)
 		return nil
 	end
 
-	--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into
+	--- new_parser(sink, on_error?, opts?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into
 	--- the error raised at the end.
-	function M.new_parser(sink, on_error)
+	function M.new_parser(sink, on_error, opts)
 		local stream = require("mare_lib")
 		local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
+		local current_record_id = nil
+		local parser_call_seq = 0
 
 		local function finalize_active_tool(from_end)
 			local tc = P.active_tool
@@ -389,8 +391,20 @@ return function(M)
 		local function next_call_id(fc)
 			local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
 			if not id or P.ids[id] then
-				call_counter = call_counter + 1
-				id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)
+				local src = (opts and opts.id_source) or M.id_source
+				if type(src) == "function" then
+					parser_call_seq = parser_call_seq + 1
+					id = src({ record_id = current_record_id, name = fc.name, seq = parser_call_seq })
+				elseif type(current_record_id) == "string" and current_record_id ~= "" then
+					repeat
+						parser_call_seq = parser_call_seq + 1
+						local seed = ("%s:%s:%d"):format(current_record_id, fc.name or "call", parser_call_seq)
+						id = "call_" .. mare.crypto.sha256(seed):sub(1, 24)
+					until not P.ids[id]
+				else
+					call_counter = call_counter + 1
+					id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)
+				end
 			end
 			P.ids[id] = true
 			return id
@@ -430,6 +444,9 @@ return function(M)
 			local d = mare.json.decode(data)
 			if type(d) ~= "table" then
 				error({ message = "Google: malformed stream event", kind = "malformed_response" })
+			end
+			if type(d.responseId) == "string" and d.responseId ~= "" then
+				current_record_id = d.responseId
 			end
 			if d.error then
 				P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
@@ -534,8 +551,9 @@ return function(M)
 			local u = d.usageMetadata
 			if u then
 				local cached = u.cachedContentTokenCount or 0
+				local input_total = (u.promptTokenCount or 0) + (u.toolUsePromptTokenCount or 0)
 				P.usage = {
-					input = math.max(0, (u.promptTokenCount or 0) - cached),
+					input = math.max(0, input_total - cached),
 					output = (u.candidatesTokenCount or 0) + (u.thoughtsTokenCount or 0),
 					cache_read = cached,
 					cache_write = 0,

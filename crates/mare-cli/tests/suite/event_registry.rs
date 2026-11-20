@@ -189,7 +189,7 @@ fn scan_rust_emit_sites(root: &Path, out: &mut ScanResult) {
             continue;
         }
         let full = std::fs::read_to_string(&file).unwrap();
-        let text = match full.find("#[cfg(test)]") {
+        let text = match full.find("\n#[cfg(test)]\nmod ").or_else(|| full.find("#[cfg(test)]")) {
             Some(cut) => &full[..cut],
             None => full.as_str(),
         };
@@ -296,11 +296,6 @@ const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
         "ctx.bus native dispatch primitive forwards caller event name",
     ),
     ("crates/mare-host/src/frontend.rs", ".emit_json(event)", "Host::emit_json forwards dynamic event name to kernel"),
-    (
-        "crates/mare-host/src/ui_wait.rs",
-        ".emit(&event)",
-        "ui_wait forwards internal dialog response events (ui/select, ui/confirm, etc.)",
-    ),
     ("crates/mare-cli/src/app/mod.rs", ".emit_json(event)", "App::emit wrapper dispatches internal TUI events"),
     (
         "crates/mare-cli/src/app/input/keymap.rs",

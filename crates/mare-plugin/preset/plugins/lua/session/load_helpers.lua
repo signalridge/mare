@@ -21,13 +21,13 @@ function M.resolve_unopened_mode(D, path, known, f)
 		or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
 		or "this session is open in another mare process"
 	if not mare.ui.connected() then
-		error(
+		require("mare_lib").fail(
+			locked and "busy" or "corrupt",
 			hint
 				.. (
 					locked and ": close the other writer and reopen, or view read-only in the TUI"
 					or ": back up or repair the source, or view read-only in the TUI"
-				),
-			0
+				)
 		)
 	end
 	local items = {}

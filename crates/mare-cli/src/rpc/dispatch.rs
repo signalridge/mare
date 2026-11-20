@@ -1,20 +1,20 @@
 //! Host → mare requests: one `handle` match over every method (with attachments, prompt
 //! dedup and session lookup).
 
-use super::access::ALL_METHODS;
-use super::custom_messages::{register_entry_renderer, register_markdown_transform};
+use super::access::{has_method, protocol_methods};
 use super::forward_approvals::set_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, unregister_tools};
 use super::inbound::inbound_message;
+use super::input_media::dispatch_queue_input;
 use super::options::{config_describe, options_get, options_set};
+use super::prompt_cache;
 use super::*;
-use crate::session_addr::{SelectorError, resolve_session};
 
-fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
+pub(super) fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::core(code, message)
 }
-struct AbortLink(Option<tokio::task::AbortHandle>);
+pub(super) struct AbortLink(Option<tokio::task::AbortHandle>);
 
 impl Drop for AbortLink {
     fn drop(&mut self) {
@@ -24,7 +24,7 @@ impl Drop for AbortLink {
     }
 }
 
-fn link_cancel(
+pub(super) fn link_cancel(
     primary: &tokio_util::sync::CancellationToken,
     secondary: &tokio_util::sync::CancellationToken,
 ) -> (tokio_util::sync::CancellationToken, AbortLink) {
@@ -42,382 +42,12 @@ fn link_cancel(
     (combined, AbortLink(Some(handle.abort_handle())))
 }
 
-fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
+pub(super) fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
 }
 
-fn reject_media(kind: proto::MediaKind, entry: &str) -> proto::RpcError {
-    match kind {
-        proto::MediaKind::Video => unsupported(
-            "video",
-            format!("video {entry} is unsupported: no video-capable backend or model is available"),
-        ),
-        proto::MediaKind::Audio => unsupported(
-            "audio",
-            format!("audio {entry} in prompt is unsupported: no audio-capable backend or model is available"),
-        ),
-    }
-}
-
-const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
-
-fn effective_verdict_policy(
-    host: &Host,
-    verdict: &mlua::Table,
-) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
-    let lua = host.lua();
-    let grant_val: Value = verdict.get("sandbox_grant").unwrap_or(Value::Nil);
-    let mut policy = if !grant_val.is_nil() {
-        mare_binding::ossandbox::Policy::from_lua(lua, &grant_val, &host.cwd).map_err(|e| {
-            rpc_err(
-                proto::ErrorCode::InvalidArguments,
-                format!("image path attachment denied: invalid sandbox_grant: {e}"),
-            )
-        })?
-    } else {
-        mare_binding::ossandbox::current(lua)
-    };
-    if let Ok(Some(sandboxes)) = verdict.get::<Option<mlua::Table>>("sandboxes") {
-        for pair in sandboxes.sequence_values::<Value>() {
-            let v = pair.map_err(|e| {
-                rpc_err(
-                    proto::ErrorCode::InvalidArguments,
-                    format!("image path attachment denied: invalid sandbox: {e}"),
-                )
-            })?;
-            if v.is_nil() {
-                continue;
-            }
-            let constraint = mare_binding::ossandbox::Policy::from_lua(lua, &v, &host.cwd).map_err(|e| {
-                rpc_err(
-                    proto::ErrorCode::InvalidArguments,
-                    format!("image path attachment denied: invalid sandbox: {e}"),
-                )
-            })?;
-            policy = match (policy, constraint) {
-                (Some(a), Some(b)) => Some(a.intersect(&b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-        }
-    }
-    let ceilinged = mare_binding::ossandbox::enforce_ceiling(lua, policy);
-    Ok(mare_binding::deny_read::keep(lua, ceilinged))
-}
-
-async fn check_permissions_read(
-    host: &Host,
-    path: &std::path::Path,
-) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
-    let Some((provider_plugin, _)) = host.kernel.service_provider("permissions") else {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            "image path attachment denied: permissions policy cannot adjudicate read access",
-        ));
-    };
-    // a voter of tool/before adjudicates the read: a plain observer of it does not (a-rnh4 #3)
-    if host.kernel.voter_count("tool/before") == 0 {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            "image path attachment denied: permissions policy cannot adjudicate read access",
-        ));
-    }
-    let lua = host.lua();
-    let lua_err = |e: mlua::Error| rpc_err(proto::ErrorCode::Internal, e.to_string());
-    let args = lua.create_table().map_err(lua_err)?;
-    args.set("path", path.to_string_lossy().into_owned()).map_err(lua_err)?;
-    let call = lua.create_table().map_err(lua_err)?;
-    call.set("id", "rpc-image-attachment").map_err(lua_err)?;
-    call.set("name", "read").map_err(lua_err)?;
-    call.set("arguments", args).map_err(lua_err)?;
-    call.set("cwd", host.cwd.to_string_lossy().into_owned()).map_err(lua_err)?;
-
-    let info = lua.create_table().map_err(lua_err)?;
-    info.set("side_effect", "read").map_err(lua_err)?;
-    info.set("read_only", true).map_err(lua_err)?;
-    info.set("unconfined", false).map_err(lua_err)?;
-
-    let verdict = host
-        .kernel
-        .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
-        .await
-        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("image path attachment denied: {e}")))?;
-    let decision: Option<String> = verdict.get("decision").ok();
-    if decision.as_deref() != Some("allow") {
-        let reason: Option<String> = verdict.get("reason").ok();
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            reason.unwrap_or_else(|| "image path attachment denied by permissions policy".into()),
-        ));
-    }
-    let approved_by_provider = verdict
-        .get::<mlua::Table>("approved_by")
-        .ok()
-        .map(|t| t.sequence_values::<String>().any(|r| r.as_deref().ok() == Some(provider_plugin.as_str())))
-        .unwrap_or(false);
-    if !approved_by_provider {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            "image path attachment denied: permissions provider did not adjudicate read access",
-        ));
-    }
-    effective_verdict_policy(host, &verdict)
-}
-
-fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> bool {
-    #[cfg(windows)]
-    {
-        dunce::simplified(opened).as_os_str().eq_ignore_ascii_case(dunce::simplified(expected).as_os_str())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if opened == expected {
-            return true;
-        }
-        for alias in ["var", "tmp", "etc"] {
-            if let Ok(rest) = expected.strip_prefix(std::path::Path::new("/").join(alias)) {
-                return opened == std::path::Path::new("/private").join(alias).join(rest);
-            }
-        }
-        false
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        opened == expected
-    }
-}
-
-async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
-    if !conn.is_owner() {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            "peer connections cannot attach image paths; pass inline base64 `data` instead",
-        ));
-    }
-    let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
-    let path = mare_binding::fs::normalize_lexical(&unresolved);
-    let policy = check_permissions_read(&conn.host, &path).await?;
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
-
-    let cwd = conn.host.cwd.clone();
-    let path_for_open = unresolved.clone();
-    let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
-        .await
-        .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot open image `{raw_path}`: {e}")))?;
-
-    let opened = mare_binding::fs::opened_path(&file).map_err(|e| {
-        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot verify opened image path `{raw_path}`: {e}"))
-    })?;
-    if !same_opened_path(&opened, &path) {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
-        ));
-    }
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
-    let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
-        rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
-    })?;
-    if !same_opened_path(&reopened, &opened) {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            format!("image path `{raw_path}` changed during policy check"),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let handle_meta = file.metadata().map_err(|e| {
-            rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot stat opened image `{raw_path}`: {e}"))
-        })?;
-        let path_meta = std::fs::symlink_metadata(&opened).map_err(|e| {
-            rpc_err(proto::ErrorCode::InvalidArguments, format!("image path `{raw_path}` changed on disk: {e}"))
-        })?;
-        if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
-            return Err(rpc_err(
-                proto::ErrorCode::InvalidArguments,
-                format!("image path `{raw_path}` identity changed during policy check"),
-            ));
-        }
-    }
-
-    let shown = raw_path.to_string();
-    let bytes = tokio::task::spawn_blocking(move || {
-        mare_binding::fs::read_file_capped(file, Some(MAX_ATTACHMENT_BYTES), &shown)
-    })
-    .await
-    .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?
-    .map_err(|e| rpc_err(proto::ErrorCode::InvalidArguments, e.to_string()))?;
-    mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))
-}
-
-fn image_block_from_url(url: &str) -> Result<J, proto::RpcError> {
-    if let Some(rest) = url.strip_prefix("data:")
-        && let Some((meta, b64)) = rest.split_once(";base64,")
-        && meta.to_ascii_lowercase().starts_with("image/")
-    {
-        return Ok(json!({ "type": "image", "data": b64, "mime": meta }));
-    }
-    Err(rpc_err(
-        proto::ErrorCode::InvalidArguments,
-        "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
-    ))
-}
-
-fn mention_block(path: &str, name: Option<&str>, mime: Option<&str>) -> J {
-    let mut block = json!({ "type": "mention", "path": path });
-    if let Some(name) = name.filter(|s| !s.is_empty()) {
-        block["name"] = J::String(name.to_string());
-    }
-    if let Some(mime) = mime.filter(|s| !s.is_empty()) {
-        block["mime"] = J::String(mime.to_string());
-    }
-    block
-}
-
-/// Ordered text, attachments & content parts → (ordered content blocks, image blocks).
-/// File paths become typed `mention` reference blocks (path, name, mime) without reading disk
-/// contents; image paths are policy-checked and size-capped; video/audio inputs are rejected
-/// with a structured unsupported error when no capable backend/model exists.
-async fn build_ordered_input(
-    conn: &Conn,
-    text: &str,
-    list: &[proto::Attachment],
-    content: &[proto::ContentPart],
-) -> Result<(Vec<J>, Vec<J>), proto::RpcError> {
-    let mut blocks = vec![];
-    let mut images = vec![];
-    if !text.is_empty() {
-        blocks.push(json!({ "type": "text", "text": text }));
-    }
-    for a in list {
-        if let Some(kind) = a.media_kind() {
-            return Err(reject_media(kind, "attachment"));
-        }
-        if let Some(data) = &a.data {
-            if a.kind == Some(proto::AttachmentKind::File) {
-                return Err(rpc_err(proto::ErrorCode::InvalidArguments, "file attachment requires `path`"));
-            }
-            let img = json!({
-                "type": "image",
-                "data": data,
-                "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()),
-            });
-            images.push(img.clone());
-            blocks.push(img);
-            continue;
-        }
-        if let Some(url) = &a.url
-            && a.path.is_none()
-        {
-            let img = image_block_from_url(url)?;
-            images.push(img.clone());
-            blocks.push(img);
-            continue;
-        }
-        let Some(p) = &a.path else {
-            return Err(rpc_err(proto::ErrorCode::InvalidArguments, "attachment requires `path`, `data`, or `url`"));
-        };
-        if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(std::path::Path::new(p)) {
-            let img = read_policy_image(conn, p).await?;
-            let block = json!({ "type": "image", "data": img.data, "mime": img.mime });
-            images.push(block.clone());
-            blocks.push(block);
-        } else {
-            blocks.push(mention_block(p, a.name.as_deref(), a.mime.as_deref()));
-        }
-    }
-    for part in content {
-        if let Some(kind) = part.media_kind() {
-            return Err(reject_media(kind, "content part"));
-        }
-        match part {
-            proto::ContentPart::Text { text: t } => {
-                if !t.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": t }));
-                }
-            }
-            proto::ContentPart::Video { .. } | proto::ContentPart::Audio { .. } => {
-                unreachable!("audio/video content parts are handled by media_kind()")
-            }
-            proto::ContentPart::Image { data, mime, url, path } => {
-                let block = if let Some(d) = data {
-                    json!({
-                        "type": "image",
-                        "data": d,
-                        "mime": mime.clone().unwrap_or_else(|| "image/png".into()),
-                    })
-                } else if let Some(p) = path {
-                    let img = read_policy_image(conn, p).await?;
-                    json!({ "type": "image", "data": img.data, "mime": img.mime })
-                } else if let Some(u) = url {
-                    image_block_from_url(u)?
-                } else {
-                    return Err(rpc_err(
-                        proto::ErrorCode::InvalidArguments,
-                        "image content part requires `data`, `path`, or `url`",
-                    ));
-                };
-                images.push(block.clone());
-                blocks.push(block);
-            }
-            proto::ContentPart::File { path, mime, name } => {
-                blocks.push(mention_block(path, name.as_deref(), mime.as_deref()));
-            }
-        }
-    }
-    Ok((blocks, images))
-}
-
-async fn build_input_opts(
-    conn: &Conn,
-    text: &str,
-    attachments: &[proto::Attachment],
-    content: &[proto::ContentPart],
-) -> Result<J, proto::RpcError> {
-    let (blocks, images) = build_ordered_input(conn, text, attachments, content).await?;
-    let mut opts = json!({
-        "images": images,
-        "source": if conn.is_owner() { "rpc" } else { "peer" },
-    });
-    if !blocks.is_empty() {
-        opts["content"] = json!(blocks);
-    }
-    Ok(opts)
-}
-
-async fn dispatch_queue_input(conn: &Conn, host: &Host, p: &Option<J>, steer: bool) -> Result<J, proto::RpcError> {
-    let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
-    let qp: proto::QueueInputParams = params_req(p).map_err(invalid)?;
-    resolve_session_target(conn, qp.session_id.as_deref(), None).await?;
-    let cancel = super::request_cancel();
-    let session_cancel = host.session_cancel_token();
-    let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
-    if op_cancel.is_cancelled() {
-        return Err(rpc_err(proto::ErrorCode::Cancelled, "cancelled"));
-    }
-    let opts = build_input_opts(conn, &qp.text, &qp.attachments, &qp.content).await?;
-    let res = if steer {
-        host.steer_with_cancel(&qp.text, opts, op_cancel.clone()).await
-    } else {
-        host.follow_up_with_cancel(&qp.text, opts, op_cancel.clone()).await
-    };
-    match res {
-        Ok(()) => Ok(ok()),
-        Err(_) if op_cancel.is_cancelled() => Err(rpc_err(proto::ErrorCode::Cancelled, "cancelled")),
-        Err(e) => Err(super::failure(e)),
-    }
-}
-
-use mare_host::session_state::{PendingPrompt, prompt_content_fingerprint};
-use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
-
 fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("id").and_then(J::as_str) {
+    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
         *conn.session_id.borrow_mut() = Some(id.to_string());
     }
 }
@@ -430,7 +60,7 @@ fn finish_session_switch(
     activations: &mut Vec<PendingActivation>,
 ) {
     track_active_session(conn, info);
-    if subscribe != Some(false) {
+    if subscribe != Some(false) && access::events_stream_allowed(conn) {
         let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
         let (_, cur_epoch) = host.kernel.event_log().session_identity();
         let filter = conn.default_filter.borrow().clone();
@@ -441,15 +71,28 @@ fn finish_session_switch(
     }
 }
 
+fn maybe_finish_session_switch(
+    conn: &Rc<Conn>,
+    host: &Arc<Host>,
+    service: &str,
+    operation: &str,
+    arguments: Option<&J>,
+    value: &J,
+    activations: &mut Vec<PendingActivation>,
+) {
+    if service == "session" && matches!(operation, "create" | "load" | "fork") {
+        let subscribe = arguments.and_then(|a| a.get("subscribe")).and_then(J::as_bool);
+        finish_session_switch(conn, host, value, subscribe, activations);
+    }
+}
+
 fn handle_events_subscribe(
     conn: &Rc<Conn>,
     host: &Arc<Host>,
     ep: proto::EventsSubscribeParams,
     activations: &mut Vec<PendingActivation>,
 ) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
-    if !conn.allowed(methods::EVENTS_SUBSCRIBE) {
-        return Err(proto::RpcError::coded("denied", "`events.subscribe` is not allowed on this connection"));
-    }
+    access::check_events_subscribe(conn, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
     let current_open = host.kernel.event_log().session_identity().0;
     if let Some(ref requested) = ep.session_id
         && current_open.as_deref() != Some(requested.as_str())
@@ -502,7 +145,7 @@ async fn handle(
     let internal = super::failure;
     let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     // Domain operations are derived from service contracts; the protocol layer knows no names.
-    if !ALL_METHODS.contains(&method)
+    if !has_method(method)
         && let Some((service, operation)) = method.split_once('.')
         && conn.host.kernel.service_method(service, operation).is_some()
     {
@@ -513,7 +156,9 @@ async fn handle(
             ));
         }
         let arguments = p.clone().unwrap_or_else(|| json!({}));
-        return super::services::call(conn, service, operation, arguments).await;
+        let value = super::services::call(conn, service, operation, arguments.clone()).await?;
+        maybe_finish_session_switch(conn, host, service, operation, Some(&arguments), &value, activations);
+        return Ok(value);
     }
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
@@ -524,15 +169,24 @@ async fn handle(
             ),
         ));
     }
-    if !ALL_METHODS.contains(&method) {
+    if !has_method(method) {
         return Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{method}`")));
     }
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
         return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection not initialized; call `initialize` first"));
     }
     match method {
+        methods::SERVICES_CALL => {
+            let value = super::services::handle(conn, method, p).await?;
+            if let Some(obj) = p.as_ref().and_then(J::as_object)
+                && let (Some(svc), Some(op)) =
+                    (obj.get("service").and_then(J::as_str), obj.get("method").and_then(J::as_str))
+            {
+                maybe_finish_session_switch(conn, host, svc, op, obj.get("arguments"), &value, activations);
+            }
+            Ok(value)
+        }
         methods::SERVICES_LIST
-        | methods::SERVICES_CALL
         | methods::SERVICES_REGISTER
         | methods::SERVICES_UNREGISTER
         | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,
@@ -616,12 +270,9 @@ async fn handle(
             }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
-            let session = call_service(host, "session", "info", vec![])
-                .await
-                .ok()
-                .map(|info| wire_session_json(host, info))
-                .and_then(|info| serde_json::from_value::<proto::SessionInfo>(info).ok())
-                .filter(|s| s.id.is_some());
+            if let Ok(info) = call_service(host, "session", "info", vec![]).await {
+                track_active_session(conn, &info);
+            }
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
                 super::services::withdraw_all(conn).await;
@@ -631,60 +282,16 @@ async fn handle(
                 super::providers::withdraw_all(conn).await;
             }
             let mut methods: Vec<String> =
-                ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
+                protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
-            let session_id = session.as_ref().and_then(|s| s.id.clone());
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
                 capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
-                session,
-                session_id,
+                session_id: conn.session_id.borrow().clone(),
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
-        methods::SESSION_NEW => {
-            let sp: proto::SessionNewParams = params(p).map_err(invalid)?;
-            super::call_service_committing(host, "session", "new", vec![]).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, sp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_RESUME => {
-            let sp: proto::SessionResumeParams = params_req(p).map_err(invalid)?;
-            // a selector that names no session, several, or an archived one is the caller's
-            // argument error and keeps its message; anything else stays masked as internal
-            // the matches it lists (titles, short ids) are what `session.list` shows: a caller
-            // without that grant hears only that the selector needs fixing
-            let path = resolve_session(host, &sp.session, conn.is_owner(), false).await.map_err(|e| match e
-                .downcast_ref::<SelectorError>(
-            ) {
-                Some(err) if super::services::permits(conn, "session", "list") => invalid(err.detail.clone()),
-                Some(err) => invalid(err.plain.clone()),
-                None => internal(e),
-            })?;
-            super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, sp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_FORK => {
-            let fp: proto::SessionForkParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, fp.session_id.as_deref(), None).await?;
-            let args = match fp.before_entry {
-                Some(id) => vec![J::String(id)],
-                None => vec![J::Null, J::Bool(true)],
-            };
-            super::call_service_committing(host, "session", "fork", args).await?;
-            let info = super::committed_session_info(host).await?;
-            finish_session_switch(conn, host, &info, fp.subscribe, activations);
-            Ok(info)
-        }
-        methods::SESSION_SEARCH_SESSIONS
-        | methods::SESSION_SEARCH_EVENTS
-        | methods::SESSION_READ_EVENT
-        | methods::SESSION_TRACE_SESSION
-        | methods::SESSION_TRACE_EVENT => super::history::query(host, method, p).await,
         methods::WORKSPACE_GET => {
             let wp: proto::WorkspaceGetParams = params_req(p).map_err(invalid)?;
             let target = resolve_workspace_host(conn, &wp.cwd)?;
@@ -701,530 +308,8 @@ async fn handle(
             target.set_workspace_trust(wp.trusted, wp.save.unwrap_or(true)).await.map_err(internal)?;
             Ok(json!({}))
         }
-        methods::PROMPT_TRY => {
-            let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
-            if pp.expected_epoch.as_deref().is_some_and(|e| e.trim().is_empty()) {
-                return Err(invalid("expected_epoch must not be empty".into()));
-            }
-            if conn.is_owner() && !host.supports_abort_turn() {
-                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
-            }
-            if conn.output_lost.get() {
-                return Err(rpc_err(proto::ErrorCode::Internal, "RPC output disconnected"));
-            }
-            let current = SessionIdentity::current(host).await;
-            let matches_id = current.as_ref().map(|c| c.id.as_str()) == Some(pp.session_id.as_str());
-            let matches_epoch = pp
-                .expected_epoch
-                .as_deref()
-                .is_none_or(|exp| current.as_ref().map(|c| c.session_epoch.as_str()) == Some(exp));
-            if !matches_id || !matches_epoch {
-                return Ok(serde_json::to_value(proto::TryPromptResult::Stale).unwrap_or(J::Null));
-            }
-            let internal_gen = current.as_ref().and_then(|c| c.generation.clone()).unwrap_or_default();
-            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[]).await?;
-            let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
-            if !blocks.is_empty() {
-                options["content"] = json!(blocks);
-            }
-            options["images"] = json!(images);
-            if let Some(obj) = options.as_object_mut() {
-                obj.remove("peer_message");
-            }
-            if !conn.is_owner() {
-                options["source"] = json!("peer");
-            } else if options.get("source").is_none() {
-                options["source"] = json!("rpc");
-            }
-            super::call_service_scoped(
-                host,
-                "agent",
-                "try_prompt",
-                vec![J::String(pp.text), json!({"session_id": pp.session_id, "generation": internal_gen}), options],
-                true,
-            )
-            .await
-        }
-        methods::SESSION_TRANSITION => {
-            let mut input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
-            let reject_attachment = |content: &J| -> Result<(), proto::RpcError> {
-                if let Some(arr) = content.as_array() {
-                    for b in arr {
-                        if b.get("type").and_then(J::as_str) == Some("image")
-                            && b.get("attachment").is_some_and(|v| !v.is_null())
-                        {
-                            return Err(rpc_err(
-                                proto::ErrorCode::InvalidArguments,
-                                "external transition content cannot specify internal image `attachment`",
-                            ));
-                        }
-                    }
-                }
-                Ok(())
-            };
-            if let Some(initial) = input.spec.get_mut("initial").and_then(J::as_object_mut) {
-                if let Some(content) = initial.get("content") {
-                    reject_attachment(content)?;
-                }
-                if !conn.is_owner() && matches!(initial.get("kind").and_then(J::as_str), None | Some("input")) {
-                    initial.insert("source".into(), json!("peer"));
-                }
-            }
-            if let Some(messages) = input.spec.get_mut("messages").and_then(J::as_array_mut) {
-                for m in messages.iter_mut() {
-                    if let Some(obj) = m.as_object_mut() {
-                        if let Some(content) = obj.get("content") {
-                            reject_attachment(content)?;
-                        }
-                        if !conn.is_owner() {
-                            obj.insert("source".into(), json!("peer"));
-                        }
-                    }
-                }
-            }
-            let current = SessionIdentity::current(host).await;
-            let matches_id = current.as_ref().map(|c| c.id.as_str()) == Some(input.expected.session_id.as_str());
-            let matches_epoch = input
-                .expected
-                .session_epoch
-                .as_deref()
-                .is_none_or(|exp| current.as_ref().map(|c| c.session_epoch.as_str()) == Some(exp));
-            if !matches_id || !matches_epoch {
-                return Ok(serde_json::to_value(proto::mutation::TransitionReceipt::Stale).unwrap_or(J::Null));
-            }
-            let pre_epoch = current.as_ref().map(|c| c.session_epoch.clone());
-            let mut opts = json!({
-                "session_id": input.expected.session_id,
-                "generation": current.as_ref().and_then(|c| c.generation.clone()),
-            });
-            if input.defer {
-                opts["defer"] = J::Bool(true);
-            }
-            let mut res = super::call_service_committing(host, "session", "transition", vec![input.spec, opts]).await?;
-            let (_, post_epoch) = host.kernel.event_log().session_identity();
-            if let Some(obj) = res.as_object_mut() {
-                if let Some(src) = obj.get_mut("source").and_then(J::as_object_mut) {
-                    src.remove("generation");
-                    if let Some(ep) = &pre_epoch {
-                        src.insert("session_epoch".into(), J::String(ep.clone()));
-                    }
-                }
-                if let Some(tgt) = obj.get_mut("target").and_then(J::as_object_mut) {
-                    tgt.remove("generation");
-                    tgt.insert("session_epoch".into(), J::String(post_epoch));
-                }
-            }
-            Ok(res)
-        }
-        methods::SESSION_REWIND => {
-            let rp: proto::SessionRewindParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, rp.session_id.as_deref(), None).await?;
-            let before = rp.before_entry.map(J::String).unwrap_or(J::Null);
-            let mut opts = serde_json::Map::new();
-            if let Some(text) = rp.text {
-                opts.insert("text".into(), J::String(text));
-            }
-            if rp.summarize {
-                opts.insert("summarize".into(), J::Bool(true));
-            }
-            let lua = host.lua();
-            let mut mv = mlua::MultiValue::new();
-            mv.push_back(json_to_lua(lua, &before).map_err(|e| internal(e.into()))?);
-            mv.push_back(json_to_lua(lua, &J::Object(opts)).map_err(|e| internal(e.into()))?);
-            let req_cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let mut r = match mare_shared::cancel::or_cancel_both(
-                host.call_service("session", "rewind", mv),
-                &req_cancel,
-                Some(&session_cancel),
-            )
-            .await
-            {
-                Ok(res) => res.map_err(|e| internal(coded(lua, e)))?,
-                Err(_) => {
-                    return Err(proto::RpcError::core(proto::ErrorCode::Cancelled, "`session.rewind` cancelled"));
-                }
-            };
-            match r.pop_front() {
-                Some(mlua::Value::Nil) | None => {
-                    let err = r
-                        .pop_front()
-                        .map(|v| lua_to_json(lua, v))
-                        .transpose()
-                        .map_err(|e| internal(e.into()))?
-                        .unwrap_or(J::Null);
-                    let detail = r
-                        .pop_front()
-                        .map(|v| lua_to_json(lua, v))
-                        .transpose()
-                        .map_err(|e| internal(e.into()))?
-                        .filter(|v| !v.is_null());
-                    let msg = err.as_str().map(str::to_owned).unwrap_or_else(|| "session.rewind failed".to_owned());
-                    let code = if detail.as_ref().and_then(|d| d.get("rewound")).and_then(|v| v.as_bool()) == Some(true)
-                    {
-                        "unavailable"
-                    } else if msg.contains("turn is running") {
-                        "busy"
-                    } else if msg.contains("no such session entry") {
-                        "invalid_arguments"
-                    } else {
-                        "internal"
-                    };
-                    let mut rpc = proto::RpcError::coded(code, msg);
-                    if let Some(data) = detail {
-                        rpc = rpc.with_data(data);
-                    }
-                    Err(rpc)
-                }
-                Some(v) => lua_to_json(lua, v).map(|j| wire_session_json(host, j)).map_err(|e| internal(e.into())),
-            }
-        }
-        methods::PROMPT => {
-            let cancel = super::request_cancel();
-            let session_cancel = host.session_cancel_token();
-            let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
-            let targeted_identity = if pp.session_id.is_some() {
-                mare_shared::cancel::or_cancel_both(
-                    resolve_session_target(conn, pp.session_id.as_deref(), None),
-                    &cancel,
-                    Some(&session_cancel),
-                )
-                .await
-                .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))??
-            } else {
-                None
-            };
-            if let Some(rid) = &pp.request_id
-                && rid.len() > PROMPT_REQUEST_ID_MAX_BYTES
-            {
-                return Err(invalid(format!(
-                    "requestId is {} bytes; at most {PROMPT_REQUEST_ID_MAX_BYTES} are allowed",
-                    rid.len()
-                )));
-            }
-            // An empty id cannot be retry-safe (it would dedupe nothing), and the schema says
-            // `minLength: 1`: refuse it like an oversized one instead of running unkeyed.
-            if pp.request_id.as_deref() == Some("") {
-                return Err(invalid("requestId must not be empty".to_string()));
-            }
-            let check_open = || {
-                if conn.closed.get() || cancel.is_cancelled() || session_cancel.is_cancelled() {
-                    Err(proto::RpcError::coded("cancelled", "connection closed"))
-                } else {
-                    Ok(())
-                }
-            };
-            check_open()?;
-            // A replacement agent must support conditional abort before this connection may own
-            // a turn; falling back to a global abort could cancel an unrelated peer's turn.
-            if conn.is_owner() && !host.supports_abort_turn() {
-                return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
-            }
-            // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
-            // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
-            // block lifts with `session.new` / `session.resume`
-            let resume_err = mare_shared::cancel::or_cancel_both(
-                crate::headless::resume_error(host),
-                &cancel,
-                Some(&session_cancel),
-            )
-            .await
-            .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
-            if let Some(err) = resume_err {
-                return Err(proto::RpcError::coded(
-                    "unavailable",
-                    format!("startup blocked: {err} — session.new or session.resume can fix it"),
-                ));
-            }
-            check_open()?;
-            let validated_schema = match &pp.output_schema {
-                Some(raw) => {
-                    mare_shared::schema::OutputSchema::compile(raw.clone())
-                        .map_err(|e| invalid(format!("invalid outputSchema: {e}")))?;
-                    mare_shared::lua::json_to_lua_lossless(host.lua(), raw)
-                        .map_err(|e| invalid(format!("invalid outputSchema: {e}")))?;
-                    Some(raw.clone())
-                }
-                None => None,
-            };
-            // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
-            // answer's turn instead of starting another turn
-            // the session (id + generation) the idempotency record is keyed to; the agent admits
-            // the prompt only into that same session (`expected_session`), so a `session.new`
-            // racing ahead of admission can't run it in one session and record it in another
-            let mut expected_session: Option<J> = None;
-            let pending_key = match pp.request_id.as_deref() {
-                Some(rid) => {
-                    let identity = match targeted_identity {
-                        Some(id) => Some(id),
-                        None => mare_shared::cancel::or_cancel_both(
-                            SessionIdentity::current(host),
-                            &cancel,
-                            Some(&session_cancel),
-                        )
-                        .await
-                        .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?,
-                    };
-                    let sid = identity.as_ref().map(|i| i.id.clone()).unwrap_or_default();
-                    expected_session = identity.as_ref().and_then(SessionIdentity::expected_session);
-                    check_open()?;
-                    let content = serde_json::to_string(&json!({
-                        "text": pp.text,
-                        "attachments": pp.attachments,
-                        "content": pp.content,
-                        "outputSchema": validated_schema,
-                    }))
-                    .unwrap_or_default();
-                    let fingerprint = prompt_content_fingerprint(&content);
-                    drop(content);
-                    if let Some((prev_fp, prev)) = host.prompt_receipts.get(&sid, rid) {
-                        if prev_fp != fingerprint {
-                            return Err(proto::RpcError::coded(
-                                "request_id_conflict",
-                                format!("requestId {rid:?} was already used for a different prompt"),
-                            ));
-                        }
-                        return Ok(prev);
-                    }
-                    let existing_pending = host.prompt_receipts.get_pending(&sid, rid);
-                    if let Some(pending) = existing_pending {
-                        if pending.fingerprint != fingerprint {
-                            return Err(proto::RpcError::coded(
-                                "request_id_conflict",
-                                format!("requestId {rid:?} was already used for a different prompt"),
-                            ));
-                        }
-                        loop {
-                            if let Some(res) = pending.result.borrow().as_ref() {
-                                return res.clone();
-                            }
-                            tokio::select! {
-                                biased;
-                                _ = cancel.cancelled() => {
-                                    return Err(proto::RpcError::coded("cancelled", "connection closed"));
-                                }
-                                _ = pending.notify.notified() => {}
-                            }
-                        }
-                    }
-                    let pending = Rc::new(PendingPrompt {
-                        fingerprint,
-                        notify: Rc::new(tokio::sync::Notify::new()),
-                        result: RefCell::new(None),
-                    });
-                    host.prompt_receipts.insert_pending(sid.clone(), rid.to_string(), pending.clone());
-                    Some((sid, rid.to_string(), fingerprint, pending))
-                }
-                None => None,
-            };
-            struct PendingGuard {
-                host: Arc<Host>,
-                key: Option<(String, String, [u8; 32], Rc<PendingPrompt>)>,
-            }
-            impl Drop for PendingGuard {
-                fn drop(&mut self) {
-                    if let Some((sid, rid, _, pending)) = self.key.take() {
-                        self.host.prompt_receipts.remove_pending(&sid, &rid);
-                        if pending.result.borrow().is_none() {
-                            *pending.result.borrow_mut() =
-                                Some(Err(proto::RpcError::core(proto::ErrorCode::Cancelled, "connection closed")));
-                        }
-                        pending.notify.notify_waiters();
-                    }
-                }
-            }
-            let pending_guard = PendingGuard { host: host.clone(), key: pending_key.clone() };
-            let make_dup = |v: &J| {
-                let mut first = v.clone();
-                if let Some(o) = first.as_object_mut() {
-                    o.remove("result");
-                    o.insert("duplicate".into(), J::Bool(true));
-                }
-                first
-            };
-            let remember_key = pending_key.as_ref().map(|(sid, rid, fp, _)| (sid.clone(), rid.clone(), *fp));
-            let remember_host = host.clone();
-            let remember = move |v: &J| {
-                if let Some((sid, rid, fingerprint)) = &remember_key {
-                    let first = make_dup(v);
-                    remember_host.prompt_receipts.insert(sid.clone(), rid.clone(), *fingerprint, first);
-                }
-            };
-            let resolve_pending_ok = {
-                let pending = pending_key.as_ref().map(|(_, _, _, p)| p.clone());
-                move |v: &J| {
-                    if let Some(p) = &pending {
-                        let dup = make_dup(v);
-                        *p.result.borrow_mut() = Some(Ok(dup));
-                        p.notify.notify_waiters();
-                    }
-                }
-            };
-            let resolve_pending_err = {
-                let pending = pending_key.as_ref().map(|(_, _, _, p)| p.clone());
-                move |e: &proto::RpcError| {
-                    if let Some(p) = &pending {
-                        *p.result.borrow_mut() = Some(Err(e.clone()));
-                        p.notify.notify_waiters();
-                    }
-                }
-            };
-            let mut opts = build_input_opts(conn, &pp.text, &pp.attachments, &pp.content).await?;
-            let text = pp.text;
-            // the agent tags every event of this run with the turn id (`agent/start`)
-            let turn_id = new_turn_id();
-            opts["turn_id"] = json!(turn_id);
-            if let Some(schema) = validated_schema {
-                opts["output_schema"] = schema;
-            }
-            if let Some(expected) = expected_session {
-                opts["expected_session"] = expected;
-            }
-            if !pp.wait {
-                opts["wait"] = J::Bool(false);
-            } else if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
-                return Err(rpc_err(proto::ErrorCode::Internal, "RPC output disconnected"));
-            }
-            let prompt_err = |r: &J| {
-                let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
-                // classified by the kind the agent gave, never by the text: a failure whose text
-                // happens to mention output_schema stays internal
-                let is_invalid = r.get("error_kind").and_then(J::as_str) == Some("invalid");
-                if is_invalid {
-                    rpc_err(proto::ErrorCode::InvalidArguments, msg.replace("output_schema", "outputSchema"))
-                } else {
-                    // only refusals the agent marked as the caller's to act on keep their message
-                    // (retry later, re-read the session, drop the media); anything else — a
-                    // failed queue write, a poisoned session — is internal and stays masked
-                    match r.get("error_kind").and_then(J::as_str) {
-                        Some(kind @ ("busy" | "stale_session" | "unsupported")) => proto::RpcError::coded(kind, msg),
-                        _ => rpc_err(proto::ErrorCode::Internal, msg),
-                    }
-                }
-            };
-
-            struct ListenerGuard(Option<mlua::Function>);
-            impl Drop for ListenerGuard {
-                fn drop(&mut self) {
-                    if let Some(release) = self.0.take()
-                        && let Err(e) = release.call::<()>(())
-                    {
-                        tracing::warn!("agent/commit listener: {e}");
-                    }
-                }
-            }
-            let committed = Rc::new(Cell::new(false));
-            let c_committed = committed.clone();
-            let c_remember = remember.clone();
-            let c_resolve = resolve_pending_ok.clone();
-            let c_turn_id = turn_id.clone();
-            let c_wait = pp.wait;
-            let c_fn = host
-                .lua()
-                .create_function(move |_, args: mlua::MultiValue| {
-                    let Some(mlua::Value::Table(tbl)) = args.front() else {
-                        return Ok(mlua::Value::Nil);
-                    };
-                    let ev_turn_id: Option<String> = tbl.get("turn_id").ok();
-                    if ev_turn_id.as_deref() != Some(c_turn_id.as_str()) {
-                        return Ok(mlua::Value::Nil);
-                    }
-                    c_committed.set(true);
-                    let kind: Option<String> = tbl.get("kind").ok();
-                    if kind.as_deref() == Some("queued") {
-                        let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
-                            .unwrap_or(J::Null);
-                        c_remember(&v);
-                        c_resolve(&v);
-                    } else if kind.as_deref() == Some("started") && c_wait {
-                        let v = json!({ "started": true, "queued": false, "turnId": c_turn_id });
-                        c_remember(&v);
-                        c_resolve(&v);
-                    }
-                    Ok(mlua::Value::Nil)
-                })
-                .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
-            // a listener of the connection's fiber (CK-3 step 4)
-            let c_release = super::tree_hooks::connection_table(conn)
-                .and_then(|c_ctx| {
-                    host.kernel.host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
-                })
-                .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
-            // owned from registration on: a cancel that aborts the task before its first poll
-            // drops the unpolled future, and with it this guard
-            let c_guard = ListenerGuard(Some(c_release));
-
-            let h = host.clone();
-            let t = text;
-            let wait = pp.wait;
-            let task_cancel = cancel.clone();
-            let task_committed = committed.clone();
-            let (tx, mut rx) = tokio::sync::oneshot::channel();
-            let task = tokio::task::spawn_local(async move {
-                let _c_guard = c_guard;
-                let _pending_guard = pending_guard;
-                let res = tokio::select! {
-                    biased;
-                    _ = async {
-                        task_cancel.cancelled().await;
-                        if task_committed.get() {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
-                        let err = proto::RpcError::coded("cancelled", "connection closed");
-                        resolve_pending_err(&err);
-                        let _ = tx.send(Err(err));
-                        return;
-                    }
-                    res = h.prompt(&t, opts) => res,
-                };
-                let out = match res {
-                    Ok(ref val) if val.get("rejected").and_then(J::as_bool) == Some(true) => {
-                        let err = prompt_err(val);
-                        resolve_pending_err(&err);
-                        Err(err)
-                    }
-                    Ok(val) => {
-                        if val.get("queued").and_then(J::as_bool) == Some(true) {
-                            let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
-                                .unwrap_or(J::Null);
-                            remember(&v);
-                            resolve_pending_ok(&v);
-                            Ok(v)
-                        } else if !wait {
-                            let actual_turn_id = val.get("turn_id").and_then(J::as_str).unwrap_or(&turn_id).to_string();
-                            let v = json!({ "started": true, "queued": false, "turnId": actual_turn_id });
-                            remember(&v);
-                            resolve_pending_ok(&v);
-                            Ok(v)
-                        } else {
-                            let v = json!({ "started": true, "queued": false, "result": val, "turnId": turn_id });
-                            remember(&v);
-                            resolve_pending_ok(&v);
-                            Ok(v)
-                        }
-                    }
-                    Err(e) => {
-                        let err = internal(e);
-                        resolve_pending_err(&err);
-                        Err(err)
-                    }
-                };
-                let _ = tx.send(out);
-            });
-            #[cfg(test)]
-            run_test_prompt_spawned_hook(&cancel);
-            tokio::select! {
-                biased;
-                res = &mut rx => res.unwrap_or_else(|_| Err(rpc_err(proto::ErrorCode::Internal, "prompt task dropped"))),
-                _ = cancel.cancelled() => {
-                    if !committed.get() {
-                        task.abort();
-                    }
-                    Err(proto::RpcError::coded("cancelled", "connection closed"))
-                }
-            }
-        }
+        methods::PROMPT_TRY => prompt_cache::prompt_try(conn, host, p).await,
+        methods::PROMPT => prompt_cache::prompt(conn, host, p).await,
         methods::STEER => dispatch_queue_input(conn, host, p, true).await,
         methods::FOLLOW_UP => dispatch_queue_input(conn, host, p, false).await,
         methods::ABORT => {
@@ -1239,10 +324,12 @@ async fn handle(
                 }
             })?;
             let replayed = reply.get("replayed").and_then(J::as_bool) == Some(true);
+            let side_only = reply.get("side_only").and_then(J::as_bool) == Some(true);
             if let Some(obj) = reply.as_object_mut() {
                 obj.remove("replayed");
+                obj.remove("side_only");
             }
-            if !replayed {
+            if !replayed && !side_only {
                 conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
                 conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
             }
@@ -1276,36 +363,6 @@ async fn handle(
             mare_binding::state_namespace::compare_exchange(host.lua(), p.clone().unwrap_or(J::Null), None).await,
         )
         .map_err(|e| internal(e.into())),
-        methods::SESSION_MESSAGES => {
-            let st: proto::SessionTargetParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, st.session_id.as_deref(), None).await?;
-            let m = call_service(host, "agent", "messages", vec![]).await.map_err(internal)?;
-            let messages = match m {
-                J::Array(a) => a,
-                _ => vec![],
-            };
-            Ok(serde_json::to_value(proto::SessionMessagesResult { messages }).unwrap_or(J::Null))
-        }
-        methods::SESSION_ENTRIES => {
-            let st: proto::SessionTargetParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, st.session_id.as_deref(), None).await?;
-            let e = call_service(host, "session", "entries", vec![]).await.map_err(internal)?;
-            let leaf = call_service(host, "session", "leaf", vec![]).await.map_err(internal)?;
-            let entries = match e {
-                J::Array(a) => a,
-                _ => vec![],
-            };
-            let leaf = leaf.as_str().map(str::to_string);
-            Ok(serde_json::to_value(proto::SessionEntriesResult { entries, leaf }).unwrap_or(J::Null))
-        }
-        methods::SESSION_RECORD => {
-            let rp: proto::SessionRecordParams = params_req(p).map_err(invalid)?;
-            super::records::write(conn, rp).await
-        }
-        methods::SESSION_RECORDS => {
-            let rp: proto::SessionRecordsParams = params_req(p).map_err(invalid)?;
-            super::records::read(conn, rp).await
-        }
         methods::MODELS_LIST => {
             let m = call_service(host, "llm", "models", vec![]).await.map_err(internal)?;
             let cur = call_service(host, "llm", "current", vec![]).await.unwrap_or(J::Null);
@@ -1315,28 +372,6 @@ async fn handle(
             };
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
-        }
-        methods::WEB_REGISTER => {
-            let wp: proto::WebBackendParams = params_req(p).map_err(invalid)?;
-            validate_registration_scope(conn, wp.scope, wp.session_id.as_deref()).await?;
-            super::web::register(conn, wp).await.map_err(internal)?;
-            Ok(ok())
-        }
-        methods::WEB_UNREGISTER => {
-            let wp: proto::WebBackendParams = params_req(p).map_err(invalid)?;
-            validate_registration_scope(conn, wp.scope, wp.session_id.as_deref()).await?;
-            super::web::unregister(conn, wp).await.map_err(internal)?;
-            Ok(ok())
-        }
-        methods::ENTRY_RENDERER => {
-            let ep: proto::EntryRendererParams = params_req(p).map_err(invalid)?;
-            register_entry_renderer(conn, ep).await?;
-            Ok(json!({ "ok": true }))
-        }
-        methods::MARKDOWN_REGISTER_TRANSFORM => {
-            let tp: proto::MarkdownRegisterTransformParams = params(p).map_err(invalid)?;
-            let id = register_markdown_transform(conn, tp).await?;
-            Ok(serde_json::to_value(proto::MarkdownRegisterTransformResult { ok: true, id }).unwrap_or(J::Null))
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
@@ -1384,14 +419,6 @@ async fn handle(
             let removed = unregister_tools(conn, up.ids).await?;
             Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
-        methods::PEER_CLIENT_LIST
-        | methods::PEER_CLIENT_CONNECT
-        | methods::PEER_CLIENT_INFO
-        | methods::PEER_CLIENT_STATUS
-        | methods::PEER_CLIENT_SEND
-        | methods::PEER_CLIENT_WAIT_MESSAGE
-        | methods::PEER_CLIENT_WAIT_IDLE
-        | methods::PEER_CLIENT_CLOSE => peer_client::handle(conn, method, p).await,
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
@@ -1399,8 +426,7 @@ async fn handle(
                 pid: std::process::id(),
                 cwd: host.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                allowed: ALL_METHODS
-                    .iter()
+                allowed: protocol_methods()
                     .filter(|m| conn.allowed(m))
                     .map(|s| s.to_string())
                     .chain(super::services::operations(conn))
@@ -1411,26 +437,9 @@ async fn handle(
         }
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
-            let notify_when_idle = mp.notify_when_idle;
             let status =
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
-            // Invalid/refused messages must not leave an idle subscription behind.
-            if notify_when_idle {
-                conn.idle_waiters.set(conn.idle_waiters.get().saturating_add(1));
-            }
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
-        }
-        methods::PEER_IDLE_SUBSCRIBE => {
-            let params: proto::PeerIdleSubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::subscribe_idle(conn, params).await.map_err(|(code, message)| proto::RpcError::coded(code, message))
-        }
-        methods::PEER_IDLE_UNSUBSCRIBE => {
-            let params: proto::PeerIdleUnsubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::unsubscribe_idle(conn, params).map_err(|(code, message)| proto::RpcError::coded(code, message))
-        }
-        methods::PEER_NOTIFY_WHEN_IDLE => {
-            conn.idle_waiters.set(conn.idle_waiters.get() + 1);
-            Ok(ok())
         }
         methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
@@ -1463,7 +472,7 @@ type PromptSpawnedHook = Box<dyn Fn(&tokio_util::sync::CancellationToken) + Send
 static TEST_PROMPT_SPAWNED_HOOK: std::sync::Mutex<Option<PromptSpawnedHook>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
-fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
+pub(super) fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
     let hook = TEST_PROMPT_SPAWNED_HOOK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = hook.as_ref() {
         f(cancel);

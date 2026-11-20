@@ -19,21 +19,23 @@ impl App {
         // a completion request still on its way is for the text just sent: it must not reopen
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
         self.completion.invalidate();
-        let elements = self.editor.take_submitted_elements();
+        let elements = self.ed().take_submitted_elements();
         let (images, image_markers) = self.take_images(&elements);
         self.dispatch(text, images, image_markers);
+        self.sync_editor_state();
     }
 
     /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
     /// images; a slash command or a `!cmd` goes through [`Self::submit`] like Enter instead.
     pub(super) fn send_special(&mut self, event: &'static str) {
-        let (text, elements) = self.editor.text_with_elements();
-        self.editor.clear();
+        let (text, elements) = self.ed().text_with_elements();
+        self.ed().clear();
         if is_command_or_shell(&text) {
-            self.editor.set_submitted_elements(elements);
+            self.ed().set_submitted_elements(elements);
             return self.submit(text);
         }
         if text.trim().is_empty() || self.refused_during_startup(&text) {
+            self.sync_editor_state();
             return;
         }
         self.history.record(&text);
@@ -41,5 +43,6 @@ impl App {
         self.completion.invalidate();
         let (images, image_markers) = self.take_images(&elements);
         self.emit(event, serde_json::json!({ "text": text, "images": images, "image_markers":image_markers }));
+        self.sync_editor_state();
     }
 }

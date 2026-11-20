@@ -421,11 +421,16 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 }
             }
 
+            #[derive(Clone)]
+            struct OpaqueUserData;
+            impl mlua::UserData for OpaqueUserData {}
+
             let lua = host.lua();
             let ctx = host.kernel.host_ctx().unwrap();
             lua.globals().set("proj_test_ctx", ctx).unwrap();
             let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
             lua.globals().set("proj_test_token", token).unwrap();
+            lua.globals().set("proj_test_opaque_ud", OpaqueUserData).unwrap();
 
             // 1. Policy hook with a nested function must fail-closed (`deny`) without calling callback.call.
             let vote_fn: Table = lua
@@ -439,17 +444,18 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 "{vote_fn:?}"
             );
 
-            // 2. Policy hook with a nested userdata must fail-closed (`deny`) without calling callback.call.
-            let vote_ud: Table = lua
-                .load(r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", tok = proj_test_token }, {} })"#)
-                .eval_async()
-                .await
-                .unwrap();
-            assert_eq!(vote_ud.get::<String>("decision").unwrap(), "deny");
-            assert!(
-                vote_ud.get::<String>("reason").unwrap().contains("argument conversion failed"),
-                "{vote_ud:?}"
-            );
+            // 2. Policy hook with a nested Token userdata or top-level non-Token userdata must fail-closed (`deny`).
+            for expr in [
+                r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", arguments = { tok = proj_test_token } }, {} })"#,
+                r#"return proj_test_ctx:get("policy"):decide("tool/before", { { name = "bash", ud = proj_test_opaque_ud }, {} })"#,
+            ] {
+                let vote_ud: Table = lua.load(expr).eval_async().await.unwrap();
+                assert_eq!(vote_ud.get::<String>("decision").unwrap(), "deny");
+                assert!(
+                    vote_ud.get::<String>("reason").unwrap().contains("argument conversion failed"),
+                    "{expr}: {vote_ud:?}"
+                );
+            }
 
             // 3. `tool/approval` projects its 3 JSON args and omits the 4th `cancel` Token userdata.
             let approval_fut = tokio::task::spawn_local({

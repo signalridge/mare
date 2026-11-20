@@ -180,6 +180,7 @@ return function(D)
 		S.last_state = nil -- the last {type="state"} record read: "running" | "closed"
 		S.crashed = nil -- the run that wrote this session last ended without a clean close
 		S.parent_session = nil
+		S.cwd = nil
 		S.created = mare.task.now()
 		S.id = mare.crypto.uuid()
 		S.generation = mare.crypto.uuid()
@@ -218,7 +219,7 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				id = S.id,
-				cwd = mare.cwd,
+				cwd = S.cwd or mare.cwd,
 				created = S.created or mare.task.now(),
 				parent_session = S.parent_session,
 			},
@@ -350,10 +351,11 @@ return function(D)
 	end
 
 	-- Open and durably stage a new fork without selecting its journal.
-	local function prepare_file(snapshot, lease)
+	local function prepare_file(snapshot, lease, opts)
 		if disabled then
 			return
 		end
+		local auxiliary = type(opts) == "table" and opts.auxiliary == true
 		snapshot.path = snapshot.planned
 		local stage = snapshot.planned:gsub("%.jsonl$", "") .. ".u1-" .. mare.crypto.uuid() .. ".jsonl"
 		local has_images = false
@@ -385,7 +387,7 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				id = snapshot.id,
-				cwd = mare.cwd,
+				cwd = snapshot.cwd or mare.cwd,
 				created = snapshot.created,
 				parent_session = snapshot.parent_session,
 			},
@@ -396,7 +398,10 @@ return function(D)
 		batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
 		-- All yielding attachment writes target the private staging directory. Reserve the final
 		-- JSONL and attachment directory only after staging, then install and publish without yield.
-		local f = mare.store.open(snapshot.planned, { create_new = true, defer_activation = true })
+		local f = mare.store.open(
+			snapshot.planned,
+			{ create_new = true, auxiliary = auxiliary, defer_activation = not auxiliary }
+		)
 		lease.target = f
 		if has_images then
 			f:install_staged_attachments(lease.stage)

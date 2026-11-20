@@ -318,9 +318,11 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             .unwrap();
         let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
         rpc.call_raw("initialize", json!({}), |_| json!(null));
+        let sid =
+            rpc.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
         let seed = rpc.call_raw("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
         assert!(seed["error"].is_null(), "{seed}");
-        let before = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+        let before = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         let options_before = rpc.call_raw("options.get", json!({}), |_| json!(null));
         let effort = if options_before["result"]["effort"] == "high" { "low" } else { "high" };
         let values = if succeeds {
@@ -339,7 +341,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             );
         }
         assert_eq!(traced_models(home.path()), ["faux/echo", "faux/echo"]);
-        let after = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+        let after = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         if succeeds {
             assert!(after.to_string().contains("RPC-SWITCH-SUMMARY"), "{after}");
             assert!(!after.to_string().contains(&"HISTORY ".repeat(100)), "{after}");
@@ -529,7 +531,7 @@ async fn resume_explicit_model_record_wins_over_conflicting_assistant_metadata()
             .await;
         setup(&h, base).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "S:load(TARGET)").await;
+        exec(&h, "S:load({ path = TARGET })").await;
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
         assert_eq!(
             eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
@@ -565,7 +567,7 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
             setup(&h, base).await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
             let (ok, error): (bool, String) =
-                eval(&h, "local ok, err = pcall(S.load, S, TARGET); return ok, tostring(err)").await;
+                eval(&h, "local ok, err = pcall(S.load, S, { path = TARGET }); return ok, tostring(err)").await;
             assert_eq!(ok, fits, "{error}");
             assert_eq!(
                 eval::<i64>(&h, "return #REQUEST_MODELS").await,

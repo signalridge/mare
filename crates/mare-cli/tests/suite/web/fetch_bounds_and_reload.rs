@@ -477,7 +477,7 @@ end }"#,
     let mut rpc = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
-    let owner = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
+    let owner = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let saved = rpc.call_raw("prompt", json!({ "text": "save the session", "wait": true }), |_| json!(null));
     assert!(saved["error"].is_null(), "{saved}");
     let url = format!("{}/redirect", server.base);
@@ -500,7 +500,7 @@ end }"#,
     }
     // status.get is exempt from the reload gate; its reply proves the single resume request was
     // read while cleanup was held, without discarding a premature resume response.
-    let resume_id = rpc.request("session.resume", json!({ "session": owner["id"] }));
+    let resume_id = rpc.request("session.load", json!({ "session_id": owner["session_id"] }));
     let status_id = rpc.request("status.get", json!({}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -574,13 +574,14 @@ end }"#,
     rpc.call("commands.run", json!({ "line": "/reload" }));
     rpc.call("abort", json!({}));
     let abort_ms = t0.elapsed().as_millis();
-    rpc.call("session.messages", json!({}));
+    let sid = rpc.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    rpc.call("agent.list_messages", json!({ "session_id": sid }));
     let info_ms = t0.elapsed().as_millis();
     // the reloaded faux provider plays its script from the start: this time the tool returns
     std::fs::write(home.path().join("reloaded"), "").unwrap();
     let next = rpc.call("prompt", json!({ "text": "again", "wait": true }));
     rpc.shutdown_and_wait();
     assert!(abort_ms < 2000, "abort waited for the reload: {abort_ms} ms");
-    assert!(info_ms >= 2500, "session.messages did not wait for the reload: {info_ms} ms");
+    assert!(info_ms >= 2500, "agent.list_messages did not wait for the reload: {info_ms} ms");
     assert_eq!(next["result"]["text"], "after the reload", "the next prompt runs: {next}");
 }

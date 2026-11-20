@@ -102,6 +102,33 @@ return function(D)
 		end
 		return ok, err
 	end
+	function session.add_record(_, _, kind, data, opts)
+		local lib = require("mare_lib")
+		if type(kind) ~= "string" or kind == "" then
+			lib.fail("invalid_arguments", "record kind must be a non-empty string")
+		end
+		if D.store.is_reserved_record_kind(kind) then
+			lib.fail("invalid_arguments", "session.add_record cannot write reserved internal kind: " .. kind)
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.add_record options must be a table")
+		end
+		opts = opts or {}
+		local sync = opts.sync == true
+		local persist = opts.persist == true
+		local item_id = D.store.new_id()
+		local ok, err = session.record(session, ctx, kind, data, {
+			id = item_id,
+			sync = sync,
+			persist = persist,
+			session_id = S.id,
+			generation = S.generation,
+		})
+		if not ok then
+			lib.fail("persist_failed", tostring(err or "session record write failed"))
+		end
+		return { item_id = item_id, durable = sync }
+	end
 	--- Commit model-step state and already validated disclosure messages atomically.
 	function session.commit_step(_, _, record, messages, opts)
 		if type(opts) ~= "table" or not mare.task.is_token(opts.cancel) then
@@ -272,6 +299,25 @@ return function(D)
 			end
 		end
 		return out
+	end
+	function session.list_records(_, _, kind, opts)
+		local lib = require("mare_lib")
+		if type(kind) ~= "string" or kind == "" then
+			lib.fail("invalid_arguments", "record kind must be a non-empty string")
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.list_records options must be a table")
+		end
+		local branch = opts and opts.branch or nil
+		if branch ~= nil and branch ~= "current" and branch ~= "all" then
+			lib.fail("invalid_arguments", "branch must be `current` or `all`")
+		end
+		local rows, err = session.records(session, ctx, kind, { current = branch == "current" })
+		if not rows then
+			lib.fail("invalid_arguments", tostring(err))
+		end
+		local projected = mare.projection.project(rows, { preserve_invalid = true })
+		return { data = mare.json.array(projected) }
 	end
 	-- persist every agent message on the current branch
 	-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model

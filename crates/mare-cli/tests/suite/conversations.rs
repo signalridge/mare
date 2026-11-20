@@ -1,0 +1,692 @@
+//! Integration tests for `SES-FORK` (`session.snapshot` / `session.fork { switch = false }` /
+//! `session:snapshot_context`) and the `conversations` side-conversation service.
+use crate::common::*;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+const PNG_1X1_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X8cAAAAASUVORK5CYII=";
+
+#[tokio::test]
+async fn conversations_service_side_roundtrip_isolates_parent_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent answer"},
+                {"text": "side answer"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        h.prompt("main question", json!({})).await.unwrap();
+
+        exec(
+            &h,
+            r#"
+            local conversations = C.cordis:get("conversations")
+            assert(conversations ~= nil, "conversations service must be available")
+            local parent_count = #A:messages()
+
+            local info, err = conversations:start()
+            assert(info ~= nil, "conversations:start() failed: " .. tostring(err))
+            assert(info.selected == true and info.busy == false)
+
+            local reply = conversations:send("side question")
+            assert(reply and reply.text == "side answer", mare.json.encode(reply))
+
+            local after = conversations:info()
+            assert(after ~= nil and after.message_count > parent_count)
+            assert(#A:messages() == parent_count, "side conversation mutated parent history")
+
+            assert(conversations:close() == true)
+            assert(conversations:info() == nil)
+        "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ses_fork_non_switching_snapshot_mid_turn_synthesizes_tools_and_preserves_attachments() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Write a tiny empty/no-session host check first: empty session must reject with `no_history`.
+        {
+            let empty_host = env.host().no_session().faux(json!([])).build().await;
+            expose(&empty_host);
+            let err_code: String = eval(
+                &empty_host,
+                r#"
+                local ok, err = pcall(function()
+                    return S:snapshot({ session_id = S:info().id })
+                end)
+                assert(not ok, "empty no-history session must fail snapshot")
+                return type(err) == "table" and err.code or tostring(err)
+                "#,
+            )
+            .await;
+            assert_eq!(err_code, "session.no_history");
+            empty_host.shutdown().await;
+        }
+
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "seeded parent reply" },
+                { "tool_calls": [{ "id": "call_mid_1", "name": "pause_parent", "arguments": {} }] },
+                { "text": "parent finished normally" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        // Turn 1 with image attachment so we can verify independent attachment hydration.
+        let r1 = h
+            .prompt("turn 1 with image", json!({ "images": [{ "type": "image", "data": PNG_1X1_B64, "mime": "image/png" }] }))
+            .await
+            .unwrap();
+        assert_eq!(r1["text"], "seeded parent reply");
+
+        exec(
+            &h,
+            r#"
+            ENTERED_TX, ENTERED_RX = mare.task.channel()
+            RELEASE_TX, RELEASE_RX = mare.task.channel()
+            T:register("pause_parent", {
+                side_effect = "read",
+                description = "pauses mid-turn so session.snapshot observes started call",
+                parameters = { type = "object" },
+                execute = function()
+                    ENTERED_TX:send(true)
+                    RELEASE_RX:recv()
+                    return { content = "live tool ok" }
+                end,
+            })
+            PARENT_ID = S:info().id
+            A:steer("queued steer must not leak")
+            PARENT_TASK = mare.task.spawn(function()
+                return A:prompt("turn 2 mid-flight")
+            end)
+            assert(mare.task.timeout(5000, function() return ENTERED_RX:recv() end), "pause_parent never started")
+            "#,
+        )
+        .await;
+
+        // Take a non-switching snapshot AND non-switching session.fork while parent turn is mid-flight.
+        exec(
+            &h,
+            r#"
+            SNAP = S:snapshot({
+                session_id = PARENT_ID,
+                model = "faux/other",
+                effort = "low",
+                name = "snap-mid",
+                request_id = "req-snap-1",
+            })
+            assert(SNAP.session_id ~= PARENT_ID)
+            assert(SNAP.parent_session_id == PARENT_ID)
+            assert(SNAP.loaded == false)
+            assert(SNAP.name == "snap-mid")
+            -- Active session and running turn must be untouched.
+            assert(S:info().id == PARENT_ID, "session.snapshot must not switch active session")
+            assert(A:busy() == true, "session.snapshot must not cancel active parent turn")
+
+            -- Idempotent replay vs conflict.
+            local replay = S:snapshot({
+                session_id = PARENT_ID,
+                model = "faux/other",
+                effort = "low",
+                name = "snap-mid",
+                request_id = "req-snap-1",
+            })
+            assert(replay.session_id == SNAP.session_id)
+            local ok_conflict, err_conflict = pcall(function()
+                S:snapshot({ session_id = PARENT_ID, name = "different", request_id = "req-snap-1" })
+            end)
+            assert(not ok_conflict and err_conflict.code == "request_id_conflict")
+
+            -- Unknown before_item_id rejection.
+            local ok_bad, err_bad = pcall(function()
+                S:snapshot({ session_id = PARENT_ID, before_item_id = "missing-item" })
+            end)
+            assert(not ok_bad and err_bad.code == "session.unknown_entry", tostring(err_bad))
+
+            -- session.fork { switch = false } also creates a non-switching snapshot.
+            FORK_NOSWITCH = S:fork({
+                session_id = PARENT_ID,
+                switch = false,
+                name = "fork-noswitch",
+            })
+            assert(FORK_NOSWITCH.session_id ~= PARENT_ID and FORK_NOSWITCH.session_id ~= SNAP.session_id)
+            assert(FORK_NOSWITCH.loaded == false)
+            assert(S:info().id == PARENT_ID)
+            "#,
+        )
+        .await;
+
+        // Release parent turn and confirm it settles cleanly on its original session
+        // (processing the queued steer that stays solely on the parent).
+        exec(
+            &h,
+            r#"
+            RELEASE_TX:send(true)
+            local res = PARENT_TASK:wait()
+            assert(res and res.text == "echo: queued steer must not leak", mare.json.encode(res))
+            assert(S:info().id == PARENT_ID)
+            "#,
+        )
+        .await;
+
+        // Switch away, delete parent (removing parent's attachments directory), and load SNAP:
+        // SNAP must still load intact with synthesized tool result, <turn_aborted>, model/effort
+        // override, and independent attachment hydration, without the parent's steer queue.
+        exec(
+            &h,
+            r#"
+            local snap_eff = S:snapshot({ session_id = PARENT_ID, model = "faux/echo", effort = "low", name = "snap-eff" })
+            S:create({ name = "scratch" })
+            S:delete(PARENT_ID)
+            local loaded = S:load({ session_id = SNAP.session_id })
+            assert(loaded.session_id == SNAP.session_id and loaded.loaded == true)
+            local L = C.cordis:get("llm")
+            assert(L:current().ref == "faux/other", tostring(L:current().ref))
+            local has_effort_entry = false
+            for _, e in ipairs(S:entries()) do
+                if e.type == "model" and e.model == "faux/other" and e.effort == "low" then
+                    has_effort_entry = true
+                end
+            end
+            assert(has_effort_entry, "snapshot must persist requested effort entry")
+            -- Also verify live effort restoration against an effort-capable model.
+            S:load({ session_id = snap_eff.session_id })
+            assert(L:current().ref == "faux/echo", tostring(L:current().ref))
+            assert(L:raw_effort() == "low", tostring(L:raw_effort()))
+            S:load({ session_id = SNAP.session_id })
+            local found_aborted, found_tool_synth, found_img, found_steer = false, false, false, false
+            for _, m in ipairs(A:messages()) do
+                if m.role == "tool_result" and m.tool_name == "pause_parent" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" and b.text:find("interrupted: this call did not finish", 1, true) then
+                            found_tool_synth = true
+                        end
+                    end
+                end
+                for _, b in ipairs(m.content or {}) do
+                    if b.type == "text" and b.text:find("<turn_aborted>", 1, true) then
+                        found_aborted = true
+                    end
+                    if b.type == "text" and b.text:find("queued steer must not leak", 1, true) then
+                        found_steer = true
+                    end
+                    if b.type == "image" then
+                        if type(b.data) == "string" and #b.data > 0 then
+                            found_img = true
+                        elseif type(b.attachment) == "string" and b.attachment ~= "" then
+                            local bytes = mare.store.read_attachment(loaded.path, b.attachment, 1024 * 1024)
+                            assert(type(bytes) == "string" and #bytes > 0, "copied snapshot attachment must be readable")
+                            found_img = true
+                        end
+                    end
+                end
+            end
+            assert(not found_steer, "snapshot must not inherit parent steer queue")
+            assert(found_tool_synth, "mid-turn snapshot must synthesize interrupted/unknown tool_result")
+            assert(found_aborted, "mid-turn snapshot must close turn with <turn_aborted>")
+            assert(found_img, "snapshot attachment must survive parent deletion")
+            local recs = S:records("agent/run-end")
+            assert(#recs >= 1, "mid-turn snapshot must record agent/run-end")
+            "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn conversations_side_permissions_and_ephemeral_read_only_confinement() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } }))
+            .faux(json!([
+                { "text": "parent baseline" },
+                { "tool_calls": [
+                    { "id": "call_side_read", "name": "side_read_probe", "arguments": {} },
+                    { "id": "call_side_write", "name": "side_write_probe", "arguments": {} }
+                ] },
+                { "text": "side finished with read only" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h.prompt("seed parent", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "parent baseline");
+
+        exec(
+            &h,
+            r#"
+            READ_LIFETIME = nil
+            WRITE_EXECUTED = false
+            T:register("side_read_probe", {
+                side_effect = "read",
+                description = "confined read probe",
+                parameters = { type = "object" },
+                execute = function()
+                    local ec = mare.exec.current()
+                    READ_LIFETIME = ec and ec.lifetime or nil
+                    return { content = "read-ok" }
+                end,
+            })
+            T:register("side_write_probe", {
+                side_effect = "write",
+                description = "write tool blocked in side conversation",
+                parameters = { type = "object" },
+                execute = function()
+                    WRITE_EXECUTED = true
+                    return { content = "should-never-run" }
+                end,
+            })
+            local conv = C.cordis:get("conversations")
+            local info, err = conv:start()
+            assert(info ~= nil, tostring(err))
+            local reply = conv:send("use tools")
+            assert(reply and reply.text == "side finished with read only", mare.json.encode(reply))
+            assert(
+                READ_LIFETIME == "ephemeral-read-only",
+                "expected ephemeral-read-only lifetime, got: " .. tostring(READ_LIFETIME) .. " reply=" .. mare.json.encode(reply)
+            )
+            assert(WRITE_EXECUTED == false, "side conversation must deny non-read tool execution")
+            assert(conv:close() == true)
+            "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn conversations_rpc_abort_and_stale_turn_id_do_not_cancel_parent_approval() {
+    let home = tempfile::tempdir().unwrap();
+    let pdir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(
+        pdir.join("rpc-ask.lua"),
+        r#"
+return {
+    name = "rpc-ask-probe",
+    inject = { "tools", "policy" },
+    apply = function(ctx)
+        ctx.tools:register("parent_ask_tool", {
+            side_effect = "write",
+            description = "parent write tool gated by approval",
+            parameters = { type = "object" },
+            execute = function()
+                return { content = "parent-approved-ok" }
+            end,
+        })
+        ctx.policy:voter("tool/before", function(call)
+            if call.name == "parent_ask_tool" then
+                return { decision = "ask", reason = "needs parent approval" }
+            end
+        end)
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls": [{"id": "call_parent_ask", "name": "parent_ask_tool", "arguments": {}}]},
+            {"text": "parent completed after approval"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, msg: Value| {
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = |stage: &str, timeout: Duration| {
+        rx.recv_timeout(timeout).unwrap_or_else(|e| panic!("RPC timed out waiting for {stage}: {e:?}"))
+    };
+
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true}}}),
+    );
+    while next("initialize", Duration::from_secs(30))["id"] != 1 {}
+
+    send(&mut input, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"start parent"}}));
+    let ask = loop {
+        let m = next("approval.request", Duration::from_secs(10));
+        if m["method"] == "approval.request" {
+            break m;
+        }
+    };
+    let ask_id = ask["id"].clone();
+
+    // Start side conversation while parent waits on approval.request.
+    send(&mut input, json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"line":"/side"}}));
+    loop {
+        let m = next("commands.run /side", Duration::from_secs(10));
+        if m["id"] == 10 {
+            assert!(m.get("error").is_none(), "commands.run /side failed: {m}");
+            break;
+        }
+    }
+
+    // Stale turn_id on agent.abort_turn must not cancel parent or pending approval.
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":11,"method":"agent.abort_turn","params":{"turn_id":"stale-wrong-turn"}}),
+    );
+    while next("stale agent.abort_turn", Duration::from_secs(10))["id"] != 11 {}
+
+    // RPC `abort` while side conversation is focused closes side only, preserving parent approval.
+    send(&mut input, json!({"jsonrpc":"2.0","id":12,"method":"abort","params":{}}));
+    loop {
+        let m = next("abort response", Duration::from_secs(10));
+        assert_ne!(m["method"], "$/cancelRequest", "side abort must not cancel parent approval.request: {m}");
+        if m["id"] == 12 {
+            assert!(m.get("error").is_none(), "{m}");
+            break;
+        }
+    }
+
+    // Confirm parent is still busy waiting on the approval, then approve it.
+    send(&mut input, json!({"jsonrpc":"2.0","id":13,"method":"state.get","params":{}}));
+    loop {
+        let m = next("state.get", Duration::from_secs(10));
+        assert_ne!(m["method"], "$/cancelRequest", "{m}");
+        if m["id"] == 13 {
+            assert_eq!(m["result"]["busy"], true, "parent turn must still be awaiting approval: {m}");
+            break;
+        }
+    }
+    send(&mut input, json!({"jsonrpc":"2.0","id":ask_id,"result":{"decision":"allow"}}));
+    let mut trace = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let m = rx
+            .recv_timeout(rem)
+            .unwrap_or_else(|e| panic!("timeout waiting for parent prompt completion ({e:?}); trace={trace:?}"));
+        if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
+            assert_eq!(m["params"]["data"]["status"], "completed", "{m}");
+            assert_eq!(m["params"]["data"]["termination_reason"], "completed", "{m}");
+            assert_eq!(m["params"]["data"]["text"], "parent completed after approval", "{m}");
+            break;
+        }
+        trace.push(m);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _ = deadline;
+    send(&mut input, json!({"jsonrpc":"2.0","id":99,"method":"shutdown","params":{}}));
+    let _ = child.wait();
+}
+
+#[tokio::test]
+async fn conversations_submit_isolation_fifo_settled_projection_and_discard_on_leave() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "turn1-answer" },
+                { "text": "turn2-answer" },
+                { "text": "side-1 sk-side-secret-xyz" },
+                { "text": "side-2 ok" },
+                { "text": "held side turn" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h.prompt("FIRST-PARENT-MSG", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "turn1-answer");
+        let r2 = h.prompt("SECOND-PARENT-MSG", json!({})).await.unwrap();
+        assert_eq!(r2["text"], "turn2-answer");
+
+        exec(
+            &h,
+            r#"
+            mare.projection.register("sk-side-secret-xyz", "[REDACTED]")
+            local conv = C.cordis:get("conversations")
+            local ui_svc = C.cordis:get("ui")
+            local cmds = C.cordis:get("commands")
+
+            -- Gap #5: context/transform strips FIRST-PARENT-MSG from parent effective request,
+            -- yet side conversation starts from full projected session snapshot history.
+            C.cordis:on("context/transform", function(ev)
+                local out = {}
+                for _, m in ipairs(ev.messages or {}) do
+                    local txt = type(m.content) == "string" and m.content or ""
+                    if not txt:find("FIRST-PARENT-MSG", 1, true) then
+                        out[#out + 1] = m
+                    end
+                end
+                return out
+            end)
+
+            SETTLED = {}
+            C.cordis:on("conversation/settled", function(ev)
+                SETTLED[#SETTLED + 1] = ev
+            end)
+
+            local info, err = conv:start()
+            assert(info ~= nil, tostring(err))
+            -- Verify snapshot seed preserved FIRST-PARENT-MSG.
+            assert(info.message_count >= 4, "expected full parent history in side seed: " .. tostring(info.message_count))
+
+            -- Gap #3: while side is focused, parent-mutating slash command & `!` shell are rejected
+            -- cleanly without running against parent.
+            if ui_svc and ui_svc.submit then
+                local ev_slash = { text = "/retry" }
+                ui_svc:submit(ev_slash)
+                assert(ev_slash.command_result and ev_slash.command_result.status == "rejected", "slash command must be rejected in side")
+                local ev_bang = { text = "!echo nope" }
+                ui_svc:submit(ev_bang)
+                assert(ev_bang.command_result and ev_bang.command_result.status == "rejected", "! shell must be rejected in side")
+            end
+
+            -- Gap #4 & #7: queue two FIFO sends and verify independent turn_ids and projected settled events.
+            local res1, res2
+            local t1 = mare.task.spawn(function()
+                res1 = conv:send("q1 sk-side-secret-xyz", { turn_id = "turn-fifo-1" })
+            end)
+            local t2 = mare.task.spawn(function()
+                res2 = conv:send("q2 follow", { turn_id = "turn-fifo-2" })
+            end)
+            t1:wait()
+            t2:wait()
+            assert(res1 and res1.turn_id == "turn-fifo-1", mare.json.encode(res1))
+            assert(res2 and res2.turn_id == "turn-fifo-2", mare.json.encode(res2))
+            assert(#SETTLED == 2, "expected 2 conversation/settled events, got " .. tostring(#SETTLED))
+            assert(SETTLED[1].turn_id == "turn-fifo-1" and SETTLED[2].turn_id == "turn-fifo-2")
+            local enc = mare.json.encode(SETTLED)
+            assert(not enc:find("sk-side-secret-xyz", 1, true), "secret leaked in conversation/settled: " .. enc)
+            assert(SETTLED[1].prompt and SETTLED[1].prompt:find("[[mare-value:", 1, true), enc)
+            assert(SETTLED[1].text and SETTLED[1].text:find("[[mare-value:", 1, true), enc)
+            assert(type(SETTLED[1].message) == "table", enc)
+
+            -- Gap #6: /side back discards ephemeral side conversation without mutating parent.
+            local parent_before = #A:messages()
+            cmds:run("/side back")
+            assert(conv:info() == nil, "/side back must discard side conversation")
+            assert(#A:messages() == parent_before, "side operations must not mutate parent history")
+            "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ses_fork_snapshot_does_not_disarm_parent_exec_gate_for_subsequent_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "seeded parent" },
+                { "tool_calls": [{ "id": "call_post_snap_1", "name": "post_snap_tool", "arguments": {} }] },
+                { "text": "parent tool after snapshot succeeded" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h.prompt("seed parent", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "seeded parent");
+
+        exec(
+            &h,
+            r#"
+            POST_SNAP_RAN = false
+            T:register("post_snap_tool", {
+                side_effect = "read",
+                description = "runs after session.snapshot to verify parent exec_gate stays armed",
+                parameters = { type = "object" },
+                execute = function()
+                    local ec = mare.exec.current()
+                    assert(ec and ec.tool == "post_snap_tool", "expected active execution context")
+                    local entries = mare.fs.list(mare.cwd)
+                    assert(type(entries) == "table")
+                    POST_SNAP_RAN = true
+                    return { content = "post-snap-tool-ok" }
+                end,
+            })
+            local snap = S:snapshot({ session_id = S:info().id, name = "aux-snap" })
+            assert(snap and snap.session_id ~= S:info().id)
+            "#,
+        )
+        .await;
+
+        let r2 = h.prompt("run tool after snapshot", json!({})).await.unwrap();
+        assert_eq!(r2["text"], "parent tool after snapshot succeeded", "{r2}");
+        assert!(eval::<bool>(&h, "return POST_SNAP_RAN").await, "post-snapshot parent tool did not run");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn conversations_btw_unifies_with_side_and_hydrates_persisted_parent_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "parent saw image" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h
+            .prompt("remember this image", json!({ "images": [{ "type": "image", "data": PNG_1X1_B64, "mime": "image/png" }] }))
+            .await
+            .unwrap();
+        assert_eq!(r1["text"], "parent saw image");
+
+        exec(
+            &h,
+            r#"
+            -- Reload session so attachments load with defer_hydration = true (`attachment` present, `data` nil).
+            local sid = S:info().id
+            S:load({ session_id = sid })
+
+            local L = C.cordis:get("llm")
+            CAPTURED_IMAGE = nil
+            CAPTURED_ATTACHMENT = nil
+            local STREAM_DONE_TX, STREAM_DONE_RX = mare.task.channel()
+            L:register_provider({
+                name = "imgprobe",
+                is_configured = function() return true end,
+                models = {
+                    { id = "m", context_window = 128000, max_output = 4096 },
+                },
+                stream = function(req, emit)
+                    for _, m in ipairs(req.messages or {}) do
+                        if type(m.content) == "table" then
+                            for _, b in ipairs(m.content) do
+                                if b.type == "image" then
+                                    CAPTURED_IMAGE = b.data
+                                    CAPTURED_ATTACHMENT = b.attachment
+                                end
+                            end
+                        end
+                    end
+                    STREAM_DONE_TX:send(true)
+                    if emit then
+                        emit({ type = "text_delta", delta = "btw hydrated answer" })
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "btw hydrated answer" } } }
+                end,
+            })
+            assert(L:set_model("imgprobe/m"))
+
+            local conv = C.cordis:get("conversations")
+            local cmds = C.cordis:get("commands")
+            assert(type(conv.cancel) == "function", "conversations.cancel method must exist per vocabulary")
+
+            -- `/btw <question>` must route through the unified `conversations` service.
+            cmds:run("/btw describe the image")
+            assert(mare.task.timeout(5000, function() return STREAM_DONE_RX:recv() end), "/btw never invoked provider stream")
+            local info = conv:info()
+            assert(info ~= nil and info.selected == true, "/btw must open the conversations side session")
+            assert(CAPTURED_ATTACHMENT == nil, "hydrated request must clear disk attachment handle")
+            assert(type(CAPTURED_IMAGE) == "string" and #CAPTURED_IMAGE > 0, "persisted image was not hydrated for /btw /side")
+            assert(CAPTURED_IMAGE == mare.crypto.base64_encode(mare.crypto.base64_decode(CAPTURED_IMAGE)))
+
+            cmds:run("/btw back")
+            assert(conv:info() == nil, "/btw back must close and discard the side conversation")
+            "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **2.3**
+プロトコルバージョン: **3.0**
 
 ## メソッド（クライアント → mare）
 
@@ -21,6 +21,35 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### agent
 
+#### `agent.delete_queued`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `input_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
+| `delivery` | `"steer" \| "follow_up"` | はい | Delivery lane (`steer` or `follow_up`). |
+| `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
+| `input_id` | `string` | はい | Stable queued input id. |
+| `text` | `string` | はい | Queued input text. |
+
+#### `agent.list_messages`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
+
 #### `agent.queue_clear`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -31,7 +60,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | はい |  |
+| `cancelled` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | はい |  |
 
 #### `agent.queue_list`
 
@@ -43,25 +72,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
-
-#### `agent.queue_remove`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped. |
-| `delivery` | `"steer" \| "follow_up"` | はい | Delivery lane (`steer` or `follow_up`). |
-| `id` | `string` | はい | Stable queued input id. |
-| `images` | `{ mime: string, path?: string, size?: integer }[]` | はい | Queued image attachment metadata. |
-| `text` | `string` | はい | Queued input text. |
+| `data` | `{ content?: object[], delivery: "steer" \| "follow_up", images: { mime: string, path?: string, size?: integer }[], input_id: string, text: string }[]` | はい |  |
 
 ### baseline
 
@@ -82,12 +93,9 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `cell_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `cancelled` | `boolean` | はい |  |
+結果: `object`
 
 #### `cells.catalog`
 
@@ -95,6 +103,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -109,17 +118,20 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | はい |  |
+| `data` | `{ cell_id: string, status: "running" \| "completed" \| "failed" \| "cancelled" }[]` | はい |  |
 | `next_cursor` | `string` |  |  |
 
 #### `cells.reset`
 
-パラメーターなし。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
 
 結果: `object`
 
@@ -134,12 +146,15 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `state_owner` | `string` |  |  |
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果: `mare.CellResult`
 
 #### `cells.status`
 
-パラメーターなし。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -158,6 +173,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `max_output_tokens` | `integer` |  |  |
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果: `mare.CellResult`
 
@@ -180,7 +196,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
@@ -235,18 +250,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 
 結果: `ConfigDescribeResult`
-
-### entry
-
-#### `entry.renderer`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `string` | はい |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-結果: `OkResult`
 
 ### events
 
@@ -313,7 +316,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
 
@@ -385,6 +387,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `event` | `string` | はい |  |
 | `prepend` | `boolean` |  |  |
 | `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | はい |  |
 
@@ -400,7 +404,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -412,29 +416,30 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `job_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
 
 結果: `object`
 
-#### `jobs.kill`
+#### `jobs.cancel`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `job_id` | `string` | はい |  |
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `killed` | `boolean` | はい |  |
+結果: `object`
 
 #### `jobs.list`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -447,8 +452,10 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `job_id` | `string` | はい |  |
 | `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -456,6 +463,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `done` | `boolean` |  |  |
 | `dropped` | `integer` |  |  |
+| `next_offset` | `integer` |  |  |
 | `text` | `string` | はい |  |
 
 ### llm
@@ -478,9 +486,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | はい |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | はい |  |
-| `id` | `string` | はい |  |
 | `images` | `boolean` | はい |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | はい |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | はい |  |
 | `provider` | `string` | はい |  |
@@ -502,7 +510,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
@@ -513,7 +520,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -558,7 +564,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `ref` | `string` | はい |  |
 | `save` | `boolean` |  |  |
-| `scope` | `"session" \| "global"` |  |  |
+| `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 
 結果:
@@ -572,9 +578,9 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `defer_loading` | `boolean` | はい |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | はい |  |
-| `id` | `string` | はい |  |
 | `images` | `boolean` | はい |  |
 | `max_output` | `integer` |  |  |
+| `model_id` | `string` | はい |  |
 | `name` | `string` |  |  |
 | `parameters` | `object[]` | はい |  |
 | `provider` | `string` | はい |  |
@@ -586,18 +592,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `route_error` | `string` |  |  |
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
-
-### markdown
-
-#### `markdown.register_transform`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-結果: `MarkdownRegisterTransformResult`
 
 ### mcp
 
@@ -636,7 +630,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -650,7 +643,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | はい |  |
 
 #### `mcp.list_servers`
@@ -663,7 +655,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | はい |  |
 | `errors` | `string[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -677,7 +668,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -721,7 +711,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | はい |  |
-| `ok` | `boolean` | はい |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | はい |  |
 
@@ -734,7 +723,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ type: string }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -782,97 +770,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 ### peer
 
-#### `peer.client_close`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_connect`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `target` | `PeerTarget` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_info`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_list`
-
-パラメーターなし。
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_send`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `text` | `string` | はい |  |
-| `notifyWhenIdle` | `boolean` |  | (default `false`) |
-| `queueOnly` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_status`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_wait_idle`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_wait_message`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `id` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.idle_subscribe`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | はい |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-結果: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | はい |  |
-
-結果: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 パラメーターなし。
@@ -892,17 +789,10 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | はい |  |
-| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
 | `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 結果: `PeerMessageResult`
-
-#### `peer.notify_when_idle`
-
-パラメーターなし。
-
-結果: `OkResult`
 
 ### pkg
 
@@ -930,10 +820,10 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `data` | `object[]` | はい |  |
 | `dirs` | `{ dir: string, name: string }[]` | はい |  |
-| `packages` | `object[]` | はい |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1028,7 +918,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1040,7 +930,6 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 ### registrations
 
@@ -1094,6 +983,23 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### session
 
+#### `session.add_record`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `any` |  |  |
+| `kind` | `string` | はい |  |
+| `persist` | `boolean` |  |  |
+| `sync` | `boolean` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `durable` | `boolean` | はい |  |
+| `item_id` | `string` | はい |  |
+
 #### `session.archive`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1101,6 +1007,25 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string` | はい |  |
 
 結果: `object`
+
+#### `session.close`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `session.create`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cwd` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
+
+結果: `mare.Session`
 
 #### `session.delete`
 
@@ -1110,25 +1035,53 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 結果: `object`
 
-#### `session.entries`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-結果: `SessionEntriesResult`
-
 #### `session.fork`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+| `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
-結果: `SessionInfo`
+結果: `mare.Session`
+
+#### `session.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `mare.Session`
+
+#### `session.get_item`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `after` | `integer` |  |  |
+| `before` | `integer` |  |  |
+| `item_id` | `string` | はい |  |
+| `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `chunk` | `string` |  |  |
+| `chunk_offset` | `integer` |  |  |
+| `event` | `any` |  |  |
+| `generation` | `string` | はい |  |
+| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | はい |  |
+| `next_offset` | `integer` |  |  |
+| `seq` | `integer` | はい |  |
+| `session_id` | `string` | はい |  |
+| `total_bytes` | `integer` |  |  |
+| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1161,144 +1114,165 @@ Optional `session_id` parameter for session-scoped queries/actions that otherwis
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `mare.Session[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
-#### `session.messages`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+#### `session.list_items`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
+| `branch` | `"current" \| "all"` |  |  |
+| `direction` | `"asc" \| "desc"` |  |  |
+| `limit` | `integer` |  |  |
+| `types` | `string[]` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionMessagesResult`
-
-#### `session.new`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the created session's events (default: true; pass false to opt out) |
-
-結果: `SessionInfo`
-
-#### `session.read_event`
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `eventId` | `string` | はい |  |
-| `before` | `integer \| null` |  |  |
-| `after` | `integer \| null` |  |  |
-| `offset` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
+| `data` | `object[]` | はい |  |
+| `leaf_id` | `string` |  |  |
 
-結果: `HistoryEvent`
-
-#### `session.record`
-
-Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+#### `session.list_records`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `branch` | `"current" \| "all"` |  |  |
 | `kind` | `string` | はい |  |
-| `data` | `RecordData` | はい |  |
-| `sessionId` | `string` | はい |  |
-| `expected_epoch` | `string \| null` |  |  |
-| `sync` | `boolean` |  | (default `false`) |
-| `persist` | `boolean` |  | (default `false`) |
+| `session_id` | `string` | はい |  |
 
-結果: `SessionRecordResult`
-
-#### `session.records`
-
-Read custom records of `kind` for the expected session owner.
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `kind` | `string` | はい |  |
-| `sessionId` | `string` | はい |  |
-| `expected_epoch` | `string \| null` |  |  |
+| `data` | `any[]` | はい |  |
 
-結果: `Array_of_RecordData`
-
-#### `session.resume`
+#### `session.load`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session` | `string` | はい | session file path, or a session id (prefix) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out) |
+| `path` | `string` |  |  |
+| `session_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
 
-結果: `SessionInfo`
+結果: `mare.Session`
 
 #### `session.rewind`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `beforeEntry` | `string \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `summarize` | `boolean` |  | (default `false`) |
+| `before_item_id` | `string` |  |  |
+| `restore_files` | `boolean` |  |  |
+| `session_id` | `string` |  |  |
+| `summarize` | `boolean` |  |  |
 
-結果: `SessionInfo`
+結果: `mare.Session`
 
-#### `session.search_events`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
-
-結果: `HistoryPage`
-
-#### `session.search_sessions`
+#### `session.search`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-結果: `HistoryPage`
-
-#### `session.trace_event`
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `eventId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `generation` | `string` | はい |  |
+| `hits` | `object[]` | はい |  |
+| `incomplete` | `boolean` | はい |  |
 
-結果: `HistoryEventTrace`
-
-#### `session.trace_session`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `sessionId` | `string` | はい |  |
-
-結果: `HistorySessionTrace`
-
-#### `session.transition`
+#### `session.search_items`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `spec` | `any` | はい |  |
-| `expected` | `TransitionSource` | はい |  |
-| `defer` | `boolean` |  | (default `false`) |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-結果: `TransitionReceipt`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `generation` | `string` | はい |  |
+| `hits` | `object[]` | はい |  |
+| `incomplete` | `boolean` | はい |  |
+
+#### `session.snapshot`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.Session`
+
+#### `session.trace`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `ancestors` | `{ created?: any, session_id: string, title_available: boolean }[]` | はい |  |
+| `complete` | `boolean` | はい |  |
+| `descendants` | `object[]` | はい |  |
+| `incomplete` | `boolean` | はい |  |
+| `metadata_only` | `boolean` | はい |  |
+| `parent_boundary` | `boolean` | はい |  |
+| `root` | `{ created?: any, session_id: string, title_available: boolean }` |  |  |
+| `scope` | `string` | はい |  |
+| `target` | `{ created?: any, session_id: string, title_available: boolean }` | はい |  |
+
+#### `session.trace_item`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `event_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `availability` | `string` | はい |  |
+| `derived_event_seqs` | `integer[]` | はい |  |
+| `entry_id` | `string` |  |  |
+| `event_id` | `string` | はい |  |
+| `incomplete` | `boolean` | はい |  |
+| `replaced_by` | `integer` |  |  |
+| `replaced_event_seqs` | `integer[]` | はい |  |
+| `replacement_chain` | `integer[]` | はい |  |
+| `role` | `string` |  |  |
+| `seq` | `integer` | はい |  |
+| `session_id` | `string` | はい |  |
+| `source_event_seqs` | `integer[]` | はい |  |
+| `summary` | `string` | はい |  |
+| `surface` | `string` | はい |  |
+| `timestamp` | `any` |  |  |
+| `type` | `string` | はい |  |
 
 #### `session.unarchive`
 
@@ -1326,6 +1300,15 @@ Read custom records of `kind` for the expected session owner.
 
 ### spill
 
+#### `spill.delete`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `spill_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
 #### `spill.list_backends`
 
 パラメーターなし。
@@ -1335,17 +1318,15 @@ Read custom records of `kind` for the expected session owner.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ name: string, selected: boolean }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `spill.read`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cursor` | `integer` |  |  |
 | `encoding` | `"text" \| "base64"` |  |  |
-| `handle` | `string` | はい |  |
 | `limit` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `spill_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
 
 結果:
@@ -1354,18 +1335,8 @@ Read custom records of `kind` for the expected session owner.
 |---|---|---|---|
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
-| `more` | `boolean` | はい |  |
-| `next_byte` | `integer` | はい |  |
+| `next_offset` | `integer` |  |  |
 | `size` | `integer` |  |  |
-
-#### `spill.remove`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果: `object`
 
 #### `spill.save`
 
@@ -1380,8 +1351,8 @@ Read custom records of `kind` for the expected session owner.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `handle` | `string` | はい |  |
 | `size` | `integer` | はい |  |
+| `spill_id` | `string` | はい |  |
 
 ### state
 
@@ -1445,21 +1416,33 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `subagent.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `cancelled` | `boolean` | はい |  |
-
-#### `subagent.get`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `session_id` | `string` | はい |  |
-
-結果: `mare.SubagentInfo`
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | はい |  |
+| `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1467,15 +1450,16 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `mare.SubagentInfo[]` | はい |  |
+| `data` | `object[]` | はい |  |
 | `next_cursor` | `string` |  |  |
 
-#### `subagent.spawn`
+#### `subagent.start`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1497,30 +1481,53 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
-
-結果: `mare.SubagentInfo`
-
-#### `subagent.steer`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
 | `session_id` | `string` | はい |  |
-| `text` | `string` | はい |  |
 
 結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `delivered` | `boolean` | はい |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | はい |  |
+| `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+
+#### `subagent.steer`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `text` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
 
 #### `subagent.wait`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `session_id` | `string` | はい |  |
+| `subagent_id` | `string` | はい |  |
 | `timeout_ms` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
-結果: `mare.SubagentWaitResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `error` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | はい |  |
+| `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
+| `text` | `string` |  |  |
+| `timed_out` | `boolean` | はい |  |
+| `usage` | `object` |  |  |
 
 ### terminal
 
@@ -1529,30 +1536,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
-| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | はい |  |
 
-結果:
+結果: `mare.TerminalSessionSnapshot`
 
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `exit_code` | `integer` |  |  |
-| `exit_signal` | `integer` |  |  |
-| `stop_unconfirmed` | `boolean` | はい |  |
-| `stopped` | `boolean` | はい |  |
-| `terminal_id` | `string` | はい |  |
-
-#### `terminal.list`
-
-パラメーターなし。
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `data` | `mare.TerminalSessionSnapshot[]` | はい |  |
-| `next_cursor` | `string` |  |  |
-
-#### `terminal.open`
+#### `terminal.create`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
@@ -1566,20 +1555,34 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
+| `session_id` | `string` | はい |  |
 
 結果: `mare.TerminalSessionSnapshot`
+
+#### `terminal.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | はい |  |
 
 #### `terminal.read`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `count` | `integer` |  |  |
-| `cursor` | `integer` |  |  |
-| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
 | `offset` | `integer` |  |  |
+| `output_offset` | `integer` |  |  |
 | `screen` | `boolean` |  |  |
-| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -1588,18 +1591,18 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | はい |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | はい |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `line_begin` | `integer` | はい |  |
 | `line_end` | `integer` | はい |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | はい |  |
+| `next_output_offset` | `integer` | はい |  |
+| `output_offset` | `integer` | はい |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | はい |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | はい |  |
 | `terminal_id` | `string` | はい |  |
 | `text` | `string` | はい |  |
 | `total_lines` | `integer` | はい |  |
@@ -1612,16 +1615,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `cols` | `integer` | はい | Terminal columns (1..500, default 80). |
 | `rows` | `integer` | はい | Terminal rows (1..200, default 24). |
-| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | はい |  |
 
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `cols` | `integer` | はい |  |
-| `ok` | `boolean` | はい |  |
-| `rows` | `integer` | はい |  |
-| `terminal_id` | `string` | はい |  |
+結果: `object`
 
 #### `terminal.send`
 
@@ -1630,9 +1627,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`. |
 | `screen` | `boolean` |  |  |
 | `submit` | `boolean` |  |  |
-| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | はい |  |
 
 結果:
 
@@ -1641,17 +1639,17 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | はい |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | はい |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | はい |  |
+| `next_output_offset` | `integer` | はい |  |
 | `output` | `string` | はい |  |
+| `output_offset` | `integer` | はい |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | はい |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | はい |  |
 | `terminal_id` | `string` | はい |  |
 | `timed_out` | `boolean` | はい |  |
 | `truncated` | `boolean` | はい |  |
@@ -1662,16 +1660,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | はい |  |
-| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | はい |  |
 
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `delivered` | `boolean` | はい |  |
-| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | はい |  |
-| `target_pgid` | `integer` | はい |  |
-| `terminal_id` | `string` | はい |  |
+結果: `object`
 
 ### theme
 
@@ -1696,20 +1688,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
-
-#### `theme.override`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `registration_id` | `string` | はい |  |
 
 #### `theme.preview`
 
@@ -1731,12 +1709,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
 
+#### `theme.register_override`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `layer_id` | `string` | はい |  |
+| `styles` | `map&lt;string, object&gt;` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
 #### `theme.select`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `name` | `string` | はい |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | はい |  |
 
 結果: `mare.ThemeSnapshot`
 
@@ -1766,6 +1757,33 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 ### ui
 
+#### `ui.cancel_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `ui.delete_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `ui.get_markdown`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `document_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.MarkdownSnapshot`
+
 #### `ui.list_markdown_presenters`
 
 パラメーターなし。
@@ -1775,44 +1793,42 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
-#### `ui.markdown_cancel`
+#### `ui.register_entry_renderer`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
+| `kind` | `string` | はい |  |
+| `callbacks` | `"render"[]` | はい |  |
 
-結果: `object`
+結果:
 
-#### `ui.markdown_document`
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+#### `ui.register_markdown_transform`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
+| `callbacks` | `"transform"[]` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+#### `ui.render_markdown`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `base_node` | `mare.Node` |  |  |
-| `id` | `string` | はい |  |
+| `document_id` | `string` | はい |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | はい |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | はい |  |
-
-結果: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `session_id` | `string` | はい |  |
-
-結果: `object`
-
-#### `ui.markdown_snapshot`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
 | `session_id` | `string` | はい |  |
 
 結果: `mare.MarkdownSnapshot`
@@ -1882,20 +1898,36 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ available: boolean, id: string, selected: boolean, unconfined: boolean }[]` | はい |  |
-| `next_cursor` | `string` |  |  |
+| `data` | `{ available: boolean, provider_id: string, selected: boolean, unconfined: boolean }[]` | はい |  |
 | `reason` | `string` |  |  |
 
-#### `web.register`
+#### `web.register_fetch`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `kind` | `WebKind` | はい |  |
 | `id` | `string` | はい |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"fetch"[]` | はい |  |
 
-結果: `OkResult`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+#### `web.register_search`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"search"[]` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
 
 #### `web.search`
 
@@ -1904,18 +1936,13 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `queries` | `string[]` | はい |  |
 | `timeout_ms` | `integer` |  |  |
 
-結果: `mare.WebSearchResult`
-
-#### `web.unregister`
+結果:
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `kind` | `WebKind` | はい |  |
-| `id` | `string` | はい |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-結果: `OkResult`
+| `content` | `string` |  |  |
+| `data` | `{ published_at?: string, snippet?: string, summary?: string, title?: string, url: string }[]` | はい |  |
+| `truncated` | `boolean` |  |  |
 
 ### workspace
 
@@ -1990,17 +2017,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 | `from_seq` | `integer ≥ 0` | はい |  |
 | `to_seq` | `integer ≥ 0` | はい |  |
 
-### `peer.idle`
-
-`peer.idle` notification (mare → peer).
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
-| `pid` | `integer ≥ 0` | はい |  |
-| `name` | `string \| null` |  |  |
-| `state` | `string` | はい | "idle" \| "exited" |
-
 ### `peer.message_status`
 
 `peer.message_status` notification (mare → peer): the receiving user's decision on a held
@@ -2054,7 +2070,7 @@ An event stream is incomplete and this connection will close.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `id` | `string` | はい |  |
+| `documentId` | `string` | はい |  |
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |
@@ -2187,30 +2203,6 @@ checked against its result schema.
 
 結果: `any`
 
-### `entry.render`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `string` | はい |  |
-| `entry` | `any` | はい |  |
-| `expanded` | `boolean` | はい |  |
-
-結果: `RenderCallbackResult`
-
-### `markdown.transform_call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-| `text` | `string` | はい |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-結果: `MarkdownTransformResult`
-
 ### `mcp.elicitation`
 
 `mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
@@ -2323,16 +2315,6 @@ checked against its result schema.
 | `hasHighlight` | `boolean \| null` |  |  |
 
 結果: `UiSelectResult`
-
-### `web.call`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `kind` | `WebKind` | はい |  |
-| `id` | `string` | はい |  |
-| `request` | `any` | はい |  |
-
-結果: `WebCallbackResult`
 
 ## エラーコード
 

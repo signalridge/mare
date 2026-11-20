@@ -110,11 +110,20 @@ async fn session_commands_need_the_session_store_and_no_session_never_writes_a_s
         }
         // the session service refuses a load on its own (pickers, plugins calling it directly)
         let err: String =
-            eval(&h, &format!("local ok, e = pcall(S.load, S, {:?}) return tostring(e)", path.to_str().unwrap())).await;
+            eval(
+                &h,
+                &format!("local ok, e = pcall(S.load, S, {{ path = {:?} }}) return tostring(e)", path.to_str().unwrap()),
+            )
+            .await;
         assert!(err.contains("--no-session"), "{err}");
         // completion keeps the command, dimmed
-        let menu = h.bail_json("input/complete", json!({ "token": "/resu", "start": 0, "line_index": 0 })).await;
-        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        let raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/resu", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let menu: Value = serde_json::from_str(&raw).unwrap();
+        let item = menu.as_array().and_then(|a| a.first().cloned()).expect("a menu item");
         assert_eq!(item["style"], "MareDim");
         assert!(item["detail"].as_str().unwrap().ends_with("(unavailable here)"), "{item}");
         // a child agent: the store belongs to the parent; "main" refuses too
@@ -285,7 +294,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         assert_eq!(before, 1);
         // in-process resume: the other session's numbers, without this one's
         global(&h, "P", path.to_string_lossy().to_string());
-        exec(&h, "S:load(P)").await;
+        exec(&h, "S:load({ path = P })").await;
         let (input, req): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.requests").await;
         assert_eq!((input, req), (4000, 2), "nothing carried over from the session before");
         // a compaction summary request reported by llm counts (outside the conversation)
@@ -294,7 +303,7 @@ async fn usage_is_recounted_per_session_and_subscriptions_are_not_billed() {
         let (input, side): (u64, u64) = eval(&h, "local t = U:totals() return t.input, t.side_requests").await;
         assert_eq!((input, side), (4050, 1));
         // a new session starts at 0
-        exec(&h, "S:new()").await;
+        exec(&h, "S:create()").await;
         let req: u64 = eval(&h, "return U:totals().requests").await;
         assert_eq!(req, 0);
         // subscription-only: not "$0.0000"
@@ -1035,20 +1044,24 @@ async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
         assert_eq!(alias_comp[0]["label"], "hi-via-alias");
 
         // Unavailable completion detail for `/resume` under `--no-session`.
-        let cmd_menu = h
-            .bail_json("input/complete", json!({ "token": "/res", "start": 0, "line_index": 0, "text": "/res" }))
-            .await
-            .expect("command menu");
+        let cmd_menu_raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/res", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let cmd_menu: Value = serde_json::from_str(&cmd_menu_raw).unwrap();
         let resume = cmd_menu.as_array().unwrap().iter().find(|i| i["label"] == "/resume").expect("/resume item");
         assert_eq!(resume["style"], "MareDim", "{resume}");
         assert!(resume["detail"].as_str().unwrap_or("").contains("(unavailable here)"), "{resume}");
 
         // `/compact` while busy shows `(after this turn)`.
         exec(&h, r#"A.busy = function() return true end"#).await;
-        let busy_menu = h
-            .bail_json("input/complete", json!({ "token": "/com", "start": 0, "line_index": 0, "text": "/com" }))
-            .await
-            .expect("busy menu");
+        let busy_menu_raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/com", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let busy_menu: Value = serde_json::from_str(&busy_menu_raw).unwrap();
         let compact = busy_menu.as_array().unwrap().iter().find(|i| i["label"] == "/compact").expect("/compact item");
         assert_eq!(compact["style"], "MareDim", "{compact}");
         assert!(compact["detail"].as_str().unwrap_or("").contains("(after this turn)"), "{compact}");

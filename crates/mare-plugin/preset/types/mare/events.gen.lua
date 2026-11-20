@@ -45,6 +45,13 @@
 ---@field kind "queued"|"started"
 ---@field turn_id string
 
+--- Allow an active UI or side-conversation mode to intercept agent frontend operations.
+--- `agent/frontend-route` (`mode = bail`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.agent__frontend_route
+---@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"busy"|"state"
+---@field opts? table<string, any>
+---@field text? string
+
 --- The active conversation message array was replaced.
 --- `agent/messages-replaced` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.agent__messages_replaced
@@ -196,12 +203,36 @@
 ---@field messages table<string, any>[]
 ---@field model? table<string, any>
 
+--- Side conversation selection or parent state changed.
+--- `conversation/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@alias mare.event.conversation__changed table<string, any>
+
+--- Active side conversation closed and discarded.
+--- `conversation/closed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.conversation__closed table<string, any>
+
+--- Ephemeral side conversation opened.
+--- `conversation/opened` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.conversation__opened table<string, any>
+
+--- A side conversation turn finished.
+--- `conversation/settled` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.conversation__settled table<string, any>
+
+--- Side conversation streaming delta/tool event.
+--- `conversation/stream` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.conversation__stream table<string, any>
+
 --- Request the copy service to copy text to the clipboard or output.
 --- `copy/request` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.copy__request
 ---@field from? string
 ---@field kind? string
 ---@field text string
+
+--- Editor buffer text, cursor, selection, or revision changed.
+--- `editor/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@alias mare.event.editor__changed table<string, any>
 
 --- A file edit tool could not establish exact diff line bounds.
 --- `fs/changes-inexact` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -992,6 +1023,20 @@
 --- `ui/resume` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__resume table
 
+--- Interactive UI prompt or approval wait ended.
+--- `ui/wait-ended` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.ui__wait_ended
+---@field id? integer
+---@field kind? string
+---@field title? string
+
+--- Interactive UI prompt or approval wait started.
+--- `ui/wait-started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.ui__wait_started
+---@field id? integer
+---@field kind string
+---@field title? string
+
 --- A newer release version was found by update-check.
 --- `update-check/available` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.update_check__available table<string, any>
@@ -1072,6 +1117,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "agent/approval-queue", listener: (fun(data: mare.event.agent__approval_queue, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "agent/child-approval", listener: (fun(data: mare.event.agent__child_approval, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "agent/commit", listener: (fun(data: mare.event.agent__commit, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "agent/frontend-route", listener: (fun(data: mare.event.agent__frontend_route, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "agent/messages-replaced", listener: (fun(data: mare.event.agent__messages_replaced, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "agent/request-resumed", listener: (fun(data: mare.event.agent__request_resumed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "agent/settled", listener: (fun(data: mare.event.agent__settled, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1092,7 +1138,13 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "context/report", listener: (fun(data: mare.event.context__report, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "context/system", listener: (fun(data: mare.event.context__system, ev: mare.EventEnvelope): ({text?: string, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "context/transform", listener: (fun(data: mare.event.context__transform, ev: mare.EventEnvelope): ({messages?: table<string, any>[], model?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "conversation/changed", listener: (fun(data: mare.event.conversation__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "conversation/closed", listener: (fun(data: mare.event.conversation__closed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "conversation/opened", listener: (fun(data: mare.event.conversation__opened, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "conversation/settled", listener: (fun(data: mare.event.conversation__settled, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "conversation/stream", listener: (fun(data: mare.event.conversation__stream, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "copy/request", listener: (fun(data: mare.event.copy__request, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "editor/changed", listener: (fun(data: mare.event.editor__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/changes-inexact", listener: (fun(data: mare.event.fs__changes_inexact, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/observed", listener: (fun(data: mare.event.fs__observed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "input/complete", listener: (fun(data: mare.event.input__complete, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1202,6 +1254,8 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "ui/reflow", listener: (fun(data: mare.event.ui__reflow, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/resize", listener: (fun(data: mare.event.ui__resize, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/resume", listener: (fun(data: mare.event.ui__resume, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/wait-ended", listener: (fun(data: mare.event.ui__wait_ended, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/wait-started", listener: (fun(data: mare.event.ui__wait_started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "update-check/available", listener: (fun(data: mare.event.update_check__available, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "usage/changed", listener: (fun(data: mare.event.usage__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "web/providers-changed", listener: (fun(data: mare.event.web__providers_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

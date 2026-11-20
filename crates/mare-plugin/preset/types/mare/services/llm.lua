@@ -131,6 +131,8 @@
 --- why this model can't be sent now (e.g. its route's wire plugin is disabled), or nil; the
 --- readiness contract refuses the prompt with it
 ---@field unavailable_for? fun(model: mare.Model): string|nil
+---@field catalog? fun(for_fetch?: boolean): table|nil
+---@field on_unauthorized? fun(err: table, info?: table): boolean|nil
 ---@field replace? boolean allow replacing an existing provider of the same name
 
 ---@class mare.LlmService
@@ -309,24 +311,19 @@ function LlmService:login_api_key(name, title, lio) end
 ---@field config? table
 ---@field encode fun(req: mare.LlmRequest, endpoint: table): table, any?
 ---@field finalize? fun(req: mare.LlmRequest, endpoint: table, wire: table, state?: any)
----@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table}): mare.WireDecoder
+---@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table, response?: table, state?: any}): mare.WireDecoder
 ---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string, status?: integer, request_id?: string, trace_id?: string}|nil
 ---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string}>, overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean)}
 ---@field retry? fun(wire: table, err: table): boolean
----@field legacy_error_options? table temporary until S4
 
----@alias mare.LegacyWireStream fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 
 --- Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another
 --- provider can route models over; dropped when the plugin is disposed. `spec` provides
 --- `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}`
---- (`encode` and `decoder` required). The old three-argument registration `register_wire(name,
---- stream, describe?)` remains available via a temporary adapter during migration (removed in
---- S9). `route` makes that params route known (init.lua `mare.params` rules may map it), `path`
+--- (`encode` and `decoder` required). `route` makes that params route known (init.lua `mare.params` rules may map it), `path`
 --- is appended to a gateway route's address, `auth` lists the key styles it sends (the default
 --- first). Declare the name in the plugin's definition too (`wires = { name }`).
----@overload fun(self: mare.LlmService, name: string, stream: mare.LegacyWireStream, describe?: mare.WireDescribe)
 ---@overload fun(self: mare.LlmService, name: string, spec: mare.WireSpec)
 ---@param spec mare.WireSpec
 function LlmService:register_wire(spec) end
@@ -544,3 +541,10 @@ function LlmService:has_api_key(provider, env_names) end
 ---@param default? string
 ---@return string|nil
 function LlmService:base_url(provider, default) end
+--- Per-field provenance (`"user"` | `"measured"` | `"server"` | `"static"` | `"models_dev"` | `"default"`) for debugging and `/doctor`.
+---@param ref? string
+---@return table<string, string>|nil
+function LlmService:model_sources(ref) end
+--- Invalidate in-memory catalog models for `name` (or all providers when omitted).
+---@param name? string
+function LlmService:invalidate_catalog(name) end

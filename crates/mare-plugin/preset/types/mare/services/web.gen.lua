@@ -16,15 +16,15 @@ function M:fetch(url, opts) end
 ---@return {data: {available: boolean, provider_id: string, selected: boolean, unconfined: boolean}[], reason?: string}
 function M:list_providers(kind) end
 
---- Register a fetch backend owned by the caller; removed automatically on disposal.
----@param backend mare.WebFetchBackend
+--- Register a fetch backend owned by the caller; removed on release or disconnect.
+---@param opts {id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), fetch?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebFetchResult)}
 ---@return fun() dispose releases this registration
-function M:register_fetch(backend) end
+function M:register_fetch(opts) end
 
---- Register a search backend owned by the caller; removed automatically on disposal.
----@param backend mare.WebSearchBackend
+--- Register a search backend owned by the caller; removed on release or disconnect.
+---@param opts {id: string, unconfined?: boolean, available?: (fun(model?: table): boolean), search?: (fun(request: table, ctx?: mare.WebCallContext): mare.WebSearchResult)}
 ---@return fun() dispose releases this registration
-function M:register_search(backend) end
+function M:register_search(opts) end
 
 --- Search the web using the currently selected search backend under active sandbox limits.
 ---@param queries string[]

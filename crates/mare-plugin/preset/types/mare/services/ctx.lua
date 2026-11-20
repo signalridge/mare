@@ -21,6 +21,7 @@
 ---@field jobs mare.JobsService
 ---@field fs mare.FsService
 ---@field context mare.ContextService
+---@field conversations mare.ConversationsService
 ---@field approvals mare.ApprovalsService
 ---@field baseline mare.BaselineService
 ---@field permissions mare.PermissionsService
@@ -67,6 +68,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "commands"): mare.CommandsService|nil
 ---@overload fun(self: mare.Ctx, name: "compact"): mare.CompactService|nil
 ---@overload fun(self: mare.Ctx, name: "context"): mare.ContextService|nil
+---@overload fun(self: mare.Ctx, name: "conversations"): mare.ConversationsService|nil
 ---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
 ---@overload fun(self: mare.Ctx, name: "fs"): mare.FsService|nil
 ---@overload fun(self: mare.Ctx, name: "hooks"): mare.HooksService|nil
@@ -149,6 +151,8 @@ function Ctx:get(name) end
 ---@field execute async fun(args: table, tctx: mare.ToolContext): table|string
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
 ---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
+---@field command_tool? boolean executes an external OS command/shell; permissions derive dangerous-command checks, rules and "always allow" prefixes from `command` (unanalyzable command tools are never auto-allowed)
+---@field command? {shell: string, arg: string}|{argv: string[], defaults?: table<string, string|number|boolean>} analyzable command representation (either shell kind + string argument name, or argv template + parameter defaults)
 ---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
 ---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
 --- Hidden-value restoration is opt-in. These top-level fields (including nested values) must

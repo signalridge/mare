@@ -14,7 +14,8 @@ impl App {
             }
         };
         let path = std::env::temp_dir().join(format!("mare-input-{}.md", std::process::id()));
-        if let Err(e) = std::fs::write(&path, self.editor.raw_text()) {
+        let raw = self.ed().raw_text();
+        if let Err(e) = std::fs::write(&path, raw) {
             self.notices.push((
                 format!("Could not create temp file for editor: {e}"),
                 "error".into(),
@@ -32,7 +33,8 @@ impl App {
         match status {
             Ok(s) if s.success() => {
                 if let Ok(text) = std::fs::read_to_string(&path) {
-                    self.editor.set_text(text.trim_end_matches('\n'));
+                    self.ed().set_text(text.trim_end_matches('\n'));
+                    self.sync_editor_state();
                 }
             }
             Ok(s) => {

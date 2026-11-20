@@ -192,7 +192,6 @@ async fn tool_call_id_formats_and_truncates_per_wire() {
 }
 
 #[tokio::test]
-#[ignore = "M10-S0 baseline failure: history.lua id_map does not deduplicate identical raw tool_call IDs across turns (left=\"fc_0\" == right=\"fc_0\")"]
 async fn tool_call_id_duplicate_ids_across_turns_are_deduplicated_on_all_wires() {
     local(async {
         let mut env = TestEnv::new().await;
@@ -249,8 +248,8 @@ async fn tool_call_id_duplicate_ids_across_turns_are_deduplicated_on_all_wires()
         assert_ne!(c_calls[0], c_calls[1], "chat duplicate tool_call ids must be deduplicated");
         assert_eq!(c_calls, c_outs);
 
-        // Google
-        stream_with_history(&h, "google/gemini-2.5-pro", history, Some(read_tool_decl())).await;
+        // Google (Gemini 3+ carries functionCall/functionResponse ids on the wire)
+        stream_with_history(&h, "google/gemini-3-pro", history, Some(read_tool_decl())).await;
         let g_contents = server.requests().pop().unwrap().json()["contents"].as_array().unwrap().clone();
         let g_calls: Vec<String> = g_contents.iter().filter(|c| c["role"] == "model").map(|c| c["parts"][0]["functionCall"]["id"].as_str().unwrap_or("").to_string()).collect();
         let g_outs: Vec<String> = g_contents.iter().filter_map(|c| c["parts"][0].get("functionResponse")).map(|r| r["id"].as_str().unwrap_or("").to_string()).collect();
@@ -264,7 +263,6 @@ async fn tool_call_id_duplicate_ids_across_turns_are_deduplicated_on_all_wires()
 }
 
 #[tokio::test]
-#[ignore = "M10-S0 baseline failure: provider-openai-compat.lua uses random_hex(8) and provider-google.lua uses task.now(), so missing IDs differ across replays"]
 async fn tool_call_id_missing_id_is_deterministic_across_replays() {
     local(async {
         let mut env = TestEnv::new().await;

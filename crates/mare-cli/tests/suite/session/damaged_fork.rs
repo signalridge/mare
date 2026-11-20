@@ -17,14 +17,14 @@ async fn damaged_readonly_fork_refuses_without_losing_the_in_memory_conversation
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, r#"mare.ui.select = function(o) assert(#o.items == 1 and o.items[1].label == "View read-only"); return 1 end; S:load(TARGET)"#).await;
+        exec(&h, r#"mare.ui.select = function(o) assert(#o.items == 1 and o.items[1].label == "View read-only"); return 1 end; S:load({ path = TARGET })"#).await;
         assert_eq!(h.prompt("READONLY-QUESTION", json!({})).await.unwrap()["text"], "READONLY-REPLY");
         let (before_id, before_messages): (String, String) =
             eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
         let (ok, err, after_id, after_messages): (bool, String, String, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.fork, S, nil, true)
+            local ok, err = pcall(S.fork, S, { session_id = S:info().id })
             return ok, tostring(err), S:info().id, mare.json.encode(A:messages())
         "#,
         )

@@ -295,13 +295,14 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             Ok(())
         })?,
     )?;
-    // overlay(title, node): read-only popup (Esc closes)
+    // overlay(title, node, opts?): read-only or focused custom popup (Esc closes)
     let s = sh!();
     ui.set(
         "overlay",
-        lua.create_function(move |_, (title, v): (String, Value)| {
+        lua.create_function(move |_, (title, v, opts): (String, Value, Option<Table>)| {
+            let OverlayOpts { context, cursor } = parse_overlay_opts(&s.keymap.read().unwrap(), opts)?;
             let theme = s.theme.read().unwrap().clone();
-            s.send(UiCmd::Overlay { title, node: node_from(&theme, v)? });
+            s.send(UiCmd::Overlay { title, node: node_from(&theme, v)?, context, cursor });
             Ok(())
         })?,
     )?;
@@ -600,4 +601,42 @@ fn normalize_layout_for_option(lua: &Lua, spec: Value) -> mlua::Result<Table> {
         _ => {}
     }
     Ok(out)
+}
+
+fn parse_nonneg_int(tbl: &Table, key: &str) -> mlua::Result<usize> {
+    match tbl.get::<Value>(key)? {
+        Value::Integer(n) if n >= 0 => usize::try_from(n)
+            .map_err(|_| mlua::Error::RuntimeError(format!("ui.overlay: cursor.{key} is out of range"))),
+        _ => Err(mlua::Error::RuntimeError(format!("ui.overlay: cursor.{key} must be a non-negative integer"))),
+    }
+}
+
+#[derive(Default)]
+struct OverlayOpts {
+    context: Option<String>,
+    cursor: Option<(usize, usize)>,
+}
+
+fn parse_overlay_opts(keymap: &mare_shared::bindings::Keymap, opts: Option<Table>) -> mlua::Result<OverlayOpts> {
+    let Some(opts) = opts else {
+        return Ok(OverlayOpts::default());
+    };
+    let context = opts.get::<Option<String>>("context")?;
+    if let Some(ref ctx) = context {
+        let chain = keymap.chain_for(ctx).map_err(|e| mlua::Error::RuntimeError(format!("ui.overlay: {e}")))?;
+        if !chain.contains(&"info") {
+            return Err(mlua::Error::RuntimeError(format!(
+                "ui.overlay: context \"{ctx}\" must be \"info\" or a registered \"info.*\" subcontext"
+            )));
+        }
+        keymap.check_bindable(ctx).map_err(|e| mlua::Error::RuntimeError(format!("ui.overlay: {e}")))?;
+    }
+    let cursor = match opts.get::<Value>("cursor")? {
+        Value::Nil => None,
+        Value::Table(cur) => Some((parse_nonneg_int(&cur, "row")?, parse_nonneg_int(&cur, "col")?)),
+        _ => {
+            return Err(mlua::Error::RuntimeError("ui.overlay: opts.cursor must be a { row, col } table".into()));
+        }
+    };
+    Ok(OverlayOpts { context, cursor })
 }

@@ -174,7 +174,8 @@ return function(D)
 				})
 				break
 			end
-			local sink, flush, is_message_started, get_id, reset_id = request.create_stream_sink(req.model, reservation.id)
+			local sink, flush, is_message_started, get_id, reset_id =
+				request.create_stream_sink(req.model, reservation.id)
 			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id)
 			if request.try_recover_response(S, msg, is_message_started(), get_id(), reset_id) == "retry" then
 				ctx.bus:emit("step/completed", {
@@ -188,7 +189,8 @@ return function(D)
 				})
 				goto continue
 			end
-			local action, truncated = request.handle_response_outcome(S, msg, rid, is_message_started(), get_id(), reset_id)
+			local action, truncated =
+				request.handle_response_outcome(S, msg, rid, is_message_started(), get_id(), reset_id)
 			if action == "break" then
 				ctx.bus:emit("step/completed", {
 					turn_id = A.turn_id,
@@ -212,7 +214,8 @@ return function(D)
 				})
 				goto continue
 			end
-			local calls, results, terminate = tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder, reservation.id)
+			local calls, results, terminate =
+				tools_dispatch.dispatch_calls(msg, truncated, S.token, decl_holder, reservation.id)
 			ctx.bus:emit("step/completed", {
 				turn_id = A.turn_id,
 				step_id = reservation.id,

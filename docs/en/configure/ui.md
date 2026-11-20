@@ -142,7 +142,7 @@ mare.plugin("statusline", {
 })
 ```
 
-`layout` picks a different arrangement: `classic` (the default), `codex`, `kimi` or `combined`. `layout_opts` overrides single elements of it, and `looks` defines your own.
+`layout` picks a different arrangement: `combined` (the default), `classic`, `codex` or `kimi`. `layout_opts` overrides single elements of it, and `looks` defines your own.
 
 ```lua
 mare.plugin("statusline", {
@@ -168,7 +168,7 @@ To add a segment from your own plugin, use the `ui` service: `ctx.ui:status(id, 
 | `border` | `rounded` (default), `single`, `double`, `thick`, `hidden` | Border of panels and popups. |
 | `icons` | `nerd`, `unicode`, `ascii` | Icon set. Detected from the terminal when unset. |
 | `prompt` | a string, default `❯` | The input prompt symbol. |
-| `ambiwidth` | `single`, `double` | Width of East Asian ambiguous characters, like Vim. |
+| `terminal.ambiwidth` | `single`, `double` | Width of East Asian ambiguous characters, like Vim. |
 | `spinner` | list of glyphs, or `{ frames = {...}, still = "•" }` | Glyphs of the spinners. |
 | `working_indicator` | `spinner`, `codex`, `cc`, `kimi`, `combined`, `shimmer`, `pulse`, `dots`, or a table | The working line. |
 | `markdown` | `{ glyphs = {...}, code_line_numbers = false }` | Markdown rendering. |

@@ -329,11 +329,11 @@ return {
 			turn, tool = false, nil
 			publish()
 		end)
-		ctx:on("ui/wait-start", function(ev)
+		ctx:on("ui/wait-started", function(ev)
 			table.insert(waits, { kind = ev and ev.kind, title = ev and ev.title, id = ev and ev.id })
 			publish()
 		end)
-		ctx:on("ui/wait-end", function(ev)
+		ctx:on("ui/wait-ended", function(ev)
 			-- close this wait, not whichever opened last (two can overlap); an end without an id
 			-- (an older emitter) closes the newest
 			local id = type(ev) == "table" and ev.id or nil

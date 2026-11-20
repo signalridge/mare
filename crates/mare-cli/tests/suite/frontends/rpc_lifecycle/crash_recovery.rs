@@ -66,12 +66,13 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         rpc.call_raw("initialize", json!({}), |_| json!(null));
         let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
         assert_eq!(state["result"]["queued"], expected, "{state}");
+        let sid = state["result"]["session_id"].as_str().unwrap().to_string();
         if expected == 1 {
             let result = rpc.call_raw("prompt", json!({"text":"retry after crash","wait":true}), |_| json!(null));
             assert!(result["error"].is_null(), "{result}");
         }
-        let messages = rpc.call_raw("session.messages", json!({}), |_| json!(null));
-        let rows = messages["result"]["messages"].as_array().unwrap();
+        let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+        let rows = messages["result"]["data"].as_array().unwrap();
         let delivered: Vec<_> = rows
             .iter()
             .filter(|message| {
@@ -320,7 +321,8 @@ return {{
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
-    let messages = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     assert!(
         !messages.to_string().contains("attachment crash"),
         "SIGKILL during attachment preparation must not commit partial message: {messages}"
@@ -406,9 +408,10 @@ return {{
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "{state}");
+    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
     let delivered = rpc.call_raw("prompt", json!({"text":"deliver after publish crash","wait":true}), |_| json!(null));
     assert!(delivered["error"].is_null(), "{delivered}");
-    let messages = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+    let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     let body = messages.to_string();
     assert!(body.contains("publish boundary image") && body.contains("AQIDBA=="), "{messages}");
     rpc.call_raw("shutdown", json!({}), |_| json!(null));

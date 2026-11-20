@@ -7,18 +7,23 @@ return function(D)
 	local widen, inc_remainder, inc_union, inc_text, writes_widened =
 		E.widen, E.inc_remainder, E.inc_union, E.inc_text, E.writes_widened
 	local R = D.rules
-	local shell_verdict, tool_rule, segments_text, prefix_of, DEFAULT_DENY_ARGS =
-		R.shell_verdict, R.tool_rule, R.segments_text, R.prefix_of, R.DEFAULT_DENY_ARGS
+	local resolve_command, command_text, shell_verdict, tool_rule, segments_text, prefix_of, DEFAULT_DENY_ARGS =
+		R.resolve_command,
+		R.command_text,
+		R.shell_verdict,
+		R.tool_rule,
+		R.segments_text,
+		R.prefix_of,
+		R.DEFAULT_DENY_ARGS
 	local norm_argv = D.argv.norm_argv
-
-	local SHELL_TOOLS = { bash = true, powershell = true }
+	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 
 	---------------------------------------------------------------------------
 	-- the policy vote (tool/before)
 	---------------------------------------------------------------------------
-	local function label_of(call, argv)
-		if SHELL_TOOLS[call.name] and call.arguments and call.arguments.command then
-			return tostring(call.arguments.command)
+	local function label_of(call, repr)
+		if repr and repr.text and repr.text ~= "" then
+			return repr.text
 		end
 		local a = call.arguments or {}
 		return call.name .. (a.path and (" " .. tostring(a.path)) or "")
@@ -30,14 +35,17 @@ return function(D)
 		return ""
 	end
 
-	--- the dangerous-command rule a shell command hits (built-in or added), or nil
-	local function dangerous_match(call, command)
+	--- the dangerous-command rule a command representation hits (built-in or added), or nil
+	local function dangerous_match(repr)
+		if not (repr and (repr.kind == "shell" or repr.kind == "argv")) then
+			return nil
+		end
 		local d = cfg.dangerous or {}
 		if d.enabled == false then
 			return nil
 		end
-		local name, cmds =
-			mare.text.dangerous(command, { shell = call.name == "powershell" and "powershell" or "bash" })
+		local input = repr.kind == "argv" and repr.argv or repr.text
+		local name, cmds = mare.text.dangerous(input, { shell = repr.shell })
 		local off = {}
 		for _, n in ipairs(d.disable or {}) do
 			off[n] = true
@@ -77,9 +85,12 @@ return function(D)
 	local function vote(call, info)
 		local args = type(call.arguments) == "table" and call.arguments or {}
 		local cwd = type(call.cwd) == "string" and call.cwd or mare.cwd
+		local repr = resolve_command(call, info)
+		local cmd_text = repr and repr.text or command_text(call, info)
+		local missing_repr = repr ~= nil and repr.kind == "unanalyzable"
 		local sv, argv
-		if SHELL_TOOLS[call.name] and type(args.command) == "string" then
-			sv = shell_verdict(call, args.command)
+		if repr then
+			sv = shell_verdict(call, repr)
 			-- the segment a new rule would cover: the only segment, or the only unmatched one
 			if sv.parsed.analyzable and not sv.parsed.script then
 				for _, sg in ipairs(sv.segs) do
@@ -90,12 +101,17 @@ return function(D)
 				argv = argv or nil
 			end
 		end
-		local rule = sv and (sv.decision and sv.rule) or tool_rule(call, info)
-		if rule and sv and sv.decision ~= rule.decision then
-			rule = nil
+		local sr = sv and (sv.decision and sv.rule) or nil
+		local tr = tool_rule(call, info)
+		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
+			tr = nil
+		end
+		local rule = sr
+		if tr and (not rule or (SEVERITY[tr.decision] or 0) > (SEVERITY[rule.decision] or 0)) then
+			rule = tr
 		end
 		if rule and rule.decision == "forbidden" then
-			record("request", { tool = call.name, command = args.command, result = "forbidden" })
+			record("request", { tool = call.name, command = cmd_text, result = "forbidden" })
 			return {
 				decision = "deny",
 				reason = "forbidden by a permission rule"
@@ -115,12 +131,12 @@ return function(D)
 			end
 		end
 		-- dangerous commands: after forbidden rules (deny wins), before the preset — full-access still asks
-		local danger = SHELL_TOOLS[call.name] and type(args.command) == "string" and dangerous_match(call, args.command)
+		local danger = dangerous_match(repr)
 		if danger and not exact_allow(sv) then
-			record("request", { tool = call.name, command = args.command, result = "dangerous", rule = danger })
+			record("request", { tool = call.name, command = cmd_text, result = "dangerous", rule = danger })
 			local reason = ("%s%s · dangerous command (%s) — asks in every preset"):format(
 				source_tag(),
-				label_of(call, argv),
+				label_of(call, repr),
 				danger
 			)
 			local st = segments_text(sv)
@@ -141,7 +157,7 @@ return function(D)
 		-- every automatic allow (full-access, a matching rule, this session's approvals) goes
 		-- into /permission log with its basis (SPEC §5.9 part 5.5)
 		local function auto_allow(basis, sandbox, extra)
-			local d = { tool = call.name, command = args.command, basis = basis }
+			local d = { tool = call.name, command = cmd_text, basis = basis }
 			for k, v in pairs(extra or {}) do
 				d[k] = v
 			end
@@ -150,9 +166,10 @@ return function(D)
 		end
 		-- a forbidden or prompt rule may name what a not-analyzable command runs (`pu\sh`,
 		-- `p{ush,}` are not their argv): it asks in every preset, full-access too, instead of
-		-- running what a rule may forbid (PERM-ESCAPE; rules.lua shell_verdict marks it "prompt")
+		-- running what a rule may forbid (PERM-ESCAPE; rules.lua shell_verdict marks it "prompt").
+		-- Command tools with no analyzable command representation at all also never auto-allow.
 		local unresolved = rule and rule.decision == "prompt" and sv and not sv.parsed.analyzable
-		if preset == "full-access" and not unresolved then
+		if preset == "full-access" and not unresolved and not missing_repr then
 			return auto_allow("full-access")
 		end
 
@@ -166,7 +183,7 @@ return function(D)
 			local function refuse(reason)
 				record("result", {
 					tool = call.name,
-					command = args.command,
+					command = cmd_text,
 					scope = scope,
 					decision = "deny",
 					source = "policy",
@@ -196,7 +213,7 @@ return function(D)
 			end
 		end
 
-		local shell = call.name == "powershell" and "powershell" or "bash"
+		local shell = repr and repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local prefix = prefix_of(argv, shell)
 		-- "this session" approvals key on the full command (every segment's whole argv), the
 		-- directory and the requested scope (Codex runtimes/shell.rs:94-137): approving
@@ -210,8 +227,10 @@ return function(D)
 				ps[#ps + 1] = tostring(sg.op or "") .. "\0" .. table.concat(norm_argv(sg.argv, false, shell), "\0")
 			end
 			key_cmd = table.concat(ps, " ; ")
-		elseif sv then
-			key_cmd = "=" .. tostring(args.command)
+		elseif repr and repr.kind == "argv" and type(repr.argv) == "table" and not missing_repr then
+			key_cmd = "=" .. mare.json.encode(repr.argv)
+		elseif repr and repr.text and not missing_repr then
+			key_cmd = "=" .. tostring(repr.text)
 		else
 			key_cmd = "=" .. mare.json.encode(args)
 		end
@@ -223,7 +242,7 @@ return function(D)
 		-- network (Windows default tier, accepted as partial) approval has to keep that promise:
 		-- every shell or command tool asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
 		local net_note = preset == "read-only"
-			and (SHELL_TOOLS[call.name] or info.command_tool == true)
+			and info.command_tool == true
 			and is_network_partial()
 			and not (sandbox and sandbox.network == true)
 			and "network is not controlled; this command may access the network"
@@ -233,7 +252,7 @@ return function(D)
 			end
 			local text = ("%s%s · %s%s · cwd %s%s"):format(
 				source_tag(),
-				label_of(call, argv),
+				label_of(call, repr),
 				request and ("requests " .. inc_text(request))
 					or scope and ("requests " .. scope)
 					or (info.unconfined and "unconfined tool" or "write"),
@@ -253,7 +272,7 @@ return function(D)
 			local amendment
 			if info.unconfined then
 				amendment = { tool = call.name, decision = "allow", description = "always allow " .. call.name }
-			elseif not SHELL_TOOLS[call.name] then
+			elseif not info.command_tool then
 				-- an explicit, separate choice — never implied by approving one edit
 				amendment = {
 					tool = call.name,
@@ -275,7 +294,7 @@ return function(D)
 					),
 				}
 			end
-			record("request", { tool = call.name, command = args.command, scope = scope, justification = why })
+			record("request", { tool = call.name, command = cmd_text, scope = scope, justification = why })
 			return {
 				decision = "ask",
 				category = category or "sandbox",
@@ -304,6 +323,8 @@ return function(D)
 			rule
 			and rule.decision == "allow"
 			and not net_note
+			and not missing_repr
+			and (sv == nil or sv.parsed.analyzable)
 			and (rule.tool_version == nil or rule.tool_version == tostring(info.tool_version or ""))
 		then
 			if rule.scope then
@@ -335,6 +356,9 @@ return function(D)
 		if info.unconfined then
 			return ask("not confined by the local sandbox", "tool")
 		end
+		if missing_repr then
+			return ask(repr.reason or "command representation is not analyzable", "tool")
+		end
 		if needs or net_note then
 			return ask()
 		end
@@ -347,5 +371,5 @@ return function(D)
 		return { decision = "allow", sandbox = sandbox }
 	end
 
-	return { vote = vote, SHELL_TOOLS = SHELL_TOOLS }
+	return { vote = vote }
 end

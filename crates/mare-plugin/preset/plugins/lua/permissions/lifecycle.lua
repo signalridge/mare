@@ -4,15 +4,14 @@ return function(D)
 	local ctx = D.ctx
 	local P, lib, child, roots = D.P, D.lib, D.child, D.roots
 	local Pr = D.presets
-	local RANK, LEVEL, LABEL, DESC = Pr.RANK, Pr.LEVEL, Pr.LABEL, Pr.DESC
+	local RANK, LEVEL, LABEL, DESC, exceeds_ceiling = Pr.RANK, Pr.LEVEL, Pr.LABEL, Pr.DESC, Pr.exceeds_ceiling
 	local emit, set_preset, initial_preset, win_default = Pr.emit, Pr.set_preset, Pr.initial_preset, Pr.win_default
 	local spec_for = Pr.spec_for
-	local SHELL_TOOLS = D.vote.SHELL_TOOLS
 
 	---------------------------------------------------------------------------
-	-- tool parameters for escalation requests (shell tools)
+	-- tool parameters for escalation requests (command tools)
 	---------------------------------------------------------------------------
-	-- Shadows the shell tools' current definitions with the two parameters, through a `tools`
+	-- Shadows the command tools' current definitions with the two parameters, through a `tools`
 	-- follower (§14.4): the shadows are that follower's effects, so they go with the tools service
 	-- and come back with it. A shadow is revoked with the definition it wraps (a tool re-registered
 	-- by a reload), so after each reload the current definitions are checked again; one that
@@ -20,9 +19,9 @@ return function(D)
 	-- parameter is added on its own: the vote reads them as a pair (vote.lua `scope, why`), so a
 	-- replacement that declares one of them still gets the other.
 	local function augment(tools)
-		for name in pairs(SHELL_TOOLS) do
-			local def = tools:get(name)
-			if def and type(def.parameters) == "table" then
+		for _, def in ipairs(tools:list()) do
+			if def and def.command_tool == true and not def.unconfined and type(def.parameters) == "table" then
+				local name = def.name
 				local props = def.parameters.properties or {}
 				if props.sandbox_permissions == nil or props.justification == nil then
 					def.parameters.properties = props
@@ -86,6 +85,18 @@ return function(D)
 		rpc = true,
 	}
 
+	local function notify_cap(from, to)
+		local msg = ("Untrusted project: capped restored permission preset from %s to %s"):format(
+			tostring(from),
+			tostring(to)
+		)
+		mare.log("warn", msg)
+		local connected_ok, connected = pcall(mare.ui.connected)
+		if connected_ok and connected then
+			pcall(mare.ui.notify, msg, "warning")
+		end
+	end
+
 	local function restore_from_session()
 		-- An invalid permission configuration keeps the safe failure state: a preset saved in
 		-- the session must not reopen tool execution over a configuration that failed validation.
@@ -107,7 +118,12 @@ return function(D)
 				mare.log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end
-			local ok, err = set_preset(last.preset, { source = "resume" })
+			local target = last.preset
+			if not mare.trusted and exceeds_ceiling(target, valid) then
+				notify_cap(target, valid)
+				target = valid
+			end
+			local ok, err = set_preset(target, { source = "resume" })
 			if not ok then
 				return nil, err
 			end
@@ -206,18 +222,23 @@ return function(D)
 			mare.ui.notify(msg, "warning")
 		end
 	end
+	local function apply_initial(source_override)
+		local name, src = initial_preset()
+		if not name then
+			permission_failure(src)
+			return nil
+		end
+		local applied, apply_err = set_preset(name, { source = source_override or src })
+		if not applied then
+			permission_failure(apply_err)
+			return nil
+		end
+		return name
+	end
 	start()
 	ctx:on("session/loaded", function()
 		if mare.args and mare.args.permission then
-			local name, src = initial_preset()
-			if not name then
-				permission_failure(src)
-			else
-				local applied, apply_err = set_preset(name, { source = src })
-				if not applied then
-					permission_failure(apply_err)
-				end
-			end
+			apply_initial(nil)
 			partial_notice_sent = false
 			notice_partial()
 			return
@@ -234,13 +255,23 @@ return function(D)
 			if not modes_ok then
 				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
 			elseif #modes == 0 then
-				local name, src = initial_preset()
-				if not name then
-					permission_failure(src)
-				else
-					local applied, apply_err = set_preset(name, { source = src == "cli" and "cli" or "resume" })
+				apply_initial("resume")
+			elseif not mare.trusted then
+				local last_mode = modes[#modes]
+				-- Preserve a narrower saved read-only mode even when `untrusted_preset = "auto"`.
+				if type(last_mode) == "table" and last_mode.level == "read-only" and last_mode.network ~= true then
+					local applied, apply_err = set_preset("read-only", { source = "resume" })
 					if not applied then
 						permission_failure(apply_err)
+					end
+				else
+					local capped = apply_initial("resume")
+					if
+						capped
+						and type(last_mode) == "table"
+						and (last_mode.level ~= LEVEL[capped] or last_mode.network == true)
+					then
+						notify_cap(last_mode.level or "custom", capped)
 					end
 				end
 			end
@@ -249,15 +280,7 @@ return function(D)
 		notice_partial()
 	end)
 	ctx:on("session/new", function()
-		local name, src = initial_preset()
-		if not name then
-			permission_failure(src)
-		else
-			local ok, err = set_preset(name, { source = src })
-			if not ok then
-				permission_failure(err)
-			end
-		end
+		apply_initial(nil)
 		partial_notice_sent = false
 		notice_partial()
 	end)

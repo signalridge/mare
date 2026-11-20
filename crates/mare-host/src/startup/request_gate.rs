@@ -110,5 +110,22 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             Ok(())
         })?,
     )?;
+    let weak: Weak<Host> = Arc::downgrade(host);
+    host.kernel.register_host_internal(
+        "run_query",
+        lua.create_async_function(move |lua, (func, args): (mlua::Function, MultiValue)| {
+            let cwd = weak.upgrade().map(|host| host.cwd.clone());
+            let active = mare_shared::exec_ctx::current(&lua);
+            async move {
+                if active.is_some() {
+                    return mare_shared::exec_ctx::call_in(&lua, active, func, args).await;
+                }
+                let Some(cwd) = cwd else {
+                    return Err(mlua::Error::runtime("host is shutting down"));
+                };
+                mare_binding::exec_ctx::run_host_query(&lua, &cwd, func, args).await
+            }
+        })?,
+    )?;
     Ok(())
 }

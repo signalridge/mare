@@ -73,7 +73,7 @@ return function(D)
 				models[ref] = apply_overrides(m)
 			end
 		end
-		if p.list_models then
+		if p.catalog or p.list_models then
 			local c = read_catalog(p.name, D.catalog.catalog_scope(p))
 			add_listed(p, c and c.models)
 		end

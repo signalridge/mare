@@ -161,7 +161,7 @@ return function(D)
 			if not ok then
 				err = tostring(lerr)
 			elseif fork and S.path == target then
-				local fok, ferr = pcall(session.fork, session, ctx, nil, true, fork)
+				local fok, ferr = pcall(D.fork.fork_at, nil, true, fork)
 				if not fok then
 					err = "--fork-session: " .. tostring(ferr)
 				end

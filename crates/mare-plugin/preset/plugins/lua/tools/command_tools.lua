@@ -9,15 +9,21 @@ return function(D)
 	-- user-defined command tools (SPEC §5.6): mare.tool.command { name, command = {...}, params }
 	---------------------------------------------------------------------------
 	function tools.command(self, caller, def)
-		local props, required = {}, {}
+		local props, required, defaults = {}, {}, {}
 		for pname, p in pairs(def.params or {}) do
 			props[pname] = { type = p.type or "string", description = p.description }
 			if p.required then
 				required[#required + 1] = pname
 			end
+			if p.default ~= nil then
+				defaults[pname] = p.default
+			end
 		end
 		table.sort(required)
-		local first = def.command[1]
+		local argv_template = {}
+		for i, item in ipairs(def.command) do
+			argv_template[i] = item
+		end
 		self.register(self, caller, def.name, {
 			snippet = def.snippet or def.description,
 			-- safe default: a command may have side effects unless it declares readonly = true
@@ -25,6 +31,10 @@ return function(D)
 			side_effect = def.side_effect or (def.readonly == true and "read" or "external"),
 			idempotent = def.idempotent,
 			command_tool = true,
+			command = {
+				argv = argv_template,
+				defaults = next(defaults) ~= nil and defaults or nil,
+			},
 			description = def.description,
 			sensitive_inputs = def.sensitive_inputs,
 			parameters = { type = "object", properties = props, required = mare.json.array(required) },
@@ -37,35 +47,13 @@ return function(D)
 				return ("%s(%s)"):format(def.name, table.concat(parts, ", "))
 			end,
 			execute = function(a, t)
-				local argv = {}
-				for i, item in ipairs(def.command) do
-					if i > 1 then
-						local only = string.match(item, "^{([%w_]+)}$")
-						if only then
-							local v = a[only]
-							if v == nil and def.params[only] then
-								v = def.params[only].default
-							end
-							if v ~= nil then
-								argv[#argv + 1] = tostring(v)
-							end
-						else
-							argv[#argv + 1] = (
-								string.gsub(item, "{([%w_]+)}", function(k)
-									local v = a[k]
-									if v == nil and def.params[k] then
-										v = def.params[k].default
-									end
-									return v ~= nil and tostring(v) or ""
-								end)
-							)
-						end
-					end
-				end
+				local expanded, err = require("mare_lib").expand_argv_template(argv_template, defaults, a)
+				assert(expanded, err)
+				local cmd = table.remove(expanded, 1)
 				local pol = tools.env_policy(tools, ctx)
 				local r = mare.proc.run({
-					cmd = first,
-					args = argv,
+					cmd = cmd,
+					args = expanded,
 					stderr = "merge",
 					cancel = t.cancel,
 					env = tools.process_env(tools, ctx),

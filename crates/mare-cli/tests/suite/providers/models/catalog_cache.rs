@@ -257,6 +257,7 @@ local no_a_under_b = not has_listed("anthropic/claude-cmd-a")
 
 mare.fs.write("{key_file_lua}", "{key_a}", {{ mode = 384 }})
 LLM:invalidate_api_key("anthropic")
+LLM:api_key("anthropic")
 C.cordis:get("bus"):emit("llm/login", {{ provider = "anthropic" }})
 local restored_a = has_listed("anthropic/claude-cmd-a")
 local no_b_under_a = not has_listed("anthropic/claude-cmd-b")
@@ -962,6 +963,192 @@ return (m_alice_1 ~= nil and m_alice_1.listed == true),
         assert!(alice_dropped, "alice-only model must not linger in Bob's workspace catalog");
         assert_eq!(server.count("/codex/codex/models"), 2);
         h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S1: An `api_key = { cmd = ... }` credential must not run on startup, and when unparsed
+/// its `catalog_scope` is nil so stale cached models are not loaded before resolution.
+#[tokio::test]
+async fn s1_unresolved_cmd_credential_skips_startup_execution_and_cache() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic/v1/models",
+            vec![Resp::status(200, r#"{"data":[{"id":"claude-live-cmd","display_name":"Live Cmd"}]}"#)],
+        );
+        let run_flag = env.cwd.join("cmd-ran-count.txt");
+        let run_flag_str = run_flag.to_string_lossy().to_string();
+        let cmd_script = format!("printf 'x' >> '{run_flag_str}'; printf 'sk-ant-cmd-startup-test'");
+
+        // Pre-populate legacy/cached catalog entry to verify startup does not load stale unparsed cache.
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("anthropic.json"),
+            r#"{"fetched_at":9999999999,"models":[{"id":"claude-stale-cached"}]}"#,
+        )
+        .unwrap();
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "anthropic": {
+                        "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 }
+                    }
+                },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) }
+                }
+            }),
+        )
+        .await;
+        assert!(!run_flag.exists(), "key command must NOT run during startup register_provider / catalog_scope check");
+        let stale_loaded: bool = eval(
+            &h,
+            r#"
+local m = LLM:resolve("anthropic/claude-stale-cached")
+return m ~= nil and m.listed == true
+"#,
+        )
+        .await;
+        assert!(!stale_loaded, "unresolved cmd credential must not load stale disk cache before resolution");
+
+        let refreshed_ok: bool = eval(
+            &h,
+            r#"
+local r = LLM:refresh_catalog({ name = "anthropic", force = true })
+local m = LLM:resolve("anthropic/claude-live-cmd")
+return type(r.anthropic) == "number" and m ~= nil and m.listed == true
+"#,
+        )
+        .await;
+        assert!(refreshed_ok, "explicit refresh resolves cmd key and caches live model");
+        assert!(run_flag.exists(), "refresh_catalog resolves key command once");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S1 Must-Fix #3: custom compat `mare.config.providers` with `api_key = { cmd = ... }`
+/// must not crash `provider-openai-compat` startup (`sha256(table)`) and must not run `cmd` at startup.
+#[tokio::test]
+async fn s1_custom_compat_cmd_credential_does_not_crash_startup() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/vllm/models", vec![Resp::status(200, r#"{"data":[{"id":"llama-live","name":"Llama Live"}]}"#)]);
+        let run_flag = env.cwd.join("vllm-cmd-ran.txt");
+        let cmd_script = format!("printf '1' >> '{}'; printf 'sk-vllm-cmd-ok'", run_flag.display());
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "vllm": {
+                        "base_url": format!("{}/vllm", server.base),
+                        "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 },
+                        "models": [{ "id": "llama-seed", "name": "Llama Seed" }]
+                    }
+                },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 }
+                }
+            }),
+        )
+        .await;
+        assert!(h.kernel.problems().is_empty(), "startup plugin problems: {:?}", h.kernel.problems());
+        assert!(!run_flag.exists(), "compat custom cmd credential must not run at startup");
+        let seed_ok: bool = eval(&h, r#"return LLM:resolve("vllm/llama-seed") ~= nil"#).await;
+        assert!(seed_ok, "custom compat provider must register its models on startup");
+
+        let refreshed_ok: bool = eval(
+            &h,
+            r#"
+local r = LLM:refresh_catalog({ name = "vllm", force = true })
+local m = LLM:resolve("vllm/llama-live")
+return type(r.vllm) == "number" and m ~= nil and m.listed == true
+"#,
+        )
+        .await;
+        assert!(refreshed_ok, "explicit refresh on custom compat provider must resolve cmd key and list live model");
+        assert!(run_flag.exists(), "refresh_catalog should resolve key command");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S1: A child agent VM (`mare.mode == "child"`) reads cached catalogs on startup when
+/// resolved, never initiates network refresh calls (`refresh_catalog` / `refresh_models` / `ui/ready`),
+/// and never writes catalog files to disk.
+#[tokio::test]
+async fn s1_child_vm_reads_cache_without_network_refresh_or_write() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic/v1/models",
+            vec![
+                Resp::status(200, r#"{"data":[{"id":"claude-from-parent","display_name":"Parent"}]}"#),
+                Resp::status(200, r#"{"data":[{"id":"claude-forbidden-child","display_name":"Child"}]}"#),
+            ],
+        );
+        server.route("/models.dev.json", vec![Resp::status(200, r#"{}"#)]);
+        env.set_var("ANTHROPIC_API_KEY", "sk-ant-child-scope");
+
+        let h_parent = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) }
+                }
+            }),
+        )
+        .await;
+        let _: bool =
+            eval(&h_parent, r#"LLM:refresh_catalog({ name = "anthropic", force = true }); return true"#).await;
+        h_parent.shutdown().await;
+        assert_eq!(server.count("/anthropic/v1/models"), 1);
+
+        let h_child = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) }
+                }
+            }),
+        )
+        .await;
+        expose(&h_child);
+        let (has_cached, rc, rm): (bool, String, i64) = eval(
+            &h_child,
+            r#"
+local before = LLM:resolve("anthropic/claude-from-parent")
+local prev_mode = mare.mode
+mare.mode = "child"
+C.cordis:get("bus"):emit("ui/ready")
+local rc = LLM:refresh_catalog({ name = "anthropic", force = true })
+local rm = LLM:refresh_models("anthropic", { force = true })
+mare.mode = prev_mode
+return (before ~= nil and before.listed == true), mare.json.encode(rc), rm
+"#,
+        )
+        .await;
+        assert!(has_cached, "cached parent model must still load in child/new VM from disk cache");
+        assert_eq!(rc, "{}", "child refresh_catalog must return empty result without refreshing: {rc}");
+        assert_eq!(rm, 0, "child refresh_models must return 0 without refreshing");
+        assert_eq!(server.count("/anthropic/v1/models"), 1, "child VM must make 0 HTTP refresh requests");
+        assert!(server.count("/models.dev.json") <= 1, "child VM must not fetch models.dev");
+        h_child.shutdown().await;
     })
     .await
 }

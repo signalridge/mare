@@ -22,20 +22,19 @@
 
 | | |
 |---|---|
+| `ctx.agent:delete_queued(input_id)` | Remove one queued input by input_id and return its item metadata. |
+| `ctx.agent:list_messages()` | List messages currently in the agent model context for the open session. |
 | `ctx.agent:queue_clear()` | Clear both steer and follow-up queues without cancelling the running turn. |
 | `ctx.agent:queue_list()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small). |
-| `ctx.agent:queue_remove(id)` | Remove one queued input by id and return its item metadata. |
 | `ctx.agent:prompt(text, opts)` |  |
 | `ctx.agent:try_prompt(text, expected, opts)` | Atomically reserve a distinct whole run only for this exact session incarnation. Synchronous admission; never queues or injects text when busy/stale/rejected. started owns a fresh turn_id; agent/start and agent/end carry that ID. Use session:info() for identity. Ephemeral sessions are supported; read-only, unstable, switching, poisoned or persistence-faulted sessions reject admission. Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again. |
 | `ctx.agent:steer(text, opts)` |  |
 | `ctx.agent:follow_up(text, opts)` |  |
-| `ctx.agent:abort(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |
-| `ctx.agent:abort_turn(req)` | Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued input stays; the turn ends interrupted. `false` with the reason when no turn is active or the active one is another. |
+| `ctx.agent:cancel(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |
 | `ctx.agent:queued()` | A detached deep snapshot; mutations use edit_queued or move_queued. |
 | `ctx.agent:edit_queued(id, text, images, image_markers)` |  |
 | `ctx.agent:move_queued(target)` |  |
 | `ctx.agent:prepare_commit(inbox, messages, turn_id)` | Prepare one atomic session-owned inbox/message publication; external readers use queued(). |
-| `ctx.agent:halt(reason)` | End the running run before its next request with `reason` as its error (not an interrupt); e.g. the compact plugin's thrash guard. Idle: no effect. |
 | `ctx.agent:busy()` |  |
 | `ctx.agent:messages()` |  |
 | `ctx.agent:set_messages(msgs, opts)` |  |
@@ -146,6 +145,19 @@
 | `ctx.context:expand_template(body, args)` | Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, `${@:N:L}`; `args` is split shell-style. |
 | `ctx.context:invalidate()` |  |
 
+## ctx.conversations
+
+定義元 `types/mare/services/conversations.lua`.
+
+| | |
+|---|---|
+| `ctx.conversations:start(opts)` |  |
+| `ctx.conversations:send(text, opts)` |  |
+| `ctx.conversations:info()` |  |
+| `ctx.conversations:close()` |  |
+| `ctx.conversations:cancel()` |  |
+| `ctx.conversations:toggle()` |  |
+
 ## ctx.copy
 
 定義元 `types/mare/services/extras.lua`.
@@ -228,7 +240,7 @@
 | `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
 | `ctx.llm:logout(provider)` | Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here. |
 | `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. persistence session\|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well. |
-| `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; scope session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
+| `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
 | `ctx.llm:reset_session_model()` | Required lifecycle fallback for a session model that cannot be restored. |
 | `ctx.llm:reset_session_effort()` | Required lifecycle fallback for a session effort that cannot be restored. |
 | `ctx.llm:cancel_side_requests(session_id)` | Optional lifecycle extension: cancel auxiliary requests belonging to a session. |
@@ -269,7 +281,7 @@
 | `ctx.llm:explain_lines(ref)` |  |
 | `ctx.llm:route_of(model)` | The route a model's requests take and the layer that chose it ("mare.model", `model_routes "<glob>"`, "built-in catalogue", "models.dev (&lt;protocol&gt;)", "provider default", or "provider" for a provider with one route). |
 | `ctx.llm:login_api_key(name, title, lio)` |  |
-| `ctx.llm:register_wire(spec)` | Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another provider can route models over; dropped when the plugin is disposed. `spec` provides `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}` (`encode` and `decoder` required). The old three-argument registration `register_wire(name, stream, describe?)` remains available via a temporary adapter during migration (removed in S9). `route` makes that params route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway route's address, `auth` lists the key styles it sends (the default first). Declare the name in the plugin's definition too (`wires = { name }`). |
+| `ctx.llm:register_wire(spec)` | Registers a spec-based wire (`register_wire(spec)` or `register_wire(name, spec)`) another provider can route models over; dropped when the plugin is disposed. `spec` provides `{name?, route?, path?, auth?, config?, encode, finalize?, decoder, error?, retry?}` (`encode` and `decoder` required). `route` makes that params route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway route's address, `auth` lists the key styles it sends (the default first). Declare the name in the plugin's definition too (`wires = { name }`). |
 | `ctx.llm:wire(name)` | The registered wire `name` and the plugin that registered it, or nil. |
 | `ctx.llm:describe_wire(name)` | The registered wire's `describe` (a copy), or nil when no plugin registers it now. |
 | `ctx.llm:wire_owner(name)` | The plugin of wire `name`: the one that registered it, else the first whose definition declares it (`wires = { name }`, also while that plugin is off or failed), or nil. |
@@ -310,6 +322,8 @@
 | `ctx.llm:api_key(provider, env_names)` |  |
 | `ctx.llm:has_api_key(provider, env_names)` |  |
 | `ctx.llm:base_url(provider, default)` |  |
+| `ctx.llm:model_sources(ref)` | Per-field provenance (`"user"` \| `"measured"` \| `"server"` \| `"static"` \| `"models_dev"` \| `"default"`) for debugging and `/doctor`. |
+| `ctx.llm:invalidate_catalog(name)` | Invalidate in-memory catalog models for `name` (or all providers when omitted). |
 
 ## ctx.mcp
 
@@ -423,10 +437,25 @@
 
 | | |
 |---|---|
+| `ctx.session:add_record(kind, data, opts)` | Append a custom plugin record outside the model message tree. |
 | `ctx.session:archive(session_id)` | Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:close(session_id)` | Unload the active session runtime and release its lock without exiting the host. |
+| `ctx.session:create(opts)` | Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id). |
 | `ctx.session:delete(session_id)` | Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
+| `ctx.session:fork(opts)` | Create a new session forked from an active or saved session (optionally before an item). |
+| `ctx.session:get(session_id)` | Fetch one session snapshot by id, unique prefix, or path. |
+| `ctx.session:get_item(opts)` | Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors. |
 | `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
 | `ctx.session:list(opts)` | List saved sessions in the index, newest first. |
+| `ctx.session:list_items(opts)` | List journal items of the open session, optionally filtered by branch, entry types, order, or limit. |
+| `ctx.session:list_records(kind, opts)` | List custom plugin records of the given kind in the open session. |
+| `ctx.session:load(opts)` | Load an existing session by session_id, unique prefix, name, or (for primary) path. |
+| `ctx.session:rewind(opts)` | Move the active session leaf back before an item (optionally summarizing or restoring files). |
+| `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |
+| `ctx.session:search_items(opts)` | Search matching entries inside one session under workspace policy. |
+| `ctx.session:snapshot(opts)` | Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns. |
+| `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
+| `ctx.session:trace_item(opts)` | Trace compaction surface and replacement links for one session entry. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 | `ctx.session:record(kind, data, opts)` | A plugin's own record ({type="custom", kind, data}); outside the message tree. When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before returning, and refuses disabled, read-only or unstable sessions. |
@@ -439,20 +468,16 @@
 | `ctx.session:child(spec)` | A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session format, locked for writing like any session. The header records `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and "closed" when the handle closes (the agents list reads running / done / crashed from them). Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`. Raises an error without creating a transcript under `--no-session` or in a child agent. |
 | `ctx.session:children(run_id)` | Sub-session files, newest run first. |
 | `ctx.session:short_id(id)` | The shortest prefix (8+ characters) of a session id no other session in the index shares, like git's short hashes: what `-r <id>` and `/resume <id>` resolve back. |
-| `ctx.session:open_transcript(path, title, opts)` | Open any session file — including one still being written — in the transcript view; refreshed live while open. |
+| `ctx.session:load_transcript(path, title, opts)` | Open any session file — including one still being written — in the transcript view; refreshed live while open. |
 | `ctx.session:entries(opts)` |  |
 | `ctx.session:path_to(leaf)` |  |
 | `ctx.session:leaf()` | The id of the entry the session continues from (nil before the first message). |
-| `ctx.session:load(path)` |  |
-| `ctx.session:new()` |  |
 | `ctx.session:set_leaf(id)` | Move the leaf to an entry of this session (nil: before the first message). Moves only once the move is written; an unknown id is an error. |
 | `ctx.session:entry_id(msg)` | The session entry id of a message in the current context (nil when unknown). |
 | `ctx.session:tool_state(call, state, info, owner)` | Record one tool execution state marker for nested / sandbox orchestrators. |
 | `ctx.session:id_of(msg)` | Alias for `entry_id`: the session entry id of a message in the current context. |
 | `ctx.session:file_changes()` | Files edited by tools in this session (`old`/`new` content or false when absent). |
 | `ctx.session:set_name(name)` | Written before it takes effect (kept for the first write when there's no file yet). |
-| `ctx.session:rewind(before, opts)` | Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata. |
-| `ctx.session:fork(before_id, keep_all, opts)` | New session with the path before `before_id` (or the whole current path with `keep_all`), with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` / `opts.name`: the new session's id and name (--fork-session --session-id / --name). |
 | `ctx.session:rewind_conversation(before, opts)` | Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a draft is there, and with `summarize` carry a summary of what was left onto the new position (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs. |
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. Agent providers must reject prompt/continue and defer notification wakes during this interval. An indeterminate failure requires a new host/VM; plugin reload does not clear it. |
 | `ctx.session:commit(batch, opts)` | Atomically append accepted user messages and the complete remaining identified inbox. |
@@ -581,12 +606,12 @@
 | `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
 | `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
 | `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
-| `ctx.ui:override(name, fn)` | Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose. |
+| `ctx.ui:register_override(name, fn)` | Wrap or replace `select`, `input`, `confirm`, or `notify` (`mare.ui.override`); released on dispose. |
 | `ctx.ui:notify(text, level)` |  |
 | `ctx.ui:select(t)` |  |
 | `ctx.ui:input(t)` |  |
 | `ctx.ui:confirm(prompt, default, opts)` |  |
-| `ctx.ui:overlay(title, node)` |  |
+| `ctx.ui:overlay(title, node, opts)` |  |
 | `ctx.ui:print(node)` |  |
 | `ctx.ui:transcript(title, node, opts)` |  |
 | `ctx.ui:transcript_title()` |  |
@@ -604,16 +629,25 @@
 | `ctx.ui:width()` |  |
 | `ctx.ui:editor(t)` |  |
 | `ctx.ui:set_editor(text, opts)` |  |
+| `ctx.ui:get_editor()` | Current raw editor input text (including leading `!`/`!!` in shell mode). |
+| `ctx.ui:editor_state()` | Full editor state snapshot (`text`, `cursor`, `selection`, `empty`, `revision`). |
+| `ctx.ui:editor_cursor()` | Current editor cursor position (`0-based {row, col}`, byte offset aligned to grapheme boundaries). |
+| `ctx.ui:set_editor_cursor(row, col)` | Move the editor cursor to `(row, col)` (or `{row, col}`), clamped to valid grapheme boundaries, and clear selection. |
+| `ctx.ui:editor_selection()` | Active editor selection `{start, end, anchor, head, text}`, or `nil` when collapsed. |
+| `ctx.ui:set_editor_selection(anchor, head)` | Set `{anchor, head}` editor selection or pass `nil` to clear it. |
+| `ctx.ui:editor_insert(text)` | Insert `text` at the current cursor (replacing any active selection) as an undoable edit. |
+| `ctx.ui:editor_replace(range, text)` | Replace `range` (`{start, end}` or `nil` for selection/cursor) with `text` as an undoable edit. |
 | `ctx.ui:editor_hint(text)` |  |
 | `ctx.ui:editor_config(t)` |  |
+| `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:questions(t)` |  |
-| `ctx.ui:entry_renderer(kind, r)` |  |
-| `ctx.ui:markdown_transform(fn, opts)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
 | `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
 | `ctx.ui:get_markdown(document_id)` | Latest rendered snapshot for a caller-owned Markdown document. |
 | `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
+| `ctx.ui:register_entry_renderer(kind, opts)` | Register a display-only custom entry renderer owned by the caller. |
+| `ctx.ui:register_markdown_transform(opts)` | Register a Markdown transformer for selected message surfaces, owned by the caller. |
 | `ctx.ui:render_markdown(document_id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
@@ -640,8 +674,8 @@
 |---|---|
 | `ctx.web:fetch(url, opts)` | Fetch a URL using the currently selected fetch backend under active sandbox limits. |
 | `ctx.web:list_providers(kind)` | Registered web backends of `kind` sorted by id, each marked `selected` when active. |
-| `ctx.web:register_fetch(backend)` | Register a fetch backend owned by the caller; removed automatically on disposal. |
-| `ctx.web:register_search(backend)` | Register a search backend owned by the caller; removed automatically on disposal. |
+| `ctx.web:register_fetch(opts)` | Register a fetch backend owned by the caller; removed on release or disconnect. |
+| `ctx.web:register_search(opts)` | Register a search backend owned by the caller; removed on release or disconnect. |
 | `ctx.web:search(queries, opts)` | Search the web using the currently selected search backend under active sandbox limits. |
 
 ## mare
@@ -1000,7 +1034,6 @@
 | `mare.proc.sandbox.set_current(spec, cwd)` | Replace the current policy (takes effect from the next call); errors on an invalid spec. Prefer `ctx.session:set_sandbox_mode(spec)`, which also logs it in the session. |
 | `mare.proc.sandbox.intersect(a, b, cwd)` | Per-dimension intersection of two policies (nil = the current policy): each dimension keeps only what both allow. An approval answer narrows the requested policy with this. |
 | `mare.proc.sandbox.within(path, roots, opts)` | Whether `path` (resolved; a dangling symlink counts as outside) lies under one of `roots`. |
-| `mare.proc.sandbox.escalate(current, sandbox_permissions, justification)` | Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current level passes; only strictly wider levels are valid and they need the user's approval. |
 | `mare.proc.sandbox.marker(level)` | "[sandbox: file access denied under &lt;level&gt; mode]" |
 | `mare.proc.sandbox.msys_failure(o)` | SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise. |
 | `mare.proc.sandbox.capabilities(cwd)` |  |

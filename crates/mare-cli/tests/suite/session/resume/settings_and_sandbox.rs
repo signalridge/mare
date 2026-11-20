@@ -13,7 +13,7 @@ async fn missing_sandbox_root_does_not_block_resume() {
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, switching): (bool, String, bool) = eval(&h, r#"
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching()
         "#).await;
         assert!(ok && !switching, "{err}");
@@ -50,7 +50,7 @@ async fn model_setter_failures_warn_and_keep_the_session_usable() {
                     if FAIL_MODE == 'false' then return false, 'injected model failure' end
                     error('injected model failure')
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 L.select_model = original
                 return ok, tostring(err), S:switching(), table.concat(EVENTS, ',')
             "#).await;
@@ -93,7 +93,7 @@ async fn effort_setter_failures_warn_and_restore_the_model_default() {
                     if FAIL_MODE == 'false' then return false, 'injected effort failure' end
                     error('injected effort failure')
                 end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 L.select_effort = setter
                 return ok, tostring(err), S:switching(), L:current().ref
             "#,
@@ -131,7 +131,7 @@ async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_
         let (ok, err, switching, model_selected): (bool, String, bool, bool) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             return ok, tostring(err), S:switching(), L:current() ~= nil
         "#,
         )
@@ -169,7 +169,7 @@ async fn enabled_permissions_default_survives_resume_and_new_without_session_pol
             let (ok, err, switching, resumed): (bool, String, bool, String) = eval(
                 &h,
                 r#"
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 local p = mare.proc.sandbox.current()
                 return ok, tostring(err), S:switching(), p and p.level or ''
             "#,
@@ -180,7 +180,7 @@ async fn enabled_permissions_default_survives_resume_and_new_without_session_pol
 
             exec(&h, r#"S:set_sandbox_mode('read-only')"#).await;
             assert_eq!(eval::<String>(&h, "return mare.proc.sandbox.current().level").await, "read-only");
-            exec(&h, r#"S:new()"#).await;
+            exec(&h, r#"S:create()"#).await;
             let new_session: String = eval(&h, "local p=mare.proc.sandbox.current(); return p and p.level or ''").await;
             assert_eq!(new_session, expected, "new restores {preset} after a session override");
             h.shutdown().await;
@@ -217,7 +217,7 @@ async fn failed_restored_permission_preset_blocks_prompts_and_preserves_the_sess
                 &h,
                 r#"
                 S.set_sandbox_mode = function() return nil end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(err), mare.proc.sandbox.current() == nil, P:preset()
             "#,
             )
@@ -277,7 +277,7 @@ async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
                 r#"
                 local host_set = mare.proc.sandbox.set_current
                 S.set_sandbox_mode = function(_, spec) return host_set(spec) end
-                local ok, err = pcall(S.load, S, TARGET)
+                local ok, err = pcall(S.load, S, { path = TARGET })
                 local current = mare.proc.sandbox.current()
                 return ok, tostring(err), current and current.level or '', P:preset()
             "#,
@@ -363,7 +363,7 @@ async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy()
         let (ok, err, switching, level): (bool, String, bool, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             local p = mare.proc.sandbox.current()
             return ok, tostring(err), S:switching(), p and p.level or ''
         "#,
@@ -398,7 +398,7 @@ async fn resume_setter_failure_after_mutation_must_poison() {
                 setter(...)
                 error('setter failed after mutation')
             end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             L.select_model = setter
             return ok, tostring(err), S:switching()
         "#,
@@ -420,7 +420,7 @@ async fn unavailable_record_restores_default_alias_pinned_effort() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, r#"L:set_model("faux/echo", {save=false}); L:set_effort("high", {save=false}); S:load(TARGET)"#).await;
+        exec(&h, r#"L:set_model("faux/echo", {save=false}); L:set_effort("high", {save=false}); S:load({ path = TARGET })"#).await;
         assert_eq!(eval::<String>(&h, "return L:effort()").await, "low");
         h.shutdown().await;
     }).await
@@ -478,7 +478,7 @@ async fn missing_root_beneath_symlink_is_not_silently_omitted() {
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, switching, level): (bool, String, bool, String) = eval(&h, r#"
             mare.proc.sandbox.set_current({level='read-only'})
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             local p = mare.proc.sandbox.current()
             return ok, tostring(err), S:switching(), p and p.level or ''
         "#).await;
@@ -511,7 +511,7 @@ async fn non_directory_sandbox_ancestor_falls_back_to_the_base_policy() {
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, switching, level): (bool, String, bool, String) = eval(
             &h,
-            "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, TARGET); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(), p and p.level or ''",
+            "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, { path = TARGET }); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(), p and p.level or ''",
         )
         .await;
         assert!(ok && !switching, "{err}");
@@ -594,7 +594,7 @@ async fn removed_root_in_captured_base_is_pruned_after_lua_setters_fail() {
                 if spec then return nil, 'injected setter failure before mutation' end
                 return setter(spec)
             end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             mare.proc.sandbox.set_current = setter
             local p = mare.proc.sandbox.current()
             return ok, tostring(err), S:switching(), p and p.level or ''
@@ -638,7 +638,7 @@ async fn sandbox_setter_failure_after_policy_mutation_keeps_the_poison_barrier()
                 if spec and spec.level == 'workspace-write' then error('setter failed after policy mutation') end
                 return table.unpack(result, 1, result.n)
             end
-            local ok, err = pcall(S.load, S, TARGET)
+            local ok, err = pcall(S.load, S, { path = TARGET })
             mare.proc.sandbox.set_current = setter
             local current = mare.proc.sandbox.current()
             return ok, tostring(err), S:switching(), current and current.level or ''
@@ -671,7 +671,7 @@ async fn resume_model_listener_failure_poison_barrier() {
                 &h,
                 r#"
                 C.cordis:on('llm/model-changed', function() error('listener failure') end)
-                local ok, e = pcall(S.load, S, TARGET)
+                local ok, e = pcall(S.load, S, { path = TARGET })
                 return ok, tostring(e), S:switching()
             "#,
             )

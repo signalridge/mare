@@ -22,7 +22,11 @@ return function(run, request, call, limit)
 		for _ = 1, #queries do
 			local result = assert(rx:recv(), "WEB_QUERY_CHANNEL_CLOSED")
 			assert(result.ok, result.value)
-			assert(type(result.value) == "table" and type(result.value.sources) == "table", "WEB_INVALID_RESULT")
+			assert(
+				type(result.value) == "table"
+					and (type(result.value.data) == "table" or type(result.value.sources) == "table"),
+				"WEB_INVALID_RESULT"
+			)
 			results[result.index] = result.value
 		end
 		local sources, urls, answers = mare.json.array({}), {}, {}
@@ -36,7 +40,8 @@ return function(run, request, call, limit)
 		while true do
 			local found = false
 			for _, result in ipairs(results) do
-				local source = result.sources[rank]
+				local rows = type(result.data) == "table" and result.data or result.sources
+				local source = rows[rank]
 				if source then
 					found = true
 					assert(type(source.url) == "string", "WEB_INVALID_RESULT: source URL required")

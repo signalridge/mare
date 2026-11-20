@@ -184,31 +184,6 @@ fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
 }
 
 #[test]
-fn notify_when_idle_fires_once_then_on_exit() {
-    let mut s = session(json!([{ "text": "one" }, { "text": "two" }]), "");
-    let mut c = s.peer();
-    c.call_raw("peer.notify_when_idle", json!({}), |_| json!(null));
-    s.primary.call_raw("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
-    let idle = next_idle(&mut c, None).expect("peer.idle after the turn");
-    assert_eq!(idle["state"], "idle");
-    assert_eq!(idle["pid"], s.child.id());
-
-    // one-shot: a second turn without re-arming sends nothing
-    s.primary.call_raw("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
-    // sleep-ok: negative window checking one-shot peer.idle does not re-fire
-    std::thread::sleep(Duration::from_millis(500));
-    let probe = c.request("peer.info", json!({}));
-    assert!(next_idle(&mut c, Some(probe)).is_none(), "peer.idle sent twice");
-
-    // armed again: the session exiting counts
-    c.call_raw("peer.notify_when_idle", json!({}), |_| json!(null));
-    s.primary.request("shutdown", json!({}));
-    let exited = next_idle(&mut c, None).expect("peer.idle on exit");
-    assert_eq!(exited["state"], "exited");
-    let _ = s.child.wait();
-}
-
-#[test]
 fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
     let _wd = watchdog(s.child.id(), 45);
@@ -394,7 +369,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
     for (method, params) in [
         ("peer.info", json!({})),
         ("status.get", json!({})),
-        ("peer.notify_when_idle", json!({})),
+        ("events.subscribe", json!({"include": ["status/changed"]})),
         ("prompt", json!({"text":"hi"})),
     ] {
         assert_eq!(err_code(&c.call_raw(method, params, |_| json!(null))), -32600, "{method}");

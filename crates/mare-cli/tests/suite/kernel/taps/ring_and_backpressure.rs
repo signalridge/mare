@@ -317,7 +317,7 @@ fn seq_is_per_session_contiguous_and_shared_by_every_cursor() {
     );
 
     rpc.events.clear();
-    let _ = rpc.call("session.new", json!({}));
+    let _ = rpc.call("session.create", json!({}));
     while !rpc.events.iter().any(|e| e["type"] == "session/changed") {
         let msg = rpc.read();
         rpc.dispatch(msg);
@@ -617,7 +617,7 @@ async fn session_switch_rotates_epoch_once_even_with_unfiltered_cursor() {
         let h = env.host().faux(script).build().await;
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
 
-        let _ = h.call_service("session", "new", mlua::MultiValue::new()).await.unwrap();
+        let _ = h.call_service("session", "create", mlua::MultiValue::new()).await.unwrap();
         let res = h.prompt("after new", serde_json::json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
 

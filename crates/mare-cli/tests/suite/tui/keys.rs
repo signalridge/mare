@@ -646,6 +646,7 @@ async fn a_kept_status_segment_stays_whole_on_a_narrow_bar() {
             format!(
                 r#"local ui = mare.ui
                    ui.set_status("left", "left", nil)
+                   ui.set_status("right", "right", nil)
                    ui.set_status("a", "left", ui.Line({{ ui.Span(("A"):rep(20)) }}), 0, {keep})
                    ui.set_status("b", "left", ui.Line({{ ui.Span(("B"):rep(10)) }}), 1)
                    ui.set_status("r", "right", ui.Line({{ ui.Span(("R"):rep(30)) }}), 0)"#
@@ -1066,7 +1067,7 @@ async fn text_keys_follow_rebinds_in_the_input_and_the_dialog() {
 #[tokio::test]
 async fn editor_keys_beat_text_keys() {
     local(async {
-        let mut t = Term::new(json!([{ "text": "zzzzzzzz", "delay_ms": 20 }]), 100, 30).await;
+        let mut t = Term::new(json!([{ "text": "z".repeat(4000), "delay_ms": 20 }]), 100, 30).await;
         expose(&t.vt.host);
 
         t.vt.type_str("ab");

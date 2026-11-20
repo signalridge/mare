@@ -488,8 +488,6 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                                 apply = function(ctx)
                                     local Session = require("cordis").class("RpcTestSession", mare.Service)
                                     function Session:constructor(c)
-                                        -- `new` is also a required session method.
-                                        self.new = function() end
                                         Session.super.constructor(self, c, "session")
                                     end
                                     function Session:info(...) return rpc_test_session_info(...) end
@@ -497,9 +495,11 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                                         "record", "records", "set_sandbox_mode", "available", "switching",
                                         "child", "children", "short_id", "load_transcript", "entries",
                                         "path_to", "leaf", "entry_id", "id_of", "file_changes", "load",
+                                        "create", "close", "get", "list_items", "add_record", "list_records",
                                         "set_leaf", "set_name", "update", "label_item", "archive",
                                         "unarchive", "delete", "rewind", "rewind_conversation", "fork",
                                         "list", "commit", "append_compaction", "append_prune", "transition",
+                                        "search", "search_items", "get_item", "trace", "trace_item",
                                         "persist_message", "record_tool_state", "record_request",
                                         "record_request_end", "record_request_aborted",
                                         "baseline_cut",
@@ -682,7 +682,7 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
                 mode: mare_plugin::Mode::Print,
                 config: json!({
                     "model": "faux/echo",
-                    "peer": { "allow": ["prompt", "session.new"] },
+                    "peer": { "allow": ["prompt", "session.create"] },
                     "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
@@ -704,9 +704,9 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
             let init1 = rpc_read_reply(&mut cr1, 1).await;
             assert!(init1.get("result").is_some(), "{init1}");
 
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let info1 = rpc_read_reply(&mut cr1, 2).await;
-            let sid = info1["result"]["id"].as_str().unwrap().to_string();
+            let sid = info1["result"]["session_id"].as_str().unwrap().to_string();
 
             rpc_send(
                 &mut cw1,
@@ -929,10 +929,10 @@ async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host
             );
 
             // Starting a new session on the same Host yields a fresh session scope so r-dup is free.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
             let sn = rpc_read_reply(&mut cr, 5).await;
-            assert!(sn["error"].is_null(), "session.new failed: {sn}");
-            let sid_b = sn["result"]["id"].as_str().unwrap_or_default().to_string();
+            assert!(sn["error"].is_null(), "session.create failed: {sn}");
+            let sid_b = sn["result"]["session_id"].as_str().unwrap_or_default().to_string();
             assert!(!sid_b.is_empty() && sid_b != sid_a, "expected distinct session id, got {sid_b} vs {sid_a}");
 
             rpc_send(
@@ -1013,8 +1013,8 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
-            // Start a committed `session.new` so the request task stays in flight until `on_new` finishes.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            // Start a committed `session.create` so the request task stays in flight until `on_new` finishes.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             entered.notified().await;
 
             // Close the connection while the request is in flight.
@@ -1182,8 +1182,8 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
-            // Wait until `session.new` has committed and entered post-commit completion on `st.ctx`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            // Wait until `session.create` has committed and entered post-commit completion on `st.ctx`.
             hold_completion_entered.notified().await;
 
             // Cancel the RPC caller's request while post-commit completion is running: the
@@ -1204,7 +1204,7 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
                 .to_string();
             assert_ne!(after_id, before_id, "committed session switch must not roll back");
             assert!(reply.get("error").is_none(), "a started switch answers with its result: {reply}");
-            assert_eq!(reply["result"]["id"], after_id, "the reply names the session now active: {reply}");
+            assert_eq!(reply["result"]["session_id"], after_id, "the reply names the session now active: {reply}");
 
             drop(cw);
             drop(cr);
@@ -1808,9 +1808,9 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let info = rpc_read_reply(&mut cr, 2).await;
-            let sid = info["result"]["id"].as_str().unwrap().to_string();
+            let sid = info["result"]["session_id"].as_str().unwrap().to_string();
 
             rpc_send(
                 &mut cw,
@@ -2064,9 +2064,9 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 json!({ "capabilities": { "tools": true, "callbacks": true } }),
             )
             .await;
-            assert!(p_init["result"]["session"]["session_epoch"].as_str().is_some(), "{p_init}");
+            let sid = p_init["result"]["session_id"].as_str().expect("initialize must carry session_id").to_string();
             assert!(p_init["result"].get("generation").is_none(), "wire generation must be removed: {p_init}");
-            assert!(p_init["result"]["session"].get("generation").is_none(), "wire generation must be removed: {p_init}");
+            assert!(p_init["result"].get("session").is_none(), "legacy initialize session must be removed: {p_init}");
 
             let s_init = call(
                 &mut s_cr,
@@ -2077,19 +2077,27 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
             )
             .await;
             assert!(s_init["result"].get("generation").is_none(), "{s_init}");
-            assert!(s_init["result"]["session"].get("generation").is_none(), "{s_init}");
+            assert!(s_init["result"].get("session").is_none(), "{s_init}");
 
-            // initialize.session carries session_epoch (no generation); session-targeted methods
-            // honor session_id + expected_epoch and reject missing/stale sessions.
-            let sid = p_init["result"]["session"]["id"].as_str().unwrap().to_string();
-            let epoch = p_init["result"]["session"]["session_epoch"].as_str().unwrap().to_string();
+            // events.subscribe carries session_epoch (no generation); session-targeted methods
+            // honor session_id / expected_epoch and reject missing or stale sessions.
+            let sub_epoch = call(
+                &mut p_cr,
+                &mut p_cw,
+                2,
+                "events.subscribe",
+                json!({ "include": ["turn/*"] }),
+            )
+            .await;
+            let epoch = sub_epoch["result"]["session_epoch"].as_str().unwrap().to_string();
+            assert!(!epoch.is_empty(), "{sub_epoch}");
 
             let addressed = call(
                 &mut p_cr,
                 &mut p_cw,
                 3,
-                "session.records",
-                json!({ "kind": "probe", "session_id": sid, "expected_epoch": epoch }),
+                "session.list_records",
+                json!({ "kind": "probe", "session_id": sid }),
             )
             .await;
             assert!(addressed.get("result").is_some(), "{addressed}");
@@ -2098,14 +2106,14 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cr,
                 &mut p_cw,
                 4,
-                "session.records",
-                json!({ "kind": "probe", "session_id": sid, "expected_epoch": "wrong-epoch" }),
+                "prompt.try",
+                json!({ "text": "stale probe", "session_id": sid, "expected_epoch": "wrong-epoch" }),
             )
             .await;
-            assert_eq!(stale["error"]["data"]["code"], "stale_session", "{stale}");
+            assert_eq!(stale["result"]["status"], "stale", "{stale}");
 
             for (idx, (method, params)) in [
-                ("session.records", json!({ "kind": "probe", "session_id": "missing-session" })),
+                ("session.list_records", json!({ "kind": "probe", "session_id": "missing-session" })),
                 ("session.update", json!({ "name": "nope", "session_id": "missing-session" })),
                 (
                     "events.subscribe",

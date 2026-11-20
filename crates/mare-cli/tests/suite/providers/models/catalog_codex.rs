@@ -607,3 +607,101 @@ return (type(r1.google) == "number" and m1 ~= nil and m1.listed == true),
     })
     .await
 }
+
+/// M10-S3: Empty `efforts = {}` overrides static efforts cleanly (distinct from missing `nil`),
+/// and per-field provenance (`measured`, `server`, `static`, `models_dev`, `user`) is tracked for
+/// `llm:model_sources` and `doctor`.
+#[tokio::test]
+async fn s3_empty_efforts_overrides_static_and_model_sources_tracked_for_doctor() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/codex/codex/models",
+            vec![Resp::status(
+                200,
+                r#"{"models":[
+                    {"slug":"gpt-6.1-terra","context_window":1,"max_output":32768,"visibility":"list","supported_reasoning_levels":[{"effort":"low"}]},
+                    {"slug":"gpt-custom-empty","visibility":"list","supported_reasoning_levels":[]}
+                ]}"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": {
+                    "openai/gpt-6.1-terra": { "name": "User Terra Name" }
+                },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server.base) }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        let (terra_name_src, terra_ctx_src, terra_eff_src, custom_empty_eff_ok, empty_static_override_ok, doctor_has_sources): (
+            String,
+            String,
+            String,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai", force = true })
+local terra_src = assert(LLM:model_sources("openai/gpt-6.1-terra"))
+
+-- Verify empty `efforts = {}` overrides static `{ "low", "high" }` on a provider catalog merge.
+LLM:register_provider({
+  name = "empty-eff-prov",
+  route = "chat",
+  stream = function() error("unused") end,
+  is_configured = function() return true end,
+  models = {
+    { id = "m1", context_window = 64000, max_output = 4096, reasoning = true, efforts = { "low", "high" } },
+  },
+  catalog_target = function() return { url = "mem://empty-eff-prov" } end,
+  catalog_scope = function() return "static" end,
+  list_models = function()
+    return { { id = "m1", reasoning = true, efforts = {} } }
+  end,
+})
+LLM:refresh_models("empty-eff-prov")
+local m1 = assert(LLM:resolve("empty-eff-prov/m1"))
+local m1_src = assert(LLM:model_sources("empty-eff-prov/m1"))
+
+assert(LLM:set_model("openai/gpt-6.1-terra", { save = false }))
+local checks = {}
+C.cordis:get("bus"):emit("doctor", checks)
+local found_doc = false
+for _, c in ipairs(checks) do
+  if type(c.detail) == "string" and (c.detail:find("measured", 1, true) or c.name == "model sources") then
+    found_doc = true
+  end
+end
+
+return tostring(terra_src.name),
+  tostring(terra_src.context_window),
+  tostring(terra_src.efforts),
+  (LLM:resolve("openai/gpt-custom-empty").reasoning == false),
+  (type(m1.efforts) == "table" and #m1.efforts == 0 and m1_src.efforts == "server"),
+  found_doc
+"#,
+        )
+        .await;
+        assert_eq!(terra_name_src, "user");
+        assert_eq!(terra_ctx_src, "measured");
+        assert_eq!(terra_eff_src, "server");
+        assert!(custom_empty_eff_ok);
+        assert!(empty_static_override_ok, "empty efforts={{}} from server must override static efforts");
+        assert!(doctor_has_sources, "doctor checks must include model field sources");
+        h.shutdown().await;
+    })
+    .await
+}

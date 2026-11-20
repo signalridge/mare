@@ -649,6 +649,82 @@ class AcceptanceTempTests(unittest.TestCase):
             invocations = (root / "commands").read_text().splitlines()
             self.assertNotIn("scripts/check_commit_evidence.py", invocations)
 
+    def test_integration_commit_known_failures_line_is_ignored_in_tests_check(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            env = self._setup_evidence_repo(root)
+            (root / "a.rs").write_text("fn a() {}\n")
+            subprocess.run(["git", "add", "a.rs"], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "chore(r31): integrate branch with known failure entry\n\n"
+                        "Tests:\n"
+                        "- cargo-slot nextest run --workspace -> 12/12 passed\n"
+                        "Known-failures: headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order (known-failures.toml, 2026-11-30)\n"
+                    ),
+                ],
+                cwd=root,
+                check=True,
+            )
+            ok_result = subprocess.run(
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(ok_result.returncode, 0, ok_result.stdout + ok_result.stderr)
+            self.assertIn("| commit evidence | pass |", ok_result.stdout, ok_result.stdout + ok_result.stderr)
+            evidence_tail = ok_result.stdout.split("==> commit evidence:", 1)[1]
+            self.assertNotIn("commit evidence FAIL", evidence_tail + ok_result.stderr)
+
+            (root / "b.rs").write_text("fn b() {}\n")
+            subprocess.run(["git", "add", "b.rs"], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "chore(r31): integrate branch with partial fraction\n\n"
+                        "Tests:\n"
+                        "- cargo-slot nextest run --workspace -> 12/13 passed\n"
+                    ),
+                ],
+                cwd=root,
+                check=True,
+            )
+            bad_result = subprocess.run(
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(bad_result.returncode, 0, bad_result.stdout + bad_result.stderr)
+            self.assertIn("| commit evidence | warn |", bad_result.stdout, bad_result.stdout + bad_result.stderr)
+            self.assertIn("12/13", bad_result.stdout + bad_result.stderr)
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

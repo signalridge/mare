@@ -62,7 +62,7 @@ async fn proc_service_spawn_enforces_per_owner_limit_and_cleans_up_on_exit_and_d
                     local ok, err = pcall(function()
                         P:spawn({ process_id = "p-over", command = { "cat" } })
                     end)
-                    assert(not ok and tostring(err):find("busy", 1, true), "expected busy error, got: " .. tostring(err))
+                    assert(not ok and tostring(err):find("proc.process_limit_reached", 1, true), "expected proc.process_limit_reached error, got: " .. tostring(err))
                     P:kill({ process_id = "p-0" })
                     for _ = 1, 200 do
                         if p0_exited then break end

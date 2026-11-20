@@ -1,23 +1,15 @@
-//! Which methods a connection may call: the peer default, the full list, `peer.allow`.
+//! Which methods a connection may call: declared per-method in `mare_protocol::schema()`,
+//! defaulting to owner-only (`MethodAccess::Primary`).
 
 use super::*;
-
-/// Methods a peer (socket) connection may call without the session allowing more (SPEC §5.11):
-/// identity, the inbound message entry point and the idle notification.
-/// `shutdown` only ends the connection itself.
-const PEER_DEFAULT: &[&str] = &[
-    methods::INITIALIZE,
-    methods::PEER_INFO,
-    methods::PEER_MESSAGE,
-    methods::PEER_NOTIFY_WHEN_IDLE,
-    methods::PEER_IDLE_SUBSCRIBE,
-    methods::PEER_IDLE_UNSUBSCRIBE,
-    methods::SHUTDOWN,
-];
 
 /// Contract operations open to any peer without listing them in `peer.allow` (SPEC §5.11):
 /// read-only unified status (`status.get`).
 pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
+
+/// Public event types any peer may subscribe to via `events.subscribe` without listing
+/// `events.subscribe` in `peer.allow`.
+pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[proto::event_registry::EVENT_STATUS_CHANGED];
 
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
@@ -25,77 +17,13 @@ pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
-/// Protocol methods never granted to a peer: `session.transition` / `session.record` /
-/// `workspace.set_trust` are `access = "primary"` in SPEC §5.8.1, so running them is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::SESSION_TRANSITION, methods::SESSION_RECORD, methods::WORKSPACE_SET_TRUST];
+pub(super) fn has_method(method: &str) -> bool {
+    mare_protocol::protocol_methods().contains_key(method)
+}
 
-/// Every method this server implements (advertised to the primary frontend).
-pub(super) const ALL_METHODS: &[&str] = &[
-    methods::PEER_CLIENT_LIST,
-    methods::PEER_CLIENT_CONNECT,
-    methods::PEER_CLIENT_INFO,
-    methods::PEER_CLIENT_STATUS,
-    methods::PEER_CLIENT_SEND,
-    methods::PEER_CLIENT_WAIT_MESSAGE,
-    methods::PEER_CLIENT_WAIT_IDLE,
-    methods::PEER_CLIENT_CLOSE,
-    methods::INITIALIZE,
-    methods::SERVICES_LIST,
-    methods::SERVICES_CALL,
-    methods::SERVICES_REGISTER,
-    methods::SERVICES_UNREGISTER,
-    methods::REGISTRATIONS_RELEASE,
-    methods::PROVIDERS_REGISTER,
-    methods::PROVIDERS_UNREGISTER,
-    methods::SESSION_NEW,
-    methods::SESSION_RESUME,
-    methods::SESSION_FORK,
-    methods::SESSION_SEARCH_SESSIONS,
-    methods::SESSION_SEARCH_EVENTS,
-    methods::SESSION_READ_EVENT,
-    methods::SESSION_TRACE_SESSION,
-    methods::SESSION_TRACE_EVENT,
-    methods::SESSION_TRANSITION,
-    methods::SESSION_REWIND,
-    methods::WORKSPACE_GET,
-    methods::WORKSPACE_SET_TRUST,
-    methods::PROMPT,
-    methods::PROMPT_TRY,
-    methods::STEER,
-    methods::FOLLOW_UP,
-    methods::ABORT,
-    methods::OPTIONS_GET,
-    methods::OPTIONS_SET,
-    methods::CONFIG_DESCRIBE,
-    methods::STATE_GET,
-    methods::STATE_SNAPSHOT,
-    methods::STATE_COMPARE_EXCHANGE,
-    methods::COMPACT,
-    methods::SHUTDOWN,
-    methods::EVENTS_LIST,
-    methods::EVENTS_SUBSCRIBE,
-    methods::TOOLS_REGISTER,
-    methods::TOOLS_UNREGISTER,
-    methods::SESSION_MESSAGES,
-    methods::SESSION_ENTRIES,
-    methods::SESSION_RECORD,
-    methods::SESSION_RECORDS,
-    methods::MODELS_LIST,
-    methods::FLAGS_LIST,
-    methods::FLAGS_GET,
-    methods::WEB_REGISTER,
-    methods::WEB_UNREGISTER,
-    methods::ENTRY_RENDERER,
-    methods::MARKDOWN_REGISTER_TRANSFORM,
-    methods::PEER_INFO,
-    methods::PEER_MESSAGE,
-    methods::PEER_NOTIFY_WHEN_IDLE,
-    methods::FS_WATCH,
-    methods::FS_UNWATCH,
-    methods::PEER_IDLE_SUBSCRIBE,
-    methods::PEER_IDLE_UNSUBSCRIBE,
-    methods::UI_SELECT_HIGHLIGHT,
-];
+pub(super) fn protocol_methods() -> impl Iterator<Item = &'static str> {
+    mare_protocol::protocol_methods().keys().map(String::as_str)
+}
 
 pub(super) fn peer_allow_in(cfg: &serde_json::Value) -> Vec<String> {
     cfg.get("peer")
@@ -129,11 +57,45 @@ pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
     events_stream_allowed_in(conn.is_owner(), &conn.host.kernel.config())
 }
 
+/// Whether `include`/`exclude` strictly matches [`PEER_DEFAULT_EVENTS`] (`status/changed` only).
+fn is_default_peer_events_filter(include: Option<&[String]>, exclude: &[String]) -> bool {
+    include.is_some_and(|inc| {
+        inc.len() == PEER_DEFAULT_EVENTS.len() && inc.iter().zip(PEER_DEFAULT_EVENTS).all(|(a, b)| a == b)
+    }) && exclude.is_empty()
+}
+
+/// Enforce `events.subscribe` access and default-peer `status/changed` filter restriction in one place.
+pub(super) fn check_events_subscribe(
+    conn: &Conn,
+    include: Option<&[String]>,
+    exclude: &[String],
+) -> Result<(), proto::RpcError> {
+    let full =
+        conn.is_owner() || peer_allow(&conn.host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
+    if full || is_default_peer_events_filter(include, exclude) {
+        Ok(())
+    } else {
+        Err(proto::RpcError::coded("denied", "default peers may only subscribe explicitly to `status/changed`"))
+    }
+}
+
+/// Whether event `name` may pass a connection's active event subscription filter (`events` grant or
+/// default-peer `status/changed` subscription).
+pub(super) fn event_allowed_in(primary: bool, cfg: &serde_json::Value, name: &str) -> bool {
+    events_stream_allowed_in(primary, cfg) || PEER_DEFAULT_EVENTS.contains(&name)
+}
+
 impl Conn {
-    /// May this connection call protocol method `method`? The primary frontend may call
-    /// everything; a peer the protocol defaults plus what the session grants.
+    /// May this connection call protocol method `method`? The primary connection may call any
+    /// method; a peer's admission comes strictly from the method's contract declaration (default
+    /// `Primary` = owner-only).
     pub(super) fn allowed(&self, method: &str) -> bool {
-        self.is_owner() || PEER_DEFAULT.contains(&method) || (!PRIMARY_ONLY.contains(&method) && self.granted(method))
+        self.is_owner()
+            || match mare_protocol::method_access(method) {
+                mare_protocol::MethodAccess::PeerDefault => true,
+                mare_protocol::MethodAccess::Peer => self.granted(method),
+                mare_protocol::MethodAccess::Primary => false,
+            }
     }
 
     /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
@@ -148,53 +110,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_methods_are_advertised_for_primary_and_excluded_from_peer_default() {
-        for m in [
-            methods::SESSION_SEARCH_SESSIONS,
-            methods::SESSION_SEARCH_EVENTS,
-            methods::SESSION_READ_EVENT,
-            methods::SESSION_TRACE_SESSION,
-            methods::SESSION_TRACE_EVENT,
-        ] {
-            assert!(ALL_METHODS.contains(&m), "{m} missing from ALL_METHODS");
-            assert!(!PEER_DEFAULT.contains(&m), "{m} must not be in PEER_DEFAULT");
-        }
-    }
-
-    #[test]
-    fn all_methods_matches_protocol_schema_catalog() {
-        use std::collections::BTreeSet;
-
-        let all_set: BTreeSet<&str> = ALL_METHODS.iter().copied().collect();
-        assert_eq!(all_set.len(), ALL_METHODS.len(), "ALL_METHODS contains duplicate entries");
-
-        for &m in PEER_DEFAULT {
-            assert!(all_set.contains(m), "PEER_DEFAULT method {m} missing from ALL_METHODS");
-        }
-
-        let catalog = mare_protocol::schema();
-        let schema_methods: BTreeSet<&str> = catalog["methods"]
-            .as_object()
-            .expect("schema.methods must be an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-
-        let missing_from_schema: Vec<&str> = all_set.difference(&schema_methods).copied().collect();
-        let missing_from_all: Vec<&str> = schema_methods.difference(&all_set).copied().collect();
-        assert!(
-            missing_from_schema.is_empty() && missing_from_all.is_empty(),
-            "ALL_METHODS and mare_protocol::schema().methods drifted: missing_from_schema={missing_from_schema:?}, missing_from_all={missing_from_all:?}"
+    fn undeclared_and_omitted_protocol_methods_default_closed() {
+        assert_eq!(mare_protocol::MethodAccess::from_schema_value(None), mare_protocol::MethodAccess::Primary);
+        assert_eq!(
+            mare_protocol::MethodAccess::from_schema_value(Some("unexpected")),
+            mare_protocol::MethodAccess::Primary
         );
+        assert_eq!(mare_protocol::method_access("nonexistent.method"), mare_protocol::MethodAccess::Primary);
     }
 
     #[test]
-    fn session_transition_and_record_are_primary_only() {
-        for method in [methods::SESSION_TRANSITION, methods::SESSION_RECORD] {
-            assert!(PRIMARY_ONLY.contains(&method), "{method} must be PRIMARY_ONLY");
-            assert!(!PEER_DEFAULT.contains(&method), "{method} must not be PEER_DEFAULT");
-            assert!(ALL_METHODS.contains(&method), "{method} must be in ALL_METHODS");
+    fn history_methods_are_advertised_for_primary_and_excluded_from_peer_default() {
+        let lua = mlua::Lua::new();
+        let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let session: mlua::Table = contracts.get("session").unwrap();
+        let methods_tbl: mlua::Table = session.get("methods").unwrap();
+        for name in ["search", "search_items", "get_item", "trace", "trace_item"] {
+            let spec: mlua::Table = methods_tbl.get(name).unwrap();
+            assert_eq!(spec.get::<String>("expose").unwrap(), "both", "{name}");
+            assert_eq!(spec.get::<Option<String>>("access").unwrap().as_deref(), None, "{name} must default primary");
+            let op = format!("session.{name}");
+            assert!(!PEER_DEFAULT_OPERATIONS.contains(&op.as_str()), "{op} must not be PEER_DEFAULT_OPERATIONS");
         }
+    }
+
+    #[test]
+    fn session_add_record_is_primary_only_and_transition_is_lua_only() {
+        let lua = mlua::Lua::new();
+        let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let session: mlua::Table = contracts.get("session").unwrap();
+        let methods: mlua::Table = session.get("methods").unwrap();
+
+        let add_record: mlua::Table = methods.get("add_record").unwrap();
+        let add_access: Option<String> = add_record.get("access").unwrap();
+        assert_ne!(add_access.as_deref(), Some("peer"), "session.add_record must stay primary-only");
+        assert_eq!(add_record.get::<Option<String>>("expose").unwrap().as_deref(), Some("both"));
+
+        let transition: mlua::Table = methods.get("transition").unwrap();
+        let tr_expose: Option<String> = transition.get("expose").unwrap();
+        assert!(matches!(tr_expose.as_deref(), None | Some("lua")), "session.transition must stay expose=lua");
     }
 
     /// Every protocol method root is either reserved (never a service name) or a built-in
@@ -203,7 +157,7 @@ mod tests {
     fn protocol_roots_are_reserved_or_owned_by_a_builtin_contract() {
         let lua = mlua::Lua::new();
         let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
-        for method in ALL_METHODS {
+        for method in protocol_methods() {
             let root = method.split('.').next().unwrap();
             assert!(
                 mare_kernel::contracts::PROTOCOL_ROOTS.contains(&root) || contracts.contains_key(root).unwrap(),

@@ -21,7 +21,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                     }),
                     load_init: false,
                     project_trusted: false,
-                    args: json!({ "no_session": true }),
+                    args: json!({}),
                     no_user_plugins: true,
                 },
                 ui,
@@ -60,20 +60,22 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                             "callback.call" => match msg["params"]["callback"].as_str().unwrap_or("") {
                                 "validate" => json!({ "valid": true }),
                                 "render" => {
-                                    let expanded =
-                                        msg["params"]["arguments"]["opts"]["expanded"].as_bool().unwrap_or(false);
-                                    json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                                    if msg["params"]["arguments"].get("entry").is_some() {
+                                        let expanded =
+                                            msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
+                                        json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                                    } else {
+                                        let expanded =
+                                            msg["params"]["arguments"]["opts"]["expanded"].as_bool().unwrap_or(false);
+                                        json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                                    }
+                                }
+                                "transform" => {
+                                    let text = msg["params"]["arguments"]["text"].as_str().unwrap_or("");
+                                    json!({ "text": text.replace("RAW", "CLEAN") })
                                 }
                                 _ => json!(null),
                             },
-                            "entry.render" => {
-                                let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
-                                json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
-                            }
-                            "markdown.transform_call" => {
-                                let text = msg["params"]["text"].as_str().unwrap_or("");
-                                json!({ "text": text.replace("RAW", "CLEAN") })
-                            }
                             _ => json!(null),
                         };
                         rpc.send(json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
@@ -88,16 +90,16 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 "initialize",
                 json!({
                     "protocolVersion": "3.0",
-                    "capabilities": { "callbacks": true, "renderers": true }
+                    "capabilities": { "callbacks": true }
                 }),
                 &mut callbacks,
             )
             .await;
             assert!(init["error"].is_null(), "{init}");
 
-            let sess = rpc_call_handling_callbacks(&mut rpc, 100, "session.new", json!({}), &mut callbacks).await;
+            let sess = rpc_call_handling_callbacks(&mut rpc, 100, "session.create", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
-            let sid = sess["result"]["id"].as_str().unwrap().to_string();
+            let sid = sess["result"]["session_id"].as_str().unwrap().to_string();
 
             let reg_type = rpc_call_handling_callbacks(
                 &mut rpc,
@@ -112,22 +114,22 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let reg_entry = rpc_call_handling_callbacks(
                 &mut rpc,
                 3,
-                "entry.renderer",
-                json!({ "kind": "disconnect/entry" }),
+                "ui.register_entry_renderer",
+                json!({ "kind": "disconnect/entry", "callbacks": ["render"] }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
+            assert!(reg_entry["result"]["registration_id"].is_string(), "{reg_entry}");
 
             let reg_xform = rpc_call_handling_callbacks(
                 &mut rpc,
                 4,
-                "markdown.register_transform",
-                json!({ "messageTypes": ["custom"] }),
+                "ui.register_markdown_transform",
+                json!({ "message_types": ["custom"], "callbacks": ["transform"] }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(reg_xform["result"]["ok"], true, "{reg_xform}");
+            assert!(reg_xform["result"]["registration_id"].is_string(), "{reg_xform}");
 
             let app = rpc_call_handling_callbacks(
                 &mut rpc,
@@ -143,21 +145,21 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let peer_rec = rpc_call_handling_callbacks(
                 &mut rpc,
                 6,
-                "session.record",
+                "session.add_record",
                 json!({
                     "kind": "disconnect/entry",
                     "data": { "x": 1 },
-                    "sessionId": sess["result"]["id"],
-                    "expected_epoch": sess["result"]["session_epoch"],
-                    "persist": true,
+                    "session_id": sess["result"]["session_id"],
+                    "sync": true,
                 }),
                 &mut callbacks,
             )
             .await;
-            assert_eq!(peer_rec["error"]["code"], -32601, "{peer_rec}");
+            assert_eq!(peer_rec["error"]["code"], -32000, "{peer_rec}");
+            assert_eq!(peer_rec["error"]["data"]["code"], "denied", "{peer_rec}");
             assert!(
-                peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on the peer socket"),
-                "expected peer rejection on session.record: {peer_rec}"
+                peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on this connection"),
+                "expected peer rejection on session.add_record: {peer_rec}"
             );
 
             let mut primary = TestRpc::connect(host.clone());
@@ -183,8 +185,10 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                             {
                                 callbacks.push(cb_method.to_string());
                                 let result = match cb_method {
-                                    "entry.render" => {
-                                        let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
+                                    "callback.call" if msg["params"]["callback"] == "render" => {
+                                        callbacks.push("callback.call:render".to_string());
+                                        let expanded =
+                                            msg["params"]["arguments"]["expanded"].as_bool().unwrap_or(false);
                                         json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
                                     }
                                     _ => json!(null),
@@ -199,13 +203,12 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 let rec = rpc_call_handling_callbacks(
                     &mut primary,
                     2,
-                    "session.record",
+                    "session.add_record",
                     json!({
                         "kind": "disconnect/entry",
                         "data": { "x": 1 },
-                        "sessionId": sess["result"]["id"],
-                        "expected_epoch": sess["result"]["session_epoch"],
-                        "persist": true,
+                        "session_id": sess["result"]["session_id"],
+                        "sync": true,
                     }),
                     &mut primary_callbacks,
                 )
@@ -214,7 +217,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 rec
             };
             let (rec, ()) = tokio::join!(primary_rec_fut, peer_cb_fut);
-            assert_eq!(rec["result"]["written"], true, "{rec}");
+            assert_eq!(rec["result"]["durable"], true, "{rec}");
+            assert!(rec["result"]["item_id"].is_string(), "{rec}");
 
             let xform = rpc_call_handling_callbacks(
                 &mut rpc,
@@ -228,8 +232,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
 
             assert!(callbacks.iter().any(|c| c == "callback.call:validate"), "{callbacks:?}");
             assert!(callbacks.iter().any(|c| c == "callback.call:render"), "{callbacks:?}");
-            assert!(callbacks.iter().any(|c| c == "entry.render"), "{callbacks:?}");
-            assert!(callbacks.iter().any(|c| c == "markdown.transform_call"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "callback.call:transform"), "{callbacks:?}");
 
             // Disconnect the RPC client and wait for the server loop to dispose conn.ctx.
             rpc.close().await;
@@ -479,11 +482,11 @@ async fn rpc_render_null_malformed_secret_projection_release_and_disconnect() {
             .await;
             assert!(after_bad["error"].is_null(), "{after_bad}");
             while ui_rx.try_recv().is_ok() {}
-            let s2 = call(&mut cr, &mut cw, 9, "session.new", json!({})).await;
+            let s2 = call(&mut cr, &mut cw, 9, "session.create", json!({})).await;
             assert!(s2["error"].is_null(), "{s2}");
             rpc_send(
                 &mut cw,
-                json!({ "jsonrpc": "2.0", "id": 10, "method": "session.resume", "params": { "session": sid } }),
+                json!({ "jsonrpc": "2.0", "id": 10, "method": "session.load", "params": { "session_id": sid } }),
             )
             .await;
             loop {

@@ -2,7 +2,6 @@
 //! select loop.
 
 use super::dispatch::handle_with_activations;
-use super::inbound::fire_idle;
 use super::*;
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
@@ -142,7 +141,7 @@ pub(super) async fn serve_inner<R, W>(
 
     // the connection's owner record (CK-3 step 3): released by dispose_ctx when it closes
     let Ok(ctx_id) = host.kernel.open_owner("<root>", "root") else { return };
-    let (event_barrier, mut event_barriers) = mpsc::channel(128);
+    let (event_barrier, event_barriers) = mpsc::channel(128);
     let is_owner = principal.is_owner();
     let conn = Rc::new(Conn {
         id: mare_host::alloc_conn_id(),
@@ -185,10 +184,6 @@ pub(super) async fn serve_inner<R, W>(
         principal,
         session_id: RefCell::new(None),
         peer_pid,
-        idle_waiters: Cell::new(0),
-        idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
-        idle_retired: RefCell::new(std::collections::HashSet::new()),
-        peer_clients: RefCell::new(HashMap::new()),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
         fs_watches_reserved: Cell::new(0),
@@ -253,200 +248,7 @@ pub(super) async fn serve_inner<R, W>(
         }
     }
 
-    // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
-    // sessions (never emits `event` lines on its own).
-    let mut tracking_cursor = host.kernel.open_scoped_cursor(
-        mare_kernel::SessionTarget::Any,
-        Arc::new(|name| matches!(name, "status/changed" | "app/shutdown").then_some(false)),
-        Some(conn.sub_wake.clone()),
-    );
-    *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
-    if access::events_stream_allowed(&conn) {
-        let initial_target: mare_kernel::SessionTarget = host.kernel.event_log().session_identity().0.into();
-        if let Ok((_, _, _, activation)) =
-            conn.open_subscription(initial_target, None, None, true, EventFilter::default(), false)
-            && let PendingActivation::Cursor { target, slot, .. } = activation
-        {
-            conn.subscriptions.borrow_mut().insert(target, slot);
-        }
-    }
-
-    let ev_conn = conn.clone();
-    let forward_record = |ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord| -> bool {
-        match rec {
-            mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
-                ev_conn.notify(
-                    methods::LAGGED,
-                    serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
-                );
-                true
-            }
-            mare_kernel::CursorRecord::Dropped { count } => {
-                ev_conn.notify(
-                    methods::DROPPED,
-                    serde_json::to_value(proto::headless::Dropped { count }).unwrap_or(J::Null),
-                );
-                true
-            }
-            mare_kernel::CursorRecord::Event { event: ev, selected } => {
-                if (selected || ev.name == proto::event_registry::EVENT_STATUS_CHANGED)
-                    && let Err(error) = proto::events::validate_protocol(&ev.name, &ev.payload)
-                {
-                    tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
-                    ev_conn.fail_stream();
-                    return false;
-                }
-                if ev.name == proto::event_registry::EVENT_STATUS_CHANGED
-                    && ev.payload.get("state").and_then(J::as_str) == Some("idle")
-                {
-                    fire_idle(ev_conn, "idle");
-                }
-                if ev.name == "app/shutdown" && !selected {
-                    fire_idle(ev_conn, "exited");
-                }
-                if selected {
-                    ev_conn.send_raw_event(&ev.wire_json);
-                }
-                true
-            }
-        }
-    };
-    let mut drain_all = move |ev_conn: &Rc<Conn>| -> bool {
-        if ev_conn.has_tap_failure() {
-            ev_conn.fail_stream();
-            return false;
-        }
-        loop {
-            match tracking_cursor.try_recv() {
-                Ok(Some(mare_kernel::CursorRecord::Lagged { .. })) => {}
-                Ok(Some(rec)) => {
-                    if !forward_record(ev_conn, rec) {
-                        return false;
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    ev_conn.fail_stream();
-                    return false;
-                }
-            }
-        }
-        // Snapshot the buffered records out of each subscription without holding `RefCell` across `send`.
-        // Stop draining a slot immediately upon `Lagged` so we re-cut a baseline before reading further.
-        struct DrainedRecord {
-            target: mare_kernel::SessionTarget,
-            cursor_id: u64,
-            filter: Arc<std::sync::RwLock<EventFilter>>,
-            record: mare_kernel::CursorRecord,
-        }
-        let drained = {
-            let mut subs = ev_conn.subscriptions.borrow_mut();
-            let mut batch = Vec::new();
-            let mut failed = false;
-            for (target, slot) in subs.iter_mut() {
-                if slot.failure.borrow().is_some() {
-                    failed = true;
-                    break;
-                }
-                let cursor_id = slot.cursor.id();
-                loop {
-                    match slot.cursor.try_recv() {
-                        Ok(Some(rec)) => {
-                            let is_lagged = matches!(rec, mare_kernel::CursorRecord::Lagged { .. });
-                            batch.push(DrainedRecord {
-                                target: target.clone(),
-                                cursor_id,
-                                filter: Arc::clone(&slot.filter),
-                                record: rec,
-                            });
-                            if is_lagged {
-                                break;
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(_) => {
-                            failed = true;
-                            break;
-                        }
-                    }
-                }
-                if failed {
-                    break;
-                }
-            }
-            (batch, failed)
-        };
-        if drained.1 {
-            ev_conn.fail_stream();
-            return false;
-        }
-        let mut need_rewake = false;
-        for item in drained.0 {
-            match item.record {
-                mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
-                    let retain_filter =
-                        |name: &str| event_selected_for_rpc(&ev_conn.host, ev_conn.is_owner(), &item.filter, name);
-                    match ev_conn.host.kernel.reanchor_with_baseline(
-                        ev_conn.ctx_id,
-                        item.target.clone(),
-                        item.cursor_id,
-                        &retain_filter,
-                        ev_conn.baseline_extra_retained(),
-                    ) {
-                        Ok(Some(snap)) => {
-                            ev_conn.notify(
-                                methods::LAGGED,
-                                serde_json::to_value(proto::headless::Lagged { from_seq, to_seq }).unwrap_or(J::Null),
-                            );
-                            ev_conn.notify(methods::SNAPSHOT, json!(snap));
-                            need_rewake = true;
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            tracing::warn!("rpc: baseline re-cut after lag failed: {e}");
-                            ev_conn.fail_stream();
-                            return false;
-                        }
-                    }
-                }
-                other => {
-                    if !forward_record(ev_conn, other) {
-                        return false;
-                    }
-                }
-            }
-        }
-        if need_rewake {
-            ev_conn.sub_wake.notify_one();
-        }
-        true
-    };
-    let sub_wake = conn.sub_wake.clone();
-    let events = tokio::task::spawn_local(async move {
-        loop {
-            let notified = sub_wake.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !drain_all(&ev_conn) {
-                break;
-            }
-            tokio::select! {
-                biased;
-                _ = &mut notified => {}
-                barrier = event_barriers.recv() => {
-                    if !drain_all(&ev_conn) {
-                        return;
-                    }
-                    match barrier {
-                        Some(tx) => {
-                            let _ = tx.send(());
-                        }
-                        None => return,
-                    }
-                }
-            }
-        }
-    });
+    let events = super::stream_pump::spawn_event_pump(&conn, &host, event_barriers);
 
     let mut reader = BufReader::new(reader);
     let max_line = if is_owner { MAX_LINE } else { PEER_MAX_LINE };
@@ -673,8 +475,6 @@ pub(super) async fn serve_inner<R, W>(
         conn.closed.set(true);
     }
     conn.conn_cancel.cancel();
-    conn.cancel_pending(None, "disconnected");
-    host.answerer.release(host.lua(), conn.id, "disconnected");
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
@@ -686,8 +486,20 @@ pub(super) async fn serve_inner<R, W>(
     if input_closed {
         tests::notify_test_input_eof();
     }
+    // Withdraw registrations/hooks and dispose the connection's kernel ctx before waking any
+    // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
+    // race ahead of registration cleanup.
     services::withdraw_all(&conn).await;
     providers::withdraw_all(&conn).await;
+    fs_rpc::cleanup_watches(&conn).await;
+    super::tree_hooks::disconnect(&conn).await;
+    let deferred_callback_tokens = host.kernel.dispose_ctx_defer_callbacks(conn.ctx_id).await;
+    conn.owned_disposers.borrow_mut().clear();
+    conn.cancel_pending(None, "disconnected");
+    host.answerer.release(host.lua(), conn.id, "disconnected");
+    for token in deferred_callback_tokens {
+        token.cancel();
+    }
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if owns_process_lifecycle {
@@ -743,10 +555,6 @@ pub(super) async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     host.kernel.release_baselines_for_owner(conn.ctx_id);
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
-    fs_rpc::cleanup_watches(&conn).await;
-    super::tree_hooks::disconnect(&conn).await;
-    host.kernel.dispose_ctx(conn.ctx_id).await;
-    conn.owned_disposers.borrow_mut().clear();
     conn.subscriptions.borrow_mut().clear();
     events.abort();
     let _ = events.await;

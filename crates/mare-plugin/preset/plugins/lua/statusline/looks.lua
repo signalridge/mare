@@ -54,6 +54,23 @@ M.kimi = {
 	cwd_segments = 3,
 }
 
+M.classic = {
+	left = { "mode", "flags", "mcp", "workflow", "jobs" },
+	right = { "model", "context", "cwd", "branch", "pr", "changes", "quota", "cost", "peer_allow" },
+	drop = {},
+	sep = "dot",
+	mode = "capsule",
+	model = "muted",
+	effort = "suffix",
+	jobs = "icon",
+	context = "gauge",
+	context_color = true,
+	hints = false,
+	flash = 0,
+	cwd_mode = "display_path",
+	cwd_segments = 2,
+}
+
 -- the candidate: Codex's structure (hint row on the left, status on the right, Codex's
 -- collapse) keeping mare's own §6.3.1 pieces (the mode capsule first on the left, the context
 -- gauge, numbers only while they fit), with Kimi's look where it reads better (model in the
@@ -61,16 +78,30 @@ M.kimi = {
 -- mare's threshold colours and transient flashes
 M.combined = {
 	left = { "mode", "hints", "flash" },
-	right = { "flags", "mcp", "jobs", "model", "cwd", "branch", "pr", "changes", "quota", "cost", "context" },
+	right = {
+		"flags",
+		"mcp",
+		"jobs",
+		"model",
+		"cwd",
+		"branch",
+		"pr",
+		"changes",
+		"quota",
+		"cost",
+		"peer_allow",
+		"context",
+	},
 	drop = {
 		"pr",
 		"changes",
 		"quota",
 		"cost",
-		"context:short",
 		"cwd",
 		"hints:short",
 		"branch",
+		"context:short",
+		"mcp:short",
 		"hints",
 		"model:short",
 	},
@@ -87,15 +118,12 @@ M.combined = {
 }
 
 --- the look named by `cfg.layout` (a name of M or of cfg.looks, or a table), with
---- `cfg.layout_opts` laid over it; nil = the classic bar (the default)
+--- `cfg.layout_opts` laid over it; defaults to `"combined"`.
 function M.resolve(cfg)
-	local l = cfg.layout
-	if l == nil or l == "classic" then
-		return nil
-	end
+	local l = cfg.layout or "combined"
 	local base = type(l) == "table" and l or (cfg.looks and cfg.looks[l]) or M[l]
 	if type(base) ~= "table" then
-		return nil
+		base = M.combined
 	end
 	local out = {}
 	for k, v in pairs(base) do

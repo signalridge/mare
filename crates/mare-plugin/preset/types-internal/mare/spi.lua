@@ -51,6 +51,11 @@ function SessionSpi:record_request_aborted(opts) end
 --- Ensure the parent session header exists before recording sub-agent transcripts.
 ---@return boolean|nil ok, string? err
 function SessionSpi:prepare_children() end
+--- Build an authoritative normalized SES-FORK snapshot context without modifying or switching the source session.
+---@async
+---@param opts? {session_id?: string, before_item_id?: string, model?: string, effort?: string, allow_memory?: boolean}
+---@return {session_id: string, leaf_id?: string, messages: mare.Message[], model?: string, effort?: string, name?: string, cwd: string, path?: string, persisted: boolean, source_count: integer}
+function SessionSpi:snapshot_context(opts) end
 
 ---@class mare.host.RequestLease
 local HostRequestLease = {}
@@ -84,6 +89,12 @@ local AgentSpi = {}
 --- Cut a non-yielding active-items/state snapshot handle (`baseline = true` SPI).
 ---@return table
 function AgentSpi:baseline_cut() end
+--- Run a policy-bound history query under host cwd policy when outside tool context (built-in `session` only).
+---@async
+---@param fn function
+---@param ... any
+---@return any
+function HostInternal:run_query(fn, ...) end
 
 ---@class cordis.Context
 ---@field host_internal? mare.host.Internal

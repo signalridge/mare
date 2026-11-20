@@ -102,8 +102,11 @@ return {
 			warn_unsupported = warn_unsupported,
 		}
 		-- optional services read on each call (SPEC 3.2, ck2-interface §14.4)
-		D.follow =
-			{ llm = require("mare_lib").follow(ctx, "llm"), compact = require("mare_lib").follow(ctx, "compact") }
+		D.follow = {
+			llm = require("mare_lib").follow(ctx, "llm"),
+			compact = require("mare_lib").follow(ctx, "compact"),
+			changes = require("mare_lib").follow(ctx, "changes"),
+		}
 		-- session/loaded, then the recovery of a pending initial handoff (session.transitions sets
 		-- D.after_loaded): after every listener of the event returned, as its emitter (it was the
 		-- event's last listener, priority -100, before the tree)
@@ -138,16 +141,8 @@ return {
 		require("session.queries")(D)
 		require("session.children")(D)
 		require("session.compaction")(D)
-		require("session.fork")(D)
-		-- A damaged read-only view can contain records after the first corrupt line, and
-		-- later in-memory turns can depend on them. Do not silently discard or reparent them.
-		local fork = session.fork
-		session.fork = function(...)
-			if S.readonly and S.lenient then
-				error("Cannot fork a damaged read-only view; back up or repair the source first", 0)
-			end
-			return fork(...)
-		end
+		D.fork = require("session.fork")(D)
+		D.fork_snapshot = require("session.fork_snapshot")(D)
 		require("session.recorder")(D)
 		require("session.tool_state")(D)
 		D.lifecycle = require("session.lifecycle")(D)
@@ -172,11 +167,15 @@ return {
 			records = true,
 			release_operation = true, -- lifecycle cleanup must wake duplicates even after publication poisoning
 			list = true,
+			get = true,
+			list_items = true,
+			list_records = true,
 			children = true,
 			file_changes = true,
 			short_id = true,
 			live_snapshot = true,
 			baseline_cut = true,
+			hold = true,
 		}
 		local spi_raise = {
 			persist_message = true,
@@ -184,6 +183,13 @@ return {
 			record_request = true,
 			record_request_end = true,
 			record_request_aborted = true,
+			create = true,
+			load = true,
+			fork = true,
+			snapshot = true,
+			close = true,
+			rewind = true,
+			add_record = true,
 			update = true,
 			label_item = true,
 			archive = true,

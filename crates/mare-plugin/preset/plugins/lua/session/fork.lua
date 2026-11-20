@@ -87,7 +87,7 @@ return function(D)
 
 	-- Build a fork entirely off the live state. The source may itself be an
 	-- uncommitted read-only or damaged-session snapshot.
-	local function prepare_fork(source, before_id, keep_all, opts)
+	local function build_snapshot_state(source, before_id, keep_all, opts)
 		opts = opts or {}
 		if
 			opts.id
@@ -211,6 +211,12 @@ return function(D)
 		end
 		local history = require("session.history")({ ctx = ctx, S = snapshot, disabled = D.disabled, store = D.store })
 		history.apply_entries(entries)
+		snapshot.msg_count, snapshot.preview = count, preview
+		return snapshot, history
+	end
+
+	local function prepare_fork(source, before_id, keep_all, opts)
+		local snapshot, history = build_snapshot_state(source, before_id, keep_all, opts)
 		if snapshot.leaf then
 			history.apply_entries({
 				{
@@ -224,7 +230,6 @@ return function(D)
 				},
 			})
 		end
-		snapshot.msg_count, snapshot.preview = count, preview
 		return snapshot, history.context_for(snapshot.leaf)
 	end
 	D.prepare_fork = prepare_fork
@@ -350,7 +355,7 @@ return function(D)
 		end
 	end
 
-	function session.fork(_, _, before_id, keep_all, opts)
+	local function fork_at(before_id, keep_all, opts, target)
 		local before = ctx.policy:decide(
 			"session/before-fork",
 			table.pack({
@@ -366,7 +371,7 @@ return function(D)
 		local lease <close> = D.store.begin_switch()
 		lease.defer_source_close = S.file
 		D.store.require_idle()
-		if S.readonly and S.lenient then
+		if not target and S.readonly and S.lenient then
 			error("Cannot fork a damaged read-only view; back up or repair the source first", 0)
 		end
 		local owner = S.id
@@ -381,7 +386,19 @@ return function(D)
 		end
 		local revision = D.store.revision()
 		local source = S
-		if S.path then
+		if target then
+			if not target.path or not mare.fs.exists(target.path) then
+				require("mare_lib").fail("unknown_session", "fork target session has no persisted file")
+			end
+			local entries = mare.store.read_fork_snapshot(target.path, target.id)
+			validate_source(entries, target.path)
+			source = D.store.new_snapshot()
+			source.path = target.path
+			local history =
+				require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
+			history.apply_entries(entries, true)
+			source.id = source.id or target.id
+		elseif S.path then
 			local entries = mare.store.read_fork_snapshot(S.path, S.id)
 			validate_source(entries, S.path)
 			source = D.store.new_snapshot()
@@ -421,4 +438,110 @@ return function(D)
 			return msgs
 		end)
 	end
+
+	local fork_receipts = {}
+	function session.fork(self_svc, caller, opts)
+		local lib = require("mare_lib")
+		if type(opts) ~= "table" or type(opts.session_id) ~= "string" or opts.session_id == "" then
+			lib.fail("invalid_arguments", "session.fork requires { session_id = string }")
+		end
+		if opts.switch ~= nil and type(opts.switch) ~= "boolean" then
+			lib.fail("invalid_arguments", "switch must be a boolean")
+		end
+		if opts.before_item_id ~= nil and (type(opts.before_item_id) ~= "string" or opts.before_item_id == "") then
+			lib.fail("invalid_arguments", "before_item_id must be a non-empty string")
+		end
+		if opts.name ~= nil and type(opts.name) ~= "string" then
+			lib.fail("invalid_arguments", "name must be a string")
+		end
+		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
+			lib.fail("invalid_arguments", "subscribe must be a boolean")
+		end
+		if opts.switch == false then
+			return session.snapshot(self_svc, caller, {
+				session_id = opts.session_id,
+				before_item_id = opts.before_item_id,
+				name = opts.name,
+				model = opts.model,
+				effort = opts.effort,
+				request_id = opts.request_id,
+			})
+		end
+		if opts.model ~= nil or opts.effort ~= nil then
+			lib.fail("invalid_arguments", "model/effort overrides require switch = false or session.snapshot")
+		end
+		local req_id = opts.request_id
+		local req_fp
+		if req_id ~= nil then
+			if type(req_id) ~= "string" or req_id == "" then
+				lib.fail("invalid_arguments", "request_id must be a non-empty string")
+			end
+			req_fp = mare.json.encode_strict({
+				session_id = opts.session_id,
+				before_item_id = opts.before_item_id or false,
+				name = opts.name or false,
+			})
+			local prev = fork_receipts[req_id]
+			if prev then
+				if prev.fp ~= req_fp then
+					lib.fail("request_id_conflict", "request_id was reused with different parameters")
+				end
+				if S.id == prev.snapshot.session_id then
+					return D.current_session_snapshot()
+				end
+				return prev.snapshot
+			end
+		end
+		local target
+		if opts.session_id ~= S.id then
+			local rerr, err_kind
+			target, rerr, err_kind = D.metadata.resolve_any(opts.session_id)
+			if not target then
+				lib.fail(err_kind or "unknown_session", rerr or ("no session matches %q"):format(opts.session_id))
+			end
+			if target.id == S.id then
+				target = nil
+			end
+		end
+		local ok, err = pcall(fork_at, opts.before_item_id, opts.before_item_id == nil, {
+			name = opts.name ~= "" and opts.name or nil,
+		}, target)
+		if not ok then
+			if type(err) == "table" and type(err.code) == "string" then
+				error(err, 0)
+			end
+			local msg = tostring(err)
+			if msg:find("entry is absent", 1, true) then
+				lib.fail("session.unknown_entry", msg)
+			elseif
+				msg:find("turn is running", 1, true)
+				or msg:find("switching", 1, true)
+				or msg:find("session locked", 1, true)
+				or msg:find("still stopping", 1, true)
+				or msg:find("did not stop", 1, true)
+				or msg:find("already open in this process", 1, true)
+			then
+				lib.fail("busy", msg)
+			elseif
+				msg:find("session file is corrupt", 1, true)
+				or msg:find("damaged", 1, true)
+				or msg:find("malformed", 1, true)
+			then
+				lib.fail("corrupt", msg)
+			elseif msg:find("session fork cancelled", 1, true) then
+				lib.fail("cancelled", msg)
+			elseif msg:find("no recorded completed turn", 1, true) or msg:find("Cannot fork", 1, true) then
+				lib.fail("invalid_arguments", msg)
+			else
+				lib.fail("persist_failed", msg)
+			end
+		end
+		local snap = D.current_session_snapshot()
+		if req_id ~= nil then
+			fork_receipts[req_id] = { fp = req_fp, snapshot = snap }
+		end
+		return snap
+	end
+
+	return { fork_at = fork_at, build_snapshot_state = build_snapshot_state }
 end

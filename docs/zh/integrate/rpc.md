@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.3",
+    "protocolVersion": "3.0",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,7 +87,7 @@ proc.wait()
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.3",
+  "protocolVersion":"3.0",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
   "callbackTimeoutMs":30000,
@@ -123,7 +123,7 @@ proc.wait()
 | 服务 | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`；契约中每个远程方法都以 `service.method` 提供（`theme.*`、`llm.*`、`usage.get`，见 `mare rpc schema`） |
 | 输出恢复 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.remove` |
 | 生命周期 | `initialize`、`shutdown` |
-| 对等 | `peer.info`、`peer.message`、`peer.notify_when_idle`（见[对等套接字](#对等套接字)） |
+| 对等 | `peer.info`、`peer.message`（见[对等套接字](#对等套接字)） |
 
 ### 提示
 
@@ -206,11 +206,11 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | 在 `events.subscribe` 返回 `mode = "baseline"` 后立即发送，或在慢游标被淘汰发出 `lagged` 后立即发送。 |
 | `lagged` | `{from_seq, to_seq}` | 游标落后的序号范围，随后紧跟新的 `snapshot`。 |
-| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何，都会发送给每个连接。忽略比你见过的最后一个更小的 `seq`。 |
+| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何都会发送给每个连接，也可通过 `events.subscribe` 显式订阅。忽略比你见过的最后一个更小的 `seq`。 |
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
 | `$/cancelRequest` | `{id}` | 回调被取消。 |
-| `peer.idle`、`peer.message_status` | 见下文 | 仅限对等套接字。 |
+| `peer.message_status` | 见下文 | 仅限对等套接字。 |
 
 默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)）。`public_events` 选项为两者添加插件事件名称。`events.subscribe {include: [...]}` 按名称或 `prefix*` 选择加入更多 JSON 内核事件。进程本地和 provider 私有的事件从不送达。
 
@@ -252,12 +252,12 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ## 对等套接字
 
-通过 `peer.client_connect` 打开的出站客户端属于 RPC 连接，切换会话后仍保持打开。可以用 `peer.client_close` 关闭，RPC 连接断开时也会自动关闭。每条消息的 `from.sessionId` 都是发送时的当前会话 ID。
+出站对等客户端通过 Lua 中的 `mare.peers` 构建（由 `peers` 插件契约拥有，空闲等待改用 `status/changed`）。每条消息的 `from.sessionId` 都是发送时的当前会话 ID。
 
 交互式会话还会监听 `<state>/peers/<pid>.sock`，用 `--peer` 启动的 `--rpc` 或无界面运行也会如此。同一用户的其他程序可以与它通信。该套接字使用本协议的一个最小权限子集：
 
 - 套接字在 0700 目录中，权限为 0600。mare 会检查连接进程的用户 id，并断开其他用户。在 Windows 上，传输是当前用户拥有的命名管道，随机名称写入套接字路径处的端点文件。
-- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`peer.notify_when_idle` 和 `shutdown`（只结束该连接）。其他一切都以 `-32601` 失败。
+- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（仅限显式指定 `status/changed`）和 `shutdown`（只结束该连接）。其他一切都以 `-32601`（或更宽泛的 `events.subscribe` 过滤条件返回 `denied`）失败。
 - 要允许更多，在 `peer` 选项中列出方法名称或 `prefix*` 条目，以及用于事件流的 `"events"`：
 
 ```lua
@@ -274,8 +274,7 @@ mare.setup {
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | 统一状态，形状与 `status/changed` 相同。 |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` |
-| `peer.notify_when_idle` | `{}` | `{ok}`，之后在会话下一次变为空闲或退出时，发送一次 `peer.idle {pid, name, state}` 通知。 |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` |
 
 发送方在 `from` 和 `policy` 中关于自己的说法会展示给接收方用户，且绝不授予任何权限。空的 `text` 会以 `-32602` 失败。消息会被保留，直到接收方用户接受或拒绝，答复以 `peer.message_status {id, status}` 通知到达，值为 `delivered` 或 `rejected`。送达的消息会作为后续消息进入智能体，并包裹在一个数据边界内，标明它来自另一个会话。
 

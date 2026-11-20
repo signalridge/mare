@@ -8,10 +8,11 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("agent").expect("agent contract exists");
     assert!(contract.full, "agent contract must be full");
     for (name, method) in &contract.methods {
-        if matches!(name.as_str(), "queue_list" | "delete_queued" | "queue_clear") {
+        if matches!(name.as_str(), "queue_list" | "delete_queued" | "queue_clear" | "list_messages") {
             assert!(method.remote(), "agent.{name} must be RPC-exposed");
             assert!(method.typed, "agent.{name} must be typed");
-            let expected_access = if name == "queue_list" { "peer" } else { "primary" };
+            let expected_access =
+                if matches!(name.as_str(), "queue_list" | "list_messages") { "peer" } else { "primary" };
             assert_eq!(method.access_name(), expected_access, "agent.{name} access mismatch");
         } else if method.baseline {
             assert!(!method.remote(), "agent.{name} must not be RPC-exposed");

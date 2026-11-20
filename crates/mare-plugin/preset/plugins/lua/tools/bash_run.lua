@@ -209,7 +209,7 @@ return function(D)
 		fg_commands = fg_commands - 1
 		if st and st.cancelled and st.state ~= "exited" then
 			-- the tool call itself was cancelled (Esc): the command goes with it
-			J:kill(job.id, "cancelled")
+			J:cancel(job.id, "cancelled")
 			local r = h:read({ max_bytes = cfg.bash_read_bytes })
 			local out, binary = clean_output(r.text or "")
 			return bash_result(a, {

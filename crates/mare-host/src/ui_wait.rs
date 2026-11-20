@@ -87,7 +87,6 @@ impl Host {
                     let _ = it.set("session_id", sid);
                 }
             }
-            let event = format!("ui/wait-{emit_phase}");
             let is_start = emit_phase == "start";
             async move {
                 if is_print {
@@ -96,7 +95,12 @@ impl Host {
                     }
                     return Ok(());
                 }
-                k.emit(&event, MultiValue::from_vec(vec![info])).await;
+                let wait_args = MultiValue::from_vec(vec![info]);
+                if is_start {
+                    k.emit("ui/wait-started", wait_args).await;
+                } else {
+                    k.emit("ui/wait-ended", wait_args).await;
+                }
                 if matches!(interaction, Value::Table(_)) {
                     let args = MultiValue::from_vec(vec![interaction]);
                     if is_start {

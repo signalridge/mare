@@ -162,8 +162,8 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
             &h,
             r#"local n0 = #mare._seen
                for i = 1, 10 do
-                 C.cordis:get("bus"):emit("ui/wait-start", { kind = "input", title = "burst " .. i })
-                 C.cordis:get("bus"):emit("ui/wait-end", {})
+                 C.cordis:get("bus"):emit("ui/wait-started", { kind = "input", title = "burst " .. i })
+                 C.cordis:get("bus"):emit("ui/wait-ended", {})
                end
                return #mare._seen - n0"#,
         )
@@ -209,7 +209,7 @@ async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
         let (kinds, seen): (Vec<String>, Vec<String>) = eval(
             &h,
             r#"local kinds, seen = {}, {}
-               mare.on("ui/wait-start", function(w) table.insert(kinds, w.kind) end)
+               mare.on("ui/wait-started", function(w) table.insert(kinds, w.kind) end)
                mare.on("status/changed", function(s) table.insert(seen, s.state .. "|" .. (s.message or "")) end)
                mare.ui.select = function() mare.task.sleep(200) return 1 end
                mare.ui.select({ wait_kind = "approval", title = "Allow bash: rm -rf build?", items = { "Allow once", "Deny" } })
@@ -236,7 +236,7 @@ async fn overlapping_waits_end_their_own_entry() {
             &h,
             r#"local last = ""
                local ids = {}
-               mare.on("ui/wait-start", function(w) ids[w.id] = true end)
+               mare.on("ui/wait-started", function(w) ids[w.id] = true end)
                mare.on("status/changed", function(s) last = s.state .. "|" .. (s.message or "") end)
                mare.ui.select = function(t) mare.task.sleep(t.ms) return 1 end
                mare.task.spawn(function() mare.ui.select({ title = "first", ms = 200 }) end)

@@ -73,8 +73,8 @@ return function(ctx, args)
 		end
 		return truncate and mare.text.trunc_width(safe, 48) or safe
 	end
-	local function src(key)
-		local s = sources[key]
+	local function src(key, s)
+		s = s or sources[key]
 		if not s then
 			return "default"
 		end
@@ -141,7 +141,7 @@ return function(ctx, args)
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("%-24s "):format(k)):hl("MareAccent"),
 					ui.Span(("%-30s "):format(show(k, v, nil, true))),
-					ui.Span(src(k)):hl("MareMuted"),
+					ui.Span(src(k, described[k] and described[k].source)):hl("MareMuted"),
 				})
 			end
 		end
@@ -171,7 +171,7 @@ return function(ctx, args)
 			ui.Line({ ui.Span(k):hl("MareTitle") }),
 			ui.Gap(1),
 			meta("value", show(k, v, def, false)),
-			meta("source", src(k)),
+			meta("source", src(k, described[k] and described[k].source)),
 		}
 		if def and def.default ~= nil then
 			pv[#pv + 1] = meta("default", show(k, def.default, def, false))

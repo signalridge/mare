@@ -25,6 +25,16 @@ impl Origin {
             Self::Project => "project",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "builtin" => Some(Self::Builtin),
+            "package" => Some(Self::Package),
+            "user" => Some(Self::User),
+            "project" => Some(Self::Project),
+            _ => None,
+        }
+    }
 }
 
 /// Plugin source: embedded string or on-disk file (reloadable).

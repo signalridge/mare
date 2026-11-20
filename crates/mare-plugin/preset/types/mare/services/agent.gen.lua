@@ -10,6 +10,10 @@ local M = {}
 ---@return {content?: table[], delivery: "steer"|"follow_up", images: {mime: string, path?: string, size?: integer}[], input_id: string, text: string}
 function M:delete_queued(input_id) end
 
+--- List messages currently in the agent model context for the open session.
+---@return {data: table<string, any>[]}
+function M:list_messages() end
+
 --- Clear both steer and follow-up queues without cancelling the running turn.
 ---@return {cancelled: ({content?: table[], delivery: "steer"|"follow_up", images: {mime: string, path?: string, size?: integer}[], input_id: string, text: string})[]}
 function M:queue_clear() end

@@ -94,7 +94,7 @@ function M.glyph(L, data, info)
 	if not d then
 		return nil
 	end
-	if not d.flat and d.ascii and ui.icon_set and ui.icon_set() == "ascii" then
+	if d.ascii and ui.icon_set and ui.icon_set() == "ascii" then
 		d = d.ascii
 	end
 	local still = glyph_line(d.still or d.frames[1], d.flat, color)
@@ -105,7 +105,7 @@ function M.glyph(L, data, info)
 	for _, f in ipairs(d.frames) do
 		frames[#frames + 1] = glyph_line(f, d.flat, color)
 	end
-	return ui.Frames(frames, d.ms or 120, still)
+	return ui.Frames(frames, L.interval_ms or d.ms or 120, still)
 end
 
 --- the intensity of cell i at position pos of a sweep (nil pos: resting)
@@ -189,8 +189,16 @@ function M.tail(L, info)
 	return ui.Line({ ui.Span(" (" .. table.concat(parts, sep) .. ")"):hl("MareDim") })
 end
 
---- the whole line for `info`
+--- the whole line for `info` (handles both active working state and `info.stopping`)
 function M.row(L, data, info)
+	if info.stopping then
+		local g = M.glyph(L, data, info)
+		local hint = ui.Line({ ui.Span(info.stop_hint or "stopping… (Ctrl+C again to force)"):hl("MareDim") })
+		if g then
+			return ui.Row({ g, hint })
+		end
+		return hint
+	end
 	-- any part may be nil (no glyph, no tail): keep the others in order
 	local parts = { M.glyph(L, data, info), M.label(L, data, info), M.tail(L, info) }
 	local items = {}

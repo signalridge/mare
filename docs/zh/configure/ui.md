@@ -142,7 +142,7 @@ mare.plugin("statusline", {
 })
 ```
 
-`layout` 选择不同的排布：`classic`（默认）、`codex`、`kimi` 或 `combined`。`layout_opts` 覆盖其中的单个元素，`looks` 定义你自己的排布。
+`layout` 选择不同的排布：`combined`（默认）、`classic`、`codex` 或 `kimi`。`layout_opts` 覆盖其中的单个元素，`looks` 定义你自己的排布。
 
 ```lua
 mare.plugin("statusline", {
@@ -168,7 +168,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 | `border` | `rounded`（默认）、`single`、`double`、`thick`、`hidden` | 面板和弹出窗口的边框。 |
 | `icons` | `nerd`、`unicode`、`ascii` | 图标集。未设置时根据终端检测。 |
 | `prompt` | 字符串，默认 `❯` | 输入提示符。 |
-| `ambiwidth` | `single`、`double` | 东亚模糊宽度字符的宽度，与 Vim 相同。 |
+| `terminal.ambiwidth` | `single`、`double` | 东亚模糊宽度字符的宽度，与 Vim 相同。 |
 | `spinner` | 字形列表，或 `{ frames = {...}, still = "•" }` | 旋转指示器的字形。 |
 | `working_indicator` | `spinner`、`codex`、`cc`、`kimi`、`combined`、`shimmer`、`pulse`、`dots`，或表 | 工作状态行。 |
 | `markdown` | `{ glyphs = {...}, code_line_numbers = false }` | Markdown 渲染。 |

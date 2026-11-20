@@ -87,7 +87,7 @@ async fn a_shared_allow_escalates_a_second_child() {
             &h,
             r#"local a = mare.subagent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
                local v = P:check({ name = "bash", arguments = { command = "touch made.txt",
-                   sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
+                   sandbox_permissions = "all", justification = "x" } }, { side_effect = "external", command_tool = true, command = { shell = "bash", arg = "command" } })
                return N, mare.json.encode(a:wait().messages), v.decision"#,
         )
         .await;
@@ -496,12 +496,12 @@ async fn child_approval_completes_after_questions_and_editor_timeouts() {
         ) = eval(
             &h,
             r#"local wait_log, wait_ids = {}, {}
-               mare.on("ui/wait-start", function(ev)
+               mare.on("ui/wait-started", function(ev)
                    mare.task.sleep(20)
                    table.insert(wait_log, "start:" .. tostring(ev.id))
                    table.insert(wait_ids, ev.id)
                end)
-               mare.on("ui/wait-end", function(ev)
+               mare.on("ui/wait-ended", function(ev)
                    mare.task.sleep(20)
                    table.insert(wait_log, "end:" .. tostring(ev.id))
                end)

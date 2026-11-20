@@ -166,13 +166,33 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // (Codex command_safety, SPEC §5.9 part 5.5); the list of commands lets plugins add their own
     t.set(
         "dangerous",
-        lua.create_function(|lua, (cmd, opts): (String, Option<mlua::Table>)| {
+        lua.create_function(|lua, (cmd, opts): (mlua::Value, Option<mlua::Table>)| {
+            use mlua::FromLua;
             let ps = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<String>>("shell").ok().flatten())
                 .is_some_and(|s| s == "powershell");
-            let m = crate::danger::dangerous(&cmd, ps, ps || cfg!(windows));
-            let cmds = if ps { vec![] } else { crate::danger::literal_commands(&cmd) };
+            let windows = ps || cfg!(windows);
+            let (m, cmds) = match cmd {
+                mlua::Value::String(s) => {
+                    let s = s.to_str()?;
+                    let m = crate::danger::dangerous(&s, ps, windows);
+                    let cmds = if ps { vec![] } else { crate::danger::literal_commands(&s) };
+                    (m, cmds)
+                }
+                mlua::Value::Table(tbl) => {
+                    let argv = Vec::<String>::from_lua(mlua::Value::Table(tbl), lua)?;
+                    let m = crate::danger::dangerous_argv(&argv, windows);
+                    (m, if argv.is_empty() { vec![] } else { vec![argv] })
+                }
+                other => {
+                    return Err(mlua::Error::FromLuaConversionError {
+                        from: other.type_name(),
+                        to: "string or string[]".to_string(),
+                        message: Some("dangerous expects a command string or argv string list".to_string()),
+                    });
+                }
+            };
             let list = lua.create_table()?;
             for c in cmds {
                 list.push(c)?;
@@ -185,8 +205,9 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     //   && || ; | (SPEC §5.9 part five); anything dynamic is not analyzable (see shellparse.rs)
     t.set(
         "shell_parse",
-        lua.create_function(|lua, (cmd, opts): (String, Option<mlua::Table>)| {
-            use crate::shellparse::{Budget, Shell, parse_with};
+        lua.create_function(|lua, (cmd, opts): (Value, Option<mlua::Table>)| {
+            use crate::shellparse::{Budget, Shell, parse_argv, parse_with};
+            use mlua::FromLua;
             let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
             let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
                 Some("powershell" | "pwsh") => Shell::PowerShell,
@@ -204,7 +225,20 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 .as_ref()
                 .and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten())
                 .unwrap_or_default();
-            let p = parse_with(&cmd, shell, budget, &sinks);
+            let p = match cmd {
+                Value::String(s) => parse_with(&s.to_str()?, shell, budget, &sinks),
+                Value::Table(tbl) => {
+                    let argv = Vec::<String>::from_lua(Value::Table(tbl), lua)?;
+                    parse_argv(argv, shell, budget, &sinks)
+                }
+                other => {
+                    return Err(mlua::Error::FromLuaConversionError {
+                        from: other.type_name(),
+                        to: "string or string[]".to_string(),
+                        message: Some("shell_parse expects a command string or argv string list".to_string()),
+                    });
+                }
+            };
             let out = lua.create_table()?;
             out.set("analyzable", p.analyzable)?;
             out.set("reason", p.reason)?;

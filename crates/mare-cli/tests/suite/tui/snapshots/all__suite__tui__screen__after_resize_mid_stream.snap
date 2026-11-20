@@ -1,6 +1,6 @@
 ---
 source: crates/mare-cli/tests/suite/tui/screen.rs
-expression: t.snap().await
+expression: screen
 ---
 
 ❯ second
@@ -14,4 +14,4 @@ worked Ns · 45 tokens · HH:MM
 ╭────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                         │
 ╰────────────────────────────────────────────────────────────────────╯
-   READ                 Faux Echo medium · ▱▱▱▱▱▱ 181/100k 0% · $0.00
+   READ  · ? for shortcuts     Faux Echo thinking: medium · ▱▱▱▱▱▱ 0%

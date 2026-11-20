@@ -3,8 +3,8 @@
 //!
 //! Modelled on dsh's `packages/sandbox` (MIT — logic adapted, see THIRD_PARTY_NOTICES.md):
 //! - three levels on one ladder: `read-only` → `workspace-write` → `danger-full-access`
-//!   (`full-access` is accepted as an alias). Escalation only goes up, one call at a time
-//!   ([`escalate`]); the session's level ([`current`]) changes only through [`set_current`];
+//!   (`full-access` is accepted as an alias); the session's level ([`current`]) changes only
+//!   through [`set_current`];
 //! - writable roots = workspace + explicit extra directories + platform temp areas, all
 //!   canonical. Extra directories must be existing absolute physical paths and are re-validated
 //!   at every spawn (a directory swapped for a symlink between calls is refused);
@@ -78,7 +78,7 @@ pub(crate) use bwrap_lifecycle::inherit as inherit_lifecycle;
 pub use caps::Cap;
 pub use classify::classify;
 pub(crate) use classify::path_candidates;
-pub use level::{Escalation, Level, escalate};
+pub use level::Level;
 pub use lua_api::install;
 pub use msys::{
     SANDBOX_MSYS_UNSUPPORTED, STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure, msys_report, msys_verdict,

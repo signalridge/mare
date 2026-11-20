@@ -246,8 +246,10 @@ fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_ev
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, home.path());
     let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
-    let session_obj = init["session"].as_object().expect("initialize must include session object");
-    assert_eq!(session_obj.get("id").and_then(Value::as_str), init["session_id"].as_str(), "{init}");
+    let sid = init["session_id"].as_str().expect("initialize must include session_id");
+    assert!(init.get("session").is_none(), "legacy initialize session must be omitted: {init}");
+    let sess = client.call("session.get", json!({ "session_id": sid }));
+    assert_eq!(sess["session_id"].as_str(), Some(sid), "{sess}");
 
     // 2. `events.list` includes `scope` (e.g. `status/changed` is `host`).
     let listed = client.call("events.list", json!({}));
@@ -284,7 +286,9 @@ fn rpc_m4_r5_initialize_exposes_session_and_status_changed_flows_only_through_ev
         home.path(),
     );
     let init_no = nosess.call("initialize", json!({}));
-    assert_eq!(init_no["session"]["id"].as_str(), init_no["session_id"].as_str(), "{init_no}");
-    assert!(init_no["session"]["path"].is_null(), "--no-session must have null path: {init_no}");
+    let no_sid = init_no["session_id"].as_str().expect("initialize must include session_id");
+    let no_sess = nosess.call("session.get", json!({ "session_id": no_sid }));
+    assert_eq!(no_sess["session_id"].as_str(), Some(no_sid), "{no_sess}");
+    assert!(no_sess["path"].is_null(), "--no-session must have null path: {no_sess}");
     nosess.shutdown_and_wait();
 }

@@ -59,16 +59,35 @@ impl Host {
             if !self.reload.no_user_plugins {
                 if !was {
                     self.load_trusted_project().await?;
+                } else {
+                    self.workspace.set_trusted(true);
+                    mare.set("trusted", true)?;
+                }
+                if save {
+                    self.workspace.sync_siblings(true).await?;
                 }
                 true
             } else {
+                self.workspace.set_trusted(false);
+                mare.set("trusted", false)?;
                 false
             }
         } else {
-            if was {
+            if was || mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
                 self.workspace.set_trusted(false);
                 mare.set("trusted", false)?;
+                if self.reload_gate.try_lock().is_err() {
+                    let _ = tokio::time::timeout(self.shutdown_grace(), self.abort()).await;
+                    let gate = self.reload_gate.lock().await;
+                    drop(gate);
+                }
                 self.reload_all().await?;
+            } else {
+                self.workspace.set_trusted(false);
+                mare.set("trusted", false)?;
+            }
+            if save {
+                self.workspace.sync_siblings(false).await?;
             }
             false
         };
@@ -76,6 +95,7 @@ impl Host {
             a.set("trust", if effective { "trusted" } else { "untrusted" })?;
             a.set("trust_pending", false)?;
         }
+        self.workspace.update_config(self.kernel.config());
         let mut payload = serde_json::json!({ "trusted": effective, "saved": save });
         if let Some(src) = source {
             payload["source"] = serde_json::json!(src);
@@ -192,20 +212,27 @@ impl Host {
             };
             if let Some(trusted) = decided {
                 self.apply_trust(trusted, "plugin").await?;
+                self.workspace.sync_siblings(self.workspace.is_trusted()).await?;
                 return Ok(false);
             }
         }
         match (undecided, default) {
-            (true, mare_config::trust::DefaultTrust::Trust) => self.apply_trust(true, "default").await?,
-            (true, mare_config::trust::DefaultTrust::Distrust) => self.apply_trust(false, "default").await?,
+            (true, mare_config::trust::DefaultTrust::Trust) => {
+                self.apply_trust(true, "default").await?;
+                self.workspace.sync_siblings(self.workspace.is_trusted()).await?;
+            }
+            (true, mare_config::trust::DefaultTrust::Distrust) => {
+                self.apply_trust(false, "default").await?;
+                self.workspace.sync_siblings(self.workspace.is_trusted()).await?;
+            }
             (true, mare_config::trust::DefaultTrust::Ask) => return Ok(true),
             (false, _) => {}
         }
         Ok(false)
     }
 
-    /// A decision by a plugin or the default for this session only (nothing saved).
-    async fn apply_trust(self: &Arc<Self>, trusted: bool, source: &str) -> Result<()> {
+    /// A decision by a plugin, the default, or workspace registry (`BD12`) applied to this host.
+    pub(crate) async fn apply_trust(self: &Arc<Self>, trusted: bool, source: &str) -> Result<()> {
         self.apply_trust_change(trusted, false, Some(source)).await
     }
 }

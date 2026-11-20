@@ -37,7 +37,7 @@ async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent
         let paths: Vec<String> = eval(
             &h,
             r#"
-            S:load(PARENT_PATH)
+            S:load({ path = PARENT_PATH })
             local manual = S:child({run_id="manual", seq=1, label="manual"})
             manual.close()
             local a = mare.subagent.spawn({prompt="go", label="auto", cwd=CWD, no_session=true})
@@ -265,7 +265,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
         let states: String = eval(
             &resumed,
             r#"
-            S:load(PARENT_PATH)
+            S:load({ path = PARENT_PATH })
             local ctx = {session={info=function() return S:info() end,
                                   children=function() return S:children() end}}
             function ctx:on(n, f) C.cordis:on(n, f) end
@@ -298,7 +298,7 @@ async fn child_creation_holds_the_parent_lock_until_the_child_exists() {
             assert(old and mare.fs.stat(old))
             local ok, err = mare.store.delete(old)
             assert(not ok and err:find("already open")) -- parent's writer holds the lock
-            S:new()
+            S:create()
             ok, err = mare.store.delete(old)
             assert(not ok and err:find("already open")) -- now the child writer holds its lock
             child.close() -- closing an old child is safe after switching sessions
@@ -335,7 +335,7 @@ async fn a_locked_parent_cannot_gain_a_child_from_its_read_only_view() {
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end -- view the locked parent read-only
-            S:load(PARENT_PATH)
+            S:load({ path = PARENT_PATH })
             assert(S:info().readonly)
             local ok = pcall(S.child, S, {run_id="run", seq=1, label="child"})
             assert(not ok and #S:children() == 0)
@@ -481,7 +481,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
             r#"
             mare.ui.connected = function() return true end
             mare.ui.select = function() return 2 end
-            S:load(PARENT_PATH)
+            S:load({ path = PARENT_PATH })
             assert(S:info().readonly)
             TOOL_ACTIVE, TOOL_DONE = false, nil
             T:register("delegate_probe", {description="delegate", side_effect="read", idempotent=true,

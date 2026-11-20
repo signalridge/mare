@@ -19,6 +19,7 @@ pub const PROCESS_ONLY: &[&str] = &[
     "agent/child-approval",
     "agent/commit",
     "compact/idle",
+    "editor/changed",
     "extension/shared",
     "jobs/internal-changed",
     "llm/model-changed",

@@ -88,6 +88,11 @@ function M.caller_id(caller) end
 ---@return string|nil
 function M.caller_name(caller) end
 
+--- The RPC connection id when `caller` runs on an RPC connection fiber, else nil.
+---@param caller any
+---@return any|nil
+function M.rpc_caller_id(caller) end
+
 --- Follow the optional service `name` (handoff ck2-interface §14.4): set up in `apply`; each
 --- call reads the active provider (`ctx:get(name)`) and returns nil once the plugin itself is
 --- unloaded.
@@ -181,11 +186,23 @@ function M.prompt_section(ctx, def) end
 ---@type {llm: integer, mcp: integer, context: integer}
 M.READY_ORDER = {}
 
+--- Policy-relevant subset of a tool definition or call info.
+---@param src? table
+---@return table
+function M.tool_policy_info(src) end
+
 --- Canonical call/metadata binding for a frozen policy evaluation (not an authorization token).
 ---@param call table
 ---@param info? table
 ---@return string
 function M.policy_binding(call, info) end
+
+--- Expand a `command.argv` placeholder template with `args` and optional `defaults`.
+---@param tpl string[]
+---@param defaults? table<string, string|number|boolean>
+---@param args? table
+---@return string[]|nil argv, string? err
+function M.expand_argv_template(tpl, defaults, args) end
 
 ---@param inbox table
 ---@return boolean
@@ -378,5 +395,11 @@ function M.decode_models_envelope(raw, field, id_field, label) end
 ---@param opts? {cursor?: string, limit?: integer}
 ---@return {data: T[], next_cursor?: string}
 function M.paginate(items, opts) end
+
+--- Normalize a custom message or entry renderer result (`nil`/`json.null` -> `nil`, strip nulls, validate node).
+---@param res any
+---@param opts? {wire?: boolean}
+---@return mare.Node|nil
+function M.normalize_render_result(res, opts) end
 
 return M

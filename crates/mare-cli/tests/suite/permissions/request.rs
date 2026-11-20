@@ -613,7 +613,8 @@ async fn structured_arguments_do_not_bypass_dangerous_command_review_in_full_acc
             local v = C.cordis:get("policy"):decide("tool/before", { { id = "danger", name = "bash", arguments = {
                 command = "rm -rf missing-output", additional_permissions = { read = { mare.cwd } },
                 justification = "inspect output"
-            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false } })
+            } }, { side_effect = "external", idempotent = false, unconfined = false, permission_request = false,
+                command_tool = true, command = { shell = "bash", arg = "command" } } })
             return v.decision == "ask" and v.reason:find("dangerous command", 1, true) ~= nil
         "#,
         )
@@ -828,7 +829,9 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         let h = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
         let safe: bool = eval(&h, r#"
             local ran, answered, intact, field, current_id = 0, 0, 0, "name", ""
-            C.cordis:get("tools"):register("bash", { side_effect = "external", parameters = { type = "object", properties = { command = { type = "string" } } },
+            C.cordis:get("tools"):register("bash", { side_effect = "external", command_tool = true,
+                command = { shell = "bash", arg = "command" },
+                parameters = { type = "object", properties = { command = { type = "string" } } },
                 execute = function() ran = ran + 1; return { content = "ran" } end })
             C.cordis:get("policy"):voter("tool/before", function(call)
                 call[field] = field == "cwd" and (mare.cwd .. "/different") or "forged"
@@ -851,4 +854,86 @@ async fn policy_views_cannot_relabel_the_execution_identity_to_skip_review() {
         assert!(safe);
         h.shutdown().await;
     }).await
+}
+
+#[tokio::test]
+async fn command_tool_additional_permissions_survives_policy_binding_through_tools_execute() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("allowed")).unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        let result_json: String = eval(
+            &h,
+            r#"
+            local ran, answered = 0, 0
+            local T = C.cordis:get("tools")
+            T:register("custom_cmd", {
+                description = "custom shell command tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "bash", arg = "cmd" },
+                parameters = {
+                    type = "object",
+                    properties = {
+                        cmd = { type = "string" },
+                        additional_permissions = { type = "object" },
+                        justification = { type = "string" },
+                        scope = { type = "string" },
+                    },
+                    required = { "cmd" },
+                },
+                execute = function(a)
+                    ran = ran + 1
+                    return { content = "ran:" .. tostring(a.cmd) }
+                end,
+            })
+            local approve_session = function()
+                answered = answered + 1
+                return { decision = "allow_session" }
+            end
+            local r1 = T:execute({
+                id = "cmd-add-1",
+                name = "custom_cmd",
+                arguments = {
+                    cmd = "echo one",
+                    additional_permissions = { write = { mare.cwd .. "/allowed" } },
+                    justification = "write report output",
+                    scope = "session",
+                },
+            }, { approve = approve_session })
+            local r2 = T:execute({
+                id = "cmd-add-2",
+                name = "custom_cmd",
+                arguments = {
+                    cmd = "echo two",
+                    additional_permissions = { write = { mare.cwd .. "/allowed" } },
+                    justification = "write second output",
+                    scope = "session",
+                },
+            }, { approve = approve_session })
+            return mare.json.encode({
+                r1_err = r1.is_error == true,
+                r1_refused = r1.refused == true,
+                r1_content = r1.content,
+                r2_err = r2.is_error == true,
+                r2_refused = r2.refused == true,
+                r2_content = r2.content,
+                ran = ran,
+                answered = answered,
+            })
+        "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["r1_err"], json!(false), "{v}");
+        assert_eq!(v["r1_refused"], json!(false), "{v}");
+        assert_eq!(v["r1_content"], json!("ran:echo one"), "{v}");
+        assert_eq!(v["r2_err"], json!(false), "{v}");
+        assert_eq!(v["r2_refused"], json!(false), "{v}");
+        assert_eq!(v["r2_content"], json!("ran:echo two"), "{v}");
+        assert_eq!(v["ran"], json!(2), "{v}");
+        assert_eq!(v["answered"], json!(1), "{v}");
+        h.shutdown().await;
+    })
+    .await
 }

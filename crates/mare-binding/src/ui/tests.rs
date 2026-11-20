@@ -64,6 +64,14 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
         ui.notify("hello")
         ui.notify("warn", "warning")
         ui.overlay("Help", "body")
+        ui._keymap_context("info.panel", "info")
+        ui.overlay("Panel", "line0\nline1", { context = "info.panel", cursor = { row = 1, col = 2 } })
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "info.unregistered" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "editor" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { context = "global" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = "bad" }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = { row = -1, col = 0 } }))
+        assert(not pcall(ui.overlay, "Bad", "body", { cursor = { row = 0 } }))
         ui.transcript("Log", "content", {
             keys = {
                 { action = "close", label = "Close" },
@@ -175,16 +183,17 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
     lua.load(
         r##"
         local ui = mare.ui
-        ui.set_border("rounded")
-        ui.set_spinner({ "-", "\\" }, "*")
-        ui.set_spinner({}, "")
-        ui.set_spinner(nil, nil)
-        ui.set_icons("nerd")
-        assert(ui.icon_set() == "nerd")
-        ui.set_markdown(nil)
-        ui.set_markdown({ glyphs = { h1 = "#" }, code_line_numbers = true })
-        ui.set_ambiwidth("double")
-        ui.set_ambiwidth("single")
+        assert(ui.set_border == nil and ui.set_spinner == nil and ui.set_icons == nil and ui.set_markdown == nil and ui.set_ambiwidth == nil)
+        assert(ui.set_theme_data ~= nil, "set_theme_data must exist")
+        ui.set_theme_data({ border = "double", icons = "ascii", glyphs = { frames = { "|", "/" }, still = "o" }, markdown = { glyphs = { h1 = "#h1" }, code_line_numbers = true } })
+        assert(ui.icon_set() == "ascii")
+        -- Independent 4-field update preserves untouched fields.
+        ui.set_theme_data({ border = "single" })
+        assert(ui.icon_set() == "ascii")
+        ui.set_theme_data({ glyphs = false })
+        ui.set_theme_data(nil)
+        ui._set_ambiwidth("double")
+        ui._set_ambiwidth("single")
         ui.set_title("Mare")
 
         ui.set_editor("draft", {
@@ -256,4 +265,68 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
     .unwrap();
 
     assert!(shared.theme.read().unwrap().syntax.is_none());
+}
+
+#[test]
+fn editor_state_and_completion_registry_apis_validate_and_track_state() {
+    let (lua, shared, mut rx) = setup_ui();
+    lua.load(
+        r##"
+        local ui = mare.ui
+        -- M9-ED2 editor state accessors + mutators (headless/UiShared fallback)
+        assert(type(ui.get_editor) == "function")
+        assert(type(ui.editor_state) == "function")
+        assert(type(ui.editor_cursor) == "function")
+        assert(type(ui.set_editor_cursor) == "function")
+        assert(type(ui.editor_selection) == "function")
+        assert(type(ui.set_editor_selection) == "function")
+        assert(type(ui.editor_insert) == "function")
+        assert(type(ui.editor_replace) == "function")
+
+        assert(ui.get_editor() == "")
+        local st = ui.editor_state()
+        assert(st.text == "" and st.cursor.row == 0 and st.cursor.col == 0 and st.selection == nil)
+        ui.set_editor_cursor(0, 0)
+        ui.set_editor_selection({ row = 0, col = 0 }, { row = 0, col = 0 })
+        ui.set_editor_selection(nil)
+        ui.editor_insert("abc")
+        assert(ui.get_editor() == "abc", "expected 'abc', got " .. tostring(ui.get_editor()))
+        ui.editor_replace({ start = { row = 0, col = 0 }, ["end"] = { row = 0, col = 1 } }, "A")
+        assert(ui.get_editor() == "Abc", "expected 'Abc', got " .. tostring(ui.get_editor()))
+        ui.set_editor_selection({ row = 0, col = 1 }, { row = 0, col = 3 })
+        assert(ui.editor_selection().text == "bc")
+        ui.editor_insert("YZ")
+        assert(ui.get_editor() == "AYZ", "expected 'AYZ', got " .. tostring(ui.get_editor()))
+        assert(not pcall(ui.set_editor_selection, { start = { row = 0, col = 0 }, ["end"] = { row = 0, col = 1 } }))
+        assert(not pcall(ui.set_editor_cursor, -1, 0))
+
+        -- M9-ED2 swallow_printable context option & activation
+        ui._keymap_context("editor.vim_normal", "editor", { swallow_printable = true, active = false })
+        ui._keymap_context("editor.vim_normal", { active = true })
+        assert(ui._keymap_context("editor.vim_normal", {}) == true)
+        ui._keymap_context("editor.vim_normal", { active = false })
+        assert(ui._keymap_context("editor.vim_normal", {}) == false)
+        ui._keymap_context("editor.vim_normal", nil)
+
+        -- M9-AC1 completion registry validation and release
+        assert(type(ui.completion) == "table" and type(ui.completion.register) == "function")
+        assert(not pcall(ui.completion.register, {}))
+        assert(not pcall(ui.completion.register, { name = "x", complete = 123 }))
+        local rel = ui.completion.register({
+            name = "custom",
+            triggers = { "#" },
+            min_prefix = 1,
+            score_offset = 25,
+            timeout_ms = 200,
+            complete = function() return { { label = "#one", insert = "#one " } } end,
+        })
+        assert(type(rel) == "function")
+        rel()
+        rel() -- idempotent
+    "##,
+    )
+    .exec()
+    .unwrap();
+    drop(shared);
+    assert!(rx.try_recv().is_ok());
 }

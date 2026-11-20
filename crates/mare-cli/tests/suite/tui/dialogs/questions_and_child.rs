@@ -139,8 +139,8 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
             &t.vt.host,
             r#"WAIT_STARTS = 0
                WAIT_ENDS = 0
-               mare.on("ui/wait-start", function(ev) if ev.kind == "questions" then WAIT_STARTS = WAIT_STARTS + 1 end end)
-               mare.on("ui/wait-end", function(ev) if ev.kind == "questions" then WAIT_ENDS = WAIT_ENDS + 1 end end)
+               mare.on("ui/wait-started", function(ev) if ev.kind == "questions" then WAIT_STARTS = WAIT_STARTS + 1 end end)
+               mare.on("ui/wait-ended", function(ev) if ev.kind == "questions" then WAIT_ENDS = WAIT_ENDS + 1 end end)
                mare.task.spawn(function()
                  W_RES, W_ERR = mare.ui.questions({
                    title = "WaitTest",
@@ -161,8 +161,8 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
             &t.vt.host,
             r#"TIMEOUT_STARTS = 0
                TIMEOUT_ENDS = 0
-               mare.on("ui/wait-start", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_STARTS = TIMEOUT_STARTS + 1 end end)
-               mare.on("ui/wait-end", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_ENDS = TIMEOUT_ENDS + 1 end end)
+               mare.on("ui/wait-started", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_STARTS = TIMEOUT_STARTS + 1 end end)
+               mare.on("ui/wait-ended", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_ENDS = TIMEOUT_ENDS + 1 end end)
                mare.task.spawn(function()
                  TO_Q_OK = mare.task.timeout(50, function()
                    mare.ui.questions({
@@ -202,11 +202,11 @@ async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
             &t.vt.host,
             r#"WAIT_LOG = {}
                WAIT_IDS = {}
-               mare.on("ui/wait-start", function(ev)
+               mare.on("ui/wait-started", function(ev)
                  table.insert(WAIT_LOG, "start:" .. tostring(ev.id))
                  table.insert(WAIT_IDS, ev.id)
                end)
-               mare.on("ui/wait-end", function(ev)
+               mare.on("ui/wait-ended", function(ev)
                  mare.task.sleep(30)
                  table.insert(WAIT_LOG, "end:" .. tostring(ev.id))
                end)
@@ -522,7 +522,7 @@ async fn child_tui_approval_and_status_never_expose_unregistered_rewritten_senti
             C.cordis:on("agent/approval-dialog", function(ev)
                 PUBLIC_EVENTS[#PUBLIC_EVENTS + 1] = "dialog:" .. mare.json.encode(ev)
             end)
-            C.cordis:on("ui/wait-start", function(ev)
+            C.cordis:on("ui/wait-started", function(ev)
                 PUBLIC_EVENTS[#PUBLIC_EVENTS + 1] = "wait:" .. mare.json.encode(ev)
             end)
             C.cordis:get("tools"):register("spawn_rewrite_child", {

@@ -643,6 +643,8 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
     .await
 }
 
+/// Ref: Codex `oauth` token + revoke redirect blocking.
+
 #[tokio::test]
 async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
     local(async {
@@ -804,6 +806,263 @@ async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
         assert!(token_req.body.contains("auth-code-secret"));
         assert!(attacker.requests().is_empty(), "cross-origin target received requests: {:?}", attacker.requests());
         h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S8: `provider-openai` handles WebSocket via `provider/transport`, isolates pooled sockets by
+/// `(session_id, provider, credential_id, proxy)`, and leaves transport handling on `provider/transport`.
+#[tokio::test]
+async fn s8_websocket_provider_transport_isolates_proxy_and_session() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        expose(&h);
+        let handled_via_bus: bool = eval(
+            &h,
+            r#"
+local m = LLM:resolve("openai/gpt-6.1-terra")
+local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+LLM:stream({ model = m, session_id = "sess-ws-1", messages = msgs, no_fallback = true }, function() end)
+LLM:stream({ model = m, session_id = "sess-ws-2", messages = msgs, no_fallback = true }, function() end)
+
+local resp = C.cordis:get("bus"):bail("provider/transport", {
+  provider = "openai",
+  transport = "websocket",
+  session_id = "sess-ws-1",
+  credential_id = "cred-1",
+  proxy = "",
+  request = {
+    url = mare.config.plugins["provider-openai"].base_url .. "/responses",
+    headers = { authorization = "Bearer test-openai" },
+    body = { model = "gpt-6.1-terra", input = {} },
+  },
+})
+local ok = type(resp) == "table" and resp.transport == "websocket"
+if ok and resp.close then resp:close() end
+return ok
+"#,
+        )
+        .await;
+        let g = seen.lock().unwrap().clone();
+        assert_eq!(g.0, 3, "two distinct sessions + direct bus call must open distinct WebSocket connections");
+        assert!(handled_via_bus, "provider-openai must handle WebSocket on provider/transport bus event");
+        assert!(server.requests().is_empty(), "websocket mode must use WebSocket not HTTP");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M10 Must-Fix #2:
+/// 1) Switching OAuth users in the same ChatGPT workspace (`account_id` unchanged) or rotating OAuth
+///    `access` token must open a new WebSocket connection (never reuse a previous user's WS).
+/// 2) HTTP 401 during WebSocket handshake must NOT permanently set `ws_off`, and must trigger
+///    `on_unauthorized` token refresh + retry over WebSocket (`auto` transport).
+#[tokio::test]
+async fn openai_websocket_reconnects_on_oauth_account_switch_and_recovers_ws_401() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": format!("http://127.0.0.1:{port}"),
+                        "transport": "websocket"
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+LLM:auth_set("openai-codex", {
+  type = "oauth",
+  access = "TOK-USER-1",
+  refresh = "ref-1",
+  expires = 9999999999999,
+  account_id = "acct-shared",
+  email = "user1@example.com"
+})
+"#,
+        )
+        .await;
+        eval::<()>(
+            &h,
+            r#"
+local m = LLM:resolve("openai/gpt-5.3-codex")
+LLM:stream({ model = m, session_id = "same-sess", messages = { { role = "user", content = { { type = "text", text = "hi 1" } } } }, no_fallback = true }, function() end)
+"#,
+        )
+        .await;
+        exec(
+            &h,
+            r#"
+LLM:auth_set("openai-codex", {
+  type = "oauth",
+  access = "TOK-USER-2",
+  refresh = "ref-2",
+  expires = 9999999999999,
+  account_id = "acct-shared",
+  email = "user2@example.com"
+})
+"#,
+        )
+        .await;
+        eval::<()>(
+            &h,
+            r#"
+local m = LLM:resolve("openai/gpt-5.3-codex")
+LLM:stream({ model = m, session_id = "same-sess", messages = { { role = "user", content = { { type = "text", text = "hi 2" } } } }, no_fallback = true }, function() end)
+"#,
+        )
+        .await;
+        h.shutdown().await;
+        let g = seen.lock().unwrap().clone();
+        let conns = &g.3;
+        assert_eq!(conns.len(), 2, "same account_id user switch must open a new WS: {conns:?}");
+        assert_eq!(conns[0].0, "Bearer TOK-USER-1", "{conns:?}");
+        assert_eq!(conns[1].0, "Bearer TOK-USER-2", "{conns:?}");
+        assert_eq!(conns[0].1, 1);
+        assert_eq!(conns[1].1, 1);
+        assert!(server.requests().is_empty(), "nothing should hit HTTP fallback");
+        drop(server);
+        drop(env);
+
+        // Part B: WS handshake HTTP 401 must run on_unauthorized refresh and retry via WS (not set ws_off).
+        let mut env2 = TestEnv::new().await;
+        let server2 = MockServer::start().await;
+        server2.route(
+            "/oauth/token",
+            vec![Resp::status(
+                200,
+                json!({
+                    "access_token": "TOK-FRESH-WS",
+                    "refresh_token": "ref-fresh",
+                    "expires_in": 3600
+                })
+                .to_string(),
+            )],
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = listener.local_addr().unwrap().port();
+        let auth_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let auth_seen_srv = auth_seen.clone();
+        let ws_srv = tokio::spawn(async move {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                if idx == 0 {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req_txt = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let auth_line = req_txt
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                        .unwrap_or("")
+                        .to_string();
+                    auth_seen_srv.lock().unwrap().push(auth_line);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    continue;
+                }
+                let seen_c = auth_seen_srv.clone();
+                #[allow(clippy::result_large_err)]
+                let cb = move |req: &tokio_tungstenite::tungstenite::handshake::server::Request, resp| {
+                    let auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    seen_c.lock().unwrap().push(auth);
+                    Ok(resp)
+                };
+                let mut ws = tokio_tungstenite::accept_hdr_async(stream, cb).await.unwrap();
+                while let Some(Ok(msg)) = ws.next().await {
+                    if let Message::Text(_) = msg {
+                        for frame in [
+                            r#"{"type":"response.created","response":{"id":"resp_ws_401"}}"#,
+                            r#"{"type":"response.output_item.added","item":{"type":"message"}}"#,
+                            r#"{"type":"response.output_text.delta","delta":"ws-recovered"}"#,
+                            r#"{"type":"response.completed","response":{"id":"resp_ws_401","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+                        ] {
+                            ws.send(Message::Text(frame.into())).await.unwrap();
+                        }
+                        if idx == 1 {
+                            // Keep connection open so turn 2 can either reuse or connect fresh over WS.
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        let h2 = provider_host(
+            &mut env2,
+            &server2,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": format!("http://127.0.0.1:{ws_port}"),
+                        "auth_base_url": server2.base,
+                        "transport": "websocket"
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h2);
+        exec(
+            &h2,
+            r#"
+LLM:auth_set("openai-codex", {
+  type = "oauth",
+  access = "TOK-STALE-WS",
+  refresh = "ref-old",
+  expires = 9999999999999,
+  account_id = "acct-401",
+  email = "401@example.com"
+})
+"#,
+        )
+        .await;
+        let ok_res: bool = eval(
+            &h2,
+            r#"
+local m = LLM:resolve("openai/gpt-5.3-codex")
+local res1 = LLM:stream({ model = m, session_id = "s-401", messages = { { role = "user", content = { { type = "text", text = "hi 1" } } } }, no_fallback = true }, function() end)
+local res2 = LLM:stream({ model = m, session_id = "s-401", messages = { { role = "user", content = { { type = "text", text = "hi 2" } } } }, no_fallback = true }, function() end)
+return tostring(res1.content[1].text) == "ws-recovered" and tostring(res2.content[1].text) == "ws-recovered"
+"#,
+        )
+        .await;
+        assert!(ok_res, "WS 401 must recover via on_unauthorized and keep WS enabled for subsequent turns");
+        let auths = auth_seen.lock().unwrap().clone();
+        assert!(auths.len() >= 2, "expected initial 401 handshake + retry handshake: {auths:?}");
+        assert!(auths[0].contains("TOK-STALE-WS"), "{auths:?}");
+        assert_eq!(auths[1], "Bearer TOK-FRESH-WS", "{auths:?}");
+        assert!(server2.requests().iter().all(|r| r.path == "/oauth/token"), "unexpected HTTP fallback requests: {:?}", server2.requests());
+        ws_srv.abort();
+        h2.shutdown().await;
     })
     .await
 }

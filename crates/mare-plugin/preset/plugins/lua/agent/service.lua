@@ -235,13 +235,25 @@ local function strip_expected_session(opts)
 	return opts.expected_session, own
 end
 
+local function route_frontend(s, op, text, opts)
+	local routed = s.ctx.bus:bail("agent/frontend-route", { op = op, text = text, opts = opts })
+	if type(routed) == "table" and routed.handled then
+		return true, routed.result
+	end
+	return false
+end
+
 local function agent_prompt(s, _, _, text, opts)
-	local expected
-	expected, opts = strip_expected_session(opts or {})
 	local failure = poison_reason()
 	if failure then
 		return { error = failure, rejected = true }
 	end
+	local handled, routed = route_frontend(s, "prompt", text, opts)
+	if handled then
+		return routed
+	end
+	local expected
+	expected, opts = strip_expected_session(opts or {})
 	local media_err = s.check_media_support(opts)
 	if media_err then
 		return { error = media_err, error_kind = "unsupported", rejected = true }
@@ -324,6 +336,10 @@ local function agent_continue(s, self, caller, opts)
 	if failure then
 		return { error = failure }
 	end
+	local handled, routed = route_frontend(s, "continue", nil, opts)
+	if handled then
+		return routed
+	end
 	if switching(s) then
 		return { error = "session switch in progress; retry" }
 	end
@@ -362,6 +378,10 @@ local function agent_steer(s, _, _, text, opts)
 	if failure then
 		error(failure, 0)
 	end
+	local handled, routed = route_frontend(s, "steer", text, opts)
+	if handled then
+		return routed
+	end
 	local media_err = s.check_media_support(opts)
 	if media_err then
 		error(media_err, 0)
@@ -384,6 +404,10 @@ local function agent_follow_up(s, _, _, text, opts)
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
+	end
+	local handled, routed = route_frontend(s, "follow_up", text, opts)
+	if handled then
+		return routed
 	end
 	local expected
 	expected, opts = strip_expected_session(opts)
@@ -663,6 +687,10 @@ return function(D)
 			end
 			return
 		end
+		local handled, routed = route_frontend(s, "cancel", nil, opts)
+		if handled then
+			return routed
+		end
 		if type(opts) == "table" and opts.turn_id ~= nil then
 			local turn_id = opts.turn_id
 			if type(turn_id) ~= "string" or turn_id == "" then
@@ -677,12 +705,22 @@ return function(D)
 			s.A.token:cancel()
 			return true
 		end
-		if type(opts) == "table" and next(opts) ~= nil and opts.keep_inbox == nil and opts.cause == nil then
+		if
+			type(opts) == "table"
+			and next(opts) ~= nil
+			and opts.keep_inbox == nil
+			and opts.cause == nil
+			and opts.request_id == nil
+		then
 			error("agent.cancel: invalid options", 2)
 		end
 		return agent_abort(s, self, caller, opts)
 	end
 	function agent.busy(_, _)
+		local handled, routed = route_frontend(s, "busy")
+		if handled then
+			return routed
+		end
 		return s.A.busy
 	end
 	function agent.messages(_, _)
@@ -721,6 +759,9 @@ return function(D)
 			},
 		}
 	end
+	function agent.list_messages(_, _)
+		return { data = mare.json.array(mare.projection.project(s.A.messages, { preserve_invalid = true })) }
+	end
 
 	s.ctx:on("session/switch-complete", function()
 		wake_if_noted(s)
@@ -744,6 +785,9 @@ return function(D)
 		persist = s.persist,
 		D = s.D,
 		agent = agent,
+		route_frontend = function(op, text, opts)
+			return route_frontend(s, op, text, opts)
+		end,
 	})
 	require("agent.service_events")({
 		ctx = s.ctx,

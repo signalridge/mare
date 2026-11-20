@@ -331,10 +331,10 @@ async fn ui_override_keeps_wait_hook_and_interaction_events_outermost() {
             &host,
             r#"
             local log = {}
-            mare.on("ui/wait-start", function(ev)
+            mare.on("ui/wait-started", function(ev)
                 table.insert(log, "ws:" .. ev.kind .. ":" .. tostring(ev.title))
             end)
-            mare.on("ui/wait-end", function(ev)
+            mare.on("ui/wait-ended", function(ev)
                 table.insert(log, "we:" .. ev.kind .. ":" .. tostring(ev.title))
             end)
             mare.on("interaction/requested", function(ev)

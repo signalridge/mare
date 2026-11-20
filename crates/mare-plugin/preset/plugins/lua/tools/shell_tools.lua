@@ -97,6 +97,8 @@ return function(D)
 				param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background", "tty", "stdin" },
 				side_effect = "external",
 				idempotent = false,
+				command_tool = true,
+				command = { shell = "powershell", arg = "command" },
 				snippet = "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
 				guidelines = function()
 					local g = { "Use PowerShell syntax and cmdlets in the powershell tool." }
@@ -150,6 +152,8 @@ return function(D)
 				param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background", "tty", "stdin" },
 				side_effect = "external",
 				idempotent = false,
+				command_tool = true,
+				command = { shell = "bash", arg = "command" },
 				snippet = "Execute bash commands (ls, rg, fd, etc.)",
 				guidelines = function()
 					local g = { "Use bash for file operations like ls, rg, fd." }

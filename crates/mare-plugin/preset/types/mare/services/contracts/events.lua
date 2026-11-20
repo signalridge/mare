@@ -260,6 +260,7 @@ return {
 				doc = "Submit prompt input to the active UI or agent.",
 				mode = "emit",
 				expose = "lua",
+				emitters = { "commands", "mcp" },
 				data = object({
 					text = string,
 					images = { type = "array", items = open_object },
@@ -417,6 +418,56 @@ return {
 				expose = "lua",
 				emitters = { "repeat-guard" },
 				data = object({ tool = string, count = integer }, { "tool", "count" }),
+			},
+		},
+	},
+	["conversation"] = {
+		owner = "conversations",
+		doc = "Ephemeral side-conversation lifecycle and stream events.",
+		events = {
+			["changed"] = {
+				doc = "Side conversation selection or parent state changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = open_object,
+			},
+			["closed"] = {
+				doc = "Active side conversation closed and discarded.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+			["opened"] = {
+				doc = "Ephemeral side conversation opened.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+			["settled"] = {
+				doc = "A side conversation turn finished.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+			["stream"] = {
+				doc = "Side conversation streaming delta/tool event.",
+				mode = "emit",
+				expose = "lua",
+				data = open_object,
+			},
+		},
+	},
+	["editor"] = {
+		owner = "ui",
+		doc = "Interactive editor buffer state change events.",
+		events = {
+			["changed"] = {
+				doc = "Editor buffer text, cursor, selection, or revision changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = open_object,
 			},
 		},
 	},

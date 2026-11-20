@@ -1,4 +1,4 @@
-# mare RPC (protocol 2.3)
+# mare RPC (protocol 3.0)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
@@ -13,7 +13,7 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
 - **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
   methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
   malformed version or a different explicit major with `unsupported_version`; omitting `protocolVersion` selects
-  the server's current 2.3 contract and is not 1.x negotiation. Requests other than `initialize`
+  the server's current 3.0 contract and is not 1.x negotiation. Requests other than `initialize`
   and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
   connection (including after a rejected `initialize`).
 - **Example client**: [`crates/mare-cli/tests/rpc_client.py`](../crates/mare-cli/tests/rpc_client.py)
@@ -33,8 +33,9 @@ Headless JSON uses a separate queue bounded by 4096 records, without a per-recor
 
 ## Peer socket (SPEC §5.11)
 
-Outbound `peer.client_connect` handles belong to the RPC connection, survive session switches,
-and close on `peer.client_close` or RPC disconnection. Each message's `from.sessionId` is the
+Outbound peer clients are constructed in Lua through `mare.peers` (owned by the `peers` plugin
+contract; core RPC no longer exposes `peer.client_*` methods). External RPC callers observe idle
+transitions via `status/changed` under `events.subscribe`. Each message's `from.sessionId` is the
 session current when it is sent.
 
 Interactive sessions (and `--rpc`/headless runs started with `--peer`) also listen on
@@ -64,13 +65,14 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
   more are refused with `busy` until some are answered.
 
 - **Default methods only.** A peer may call `initialize`, `peer.info`,
-  `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that
-  connection), and receives `status/changed`. Everything else (`prompt`, `options.set`,
-  `commands.run`, `tools.register`, `hooks.subscribe`, `session.*`, the `event` stream, …) fails
-  with `-32601` (method not allowed on the peer socket) unless the session allows it: `mare.setup { peer = { allow =
+  `status.get`, `peer.message`, `events.subscribe` (explicitly
+  `status/changed` only), and `shutdown` (which ends only that connection). Everything else
+  (`prompt`, `options.set`, `commands.run`, `tools.register`, `hooks.subscribe`, `session.*`,
+  wildcard or other `events.subscribe` filters, …) fails with `-32601` (method not allowed on the
+  peer socket) or `denied` unless the session allows it: `mare.setup { peer = { allow =
   { "prompt", "tools.register", "events" } } }` — method names or `prefix*`, `"events"` for the
-  event stream. The list is read live from the effective config. `initialize` reports the methods
-  this connection may call.
+  event stream, `"events.subscribe"` for arbitrary event filters. The list is read live from the
+  effective config. `initialize` reports the methods this connection may call.
 - **Secondary.** A peer never takes over the session's UI or approvals (`callbacks.ui` /
   `callbacks.approvals` are reported `false`); the tools and hooks it registered (when allowed)
   are removed when it disconnects.
@@ -79,8 +81,7 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | the unified status (§5.10) |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` — the only entry point for messages from other sessions; see below. |
-| `peer.notify_when_idle` | `{}` | `{ok}` — one `peer.idle` notification `{pid, name, state: "idle"\|"exited"}` the next time the session goes idle, or when it exits |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` — the only entry point for messages from other sessions; see below. |
 
 **Inbound messages.** What the sender says about itself — `from.name`, `from.pid`, `policy` — is
 **shown only, never grounds for allowing anything**; the name is marked when the session registry
@@ -90,7 +91,7 @@ refused (`-32602`): a `from.pid` other than the connecting process's, or the `fr
 registered session that isn't the connecting process. The pid shown is the credential's.
 
 1. The `peer/inbound` kernel event (bail) runs first with `{id, from: {name, pid?, cwd?,
-   sessionId?}, text, policy, policy_verified: false, notify_when_idle}`; a plugin (e.g. `peers`)
+   sessionId?}, text, policy, policy_verified: false}`; a plugin (e.g. `peers`)
    that returns a value takes it over → `status: "handled"`.
 2. Otherwise the message is **held** (`peer/held`): the receiving user sees "Message from @X" with
    a preview and the claimed policy marked unverified, and chooses deliver or reject →
@@ -118,9 +119,9 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"2.3","client":{"name":"my-host"},
+     "protocolVersion":"3.0","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.3",
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"3.0",
      "server":{"name":"mare","version":"…"},
      "capabilities":{"methods":[…],"callbacks":{…}}}}
 ```

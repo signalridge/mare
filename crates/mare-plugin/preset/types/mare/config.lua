@@ -8,7 +8,6 @@
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
----@field ambiwidth? string width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
@@ -45,13 +44,14 @@
 ---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile
 ---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table
 ---@field spinner? table spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille
+---@field terminal? mare.TerminalOpts terminal capability, probing, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background}}`)
 ---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
 ---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
 ---@field trust_default? string project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust
----@field ui? mare.UiOpts UI layout configuration: { layout = { order = { ... }, regions = { ... } } }
+---@field ui? mare.UiOpts UI configuration: { layout = { ... }, working = ... }
 ---@field update_check? boolean check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)
 ---@field watchdog_ms? integer per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)
----@field working_indicator? string|table the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion
+---@field working_indicator? string|table alias for `ui.working`: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots | wave | foam | sail | sea) or override table
 -- END GENERATED SetupOpts
 
 ---@class mare.AgentLimits

@@ -438,7 +438,8 @@ return function(D)
 				return -- exploration calls show no live output
 			end
 			local out = string.gsub(mare.text.sanitize(raw_out), "%s+$", "")
-			local node = t.call.name == "bash" and bash_node(t.call, nil, false, out) or tool_node(t.call, nil, false, out)
+			local node = t.call.name == "bash" and bash_node(t.call, nil, false, out)
+				or tool_node(t.call, nil, false, out)
 			U.update(t.id, { node = node })
 			return
 		end

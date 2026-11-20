@@ -56,22 +56,36 @@ return {
 			new = function()
 				return cur
 			end,
+			create = function()
+				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+			end,
+			close = function()
+				return {}
+			end,
+			get = function()
+				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+			end,
 			list = function()
 				mare.fs.write(MARKER, "hit")
 				error("SECRET-MARKER-7f3 at /secret/index/path", 0)
 			end,
-			load = function(_, path)
-				for _, s in ipairs(all) do
-					if s.path == path then
-						cur = s
-					end
-				end
+			load = function(self)
+				self:list()
 			end,
 			fork = function()
-				return cur
+				return { session_id = cur.id, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
 			end,
 			entries = function()
 				return {}
+			end,
+			list_items = function()
+				return { data = {} }
+			end,
+			add_record = function()
+				return { item_id = "r1", durable = false }
+			end,
+			list_records = function()
+				return { data = {} }
 			end,
 			leaf = function()
 				return nil
@@ -135,6 +149,27 @@ return {
 			end,
 			baseline_cut = function()
 				return { parts = {} }
+			end,
+			snapshot = function()
+				return {}
+			end,
+			snapshot_context = function()
+				return { entries = {}, message_count = 0 }
+			end,
+			search = function()
+				return { hits = {}, generation = "g0", incomplete = false }
+			end,
+			search_items = function()
+				return { hits = {}, generation = "g0", incomplete = false }
+			end,
+			get_item = function()
+				return {}
+			end,
+			trace = function()
+				return {}
+			end,
+			trace_item = function()
+				return {}
 			end,
 		}
 		local Session = require("cordis").class("Session", mare.Service)

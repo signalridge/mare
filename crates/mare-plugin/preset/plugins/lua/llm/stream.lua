@@ -355,6 +355,13 @@ return function(D)
 					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
 				end
 			end
+			ctx.bus:emit("llm/retry", {
+				attempt = next_attempt_num,
+				delay_ms = delay_ms,
+				error = err_text(err_res),
+				kind = kind,
+				reset = reset == true,
+			})
 			if req.turn_id and req.step_id then
 				ctx.bus:emit("step/completed", {
 					turn_id = req.turn_id,
@@ -729,6 +736,13 @@ return function(D)
 					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
 				end
 				if emitted then
+					ctx.bus:emit("llm/retry", {
+						attempt = 1,
+						delay_ms = 0,
+						error = tostring(res.error or ""),
+						kind = why,
+						reset = true,
+					})
 					if req.turn_id and req.step_id then
 						ctx.bus:emit("step/completed", {
 							turn_id = req.turn_id,

@@ -238,8 +238,8 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             let TestRpc { server: peer_task, mut cr, mut cw, .. } = TestRpc::connect_with_primary(host.clone(), false);
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
-            // 1. session.transition is primary-only (`access = "primary"`): peer must be rejected
-            // even when `peer.allow` includes `session.transition` and `*`.
+            // 1. session.transition is internal Lua-only (`expose = "lua"`), not exposed over RPC:
+            // peer must be rejected with METHOD_NOT_FOUND even when `peer.allow` includes `session.transition`.
             let trans = call_rpc(
                 &mut cw,
                 &mut cr,
@@ -409,6 +409,207 @@ async fn rpc_peer_source_propagated_across_transition_agent_spawn_steer_and_quot
             drop(cw);
             peer_task.await.unwrap();
             host.shutdown().await;
+        })
+        .await;
+}
+
+/// M6-5 / SPEC §5.9.0 #8 / S-F: schema-driven default-closed admission sweep across ALL
+/// non-`peer=true` config options, ALL primary-only contract operations, and ALL protocol methods
+/// (confirming `peer.allow = ["*"]` never opens owner-only items and ungranted peers only see
+/// declared `PeerDefault` + `status.get`).
+#[tokio::test]
+async fn sf_default_closed_options_contracts_and_protocol_sweep() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "peer": { "allow": ["*"] },
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            // Enumerate every owner-only option (top-level + plugin schema) where `peer ~= true`.
+            let owner_only_options: Vec<String> = serde_json::from_str(
+                &host
+                    .lua()
+                    .load(
+                        r#"
+                        local out = {}
+                        for k, def in pairs(mare.options or {}) do
+                            if k ~= "effort" and k ~= "model" and (type(def) ~= "table" or def.peer ~= true) then
+                                out[#out + 1] = k
+                            end
+                        end
+                        for p, opts in pairs(mare._plugin_schemas or {}) do
+                            if type(opts) == "table" then
+                                for k, def in pairs(opts) do
+                                    if type(def) ~= "table" or def.peer ~= true then
+                                        out[#out + 1] = "plugins." .. p .. "." .. k
+                                    end
+                                end
+                            end
+                        end
+                        table.sort(out)
+                        return mare.json.encode(out)
+                        "#,
+                    )
+                    .eval::<String>()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(!owner_only_options.is_empty(), "expected owner-only options in schema");
+
+            // 1. Primary connection collects every exported contract method to find all owner-only ops.
+            let (oc, os) = tokio::io::duplex(65536);
+            let (osr, osw) = tokio::io::split(os);
+            let owner_task = tokio::task::spawn_local(serve(host.clone(), osr, osw, true, std::future::pending()));
+            let (ocr, mut ocw) = tokio::io::split(oc);
+            let mut ocr = BufReader::new(ocr);
+            let _ = call_rpc(&mut ocw, &mut ocr, 0, "initialize", json!({"capabilities": {}})).await;
+            let primary_services = call_rpc(&mut ocw, &mut ocr, 1, "services.list", json!({})).await;
+            assert!(primary_services["error"].is_null(), "{primary_services}");
+            let mut owner_ops = Vec::new();
+            let mut peer_ops = Vec::new();
+            for svc in primary_services["result"].as_array().unwrap() {
+                let sname = svc["name"].as_str().unwrap();
+                for (mname, spec) in svc["methods"].as_object().unwrap() {
+                    let full = format!("{sname}.{mname}");
+                    if spec["access"].as_str() == Some("peer") {
+                        peer_ops.push(full);
+                    } else {
+                        owner_ops.push(full);
+                    }
+                }
+            }
+            assert!(!owner_ops.is_empty() && !peer_ops.is_empty());
+
+            // 2. Wildcard peer connection (`peer.allow = ["*"]`).
+            let (pc, ps) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(ps);
+            let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
+            let (pcr, mut pcw) = tokio::io::split(pc);
+            let mut pcr = BufReader::new(pcr);
+            let p_init = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
+            let p_methods: std::collections::BTreeSet<String> = p_init["result"]["capabilities"]["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+
+            let mut req_id = 1u64;
+            // Every non-peer option must be refused for wildcard peer.
+            for key in &owner_only_options {
+                let resp = call_rpc(&mut pcw, &mut pcr, req_id, "options.set", json!({ "values": { key: "x" } })).await;
+                req_id += 1;
+                assert_eq!(resp["error"]["code"], codes::INVALID_PARAMS, "option `{key}` escaped peer check: {resp}");
+            }
+
+            // Every owner-only contract op must not appear in peer services.list and must fail with `denied`.
+            let peer_services = call_rpc(&mut pcw, &mut pcr, req_id, "services.list", json!({})).await;
+            req_id += 1;
+            let listed_peer_ops: std::collections::BTreeSet<String> = peer_services["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|svc| {
+                    let sname = svc["name"].as_str().unwrap().to_string();
+                    svc["methods"].as_object().unwrap().keys().map(move |m| format!("{sname}.{m}")).collect::<Vec<_>>()
+                })
+                .collect();
+            for op in &owner_ops {
+                assert!(!listed_peer_ops.contains(op) && !p_methods.contains(op), "owner op `{op}` advertised");
+                let denied = call_rpc(&mut pcw, &mut pcr, req_id, op, json!({})).await;
+                req_id += 1;
+                assert_eq!(
+                    denied["error"]["data"]["code"], "denied",
+                    "wildcard peer must be denied owner op `{op}`: {denied}"
+                );
+            }
+
+            // Every Primary protocol method must not be advertised and must fail with METHOD_NOT_FOUND.
+            for (method, access) in mare_protocol::protocol_methods() {
+                if *access == mare_protocol::MethodAccess::Primary {
+                    assert!(!p_methods.contains(method), "primary protocol method `{method}` advertised");
+                    let denied = call_rpc(&mut pcw, &mut pcr, req_id, method, json!({})).await;
+                    req_id += 1;
+                    assert_eq!(
+                        denied["error"]["code"],
+                        codes::METHOD_NOT_FOUND,
+                        "wildcard peer must be denied primary method `{method}`: {denied}"
+                    );
+                }
+            }
+
+            drop(pcr);
+            drop(pcw);
+            peer_task.await.unwrap();
+            drop(ocr);
+            drop(ocw);
+            owner_task.await.unwrap();
+            host.shutdown().await;
+
+            // 3. Ungranted peer (`peer.allow = []`): non-default protocol methods & non-default peer ops refused.
+            let bare_host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo" }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (bc, bs) = tokio::io::duplex(65536);
+            let (bsr, bsw) = tokio::io::split(bs);
+            let b_task = tokio::task::spawn_local(serve(bare_host.clone(), bsr, bsw, false, std::future::pending()));
+            let (bcr, mut bcw) = tokio::io::split(bc);
+            let mut bcr = BufReader::new(bcr);
+            let b_init = call_rpc(&mut bcw, &mut bcr, 0, "initialize", json!({"capabilities": {}})).await;
+            let b_methods: std::collections::BTreeSet<String> = b_init["result"]["capabilities"]["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let mut bare_id = 1u64;
+            for (method, access) in mare_protocol::protocol_methods() {
+                if *access != mare_protocol::MethodAccess::PeerDefault {
+                    assert!(!b_methods.contains(method), "non-default method `{method}` advertised to ungranted peer");
+                    let denied = call_rpc(&mut bcw, &mut bcr, bare_id, method, json!({})).await;
+                    bare_id += 1;
+                    assert_eq!(
+                        denied["error"]["code"],
+                        codes::METHOD_NOT_FOUND,
+                        "ungranted peer must be denied `{method}`: {denied}"
+                    );
+                }
+            }
+            for op in &peer_ops {
+                if op != "status.get" {
+                    let denied = call_rpc(&mut bcw, &mut bcr, bare_id, op, json!({})).await;
+                    bare_id += 1;
+                    assert_eq!(
+                        denied["error"]["data"]["code"], "denied",
+                        "ungranted peer must be denied `{op}`: {denied}"
+                    );
+                }
+            }
+            drop(bcr);
+            drop(bcw);
+            b_task.await.unwrap();
+            bare_host.shutdown().await;
         })
         .await;
 }

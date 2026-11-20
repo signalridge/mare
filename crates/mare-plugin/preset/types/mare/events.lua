@@ -38,7 +38,7 @@
 -- agent/request-resumed {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
 -- agent/turn-stopping (bail {message, turn, turn_id, cancel}: return a message to keep the loop going;
 --   `cancel` is the run's token, `turn_id` the run's id as in step/started),
--- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
+-- tool/before (policy: (call, {side_effect, idempotent, unconfined, permission_request, command_tool, command?}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
 ---   tool/approval-host is the separate human RPC answerer. Protected arguments require a
@@ -81,7 +81,7 @@
 --   Refused/unstarted calls skip it. Budgets include the current model's smaller byte budget.
 --   output_notice is reserved by later built-in truncation; keep it concise and within budget.
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
--- workspace/changed, input/submit, input/follow-up, input/complete (bail),
+-- workspace/changed, editor/changed {text, cursor, selection?, revision}, input/submit, input/follow-up,
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?, params_only?} (process-local;
 --   params_only: the same model with a changed effort — recorded for resume, not a model switch),
@@ -151,8 +151,7 @@
 --   mcp/cli {action, server?, args?}, mcp/elicit (bail {server, id, params} -> {action = "accept"|"decline"|"cancel", content?})
 --   (builtin `mcp` plugin: stdio & HTTP MCP servers from `mare.plugin("mcp", { servers = ... })`;
 --   their tools are registered as unconfined `mcp__<server>__<tool>`),
--- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false,
---   notify_when_idle} (bail: a message from another session via the peer socket; `from` and
+-- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false} (bail: a message from another session via the peer socket; `from` and
 --   `policy` are self-reported — display only (the socket admits only the same OS user). Return a
 --   value to take it over; otherwise core holds it for the user), peer/held, peer/released,
 --   peer/rejected, peer/message (same
@@ -211,3 +210,8 @@ function mare.status.hook(def) end
 -- separate `pipeline/approval-decided`, not a public event: frontend taps and RPC hooks never get it.
 -- agent/tool-start public uses the original model call; its full rewritten started call is local.
 -- Policy dispatch taps carry only {dispatch="policy"}; authorized policy hooks retain full inputs.
+-- conversation/opened {id, session_id, model}: independent ephemeral side conversation created.
+-- conversation/changed {id, session_id, selected, parent_status}: selection or parent state changed.
+-- conversation/stream {id, session_id, turn_id, event}: side text/tool output; never agent/stream.
+-- conversation/settled {id, session_id, turn_id, prompt?, text?, message?, error?}: a side turn finished.
+-- conversation/closed {id, session_id}: cancellation requested and ephemeral history discarded.

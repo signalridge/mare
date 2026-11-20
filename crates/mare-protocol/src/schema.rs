@@ -3,30 +3,56 @@
 use crate::{
     AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, Attachment, BaselineSnapshotParams,
     CallbackCallParams, CallbackUpdateParams, CancelRequestParams, CompactParams, ConfigDescribeParams,
-    ConfigDescribeResult, ContentPart, EmptyParams, EntryRenderParams, EntryRendererParams, EventParams,
-    EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
-    FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, HistoryEvent,
-    HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams, HistorySessionTrace,
-    HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult, MarkdownPresentation,
-    MarkdownRegisterTransformParams, MarkdownRegisterTransformResult, MarkdownTransformCallParams,
-    MarkdownTransformResult, McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult,
-    OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams, PeerInfo, PeerMessageParams,
-    PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams, ProviderRegistration,
+    ConfigDescribeResult, ContentPart, EmptyParams, EventParams, EventsListResult, EventsSubscribeParams,
+    EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult, FsChangedNotification, FsUnwatchParams,
+    FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams, InitializeResult, MarkdownPresentation,
+    McpElicitationParams, McpElicitationResult, Message, ModelsListResult, OkResult, OptionsGetParams,
+    OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
+    PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams, ProviderRegistration,
     ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams, ProviderUnregisterResult,
-    QueueInputParams, RecordData, RenderCallbackResult, SessionEntriesResult, SessionForkParams, SessionInfo,
-    SessionMessagesResult, SessionNewParams, SessionRecordParams, SessionRecordResult, SessionRecordsParams,
-    SessionResumeParams, SessionRewindParams, SessionTargetParams, StateCompareExchangeRequest,
-    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolCallParams,
-    ToolCallResult, ToolResultBlock, ToolResultContent, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult,
-    ToolsUnregisterParams, ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult,
-    UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult,
-    UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams,
-    UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams,
-    UiWidgetParams, WorkspaceGetParams, WorkspaceGetResult, WorkspaceSetTrustParams, events, headless, methods,
-    mutation, services,
+    QueueInputParams, SessionTargetParams, StateCompareExchangeRequest, StateCompareExchangeResult,
+    StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolCallParams, ToolCallResult, ToolResultBlock,
+    ToolResultContent, ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams,
+    ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams,
+    UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams,
+    UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult,
+    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams,
+    WorkspaceGetParams, WorkspaceGetResult, WorkspaceSetTrustParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// Peer-caller admission declared on a protocol method contract (SPEC §5.8.1 / §5.9.0 #8).
+/// Default when omitted or unrecognized is [`MethodAccess::Primary`] (owner-only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodAccess {
+    /// Owner / primary connection only (`"primary"`): never grantable to a peer.
+    Primary,
+    /// Peer connection may call only when granted in `peer.allow` (`"peer"`).
+    Peer,
+    /// Open to any peer connection without listing in `peer.allow` (`"peer_default"`).
+    PeerDefault,
+}
+
+impl MethodAccess {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Peer => "peer",
+            Self::PeerDefault => "peer_default",
+        }
+    }
+
+    pub fn from_schema_value(v: Option<&str>) -> Self {
+        match v {
+            Some("peer_default") => Self::PeerDefault,
+            Some("peer") => Self::Peer,
+            _ => Self::Primary,
+        }
+    }
+}
 
 pub(crate) fn s<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
@@ -169,64 +195,48 @@ fn rpc_event_schema() -> Value {
 /// mare→host notifications and callbacks. Printed by `mare rpc schema`.
 pub fn schema() -> Value {
     use methods::*;
-    let m = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
+    let m = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str() });
+    let cb = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
     let mut catalog = serde_json::json!({
         "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
         "protocolVersion": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
         "methods": {
-            SERVICES_LIST: m(s::<EmptyParams>(), s::<Vec<services::ServiceInfo>>()),
-            SERVICES_CALL: m(s::<services::CallParams>(), serde_json::json!({})),
-            SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>()),
-            SERVICES_UNREGISTER: m(s::<services::UnregisterParams>(), s::<services::UnregisterResult>()),
-            REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>()),
-            PROVIDERS_REGISTER: m(s::<ProviderRegisterParams>(), s::<ProviderRegistration>()),
-            PROVIDERS_UNREGISTER: m(s::<ProviderUnregisterParams>(), s::<ProviderUnregisterResult>()),
-            INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>()),
-            SESSION_NEW: m(s::<SessionNewParams>(), s::<SessionInfo>()),
-            SESSION_RESUME: m(s::<SessionResumeParams>(), s::<SessionInfo>()),
-            SESSION_FORK: m(s::<SessionForkParams>(), s::<SessionInfo>()),
-            SESSION_SEARCH_SESSIONS: m(s::<HistorySearchParams>(), s::<HistoryPage>()),
-            SESSION_SEARCH_EVENTS: m(s::<HistorySearchParams>(), s::<HistoryPage>()),
-            SESSION_READ_EVENT: m(s::<HistoryReadParams>(), s::<HistoryEvent>()),
-            SESSION_TRACE_SESSION: m(s::<HistoryTraceSessionParams>(), s::<HistorySessionTrace>()),
-            SESSION_TRACE_EVENT: m(s::<HistoryTraceEventParams>(), s::<HistoryEventTrace>()),
-            SESSION_TRANSITION: m(s::<mutation::TransitionParams>(), s::<mutation::TransitionReceipt>()),
-            SESSION_REWIND: m(s::<SessionRewindParams>(), s::<SessionInfo>()),
-            WORKSPACE_GET: m(s::<WorkspaceGetParams>(), s::<WorkspaceGetResult>()),
-            WORKSPACE_SET_TRUST: m(s::<WorkspaceSetTrustParams>(), serde_json::json!({ "type": "object" })),
-            PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
-            PROMPT_TRY: m(s::<TryPromptParams>(), s::<TryPromptResult>()),
-            STEER: m(s::<QueueInputParams>(), s::<OkResult>()),
-            FOLLOW_UP: m(s::<QueueInputParams>(), s::<OkResult>()),
-            ABORT: m(s::<AbortParams>(), s::<AbortResult>()),
-            OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
-            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
-            CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>()),
-            STATE_GET: m(s::<SessionTargetParams>(), serde_json::json!({ "type": "object" })),
-            STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>()),
-            STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>()),
-            COMPACT: m(s::<CompactParams>(), s::<OkResult>()),
-            SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>()),
-            EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>()),
-            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>()),
-            TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<ToolsRegisterResult>()),
-            TOOLS_UNREGISTER: m(s::<ToolsUnregisterParams>(), s::<ToolsUnregisterResult>()),
-            SESSION_MESSAGES: m(s::<SessionTargetParams>(), s::<SessionMessagesResult>()),
-            SESSION_ENTRIES: m(s::<SessionTargetParams>(), s::<SessionEntriesResult>()),
-            SESSION_RECORD: m(s::<SessionRecordParams>(), s::<SessionRecordResult>()),
-            SESSION_RECORDS: m(s::<SessionRecordsParams>(), s::<Vec<RecordData>>()),
-            MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
-            FLAGS_LIST: m(s::<EmptyParams>(), s::<FlagsListResult>()),
-            FLAGS_GET: m(s::<FlagsGetParams>(), s::<FlagsGetResult>()),
-            PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>()),
-            PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
-            PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
-            FS_WATCH: m(s::<FsWatchParams>(), s::<FsWatchResult>()),
-            FS_UNWATCH: m(s::<FsUnwatchParams>(), s::<FsUnwatchResult>()),
-            UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>()),
-            ENTRY_RENDERER: m(s::<EntryRendererParams>(), s::<OkResult>()),
-            MARKDOWN_REGISTER_TRANSFORM: m(s::<MarkdownRegisterTransformParams>(), s::<MarkdownRegisterTransformResult>()),
+            SERVICES_LIST: m(s::<EmptyParams>(), s::<Vec<services::ServiceInfo>>(), MethodAccess::Peer),
+            SERVICES_CALL: m(s::<services::CallParams>(), serde_json::json!({}), MethodAccess::Peer),
+            SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Peer),
+            SERVICES_UNREGISTER: m(s::<services::UnregisterParams>(), s::<services::UnregisterResult>(), MethodAccess::Peer),
+            REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
+            PROVIDERS_REGISTER: m(s::<ProviderRegisterParams>(), s::<ProviderRegistration>(), MethodAccess::Peer),
+            PROVIDERS_UNREGISTER: m(s::<ProviderUnregisterParams>(), s::<ProviderUnregisterResult>(), MethodAccess::Peer),
+            INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
+            WORKSPACE_GET: m(s::<WorkspaceGetParams>(), s::<WorkspaceGetResult>(), MethodAccess::Peer),
+            WORKSPACE_SET_TRUST: m(s::<WorkspaceSetTrustParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Primary),
+            PROMPT: m(s::<PromptParams>(), s::<PromptResult>(), MethodAccess::Peer),
+            PROMPT_TRY: m(s::<TryPromptParams>(), s::<TryPromptResult>(), MethodAccess::Peer),
+            STEER: m(s::<QueueInputParams>(), s::<OkResult>(), MethodAccess::Peer),
+            FOLLOW_UP: m(s::<QueueInputParams>(), s::<OkResult>(), MethodAccess::Peer),
+            ABORT: m(s::<AbortParams>(), s::<AbortResult>(), MethodAccess::Peer),
+            OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
+            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>(), MethodAccess::Peer),
+            CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>(), MethodAccess::Peer),
+            STATE_GET: m(s::<SessionTargetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
+            STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
+            STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Peer),
+            COMPACT: m(s::<CompactParams>(), s::<OkResult>(), MethodAccess::Peer),
+            SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>(), MethodAccess::PeerDefault),
+            EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>(), MethodAccess::Peer),
+            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>(), MethodAccess::PeerDefault),
+            TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<ToolsRegisterResult>(), MethodAccess::Peer),
+            TOOLS_UNREGISTER: m(s::<ToolsUnregisterParams>(), s::<ToolsUnregisterResult>(), MethodAccess::Peer),
+            MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>(), MethodAccess::Peer),
+            FLAGS_LIST: m(s::<EmptyParams>(), s::<FlagsListResult>(), MethodAccess::Peer),
+            FLAGS_GET: m(s::<FlagsGetParams>(), s::<FlagsGetResult>(), MethodAccess::Peer),
+            PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>(), MethodAccess::PeerDefault),
+            PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
+            FS_WATCH: m(s::<FsWatchParams>(), s::<FsWatchResult>(), MethodAccess::Peer),
+            FS_UNWATCH: m(s::<FsUnwatchParams>(), s::<FsUnwatchResult>(), MethodAccess::Peer),
+            UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>(), MethodAccess::Peer),
         },
         "clientNotifications": {
             TOOL_UPDATE: s::<ToolUpdateParams>(),
@@ -249,26 +259,23 @@ pub fn schema() -> Value {
             UI_WIDGET: s::<UiWidgetParams>(),
             UI_STATUS: s::<UiStatusParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
-            PEER_IDLE: s::<PeerIdleParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),
         },
         "uiImageResource": s::<mare_shared::image_resource::Descriptor>(),
         "uiOutputImageKey": s::<OutputImageKey>(),
         "callbacks": {
-            SERVICE_CALL: m(s::<services::CallbackParams>(), serde_json::json!({})),
-            CALLBACK_CALL: m(s::<CallbackCallParams>(), serde_json::json!({})),
-            PROVIDER_STREAM: m(s::<ProviderStreamParams>(), serde_json::json!({ "type": "object" })),
-            TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
-            APPROVAL_REQUEST: m(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
-            MCP_ELICITATION: m(s::<McpElicitationParams>(), s::<McpElicitationResult>()),
-            UI_SELECT: m(s::<UiSelectParams>(), s::<UiSelectResult>()),
-            UI_INPUT: m(s::<UiInputParams>(), s::<UiInputResult>()),
-            UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
-            UI_EDITOR: m(s::<UiEditorParams>(), s::<UiEditorResult>()),
-            UI_QUESTIONS: m(s::<UiQuestionsParams>(), s::<UiQuestionsResult>()),
-            ENTRY_RENDER: m(s::<EntryRenderParams>(), s::<RenderCallbackResult>()),
-            MARKDOWN_TRANSFORM_CALL: m(s::<MarkdownTransformCallParams>(), s::<MarkdownTransformResult>()),
+            SERVICE_CALL: cb(s::<services::CallbackParams>(), serde_json::json!({})),
+            CALLBACK_CALL: cb(s::<CallbackCallParams>(), serde_json::json!({})),
+            PROVIDER_STREAM: cb(s::<ProviderStreamParams>(), serde_json::json!({ "type": "object" })),
+            TOOL_CALL: cb(s::<ToolCallParams>(), s::<ToolCallResult>()),
+            APPROVAL_REQUEST: cb(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
+            MCP_ELICITATION: cb(s::<McpElicitationParams>(), s::<McpElicitationResult>()),
+            UI_SELECT: cb(s::<UiSelectParams>(), s::<UiSelectResult>()),
+            UI_INPUT: cb(s::<UiInputParams>(), s::<UiInputResult>()),
+            UI_CONFIRM: cb(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
+            UI_EDITOR: cb(s::<UiEditorParams>(), s::<UiEditorResult>()),
+            UI_QUESTIONS: cb(s::<UiQuestionsParams>(), s::<UiQuestionsResult>()),
         },
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
@@ -286,10 +293,30 @@ pub fn schema() -> Value {
             .map(|(code, meaning)| (code.to_string(), serde_json::json!({ "number": crate::errors::rpc_number(code), "meaning": meaning })))
             .collect::<serde_json::Map<_, _>>(),
     });
-    catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
-    crate::web::extend_schema(&mut catalog);
     catalog_references(&mut catalog, "", "");
     catalog
+}
+
+/// Every protocol method declared in [`schema`], mapped to its admission level.
+pub fn protocol_methods() -> &'static BTreeMap<String, MethodAccess> {
+    static METHODS: OnceLock<BTreeMap<String, MethodAccess>> = OnceLock::new();
+    METHODS.get_or_init(|| {
+        schema()["methods"]
+            .as_object()
+            .expect("schema.methods must be an object")
+            .iter()
+            .map(|(name, entry)| {
+                let access = MethodAccess::from_schema_value(entry.get("access").and_then(Value::as_str));
+                (name.clone(), access)
+            })
+            .collect()
+    })
+}
+
+/// Admission rule declared on protocol method `method`. Undeclared or unknown methods default to
+/// [`MethodAccess::Primary`] (owner-only).
+pub fn method_access(method: &str) -> MethodAccess {
+    protocol_methods().get(method).copied().unwrap_or(MethodAccess::Primary)
 }
 
 // Schemars emits document-relative references. Each generated document is embedded in our

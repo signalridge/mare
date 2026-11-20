@@ -44,6 +44,7 @@ impl Pressure {
                     "persist_error", "notify", "interrupted", "set_session_id", "set_queued",
                     "baseline_cut",
                 }) do svc[m] = noop end
+                function svc:list_messages() return { data = mare.json.array() } end
                 function svc:cancel() return {ok=true,cancelled=mare.json.array()} end
                 function svc:busy() return false end
                 function svc:state() return { busy = false } end
