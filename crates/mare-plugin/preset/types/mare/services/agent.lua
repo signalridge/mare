@@ -146,66 +146,12 @@ function ToolsService:touch() end
 
 ---@class mare.AgentService
 local AgentService = {}
----@async
----@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string, output_schema?: table, wait?: boolean, expected_session?: {session_id: string, generation: string}}
----@return {text?: string, structured?: any, messages?: mare.Message[], usage?: table, error?: string, error_kind?: string, termination_reason?: mare.AgentTerminationReason, not_sent?: boolean, queued?: boolean, started?: boolean, rejected?: boolean, turn_id?: string}
-function AgentService:prompt(text, opts) end
---- Atomically reserve a distinct whole run only for this exact session incarnation.
---- Synchronous admission; never queues or injects text when busy/stale/rejected.
---- started owns a fresh turn_id; agent/start and agent/end carry that ID.
---- Use session:info() for identity. Ephemeral sessions are supported; read-only,
---- unstable, switching, poisoned or persistence-faulted sessions reject admission.
---- Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again.
----@param text string
----@param expected {session_id: string, generation: string}
----@param opts? {images?: table[], content?: table[], system?: string, tools?: string[], source?: string}
----@return {status: "started"|"busy"|"stale"|"rejected", turn_id?: string, error?: string}
-function AgentService:try_prompt(text, expected, opts) end
----@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
-function AgentService:steer(text, opts) end
----@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[], expected_session?: {session_id: string, generation: string}}
-function AgentService:follow_up(text, opts) end
---- Cancel the active run and durably remove queued input. Connected editors receive the full
---- drafts above any newer draft; callers receive the original entries, including attachments.
----@return mare.QueuedInput[]
----@param opts? {keep_inbox?: boolean} cancel work while retaining the durable inbox for send-now
-function AgentService:abort(opts) end
---- Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller
---- holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued
---- input stays; the turn ends interrupted. `false` with the reason when no turn is active or the
---- active one is another.
----@param req {turn_id: string}
----@return boolean cancelled
----@return string? reason
-function AgentService:abort_turn(req) end
---- A detached deep snapshot; mutations use edit_queued or move_queued.
----@return {steer: mare.QueuedInput[], follow: mare.QueuedInput[]}
-function AgentService:queued() end
----@param id string
----@param text? string nil removes the identified pending item
----@param images? table[]
----@param image_markers? {text:string,offset:integer}[]
----@return boolean changed
-function AgentService:edit_queued(id, text, images, image_markers) end
----@param target "steer"|"follow"
-function AgentService:move_queued(target) end
---- Prepare one atomic session-owned inbox/message publication; external readers use queued().
+--- Prepare one atomic session-owned inbox/message publication; external readers use list_queue().
 ---@param inbox table
 ---@param messages table[]
 ---@return function publish, function valid, table[] messages
 ---@param turn_id? string
 function AgentService:prepare_commit(inbox, messages, turn_id) end
---- End the running run before its next request with `reason` as its error (not an interrupt);
---- e.g. the compact plugin's thrash guard. Idle: no effect.
----@param reason string
-function AgentService:halt(reason) end
----@return boolean
-function AgentService:busy() end
----@return mare.Message[]
-function AgentService:messages() end
 ---@param msgs mare.Message[]
 ---@param opts? {notify?:boolean} notify=false is synchronous and event-free for guarded publication
 function AgentService:set_messages(msgs, opts) end
@@ -249,14 +195,9 @@ function AgentService:pending_request() end
 ---@return boolean ok, string? err
 function AgentService:append(msg, opts) end
 ---@param msg table
----@param mode? "next_turn"|"pending"
-function AgentService:queue_custom(msg, mode) end
----@async
----@param opts? table
----@return {messages: mare.Message[], error?: string}
-function AgentService:continue(opts) end
----@return table
-function AgentService:state() end
+---@param mode? "next_turn"|"pending"|"steer"|"follow_up"
+---@param opts? {text?: string, operation?: table}
+function AgentService:queue_custom(msg, mode, opts) end
 --- The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once
 --- the missing records were written again.
 ---@return string|nil
@@ -317,6 +258,8 @@ function mare.activity.capture(provider) end
 ---@class mare.AgentActivity
 ---@field version integer currently 1
 ---@field busy boolean
+---@field queued integer
+---@field turn_cancelled boolean
 ---@field session_id? string
 ---@field turn_id? string
 ---@field messages mare.Message[]

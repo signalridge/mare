@@ -777,7 +777,7 @@ async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_model
             -- Activating plan scope must affect active effort without leaking into S.model_recs.
             LLM:set_active_scope("plan")
             assert(LLM:effort() == "high" and LLM:global_effort() == "low")
-            local turn = A:prompt("create session file while plan active")
+            local turn = A:wait(A:prompt("create session file while plan active").turn_id)
             assert(not turn.error, tostring(turn.error))
 
             -- Switch to Model B: explicit "all modes" selection persists both plan and global.

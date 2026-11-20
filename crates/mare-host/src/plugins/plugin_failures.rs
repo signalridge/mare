@@ -342,17 +342,17 @@ mod tests {
         assert_eq!(
             kernel.poisoned_allowed_methods("agent"),
             Some(set(&[
-                "busy",
-                "state",
-                "messages",
-                "queued",
+                "activity",
+                "baseline_cut",
+                "cancel",
+                "get",
                 "interrupted",
+                "list_messages",
+                "list_queue",
+                "messages",
                 "pending_request",
                 "persist_error",
-                "abort",
-                "halt",
-                "baseline_cut",
-                "list_messages",
+                "wait",
             ]))
         );
         assert_eq!(

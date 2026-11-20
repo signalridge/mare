@@ -16,13 +16,11 @@ return function(deps)
 	--- Detached entries in display order; stable IDs survive edits and snapshot refreshes.
 	local function items()
 		local agent_service = ctx:get("agent")
-		local q = agent_service and agent_service:queued() or { steer = {}, follow = {} }
+		local list = agent_service and (agent_service:list_queue().data or {}) or {}
 		local out = {}
-		for _, kind in ipairs({ "steer", "follow" }) do
-			local list = q[kind] or {}
-			for _, e in ipairs(list) do
-				out[#out + 1] = { kind = kind, entry = e }
-			end
+		for _, e in ipairs(list) do
+			local kind = e.lane == "steer" and "steer" or "follow"
+			out[#out + 1] = { kind = kind, entry = e }
 		end
 		return out
 	end
@@ -30,7 +28,7 @@ return function(deps)
 
 	local function index_of(list, entry)
 		for i, it in ipairs(list) do
-			if it.entry.id == entry.id then
+			if it.entry.input_id == entry.input_id then
 				return i
 			end
 		end
@@ -38,7 +36,13 @@ return function(deps)
 
 	local function change(id, text, images, image_markers)
 		local agent_service = ctx:get("agent")
-		local ok, result = pcall(agent_service.edit_queued, agent_service, id, text, images, image_markers)
+		local ok, result = pcall(function()
+			if text == nil then
+				agent_service:delete_queued(id)
+				return true
+			end
+			return agent_service:rewrite_queued(id, { input = text, images = images, image_markers = image_markers })
+		end)
 		if not ok then
 			U.notify("Queued input was not changed: " .. tostring(result), "error")
 		end
@@ -61,12 +65,13 @@ return function(deps)
 			for _, it in ipairs(list) do
 				local text = string.gsub(it.entry.text or "", "%s+", " ")
 				local mark, note = "  ↳ ", it.kind == "steer" and "  (steering)" or "  (queued)"
-				if selected and it.entry.id == selected.id then
+				if selected and it.entry.input_id == selected.input_id then
 					mark = "  ▸ "
-				elseif editing and it.entry.id == editing.id then
+				elseif editing and it.entry.input_id == editing.input_id then
 					mark, note = "  ✎ ", "  (editing)"
 				end
-				local active = (selected and it.entry.id == selected.id) or (editing and it.entry.id == editing.id)
+				local active = (selected and it.entry.input_id == selected.input_id)
+					or (editing and it.entry.input_id == editing.input_id)
 				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - 24)))
 				lines[#lines + 1] = ui.Line({
 					ui.Span(mark):hl(active and "MareAccent" or "MareDim"),
@@ -147,7 +152,7 @@ return function(deps)
 			editing = nil
 			return M.refresh()
 		end
-		if not change(target.id) then
+		if not change(target.input_id) then
 			return M.refresh()
 		end
 		if was_selected then
@@ -173,7 +178,7 @@ return function(deps)
 			M.refresh()
 			return false
 		end
-		local ok, changed = change(entry.id, ev.text, ev.images, ev.image_markers)
+		local ok, changed = change(entry.input_id, ev.text, ev.images, ev.image_markers)
 		if not ok then
 			editing = entry
 			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })

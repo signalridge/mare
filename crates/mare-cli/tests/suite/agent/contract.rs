@@ -8,16 +8,33 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("agent").expect("agent contract exists");
     assert!(contract.full, "agent contract must be full");
     for (name, method) in &contract.methods {
-        if matches!(name.as_str(), "queue_list" | "queue_remove" | "queue_clear" | "list_messages") {
+        if matches!(
+            name.as_str(),
+            "prompt"
+                | "steer"
+                | "cancel"
+                | "continue"
+                | "wait"
+                | "get"
+                | "list_queue"
+                | "update_queued"
+                | "delete_queued"
+                | "list_messages"
+        ) {
             assert!(method.remote(), "agent.{name} must be RPC-exposed");
             assert!(method.typed, "agent.{name} must be typed");
             let expected_access =
-                if matches!(name.as_str(), "queue_list" | "list_messages") { "peer" } else { "primary" };
+                if matches!(name.as_str(), "update_queued" | "delete_queued") { "primary" } else { "peer" };
             assert_eq!(method.access_name(), expected_access, "agent.{name} access mismatch");
         } else if method.baseline {
             assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
             assert_eq!(method.expose, mare_kernel::contracts::Expose::Spi, "agent.{name} must be SPI");
             assert_eq!(method.access_name(), "primary", "agent.{name} baseline cut must stay primary");
+        } else if matches!(name.as_str(), "submit" | "steer_input" | "resume" | "rewrite_queued" | "messages") {
+            assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
+            assert_eq!(method.expose, mare_kernel::contracts::Expose::Spi, "agent.{name} must be SPI");
+            assert!(!method.access_declared, "agent.{name} SPI must omit access");
+            assert!(!method.typed, "agent.{name} must stay untyped");
         } else {
             assert!(!method.remote(), "agent.{name} must not be RPC-exposed");
             assert_eq!(method.access_name(), "primary", "agent.{name} must default to primary");
@@ -37,7 +54,6 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
         ),
         ("agent.service_session", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/service_session.lua")),
         ("agent.service_events", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/service_events.lua")),
-        ("agent.admission", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/admission.lua")),
     ] {
         preload.set(name, lua.load(source).set_name(name).into_function().unwrap()).unwrap();
     }

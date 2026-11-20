@@ -111,8 +111,8 @@ return function(D)
 		-- part of the history but sent with every request, so it is in place already.
 		local mid_turn = st.reason ~= "manual"
 			and msgs[#msgs].role == "tool_result"
-			and ctx.agent.busy ~= nil
-			and ctx.agent:busy() == true
+			and ctx.agent.activity ~= nil
+			and ctx.agent:activity().busy == true
 		local attempt = st.local_attempt or 1
 		local scale = attempt == 1 and 1 or (attempt == 2 and 0.5 or 0)
 		local cut = (mid_turn or scale == 0) and #msgs + 1

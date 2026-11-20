@@ -29,9 +29,10 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let mut c = LineRpc::new(BufReader::new(output), &mut input);
-    c.call("initialize", json!({}), |_| json!(null));
+    let init = c.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
-    c.request("prompt", json!({"text":"go"}));
+    c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
         let m = c.read();
         if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
@@ -75,8 +76,9 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
         .spawn()
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.request("prompt", json!({"text":"go", "wait": true}));
+    let init = c.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
         let message = c.read();
         if message["method"] == "event" && message["params"]["type"] == "agent/start" {
@@ -118,7 +120,7 @@ fn run_pre_start_rpc_eof_barrier(
     init_lua: Option<&str>,
     plugin_body: impl FnOnce(&str) -> String,
     method: &str,
-    params: Value,
+    build_params: impl FnOnce(&str) -> Value,
 ) -> (tempfile::TempDir, Vec<Value>) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -151,8 +153,9 @@ fn run_pre_start_rpc_eof_barrier(
     let mut stderr = child.stderr.take().unwrap();
 
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
-    c.request(method, params);
+    let init = c.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap_or("default").to_string();
+    c.request(method, build_params(&sid));
 
     // Block until the spawned process actually enters the pre-start async boundary.
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
@@ -233,22 +236,47 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
     ]);
     let (home, messages) = run_pre_start_rpc_eof_barrier(
         Some(script),
-        None,
+        Some("mare.setup { plugins = { agent = { enabled = false } } }\n"),
         |url| {
             format!(
                 r#"return {{
     name = "barrier",
+    provide = {{ "agent" }},
     apply = function(ctx)
-        ctx:on("frontend/prompt", function()
+        local Agent = require("cordis").class("Agent", mare.Service)
+        function Agent:constructor(c) Agent.super.constructor(self, c, "agent") end
+        for _, m in ipairs({{
+            "submit", "steer_input", "resume", "rewrite_queued",
+            "messages", "prepare_commit", "register_activity", "set_messages",
+            "adopt_session", "session_revision", "check_session_revision", "set_tool_states",
+            "set_pending_request", "pending_request", "append", "notify", "set_session_id", "set_queued", "baseline_cut",
+        }}) do
+            Agent[m] = function() return {{}} end
+        end
+        function Agent:activity() return {{ version = 1, busy = false, queued = 0, turn_cancelled = false }} end
+        function Agent:prompt()
             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
-            return nil
-        end, {{ prepend = true }})
+            mare.fs.write(mare.cwd .. "/should-not-run", "ran")
+            return {{ status = "started", turn_id = "blocked" }}
+        end
+        function Agent:steer() return {{ input_id = "none" }} end
+        function Agent:cancel() return {{ removed = mare.json.array() }} end
+        function Agent:continue() return {{ turn_id = "none" }} end
+        function Agent:wait() return {{ turn_id = "none", status = "completed", started_at = 0 }} end
+        function Agent:get() return {{ busy = false, queued = 0 }} end
+        function Agent:list_queue() return {{ data = mare.json.array() }} end
+        function Agent:update_queued() return {{}} end
+        function Agent:delete_queued() return {{}} end
+        function Agent:list_messages() return {{ data = mare.json.array() }} end
+        function Agent:persist_error() return nil end
+        function Agent:interrupted() return false end
+        ctx:plugin(Agent)
     end,
 }}"#
             )
         },
-        "prompt",
-        json!({"text": "run tool", "wait": false}),
+        "agent.prompt",
+        |sid| json!({"session_id": sid, "input": "run tool"}),
     );
     assert!(
         !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
@@ -286,7 +314,7 @@ fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
             )
         },
         "commands.run",
-        json!({"line": "/sideeffect"}),
+        |_| json!({"line": "/sideeffect"}),
     );
     assert!(
         !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
@@ -312,9 +340,10 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
         .spawn()
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
+    let init = c.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
-    c.request("prompt", json!({"text":"go", "wait":true}));
+    c.request("agent.prompt", json!({"session_id":sid,"input":"go"}));
     loop {
         let m = c.read();
         if m["method"] == "event" && m["params"]["type"] == "agent/stream" {

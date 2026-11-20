@@ -355,6 +355,7 @@ async fn agent_start_projects_registered_secrets_inside_images() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
         exec(
             &h,
             r#"
@@ -397,6 +398,7 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
         exec(&h, r#"KEEP_FIELD_NAME_SECRET = mare.projection.register("turn_id")"#).await;
         let mut cursor =
             h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
@@ -412,6 +414,39 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
         assert!(res["turn_id"].as_str().is_some(), "missing turn_id in prompt result: {res}");
         assert_eq!(start["turn_id"], res["turn_id"], "agent/start turn_id must match prompt result: {start}");
         assert_eq!(end["turn_id"], res["turn_id"], "agent/end turn_id must match prompt result: {end}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agent_get_exposes_projected_registered_activity_and_provider_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            KEEP_ACT_SECRET = mare.projection.register("ACTIVITY_SECRET_42")
+            local ag = C.cordis:get("agent")
+            ag:register_activity("plug.ok", function()
+                return { status = "running", token = "prefix-ACTIVITY_SECRET_42-suffix", nested = { count = 3 } }
+            end)
+            ag:register_activity("plug.fail", function()
+                error("activity boom")
+            end)
+            "#,
+        )
+        .await;
+        let raw: String = eval(&h, r#"return mare.json.encode(C.cordis:get("agent"):get())"#).await;
+        let snap: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let serialized = snap.to_string();
+        assert!(!serialized.contains("ACTIVITY_SECRET_42"), "secret leaked in agent.get().activity: {serialized}");
+        assert_eq!(snap["activity"]["extra"]["plug.ok"]["status"], "running", "{snap}");
+        assert_eq!(snap["activity"]["extra"]["plug.ok"]["nested"]["count"], 3, "{snap}");
+        let err_msg = snap["activity"]["extra_errors"]["plug.fail"].as_str().unwrap_or("");
+        assert!(err_msg.contains("activity boom"), "expected provider error in extra_errors: {snap}");
         h.shutdown().await;
     })
     .await;

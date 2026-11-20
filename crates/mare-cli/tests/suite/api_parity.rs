@@ -115,17 +115,12 @@ const PROTOCOL_LAYER: &[&str] = &[
 /// moves to a contract: tools, commands, providers, web, message, markdown and entry with the
 /// unified registration model (API5); the rest with API6. Nothing may be added here.
 const AWAITING_CONTRACT: &[&str] = &[
-    "abort",
-    "follow_up",
     "fs.unwatch",
     "fs.watch",
     "models.list",
-    "prompt",
-    "prompt.try",
     "providers.register",
     "providers.unregister",
     "state.get",
-    "steer",
     "tools.register",
     "tools.unregister",
     "ui.select.highlight",
@@ -1647,6 +1642,8 @@ fn contract_vocabulary_and_shape_invariants() {
         "signal",
         "resize",
         "steer",
+        "prompt",
+        "continue",
         "save",
         "write",
         "stat",
@@ -1688,13 +1685,10 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_BOOL_RESULT: &[&str] = &[];
     const EXEMPT_NEXT_CURSOR: &[&str] = &[];
     const EXEMPT_LIST_DATA: &[&str] = &["session.search", "session.search_items"];
-    const EXEMPT_ID_OR_HANDLE: &[&str] = &["agent.queue_clear", "agent.queue_list", "agent.queue_remove"];
+    const EXEMPT_ID_OR_HANDLE: &[&str] = &[];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
-        "agent.abort",
-        "agent.abort_turn",
-        "agent.halt",
-        "agent.queue_remove",
+        "commands.run",
         "session.add_record",
         "session.fork",
         "session.open_transcript",
@@ -1816,21 +1810,27 @@ fn contract_vocabulary_and_shape_invariants() {
             }
             const ACCEPTED_DELIVERY_STATUS: &[&str] = &["appended", "queued", "deferred", "triggered"];
             let mut bad_status = false;
-            let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
-            for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
-                walk_schema_properties(root, &mut |prop, prop_schema| {
-                    if prop == "status"
-                        && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
-                        && vals.iter().any(|v| {
-                            !v.as_str().is_some_and(|s| {
-                                allowed.contains(&s)
-                                    || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+            if fq != "agent.prompt" {
+                let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
+                for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
+                    walk_schema_properties(root, &mut |prop, prop_schema| {
+                        if prop == "status"
+                            && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
+                            && vals.iter().any(|v| {
+                                !v.as_str().is_some_and(|s| {
+                                    allowed.contains(&s)
+                                        || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+                                })
                             })
-                        })
-                    {
-                        bad_status = true;
-                    }
-                });
+                        {
+                            bad_status = true;
+                        }
+                    });
+                }
+            } else {
+                // SPEC §5.8.1 explicitly specifies `agent.prompt` acceptance statuses `started | queued`.
+                let st_vals = spec.result["properties"]["status"]["enum"].as_array().unwrap();
+                assert_eq!(st_vals, &vec![json!("started"), json!("queued")]);
             }
             if bad_status {
                 obs_status_enum.insert(fq.clone());
@@ -1902,5 +1902,96 @@ fn a1_access_unification_invariants() {
             Some("primary"),
             "{primary_method} must be primary"
         );
+    }
+}
+
+#[test]
+fn agent_contract_is_full_and_derived() {
+    use mare_kernel::contracts::{Access, Expose, Scope};
+
+    let all = contracts();
+    let agent = all.get("agent").expect("agent contract must exist");
+    assert!(agent.full, "agent must have a full contract");
+
+    for name in [
+        "prompt",
+        "steer",
+        "cancel",
+        "continue",
+        "wait",
+        "get",
+        "list_queue",
+        "update_queued",
+        "delete_queued",
+        "list_messages",
+    ] {
+        let method = agent.methods.get(name).unwrap_or_else(|| panic!("agent.{name} missing from contract"));
+        assert_eq!(method.expose, Expose::Both, "agent.{name} must be expose=both");
+        let expected_access =
+            if matches!(name, "update_queued" | "delete_queued") { Access::Primary } else { Access::Peer };
+        assert_eq!(method.access, expected_access, "agent.{name} access mismatch");
+        assert_eq!(method.scope, Scope::Session, "agent.{name} must be scope=session");
+    }
+
+    for spi in ["submit", "steer_input", "resume", "rewrite_queued", "messages"] {
+        let method = agent.methods.get(spi).unwrap_or_else(|| panic!("agent.{spi} missing from contract"));
+        assert_eq!(method.expose, Expose::Spi, "agent.{spi} must be expose=spi");
+        assert!(!method.access_declared, "agent.{spi} SPI must not declare access");
+    }
+
+    for read_or_cancel in ["cancel", "get", "list_queue", "list_messages", "wait"] {
+        assert_eq!(
+            agent.methods[read_or_cancel].poisoned,
+            Some(true),
+            "agent.{read_or_cancel} must allow poisoned sessions"
+        );
+    }
+
+    for removed in [
+        "abort",
+        "abort_turn",
+        "follow_up",
+        "try_prompt",
+        "queued",
+        "queue_list",
+        "queue_remove",
+        "queue_clear",
+        "edit_queued",
+        "move_queued",
+        "state",
+        "busy",
+        "prompt_internal",
+        "steer_internal",
+        "continue_internal",
+        "update_queued_internal",
+        "list_messages_internal",
+    ] {
+        assert!(!agent.methods.contains_key(removed), "legacy agent.{removed} must be removed");
+    }
+
+    let derived_methods = derived();
+    for name in [
+        "agent.prompt",
+        "agent.steer",
+        "agent.cancel",
+        "agent.continue",
+        "agent.wait",
+        "agent.get",
+        "agent.list_queue",
+        "agent.update_queued",
+        "agent.delete_queued",
+        "agent.list_messages",
+    ] {
+        assert!(derived_methods.contains_key(name), "{name} must be derived");
+    }
+    for removed in ["agent.abort", "agent.follow_up", "agent.try_prompt"] {
+        assert!(!derived_methods.contains_key(removed), "{removed} must not be derived");
+    }
+
+    let proto_schema = mare_protocol::schema();
+    let proto_methods = proto_schema["methods"].as_object().unwrap();
+    for legacy in ["prompt", "prompt.try", "steer", "follow_up", "abort"] {
+        assert!(!proto_methods.contains_key(legacy), "{legacy} must leave mare-protocol schema");
+        assert!(!AWAITING_CONTRACT.contains(&legacy), "{legacy} must leave AWAITING_CONTRACT");
     }
 }

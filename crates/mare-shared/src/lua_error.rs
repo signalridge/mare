@@ -93,3 +93,12 @@ pub fn recall_error(lua: &Lua, text: &str) -> Option<Table> {
 pub fn recall_mlua_error(lua: &Lua, error: &mlua::Error) -> Option<Table> {
     runtime_text(error).and_then(|text| recall_error(lua, text))
 }
+
+/// Format a structured `mare.Error` carried through an `mlua::Error` as `code: message`.
+pub fn recall_code_message(lua: &Lua, error: &mlua::Error) -> Option<String> {
+    let table = recall_mlua_error(lua, error).or_else(|| recall_error(lua, &error.to_string()))?;
+    let (Ok(code), Ok(message)) = (table.get::<String>("code"), table.get::<String>("message")) else {
+        return None;
+    };
+    Some(format!("{code}: {message}"))
+}

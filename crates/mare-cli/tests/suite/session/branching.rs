@@ -11,7 +11,7 @@ async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
         // branch from before "two": move the leaf to the first answer
-        let n: i64 = eval(&h, "local path = S:path_to(); S:set_leaf(path[2].id); return #A:messages()").await;
+        let n: i64 = eval(&h, "local path = S:path_to(); S:set_leaf(path[2].id); return #A:list_messages().data").await;
         assert_eq!(n, 2, "context rebuilt from the chosen branch point");
         h.prompt("three", json!({})).await.unwrap();
         let (users, path_len, file): (i64, i64, String) = eval(
@@ -26,7 +26,7 @@ async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
         assert_eq!(users, 3, "both branches are kept in the tree");
         assert_eq!(path_len, 4, "current path: one, answer, three, answer");
         let (forked, msgs): (String, i64) =
-            eval(&h, "local path = S:path_to(); S:fork({ session_id = S:info().id, before_item_id = path[3].id }); return S:info().path, #A:messages()").await;
+            eval(&h, "local path = S:path_to(); S:fork({ session_id = S:info().id, before_item_id = path[3].id }); return S:info().path, #A:list_messages().data").await;
         assert_ne!(forked, file);
         assert_eq!(msgs, 2, "the fork holds only the path before the fork point");
         assert!(std::path::Path::new(&forked).exists());
@@ -544,12 +544,12 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
             async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("second") }
         }).await;
         let state: (String, String, String, String, i64) = eval(&h,
-            "return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, T:cwd(), #A:messages()").await;
+            "return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, T:cwd(), #A:list_messages().data").await;
         assert_eq!(state, ("faux/echo".into(), "high".into(), "read-only".into(), branch_dir.to_string_lossy().into_owned(), 2));
         // Fork the completed selected point, then prove its older root settings survived.
         let fork: String = eval(&h, "S:fork({ session_id = S:info().id }); return S:info().path").await;
         let root: (String, String, String, i64) = eval(&h,
-            "S:set_leaf(); return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, #A:messages()").await;
+            "S:set_leaf(); return L:current().ref, L:raw_effort(), mare.proc.sandbox.current().level, #A:list_messages().data").await;
         assert_eq!(root, ("faux/echo".into(), "low".into(), "workspace-write".into(), 0));
         exec(&h, "S:set_leaf('a1')").await;
         h.shutdown().await;
@@ -642,8 +642,8 @@ async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_re
         )
         .await;
         assert!(!finished, "caller must time out while the service owns committed restoration");
-        let blocked = h.prompt("during restoration", json!({})).await.unwrap();
-        assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
+        let blocked = h.prompt("during restoration", json!({})).await.unwrap_err().to_string();
+        assert!(blocked.contains("switch"), "{blocked}");
         wait_until(WAIT_SECS, "owned navigation restoration", || {
             let h = h.clone();
             async move { !eval::<bool>(&h, "return S:switching()").await }
@@ -799,7 +799,7 @@ async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_bran
         .await;
         let root_state: (Option<String>, String, String, i64) = eval(
             &h,
-            "return S:info().leaf, L:current().ref, L:raw_effort(), #A:messages()",
+            "return S:info().leaf, L:current().ref, L:raw_effort(), #A:list_messages().data",
         )
         .await;
         assert_eq!(root_state, (None, "faux/echo".into(), "medium".into(), 0));

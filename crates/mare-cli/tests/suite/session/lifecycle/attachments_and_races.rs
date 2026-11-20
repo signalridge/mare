@@ -104,7 +104,7 @@ async fn fork_moves_staged_image_attachments_and_can_resume_them() {
             &h,
             r#"
             S:load({ path = FORK_PATH })
-            for _, m in ipairs(A:messages()) do
+            for _, m in ipairs(A:list_messages().data) do
                 for _, b in ipairs(m.content or {}) do if b.type == 'image' then return b.data end end
             end
             return 'missing'
@@ -209,7 +209,7 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
         exec(&h, "A:set_messages({{role='user', content={{type='text', text='REPLACEMENT'}}}})").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("agent") && err.contains("changed"), "{err}");
-        let (id, messages): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:messages())").await;
+        let (id, messages): (String, String) = eval(&h, "return S:info().id, mare.json.encode(A:list_messages().data)").await;
         assert_eq!(id, old_id);
         assert!(messages.contains("REPLACEMENT") && !messages.contains("TARGET"), "{messages}");
         assert_eq!(std::fs::read_to_string(target).unwrap(), target_before);
@@ -222,7 +222,7 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
     local(async {
         for (field, mutation) in [
             ("messages", "A:messages()[1].content[1].text = 'MUTATED'"),
-            ("queue", "A:edit_queued(A:queued().follow[1].id, 'MUTATED')"),
+            ("queue", "A:update_queued(A:list_queue().data[1].input_id, { input = 'MUTATED' })"),
         ] {
             let env = TestEnv::new().await;
             let target = env.write_session("in-place-race.jsonl", &[msg("m1", None, "user", "TARGET")]);
@@ -242,7 +242,7 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
             "#).await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
-                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, { path = TARGET }); return ok, tostring(e)").await
+                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, { path = TARGET }); return ok, (type(e) == 'table' and e.message) or tostring(e)").await
             });
             exec(&h,"READ_READY:recv()").await;
             exec(&h, mutation).await;
@@ -250,7 +250,7 @@ async fn agent_state_mutation_invalidates_prepared_switch() {
             let (ok, err) = loading.await.unwrap();
             assert!(!ok && err.contains("agent") && err.contains("changed"), "{field}: {err}");
             assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
-            let state: String = eval(&h, if field == "messages" { "return mare.json.encode(A:messages())" } else { "return mare.json.encode(A:queued())" }).await;
+            let state: String = eval(&h, if field == "messages" { "return mare.json.encode(A:list_messages().data)" } else { "return mare.json.encode(A:list_queue().data)" }).await;
             assert!(state.contains("MUTATED"), "{field}: {state}");
             assert_eq!(std::fs::read(target).unwrap(), original);
             h.shutdown().await;
@@ -342,7 +342,7 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
         expose(&h);
         h.prompt("BEFORE", json!({})).await.unwrap();
-        let (id, path, messages): (String, String, String) = eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:messages())").await;
+        let (id, path, messages): (String, String, String) = eval(&h, "return S:info().id, S:info().path, mare.json.encode(A:list_messages().data)").await;
         global(&h, "TARGET", path.clone());
         exec(&h, r#"
             READ_WAITING = false
@@ -361,7 +361,7 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("file changed"), "{err}");
         assert_eq!(eval::<String>(&h, "return S:info().id").await, id);
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages())").await, messages);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await, messages);
         assert_eq!(std::fs::read(&path).unwrap(), replacement);
         h.shutdown().await;
     }).await

@@ -21,23 +21,17 @@ Defined in `types/mare/services/agent.gen.lua`, `types/mare/services/agent.lua`.
 
 | | |
 |---|---|
-| `ctx.agent:list_messages()` | List messages currently in the agent model context for the open session. |
-| `ctx.agent:queue_clear()` | Clear both steer and follow-up queues without cancelling the running turn. |
-| `ctx.agent:queue_list()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small). |
-| `ctx.agent:queue_remove(id)` | Remove one queued input by id and return its item metadata. |
-| `ctx.agent:prompt(text, opts)` |  |
-| `ctx.agent:try_prompt(text, expected, opts)` | Atomically reserve a distinct whole run only for this exact session incarnation. Synchronous admission; never queues or injects text when busy/stale/rejected. started owns a fresh turn_id; agent/start and agent/end carry that ID. Use session:info() for identity. Ephemeral sessions are supported; read-only, unstable, switching, poisoned or persistence-faulted sessions reject admission. Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again. |
-| `ctx.agent:steer(text, opts)` |  |
-| `ctx.agent:follow_up(text, opts)` |  |
-| `ctx.agent:abort(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |
-| `ctx.agent:abort_turn(req)` | Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued input stays; the turn ends interrupted. `false` with the reason when no turn is active or the active one is another. |
-| `ctx.agent:queued()` | A detached deep snapshot; mutations use edit_queued or move_queued. |
-| `ctx.agent:edit_queued(id, text, images, image_markers)` |  |
-| `ctx.agent:move_queued(target)` |  |
-| `ctx.agent:prepare_commit(inbox, messages, turn_id)` | Prepare one atomic session-owned inbox/message publication; external readers use queued(). |
-| `ctx.agent:halt(reason)` | End the running run before its next request with `reason` as its error (not an interrupt); e.g. the compact plugin's thrash guard. Idle: no effect. |
-| `ctx.agent:busy()` |  |
-| `ctx.agent:messages()` |  |
+| `ctx.agent:cancel(opts)` | Cancel or halt the active turn (optionally checking `turn_id` and/or clearing queued inputs) and return any removed queued items. |
+| `ctx.agent:continue(opts)` | Resume an interrupted turn or run queued follow-ups. |
+| `ctx.agent:delete_queued(input_id)` | Remove one queued input item by `input_id`. |
+| `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`). |
+| `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
+| `ctx.agent:list_queue()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only). |
+| `ctx.agent:prompt(input, opts)` | Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`). |
+| `ctx.agent:steer(input, opts)` | Inject steering input into the currently running turn. |
+| `ctx.agent:update_queued(input_id, opts)` | Update the content and/or lane of one queued input item. |
+| `ctx.agent:wait(turn_id, opts)` | Block until the specified (or active) turn settles and return its `Turn` snapshot. |
+| `ctx.agent:prepare_commit(inbox, messages, turn_id)` | Prepare one atomic session-owned inbox/message publication; external readers use list_queue(). |
 | `ctx.agent:set_messages(msgs, opts)` |  |
 | `ctx.agent:session_revision()` | Return an opaque provider-owned token for the current session state, synchronously and without mutation. The token must detect provider replacement and mutations of exposed nested state. |
 | `ctx.agent:check_session_revision(revision)` | Return false for a stale or foreign token, synchronously and without mutation or events. |
@@ -49,9 +43,7 @@ Defined in `types/mare/services/agent.gen.lua`, `types/mare/services/agent.lua`.
 | `ctx.agent:set_pending_request(rec, opts)` | Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts the attempt (persisted first) and retries with the same request id — TUI automatically after a backoff, other frontends on `continue`; past `request_retries` it stays interrupted. `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted. |
 | `ctx.agent:pending_request()` | The interrupted request a resume will retry, if any. |
 | `ctx.agent:append(msg, opts)` |  |
-| `ctx.agent:queue_custom(msg, mode)` |  |
-| `ctx.agent:continue(opts)` |  |
-| `ctx.agent:state()` |  |
+| `ctx.agent:queue_custom(msg, mode, opts)` |  |
 | `ctx.agent:persist_error()` | The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once the missing records were written again. |
 | `ctx.agent:notify(text, opts)` | notify(text, {wake}): a notification for the model (e.g. a finished background job). While busy it joins the next step; when idle and wake = true it starts a new turn. |
 | `ctx.agent:activity()` | Synchronously capture detached state without yielding, queueing or persisting partials. request retains the most recent prepared system/model/params/tools until history is replaced. source_message_count locates subsequent committed messages beyond its projected prefix. Structured messages keep tool arguments/results and visible reasoning. Streaming includes only visible text/thinking and partial tool arguments. No hidden reasoning or signatures. running_tools output_tail is capped at 200 lines / 16 KiB. extra contains plugin-owned registered snapshots; callbacks are synchronous JSON-only, detached, and may return nil. |
@@ -230,6 +222,7 @@ Defined in `types/mare/host/kernel.lua`.
 | `ctx.kernel:reload(name)` | Reload plugin `name`, or every plugin (definitions prepared in Rust, then the tree switches). |
 | `ctx.kernel:reload_barrier()` | Wait until no reload is running. |
 | `ctx.kernel:reload_generation()` | The running (or latest) reload's generation: one more per plugin reload (`/reload`, `/reload <name>`) and per config row update (`/reload config`). Read inside a reload, it names that reload until its `kernel/reloaded`. |
+| `ctx.kernel:session_epoch()` | The current event stream session epoch (rotates on session create/resume/fork/switch). |
 
 ## ctx.llm
 
@@ -466,7 +459,7 @@ Defined in `types/mare/services/session.gen.lua`, `types/mare/services/session.l
 | `ctx.session:commit_step(record, messages, opts)` | Commit one model step's `agent/step-state` record and its validated context disclosure messages atomically (used by the agent's step participants). |
 | `ctx.session:set_sandbox_mode(spec)` | Switch this session's sandbox policy: logged in the session, effective from the next call, restored on resume (emits `sandbox/changed {policy}`). |
 | `ctx.session:set_default_sandbox_mode(spec)` | Optional permissions integration: retain the configured default policy used by a new session or by a resumed session with no sandbox/mode record. This does not change the current policy. |
-| `ctx.session:info()` | `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1) `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6) `planned`: where the file is or will be (fixed per session, before the first message); `generation`: a new opaque value whenever a session is loaded or replaced; `children_dir`: directory containing this session service's agents/ tree; `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it) `crashed`: the run that last wrote this resumed session never closed it cleanly (no `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four) |
+| `ctx.session:info()` | `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1) `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6) `planned`: where the file is or will be (fixed per session, before the first message); `generation`: a new opaque value whenever a session is loaded or replaced; `session_epoch`: the current event stream epoch (rotates on create/load/fork/switch); `children_dir`: directory containing this session service's agents/ tree; `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it) `crashed`: the run that last wrote this resumed session never closed it cleanly (no `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four) |
 | `ctx.session:available()` | Whether the session store can be used now (the commands' "session" availability): false under `--no-session`, in a child agent and during a persistence fault, with the reason ("without a saved session (--no-session)", "in a child agent", ...). |
 | `ctx.session:child(spec)` | A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session format, locked for writing like any session. The header records `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and "closed" when the handle closes (the agents list reads running / done / crashed from them). Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`. Raises an error without creating a transcript under `--no-session` or in a child agent. |
 | `ctx.session:children(run_id)` | Sub-session files, newest run first. |

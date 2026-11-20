@@ -18,7 +18,7 @@ return function(D)
 	local SUMMARY_STAGES = D.SUMMARY_STAGES
 
 	local function messages()
-		return S.transaction and S.transaction.messages or ctx.agent:messages()
+		return S.transaction and S.transaction.messages or (ctx.agent --[[@as mare.AgentSpi]]):messages()
 	end
 	local function original(m)
 		return S.transaction and S.transaction.origins[m] or m
@@ -28,7 +28,7 @@ return function(D)
 		if not tx then
 			return true
 		end
-		local now = ctx.agent:messages()
+		local now = (ctx.agent --[[@as mare.AgentSpi]]):messages()
 		if #now ~= #tx.original then
 			return false
 		end
@@ -125,7 +125,7 @@ return function(D)
 			if reason == "model_switch" and not S.transaction then
 				return nil, "model_switch requires an active model switch"
 			end
-			if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
+			if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:activity().busy then
 				return nil, "agent is busy"
 			end
 		end
@@ -331,7 +331,10 @@ return function(D)
 			S.stalled = true
 			local oh = D.overhead(model)
 			local summary = 0
-			for _, m in ipairs(ctx.agent:messages()) do
+			for _, m in
+				ipairs((ctx.agent --[[@as mare.AgentSpi]]):messages())
+			do
+				---@cast m table
 				if m.compaction then
 					summary = summary + msg_tokens(m)
 				end
@@ -354,7 +357,7 @@ return function(D)
 				kept = kept,
 				message = text,
 			})
-			ctx.agent:halt(text)
+			ctx.agent:cancel({ mode = "halt", reason = text, clear_queue = false })
 		end
 		release_admission()
 		ctx.bus:emit("compact/end", {

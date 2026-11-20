@@ -401,7 +401,6 @@ const DYNAMIC_EMIT_SITES: &[(&str, &str, &str)] = &[
         ".waterfall_checked(event)",
         "ctx.bus native dispatch primitive forwards caller event name",
     ),
-    ("crates/mare-host/src/frontend.rs", ".bail(event)", "Host::frontend dispatches internal frontend/* events"),
     ("crates/mare-host/src/frontend.rs", ".emit_json(event)", "Host::emit_json forwards dynamic event name to kernel"),
     (
         "crates/mare-host/src/ui_wait.rs",

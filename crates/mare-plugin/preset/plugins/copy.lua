@@ -170,7 +170,7 @@ return {
 				return nil
 			end
 			n = math.max(1, math.floor(tonumber(n) or 1))
-			local msgs = agent:messages()
+			local msgs = agent:list_messages().data
 			local seen = 0
 			for i = #msgs, 1, -1 do
 				if msgs[i].role == "assistant" then

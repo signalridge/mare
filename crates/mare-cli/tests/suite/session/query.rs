@@ -390,7 +390,15 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     assert!(stale["error"]["message"].as_str().unwrap_or("").contains("stale history cursor"), "{stale}");
 
     // 8. Live session prompt opens tool journal; RPC history query must still succeed and see live session!
-    let prompted = c.call("prompt", json!({ "text": "live-rpc-prompt-marker", "wait": true }), |_| json!(null));
+    let live_sid =
+        c.call("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
+    let started =
+        c.call("agent.prompt", json!({ "session_id": live_sid, "input": "live-rpc-prompt-marker" }), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let prompted =
+        c.call("agent.wait", json!({ "session_id": live_sid, "turn_id": started["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(prompted.get("error").is_none(), "{prompted}");
 
     let live_res = c.call(

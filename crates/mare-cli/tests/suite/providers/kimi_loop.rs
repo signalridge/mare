@@ -525,7 +525,7 @@ async fn post_abort_during_tool_execution_records_results_once_and_resumes_clean
         let result_ids: Vec<String> = eval(
             &h,
             r#"local ids = {}
-               for _, m in ipairs(A:messages()) do
+               for _, m in ipairs(A:list_messages().data) do
                    if m.role == "tool_result" then ids[#ids + 1] = m.tool_call_id end
                end
                return ids"#,

@@ -412,7 +412,7 @@ return {
 		end
 		local function current_turn()
 			local agent = svc.agent
-			local state = agent and agent:state()
+			local state = agent and agent:activity()
 			return state and state.turn_id or "manual"
 		end
 		local function request(category, action, policy_check, answer, cancel, opts)

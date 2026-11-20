@@ -38,7 +38,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         let (post_compact_usage, post_compact_measure, has_kept_assistant): (i64, i64, bool) = eval(
             &h,
             r#"local kept = false
-               for _, m in ipairs(A:messages()) do
+               for _, m in ipairs(A:list_messages().data) do
                    if m.role == "assistant" and m.usage then
                        kept = true
                    end
@@ -76,7 +76,7 @@ async fn resume_after_compaction_invalidates_stale_pre_compaction_usage() {
         assert!(res["error"].is_null(), "{res}");
         let (after_prompt_usage, fresh_last_usage): (i64, i64) = eval(
             &h,
-            r#"local msgs = A:messages()
+            r#"local msgs = A:list_messages().data
                local last = msgs[#msgs]
                local u = last.usage
                return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
@@ -159,7 +159,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
         h.prompt("one more turn", json!({})).await.unwrap();
         let (reply_context, reply_usage): (i64, i64) = eval(
             &h,
-            r#"local msgs = A:messages()
+            r#"local msgs = A:list_messages().data
                local u = msgs[#msgs].usage
                return U:get().context_tokens, (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)"#,
         )
@@ -212,7 +212,7 @@ async fn resume_after_compaction_without_compact_plugin_estimates_context() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         assert!(h.service_table("compact").is_none(), "precondition: compact plugin is off");
-        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get().context_tokens, #A:messages(nil)").await;
+        let (resumed, n_msgs): (i64, i64) = eval(&h, "return U:get().context_tokens, #A:list_messages().data").await;
         assert!(n_msgs > 0, "precondition: the resumed context is not empty");
         assert!(resumed > 0, "non-empty resumed context must not report 0 context tokens");
         assert!(

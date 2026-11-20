@@ -19,22 +19,32 @@ fn queue_edit_during_failed_switch_prep_survives_process_restart() {
             r#"
 return {{
     name = "switch-prep-queue-edit",
-    inject = {{ "agent" }},
+    inject = {{ "agent", "tools" }},
     apply = function(ctx)
         if mare.env("MARE_SWITCH_PREP_EDIT") ~= "1" then
             return
         end
+        ctx.tools:register("hold_for_queue", {{
+            side_effect = "read",
+            description = "block until cancelled so a follow-up item can be queued while busy",
+            parameters = {{ type = "object" }},
+            execute = function(_, _, exec_ctx)
+                if exec_ctx and exec_ctx.cancel then
+                    exec_ctx.cancel:wait()
+                end
+                return {{ content = "cancelled" }}
+            end,
+        }})
         local armed = true
         local original = mare.store.read_tail_snapshot
         mare.store.read_tail_snapshot = function(...)
             if armed then
-                local q = ctx.agent:queued()
-                if q and q.follow and q.follow[1] then
+                local q = ctx.agent:list_queue().data
+                if q and q[1] then
                     armed = false
-                    ctx.agent:edit_queued(
-                        q.follow[1].id,
-                        "EDITED-DURING-SWITCH-PREP [Image #1]",
-                        {{
+                    ctx.agent:rewrite_queued(q[1].input_id, {{
+                        input = "EDITED-DURING-SWITCH-PREP [Image #1]",
+                        images = {{
                             {{
                                 type = "image",
                                 mime = "image/png",
@@ -42,8 +52,8 @@ return {{
                                 metadata = {{ source = "switch-prep-edit" }},
                             }},
                         }},
-                        {{ {{ text = "[Image #1]", offset = 26 }} }}
-                    )
+                        image_markers = {{ {{ text = "[Image #1]", offset = 26 }} }},
+                    }})
                 end
             end
             return original(...)
@@ -56,7 +66,15 @@ return {{
     .unwrap();
 
     let s1 = home.path().join("s1.json");
-    std::fs::write(&s1, json!([{ "text": "TARGET-REPLY" }, { "text": "OLD-REPLY" }]).to_string()).unwrap();
+    std::fs::write(
+        &s1,
+        json!([
+            { "text": "TARGET-REPLY" },
+            { "tool_calls": [{ "id": "call_hold_p3", "name": "hold_for_queue", "arguments": {} }] }
+        ])
+        .to_string(),
+    )
+    .unwrap();
     let s2 = home.path().join("s2.json");
     std::fs::write(&s2, json!([{ "text": "AFTER-RESTART-REPLY" }, { "text": "CONSUMED-QUEUE-REPLY" }]).to_string())
         .unwrap();
@@ -75,9 +93,16 @@ return {{
         .spawn()
         .unwrap();
     let mut rpc1 = LineRpc::new(BufReader::new(child1.stdout.take().unwrap()), child1.stdin.take().unwrap());
-    rpc1.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init1 = rpc1.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init_sid = init1["result"]["session_id"].as_str().unwrap().to_string();
 
-    let target_prompt = rpc1.call("prompt", json!({ "text": "TARGET-PROMPT", "wait": true }), |_| json!(null));
+    let t_started =
+        rpc1.call("agent.prompt", json!({ "session_id": init_sid, "input": "TARGET-PROMPT" }), |_| json!(null));
+    assert!(t_started.get("error").is_none(), "{t_started}");
+    let target_prompt =
+        rpc1.call("agent.wait", json!({ "session_id": init_sid, "turn_id": t_started["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(target_prompt.get("error").is_none(), "{target_prompt}");
 
     let list = rpc1.call("session.list", json!({}), |_| json!(null));
@@ -103,11 +128,26 @@ return {{
     assert_ne!(old_id, target_id);
     assert_ne!(old_path, target_path);
 
-    let old_prompt = rpc1.call("prompt", json!({ "text": "OLD-PROMPT", "wait": true }), |_| json!(null));
-    assert!(old_prompt.get("error").is_none(), "{old_prompt}");
+    let old_started =
+        rpc1.call("agent.prompt", json!({ "session_id": old_id, "input": "OLD-PROMPT" }), |_| json!(null));
+    assert!(old_started.get("error").is_none(), "{old_started}");
+    let old_turn_id = old_started["result"]["turn_id"].as_str().unwrap().to_string();
 
-    let follow_res = rpc1.call("follow_up", json!({ "text": "QUEUED-INITIAL" }), |_| json!(null));
-    assert!(follow_res.get("error").is_none(), "{follow_res}");
+    let follow_res = rpc1.call(
+        "agent.prompt",
+        json!({ "session_id": old_id, "input": "QUEUED-INITIAL", "when_busy": "queue" }),
+        |_| json!(null),
+    );
+    assert_eq!(follow_res["result"]["status"], "queued", "{follow_res}");
+
+    let cancel_res = rpc1.call(
+        "agent.cancel",
+        json!({ "session_id": old_id, "turn_id": old_turn_id, "clear_queue": false }),
+        |_| json!(null),
+    );
+    assert!(cancel_res.get("error").is_none(), "{cancel_res}");
+    let old_waited = rpc1.call("agent.wait", json!({ "session_id": old_id, "turn_id": old_turn_id }), |_| json!(null));
+    assert!(old_waited.get("error").is_none(), "{old_waited}");
 
     let target_before = std::fs::read(&target_path).unwrap();
     let switch_res = rpc1.call("session.load", json!({ "path": target_path }), |_| json!(null));
@@ -166,7 +206,13 @@ return {{
     );
     assert_eq!(queued_item["image_markers"], json!([{ "text": "[Image #1]", "offset": 26 }]), "{latest_queue}");
 
-    let after_restart = rpc2.call("prompt", json!({ "text": "AFTER-RESTART", "wait": true }), |_| json!(null));
+    let after_started =
+        rpc2.call("agent.prompt", json!({ "session_id": old_id, "input": "AFTER-RESTART" }), |_| json!(null));
+    assert!(after_started.get("error").is_none(), "{after_started}");
+    let after_restart =
+        rpc2.call("agent.wait", json!({ "session_id": old_id, "turn_id": after_started["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(after_restart.get("error").is_none(), "{after_restart}");
 
     let messages = rpc2.call("agent.list_messages", json!({ "session_id": old_id }), |_| json!(null));

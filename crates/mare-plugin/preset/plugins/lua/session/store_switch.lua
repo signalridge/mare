@@ -8,7 +8,7 @@ local table_revision = require("mare_lib.table_revision")
 local one_line_err = require("session.load_helpers").one_line_err
 
 local function turn_active(st)
-	return st.turns_in_flight > 0 or st.ctx.agent:busy()
+	return st.turns_in_flight > 0 or st.ctx.agent:activity().busy
 end
 
 -- All public session switches share this guard, including RPC and plugin callers.
@@ -536,7 +536,7 @@ return function(opts)
 		S = D.S,
 		dir = D.dir,
 		-- busy can turn false before agent/end listeners finish; track the whole event dispatch.
-		turns_in_flight = D.ctx.agent:busy() and 1 or 0,
+		turns_in_flight = D.ctx.agent:activity().busy and 1 or 0,
 		-- Only the transaction owner may release this lease. The to-be-closed scope
 		-- runs on normal exit, errors and cancellation of a Lua async call.
 		---@type table?

@@ -331,6 +331,13 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
         "problems",
         lua.create_function(move |_, ()| Ok(Kernel::from_weak(&k).map(|k| k.problems()).unwrap_or_default()))?,
     )?;
+    let k = kernel.clone();
+    t.set(
+        "session_epoch",
+        lua.create_function(move |_, ()| {
+            Ok(Kernel::from_weak(&k).map(|k| k.event_log().session_identity().1).unwrap_or_default())
+        })?,
+    )?;
     let k = kernel;
     // origin(name) -> "builtin" | "user" | ... | nil
     t.set(

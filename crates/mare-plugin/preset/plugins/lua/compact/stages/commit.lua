@@ -11,10 +11,11 @@ return function(D)
 		if not D.unchanged() then
 			return nil, "the conversation changed during compaction; result discarded"
 		end
-		local snapshot = ctx.agent:messages()
+		local ag = ctx.agent --[[@as mare.AgentSpi]]
+		local snapshot = ag:messages()
 		local snapshot_hash = mare.crypto.sha256(mare.json.encode(snapshot))
 		local function unchanged()
-			return D.unchanged() and mare.crypto.sha256(mare.json.encode(ctx.agent:messages())) == snapshot_hash
+			return D.unchanged() and mare.crypto.sha256(mare.json.encode(ag:messages())) == snapshot_hash
 		end
 		local tx = D.S.transaction
 		if tx then

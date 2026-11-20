@@ -54,7 +54,8 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         assert_eq!(selected, "faux/echo2");
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 1);
         let (models, messages, used): (String, String, i64) =
-            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages()), K:measure()").await;
+            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:list_messages().data), K:measure()")
+                .await;
         assert_eq!(models, "faux/echo,faux/echo", "the old model must do the summary");
         assert!(messages.contains("SWITCH-SUMMARY"), "{messages}");
         assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
@@ -72,7 +73,7 @@ async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_req
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
-        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(messages.contains("SWITCH-SUMMARY") && messages.contains("target reply"), "{messages}");
         assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
         h.shutdown().await;
@@ -109,7 +110,7 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
             &h,
             r#"
             L:set_effort("high")
-            return S:info().path, mare.json.encode(A:messages()), L:effort(), mare.json.encode(L:recent())
+            return S:info().path, mare.json.encode(A:list_messages().data), L:effort(), mare.json.encode(L:recent())
         "#,
         )
         .await;
@@ -128,7 +129,7 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
         assert_eq!(eval::<String>(&h, "return L:effort()").await, effort);
         assert_eq!(eval::<String>(&h, "return L:restore_snapshot().default_model").await, default_before);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(L:recent())").await, recent);
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages())").await, before);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await, before);
         assert_eq!(std::fs::read(&path).unwrap(), log_before, "failed admission must not persist prunes or a summary");
         assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
         assert_eq!(
@@ -177,7 +178,8 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
             "faux/echo,faux/echo",
             "model-free recovery must avoid a summary request"
         );
-        let (used, before_resume): (i64, String) = eval(&h, "return K:measure(), mare.json.encode(A:messages())").await;
+        let (used, before_resume): (i64, String) =
+            eval(&h, "return K:measure(), mare.json.encode(A:list_messages().data)").await;
         assert!(used < base + 1800, "{used}");
         assert!(before_resume.contains("tool result middle pruned"), "{before_resume}");
         let result = h.prompt("continue", json!({})).await.unwrap();
@@ -185,7 +187,7 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
         h.shutdown().await;
         let h = env.host().faux(script).config(cfg).resume().build().await;
         expose(&h);
-        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(messages.contains("tool result middle pruned"), "the projection must survive resume: {messages}");
         assert!(!messages.contains(&original_run), "{messages}");
         h.shutdown().await;
@@ -234,7 +236,7 @@ async fn summary_and_image_projections_commit_together_and_survive_resume() {
         h.prompt(&"IMAGE-ORIGINAL ".repeat(2000), json!({ "images": [image] })).await.unwrap();
         let path: String = eval(&h, "return S:info().path").await;
         exec(&h, r#"L:set_model("faux/echo2")"#).await;
-        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(messages.contains("IMAGE-SWITCH-SUMMARY"), "{messages}");
         assert!(!messages.contains("UE5HLVNXSVRDSA=="), "inline image survived offload: {messages}");
         let records: Vec<serde_json::Value> =
@@ -248,7 +250,7 @@ async fn summary_and_image_projections_commit_together_and_survive_resume() {
         h.shutdown().await;
         let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert_eq!(resumed, messages, "summary and candidate projections must replay identically");
         h.shutdown().await;
     })
@@ -317,10 +319,15 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             .spawn()
             .unwrap();
         let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        rpc.call("initialize", json!({}), |_| json!(null));
-        let sid =
-            rpc.call("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
-        let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+        let init = rpc.call("initialize", json!({}), |_| json!(null));
+        let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+        let seed_start =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));
+        assert!(seed_start["error"].is_null(), "{seed_start}");
+        let seed =
+            rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }), |_| {
+                json!(null)
+            });
         assert!(seed["error"].is_null(), "{seed}");
         let before = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         let options_before = rpc.call("options.get", json!({}), |_| json!(null));
@@ -349,7 +356,12 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             assert!(switched["error"]["message"].as_str().unwrap().contains("rpc summary failed"), "{switched}");
             assert_eq!(after["result"], before["result"], "rejected switch changed the context");
         }
-        let next = rpc.call("prompt", json!({ "text": "continue", "wait": true }), |_| json!(null));
+        let next_start = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "continue" }), |_| json!(null));
+        assert!(next_start["error"].is_null(), "{next_start}");
+        let next =
+            rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": next_start["result"]["turn_id"] }), |_| {
+                json!(null)
+            });
         assert!(next["error"].is_null(), "{next}");
         assert_eq!(
             traced_models(home.path()),
@@ -538,7 +550,7 @@ async fn resume_explicit_model_record_wins_over_conflicting_assistant_metadata()
             "faux/echo",
             "the explicit source record must choose the old summarization model"
         );
-        let context: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let context: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(context.contains("AUTHORITATIVE-SOURCE-SUMMARY"), "{context}");
         let result = h.prompt("continue", json!({})).await.unwrap();
         assert_eq!(result["text"], "target reply");
@@ -579,7 +591,7 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
                 assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo2");
             } else {
                 assert!(error.contains("no source model is recorded"), "{error}");
-                let context: String = eval(&h, "return mare.json.encode(A:messages())").await;
+                let context: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
                 assert!(context.contains(&"UNSOURCED-DETAIL ".repeat(100)), "{context}");
                 assert!(h.prompt("must not send", json!({})).await.is_err());
                 assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
@@ -620,7 +632,7 @@ async fn cancellation_after_summary_persistence_finishes_the_admitted_model_swit
         )
         .await;
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
-        let context: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let context: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(context.contains("DURABLY-COMMITTED-SUMMARY"), "{context}");
         assert!(!context.contains("ORIGINAL-DETAIL"), "{context}");
         assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
@@ -652,9 +664,11 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
             .await;
         setup(&h, base).await;
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
-        let (state, context, path): (String, String, String) =
-            eval(&h, "return mare.json.encode(L:restore_snapshot()), mare.json.encode(A:messages()), S:info().path")
-                .await;
+        let (state, context, path): (String, String, String) = eval(
+            &h,
+            "return mare.json.encode(L:restore_snapshot()), mare.json.encode(A:list_messages().data), S:info().path",
+        )
+        .await;
         let (accepted, error): (bool, String) = eval(
             &h,
             r#"
@@ -668,7 +682,7 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
         .await;
         assert!(!accepted && error.contains("injected durable write failure"), "{accepted}: {error}");
         assert_eq!(eval::<String>(&h, "return mare.json.encode(L:restore_snapshot())").await, state);
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages())").await, context);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await, context);
         let records: Vec<serde_json::Value> =
             std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert!(!records.iter().any(|record| record["type"] == "compaction"));
@@ -696,7 +710,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
         exec(
             &h,
             r#"
-                ORIGINAL = mare.json.encode(A:messages())
+                ORIGINAL = mare.json.encode(A:list_messages().data)
                 local listener = C.cordis:on("llm/model-changing", function()
                     error("late admission veto")
                 end)
@@ -709,7 +723,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
             &h,
             r#"
                 return ACCEPTED, tostring(FAILURE), L:current().ref,
-                    ORIGINAL == mare.json.encode(A:messages())
+                    ORIGINAL == mare.json.encode(A:list_messages().data)
             "#,
         )
         .await;
@@ -725,7 +739,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo");
-        let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(messages.contains("ORIGINAL-DETAIL"), "{messages}");
         assert!(!messages.contains("REJECTED-SUMMARY"), "{messages}");
         h.shutdown().await;
@@ -816,7 +830,7 @@ async fn committed_context_publication_failure_blocks_work_until_resume() {
             global(&h, "L", h.service_table("llm").unwrap());
             assert!(mare_shared::session_barrier::barrier(h.lua()).reason().is_none());
             assert_eq!(eval::<String>(&h, "return L:current().ref").await, "faux/echo2");
-            let messages: String = eval(&h, "return mare.json.encode(A:messages())").await;
+            let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
             assert!(
                 messages.contains("COMMITTED-PUBLICATION-SUMMARY") && !messages.contains("ORIGINAL-DETAIL"),
                 "{fault}: {messages}"
@@ -856,7 +870,7 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
             end)
             C.cordis:on("usage/changed", function()
                 if L:current().ref == "faux/echo2" then
-                    assert(mare.json.encode(A:messages()):find("OBSERVED%-PUBLISHED%-SUMMARY"))
+                    assert(mare.json.encode(A:list_messages().data):find("OBSERVED%-PUBLISHED%-SUMMARY"))
                     OBSERVED_USAGE = true
                     mare.task.sleep(1)
                     error("usage observer failure must not veto the durable commit")
@@ -904,8 +918,13 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
-    let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+    let seed_start =
+        rpc.call("agent.prompt", json!({ "session_id": sid, "input": "HISTORY ".repeat(35000) }), |_| json!(null));
+    assert!(seed_start["error"].is_null(), "{seed_start}");
+    let seed = rpc
+        .call("agent.wait", json!({ "session_id": sid, "turn_id": seed_start["result"]["turn_id"] }), |_| json!(null));
     assert!(seed["error"].is_null(), "{seed}");
     let switched = rpc.call("options.set", json!({ "values": { "model": "faux/echo2" } }), |_| json!(null));
     assert_eq!(switched["error"]["data"]["code"], "internal", "{switched}");

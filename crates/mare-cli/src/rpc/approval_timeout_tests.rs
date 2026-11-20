@@ -37,9 +37,13 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"approvals":true},"callbackTimeoutMs":30}})).await;
             while rpc_read(&mut cr).await["id"] != 1 {}
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}})).await;
             let ask = loop {
                 let m = rpc_read(&mut cr).await;
                 if m["method"] == "approval.request" {

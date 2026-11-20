@@ -303,11 +303,10 @@ async fn disposed_session_cannot_publish_a_previously_prepared_load() {
         h.kernel.reload(Some("session")).await.unwrap();
         let new_session = h.service_table("session").unwrap();
         global(&h, "NEW_S", new_session);
-        let (new_id, new_agent): (String, String) = eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
+        let (new_id, new_agent): (String, String) = eval(&h, "return NEW_S:info(nil).id, A:get().session_id").await;
         let (ok, err) = loading.await.unwrap();
         assert!(!ok && err.contains("disposed"), "{err}");
-        let (after_id, after_agent): (String, String) =
-            eval(&h, "return NEW_S:info(nil).id, A:state().session_id").await;
+        let (after_id, after_agent): (String, String) = eval(&h, "return NEW_S:info(nil).id, A:get().session_id").await;
         assert_eq!((after_id, after_agent), (new_id, new_agent));
         assert_eq!(std::fs::read_to_string(target).unwrap(), body);
         h.shutdown().await;
@@ -351,11 +350,17 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
         })
         .await;
         exec(&h, "A:notify('WAKE-ON-RELOAD', {wake=true})").await;
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
         h.kernel.reload(Some("session")).await.unwrap();
-        wait_until(5, "wake on replacement", || { let h = h.clone(); async move {
-            eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("WAKE-AFTER-RELOAD")
-        }}).await;
+        wait_until(5, "wake on replacement", || {
+            let h = h.clone();
+            async move {
+                eval::<String>(&h, "return mare.json.encode(A:list_messages().data)")
+                    .await
+                    .contains("WAKE-AFTER-RELOAD")
+            }
+        })
+        .await;
         exec(&h, "SELECT_TX:send(true)").await;
         assert!(!loading.await.unwrap());
         h.shutdown().await;

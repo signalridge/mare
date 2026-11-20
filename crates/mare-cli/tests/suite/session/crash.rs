@@ -521,7 +521,11 @@ async fn a_clean_close_mid_request_counts_no_crash() {
         .await;
         let pending: String = eval(&h, "local p = A:pending_request() return p and ('req:' .. p.id) or ''").await;
         assert_eq!(pending, id, "the interrupted request is picked up");
-        let res: String = eval(&h, "local r = A:continue() return tostring(r.error)").await;
+        let res: String = eval(
+            &h,
+            "local s = A:continue(); local r = s.turn_id and A:wait(s.turn_id) or s; return tostring(r.error)",
+        )
+        .await;
         assert_eq!(res, "nil");
         let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
         assert_eq!(fp, id);

@@ -1,15 +1,47 @@
 ---@meta _
 -- The `agent` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, string, integer, list_of = S.object, S.string, S.integer, S.list_of
+local object, string, integer, number, boolean, list_of, page_of =
+	S.object, S.string, S.integer, S.number, S.boolean, S.list_of, S.page_of
+
+local content_part = object({
+	type = {
+		type = "string",
+		enum = { "text", "image", "file", "audio", "video" },
+		description = "Content part discriminator.",
+	},
+	text = { type = "string", description = "Text body for `text` parts." },
+	mime = { type = "string", description = "MIME type for media or file parts." },
+	data = { type = "string", description = "Base64-encoded binary payload for `image`/`audio`/`video` parts." },
+	path = { type = "string", description = "Workspace path for `file` or local `image` parts." },
+	name = { type = "string", description = "Optional display filename for `file` parts." },
+	duration_secs = { type = "number", description = "Duration in seconds for `audio`/`video` parts." },
+	transcription = { type = "string", description = "Optional transcript for `audio` parts." },
+}, { "type" })
+
+local content_input = {
+	type = { "string", "array" },
+	items = content_part,
+}
+
+local expected_session = object({
+	session_id = string,
+	session_epoch = string,
+}, { "session_id", "session_epoch" })
+
 local queue_image = object({
 	mime = { type = "string", description = "MIME type of the queued image attachment." },
 	path = { type = "string", description = "Optional workspace path of the image." },
 	size = { type = "integer", description = "Optional byte length of the image." },
+	data = {
+		type = "string",
+		description = "Base64 payload (included when returned by `agent.cancel` for draft recovery).",
+	},
 }, { "mime" })
+
 local queue_item = object({
-	id = { type = "string", description = "Stable queued input id." },
-	delivery = {
+	input_id = { type = "string", description = "Stable queued input id." },
+	lane = {
 		type = "string",
 		enum = { "steer", "follow_up" },
 		description = "Delivery lane (`steer` or `follow_up`).",
@@ -18,65 +50,243 @@ local queue_item = object({
 	content = {
 		type = "array",
 		items = { type = "object" },
-		description = "Optional ordered content blocks with image bytes stripped.",
+		description = "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
 	},
-	images = { type = "array", items = queue_image, description = "Queued image attachment metadata." },
-}, { "id", "delivery", "text", "images" })
+	images = { type = "array", items = queue_image, description = "Queued image attachments." },
+}, { "input_id", "lane", "text", "images" })
+
+local turn_result = object({
+	turn_id = { type = "string", description = "Turn identifier." },
+	status = {
+		type = "string",
+		enum = { "completed", "cancelled", "failed", "running" },
+		description = "Turn completion outcome (or `running` when `wait` timed out).",
+	},
+	timed_out = { type = "boolean", description = "True when `agent.wait` returned on `timeout_ms` before settlement." },
+	error = { type = "string", description = "Error message when `status` is `failed` or `cancelled`." },
+	error_kind = { type = "string", description = "Classified failure kind when present." },
+	termination_reason = {
+		type = "string",
+		description = "Turn termination reason (`stop`, `aborted`, `error`, etc.).",
+	},
+	save_warning = {
+		type = "string",
+		description = "Quarantine/save failure warning when another error took precedence.",
+	},
+	usage = { type = "object", description = "Aggregated token/cost usage for the turn." },
+	text = { type = "string", description = "Final assistant text produced during the turn." },
+	messages = { type = "array", items = { type = "object" }, description = "Session messages visible at turn end." },
+	structured = { description = "Validated structured output when `output_schema` was supplied." },
+	not_sent = { type = "boolean", description = "True when the prompt failed before reaching the provider." },
+	started_at = { type = "integer", description = "Unix epoch milliseconds when the turn started." },
+	completed_at = { type = "integer", description = "Unix epoch milliseconds when the turn finished." },
+}, { "turn_id", "status", "started_at" })
+
 return {
 	["agent"] = {
 		essential = true,
 		doc = "Agent turns, queues, activity, and session state.",
 		errors = {
-			queue_item_not_found = { doc = "no queued input with that id in this session" },
+			unknown_input = { doc = "no queued input with that id in this session" },
+			no_active_turn = { doc = "no turn is currently active" },
+			turn_mismatch = {
+				doc = "the active turn id did not match expected_turn_id",
+				data = object({ turn_id = string }, { "turn_id" }),
+			},
+			no_pending_work = { doc = "no interrupted turn or queued follow-ups to continue" },
+			rejected = { doc = "admission refused the turn in the current state or model configuration" },
 		},
 		methods = {
-			prompt = {},
-			try_prompt = {},
-			steer = {},
-			follow_up = {},
-			abort = { poisoned = "allow" },
-			abort_turn = {},
-			queued = { poisoned = "allow" },
-			edit_queued = {},
-			move_queued = {},
-			queue_list = {
-				doc = "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).",
+			prompt = {
+				doc = "Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
 				expose = "both",
 				access = "peer",
 				scope = "session",
-				params = object({}),
-				result = list_of(queue_item),
+				params = object({
+					input = content_input,
+					when_busy = { type = "string", enum = { "queue", "reject" } },
+					request_id = string,
+					expected_session = expected_session,
+					output_schema = { type = "object" },
+					system = string,
+					tools = { type = "array", items = { type = { "string", "object" } } },
+					source = string,
+					effort = string,
+				}, { "input" }),
+				order = { "input", "..." },
+				result = object({
+					status = { type = "string", enum = { "started", "queued" } },
+					turn_id = string,
+					input_id = string,
+					duplicate = boolean,
+				}, { "status" }),
+				errors = { "rejected" },
 			},
-			queue_remove = {
-				doc = "Remove one queued input by id and return its item metadata.",
+			steer = {
+				doc = "Inject steering input into the currently running turn.",
 				expose = "both",
+				access = "peer",
 				scope = "session",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
-				result = queue_item,
-				errors = { "queue_item_not_found" },
+				params = object({
+					input = content_input,
+					expected_turn_id = string,
+					request_id = string,
+					source = string,
+				}, { "input" }),
+				order = { "input", "..." },
+				result = object({
+					input_id = string,
+					duplicate = boolean,
+				}, { "input_id" }),
+				errors = { "no_active_turn", "turn_mismatch" },
 			},
-			queue_clear = {
-				doc = "Clear both steer and follow-up queues without cancelling the running turn.",
+			cancel = {
+				doc = "Cancel or halt the active turn (optionally checking `turn_id` and/or clearing queued inputs) and return any removed queued items.",
 				expose = "both",
+				access = "peer",
 				scope = "session",
-				params = object({}),
-				result = object({ cancelled = { type = "array", items = queue_item } }, { "cancelled" }),
+				poisoned = "allow",
+				params = object({
+					turn_id = string,
+					clear_queue = boolean,
+					mode = { type = "string", enum = { "cancel", "halt" } },
+					reason = string,
+					request_id = string,
+				}),
+				order = { "..." },
+				result = object({
+					turn_id = string,
+					removed = { type = "array", items = queue_item },
+					duplicate = boolean,
+				}, { "removed" }),
 			},
-			prepare_commit = {},
-			halt = { poisoned = "allow" },
-			busy = { poisoned = "allow" },
-			messages = { poisoned = "allow" },
-			list_messages = {
-				doc = "List messages currently in the agent model context for the open session.",
+			continue = {
+				doc = "Resume an interrupted turn or run queued follow-ups.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({
+					expected_session = expected_session,
+					output_schema = { type = "object" },
+					system = string,
+					tools = { type = "array", items = { type = { "string", "object" } } },
+					source = string,
+					effort = string,
+				}),
+				order = { "..." },
+				result = object({
+					turn_id = string,
+				}, { "turn_id" }),
+				errors = { "no_pending_work", "rejected" },
+			},
+			wait = {
+				doc = "Block until the specified (or active) turn settles and return its `Turn` snapshot.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				poisoned = "allow",
+				params = object({
+					turn_id = string,
+					timeout_ms = integer,
+				}),
+				order = { "turn_id", "..." },
+				result = turn_result,
+			},
+			get = {
+				doc = "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).",
 				expose = "both",
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
 				params = object({}),
-				result = list_of({ type = "object", additionalProperties = true }),
+				result = object({
+					busy = boolean,
+					turn_id = string,
+					session_id = string,
+					queued = integer,
+					message_count = integer,
+					model = string,
+					effort = string,
+					turn_cancelled = boolean,
+					interrupted = boolean,
+					activity = object({
+						extra = { type = "object", description = "Registered plugin activity snapshots (projected)." },
+						extra_errors = {
+							type = "object",
+							description = "Errors from failed activity snapshot providers.",
+						},
+					}, { "extra", "extra_errors" }),
+				}, { "busy", "queued" }),
 			},
-			activity = {},
+			list_queue = {
+				doc = "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only).",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				poisoned = "allow",
+				params = object({}),
+				result = list_of(queue_item),
+			},
+			update_queued = {
+				doc = "Update the content and/or lane of one queued input item.",
+				expose = "both",
+				access = "primary",
+				scope = "session",
+				params = object({
+					input_id = string,
+					input = content_input,
+					lane = { type = "string", enum = { "steer", "follow_up" } },
+				}, { "input_id" }),
+				order = { "input_id", "..." },
+				result = queue_item,
+				errors = { "unknown_input" },
+			},
+			delete_queued = {
+				doc = "Remove one queued input item by `input_id`.",
+				expose = "both",
+				access = "primary",
+				scope = "session",
+				params = object({ input_id = string }, { "input_id" }),
+				order = { "input_id" },
+				result = object({}),
+				errors = { "unknown_input" },
+			},
+			list_messages = {
+				doc = "Current conversation messages visible to the model (optionally paginated by cursor and limit).",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				poisoned = "allow",
+				params = object({
+					cursor = string,
+					limit = integer,
+				}),
+				order = { "..." },
+				result = page_of({ type = "object" }),
+			},
+			submit = {
+				doc = "Submit prompt or queued input with in-process host, UI, and transition options.",
+				expose = "spi",
+			},
+			steer_input = {
+				doc = "Inject steering input with in-process attachment and custom-message options.",
+				expose = "spi",
+			},
+			resume = {
+				doc = "Resume an interrupted turn or follow-up queue with internal transition options.",
+				expose = "spi",
+			},
+			rewrite_queued = {
+				doc = "Update a queued input item with in-process image attachment options.",
+				expose = "spi",
+			},
+			messages = {
+				doc = "Raw lossless conversation messages array for bounded in-process host inspection.",
+				expose = "spi",
+				poisoned = "allow",
+			},
+			prepare_commit = {},
+			activity = { poisoned = "allow" },
 			register_activity = {},
 			set_messages = {},
 			adopt_session = {},
@@ -86,16 +296,12 @@ return {
 			set_pending_request = {},
 			pending_request = { poisoned = "allow" },
 			append = {},
-			state = { poisoned = "allow" },
 			persist_error = { poisoned = "allow" },
 			notify = {},
-			-- provider methods the old name-only list missed (callers: session/load_helpers.lua:337,
-			-- session/transition_initial.lua:134, session/store.lua:126, session/startup.lua:20)
 			interrupted = { poisoned = "allow" },
 			set_session_id = {},
 			set_queued = {},
 			queue_custom = { optional = true },
-			continue = { optional = true },
 			step_participant = { optional = true },
 			step_state = { optional = true },
 			step_preview = { optional = true },

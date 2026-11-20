@@ -42,7 +42,7 @@ return function(D)
 		end
 		local text = table.concat(pending, "\n\n")
 		pending = {}
-		local idle = not D.svc.agent:busy()
+		local idle = not D.svc.agent:activity().busy
 		local wake = idle and (cfg.max_wakeups == nil or wakeups < cfg.max_wakeups)
 		if wake then
 			wakeups = wakeups + 1

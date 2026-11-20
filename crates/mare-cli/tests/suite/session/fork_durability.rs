@@ -44,7 +44,7 @@ async fn fork_installs_and_syncs_attachments_before_writing_journal_references()
             &h,
             r#"
             S:load({ path = FORK_PATH })
-            for _, m in ipairs(A:messages()) do
+            for _, m in ipairs(A:list_messages().data) do
                 for _, b in ipairs(m.content or {}) do
                     if b.type == 'image' then return b.data end
                 end

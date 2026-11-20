@@ -19,13 +19,19 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
         .spawn()
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let refused = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let refused = c.call(
+        "agent.prompt",
+        json!({ "session_id": init["result"]["session_id"].as_str().unwrap_or("blocked"), "input": "hi" }),
+        |_| json!(null),
+    );
     let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(msg.starts_with("startup blocked:") && msg.contains("session.create"), "{refused}");
-    c.call("session.create", json!({}), |_| json!(null));
-    let ok = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
-    assert!(ok["result"]["turnId"].is_string(), "{ok}");
+    let created = c.call("session.create", json!({}), |_| json!(null));
+    let sid = created["result"]["session_id"].as_str().expect("session_id").to_string();
+    let ok = c.call("agent.prompt", json!({ "session_id": sid, "input": "hi" }), |_| json!(null));
+    assert!(ok["result"]["turn_id"].is_string(), "{ok}");
+    let _ = c.call("agent.wait", json!({ "session_id": sid, "turn_id": ok["result"]["turn_id"] }), |_| json!(null));
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

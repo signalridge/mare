@@ -136,37 +136,50 @@ async fn child_agent_has_no_extras_question_or_output() {
 
 #[tokio::test]
 async fn existing_extras_or_answer_suppress_offer_and_existing_file_is_recorded() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(env.config_dir().join("extras.json"), r#"{"version":1,"extras":[]}"#).unwrap();
-        let mut t = start(env, false).await;
-        t.until_vt("chosen state", |t| {
-            std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("chosen"))
+    local(Box::pin(async {
+        let env = Box::pin(async {
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(env.config_dir().join("extras.json"), r#"{"version":1,"extras":[]}"#).unwrap();
+            let mut t = start(env, false).await;
+            t.until_vt("chosen state", |t| {
+                std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("chosen"))
+            })
+            .await;
+            assert_eq!(state(&t)["onboarding"]["extras"]["result"], "chosen");
+            assert!(!t.screen().contains(OFFER));
+            stop(t).await
         })
         .await;
-        assert_eq!(state(&t)["onboarding"]["extras"]["result"], "chosen");
-        assert!(!t.screen().contains(OFFER));
-        let env = stop(t).await;
-        std::fs::remove_file(env.config_dir().join("extras.json")).unwrap();
-        let mut t = start(env, false).await;
-        t.until_vt("startup", |t| !t.vt.starting()).await;
-        settled(&mut t).await;
-        assert!(!t.screen().contains(OFFER));
-        let env = stop(t).await;
-        std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
-        let mut t = start(env, false).await;
-        t.until(OFFER, |s| s.contains(OFFER)).await;
-        down(&mut t, 1); // explicit Skip
-        t.until_vt("skipped state", |t| {
-            std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("skipped"))
+        let env = Box::pin(async move {
+            std::fs::remove_file(env.config_dir().join("extras.json")).unwrap();
+            let mut t = start(env, false).await;
+            t.until_vt("startup", |t| !t.vt.starting()).await;
+            settled(&mut t).await;
+            assert!(!t.screen().contains(OFFER));
+            stop(t).await
         })
         .await;
-        let env = stop(t).await;
-        let mut t = start(env, false).await;
-        settled(&mut t).await;
-        assert!(!t.screen().contains(OFFER));
-    })
+        let env = Box::pin(async move {
+            std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
+            let mut t = start(env, false).await;
+            t.until(OFFER, |s| s.contains(OFFER)).await;
+            down(&mut t, 1); // explicit Skip
+            t.until_vt("skipped state", |t| {
+                std::fs::read_to_string(t._env.home.path().join("state/state.json"))
+                    .is_ok_and(|s| s.contains("skipped"))
+            })
+            .await;
+            stop(t).await
+        })
+        .await;
+        Box::pin(async move {
+            let mut t = start(env, false).await;
+            settled(&mut t).await;
+            assert!(!t.screen().contains(OFFER));
+        })
+        .await;
+    }))
     .await
 }
 

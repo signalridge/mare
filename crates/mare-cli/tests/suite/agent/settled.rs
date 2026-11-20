@@ -60,7 +60,9 @@ async fn settled_reports_busy_while_an_outer_end_dispatch_is_still_running() {
               if not NESTED then
                 NESTED = true
                 -- an end listener that runs a whole follow-up prompt before returning
-                local r = C.cordis:get("agent"):prompt("again")
+                local ag = C.cordis:get("agent")
+                local s = ag:prompt("again")
+                local r = s.turn_id and ag:wait(s.turn_id) or s
                 assert(not r.error, tostring(r.error))
               end
             end)
@@ -142,9 +144,13 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
             C.cordis:on("agent/end", function()
               if not FOLLOWED then
                 FOLLOWED = true
-                mare.task.spawn(function() FOLLOW_RES = C.cordis:get("agent"):prompt("follow") end)
+                local ag = C.cordis:get("agent")
+                mare.task.spawn(function()
+                  local s = ag:prompt("follow")
+                  FOLLOW_RES = s.turn_id and ag:wait(s.turn_id) or s
+                end)
                 started_rx:recv()
-                BUSY_AT_END = C.cordis:get("agent"):busy()
+                BUSY_AT_END = ag:get().busy
               end
             end)"#,
         )

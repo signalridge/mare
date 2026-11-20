@@ -54,9 +54,9 @@ async fn a_tool_constraint_narrows_every_provider_attempt_until_removed() {
                 infos[#infos + 1] = info.purpose
                 return { "read", "no-such-tool" }
             end)
-            A:prompt("hi")
+            A:wait(A:prompt("hi").turn_id)
             remove()
-            A:prompt("again")
+            A:wait(A:prompt("again").turn_id)
             return table.concat(infos, ",")
             "#,
         )
@@ -109,7 +109,7 @@ async fn a_retried_request_declares_what_its_binding_allows() {
                 -- the first application allows two tools; a later one would allow only one
                 return calls == 1 and { "read", "bash" } or { "read" }
             end)
-            A:prompt("hi")
+            A:wait(A:prompt("hi").turn_id)
             "#,
         )
         .await;

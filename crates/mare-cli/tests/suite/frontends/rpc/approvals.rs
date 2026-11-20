@@ -42,8 +42,16 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "callbackTimeoutMs":30}}),
     );
-    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
-    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let sid = loop {
+        let m = next("initialize response", Duration::from_secs(30));
+        if m["id"] == 1 {
+            break m["result"]["session_id"].as_str().expect("session_id").to_string();
+        }
+    };
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":2, "method":"agent.prompt", "params":{"session_id":sid, "input":"go"}}),
+    );
     let ask = loop {
         let m = next("approval.request", Duration::from_secs(10));
         if m["method"] == "approval.request" {
@@ -78,7 +86,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
             break;
         }
     }
-    send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"abort", "params":{}}));
+    send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"agent.cancel", "params":{"session_id":sid}}));
     let mut cancelled = false;
     let mut aborted = false;
     let mut ended = false;
@@ -145,8 +153,16 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "approvalTimeoutMs":40}}),
     );
-    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
-    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let sid = loop {
+        let m = next("initialize response", Duration::from_secs(30));
+        if m["id"] == 1 {
+            break m["result"]["session_id"].as_str().expect("session_id").to_string();
+        }
+    };
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":2, "method":"agent.prompt", "params":{"session_id":sid, "input":"go"}}),
+    );
     let ask = loop {
         let m = next("approval.request", Duration::from_secs(10));
         if m["method"] == "approval.request" {
@@ -210,11 +226,17 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let options =
         rpc.call("options.get", json!({"keys":["plugins.approvals.policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(options["result"]["plugins.approvals.policy"], "never", "{options}");
-    let first = rpc.call("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
+    let first =
+        rpc.call("agent.prompt", json!({"session_id":sid,"input":"first"}), |_| panic!("never must not call host"));
     assert!(first.get("error").is_none(), "{first}");
+    let first_wait = rpc.call("agent.wait", json!({"session_id":sid,"turn_id":first["result"]["turn_id"]}), |_| {
+        panic!("never must not call host")
+    });
+    assert!(first_wait.get("error").is_none(), "{first_wait}");
     assert!(!home.path().join("blocked.txt").exists());
     // lazy audit 1208 #6 (Codex app-server/tests/suite/v2/config_rpc.rs:2489, several edits in one
     // batch): sibling leaves under one nested option all land, none overwrites the other
@@ -237,11 +259,18 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         .call("options.set", json!({"values":{"plugins.approvals.policy":"ask"}}), |_| panic!("unexpected callback"));
     assert!(set.get("error").is_none(), "{set}");
     let mut approvals = 0;
-    let second = rpc.call("prompt", json!({"text":"second","wait":true}), |request| {
+    let second_start = rpc.call("agent.prompt", json!({"session_id":sid,"input":"second"}), |request| {
         assert_eq!(request["method"], "approval.request", "{request}");
         approvals += 1;
         json!({"decision":"allow"})
     });
+    assert!(second_start.get("error").is_none(), "{second_start}");
+    let second =
+        rpc.call("agent.wait", json!({"session_id":sid,"turn_id":second_start["result"]["turn_id"]}), |request| {
+            assert_eq!(request["method"], "approval.request", "{request}");
+            approvals += 1;
+            json!({"decision":"allow"})
+        });
     assert!(second.get("error").is_none(), "{second}");
     assert_eq!(approvals, 1);
     assert_eq!(std::fs::read_to_string(home.path().join("allowed.txt")).unwrap(), "allowed");
@@ -279,6 +308,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
             panic!("unexpected callback")
         });
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let reg = rpc.call(
         "tools.register",
         json!({"tools": [{"name": "host_echo", "description": "echo", "parameters": {"type": "object"}}]}),
@@ -289,7 +319,8 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         panic!("unexpected callback")
     });
     assert!(sub.get("error").is_none(), "{sub}");
-    let rid = rpc.request("prompt", json!({"text":"go","wait":true}));
+    let started = rpc.call("agent.prompt", json!({"session_id":sid,"input":"go"}), |_| json!(null));
+    let rid = rpc.request("agent.wait", json!({"session_id":sid,"turn_id":started["result"]["turn_id"]}));
     let mut approval_call_id = None;
     let mut tool_call_id = None;
     let mut tool_idempotency_key = None;
@@ -403,8 +434,16 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}}}),
     );
-    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
-    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let sid = loop {
+        let m = next("initialize response", Duration::from_secs(30));
+        if m["id"] == 1 {
+            break m["result"]["session_id"].as_str().expect("session_id").to_string();
+        }
+    };
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":2, "method":"agent.prompt", "params":{"session_id":sid, "input":"go"}}),
+    );
     let mut order: Vec<&'static str> = Vec::new();
     let mut requested_data: Option<Value> = None;
     let mut resolved_data: Option<Value> = None;

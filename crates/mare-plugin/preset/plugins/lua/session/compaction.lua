@@ -23,7 +23,7 @@ return function(D)
 	--- projections = {[original_message] = replacement_content} (committed with a model-switch summary)}
 	function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details, extra)
 		extra = extra or {}
-		local live_msgs = ctx.agent:messages()
+		local live_msgs = (ctx.agent --[[@as mare.AgentSpi]]):messages()
 		local live_tracked = all_tracked(live_msgs)
 		local projections = {}
 		for msg, content in pairs(extra.projections or {}) do
@@ -160,7 +160,7 @@ return function(D)
 			end
 		end
 		-- the replacement as seen live (also for messages that aren't session entries)
-		local live = ctx.agent:messages()
+		local live = (ctx.agent --[[@as mare.AgentSpi]]):messages()
 		local function applied()
 			local out = {}
 			for _, m in ipairs(live) do

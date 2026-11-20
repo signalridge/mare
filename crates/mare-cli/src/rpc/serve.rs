@@ -217,27 +217,18 @@ pub(super) async fn serve_inner<R, W>(
         {
             tracing::warn!("rpc markdown-changed listener: {error}");
         }
-        let del_host = Arc::downgrade(&conn.host);
         let del_conn = Rc::downgrade(&conn);
         if let Ok(on_deleted) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
             if let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload)
                 && let Some(sid) = ev.get("session_id").and_then(J::as_str)
+                && let Some(conn) = del_conn.upgrade()
             {
-                if let Some(host) = del_host.upgrade() {
-                    host.prompt_receipts.remove_session(sid);
+                if conn.session_id.borrow().as_deref() == Some(sid) {
+                    *conn.session_id.borrow_mut() = None;
                 }
-                if let Some(conn) = del_conn.upgrade() {
-                    if conn.session_id.borrow().as_deref() == Some(sid) {
-                        *conn.session_id.borrow_mut() = None;
-                    }
-                    if conn
-                        .subscriptions
-                        .borrow_mut()
-                        .remove(&mare_kernel::SessionTarget::Exact(sid.to_string()))
-                        .is_some()
-                    {
-                        conn.host.kernel.taps_changed();
-                    }
+                if conn.subscriptions.borrow_mut().remove(&mare_kernel::SessionTarget::Exact(sid.to_string())).is_some()
+                {
+                    conn.host.kernel.taps_changed();
                 }
             }
             Ok(())
@@ -589,23 +580,24 @@ pub(super) async fn serve_inner<R, W>(
                     // a request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
                     // whole Host::reload_all holds it); cancelling the request ends the wait
-                    let settled = reload_settled(&c, &method, cancel.clone());
+                    let agent_work =
+                        super::access::AGENT_WORK.contains(&method.as_str()) || is_agent_service_work(&method, &params);
+                    let settled = reload_settled(&c, &method, &params, cancel.clone());
                     let request = REQUEST_CANCEL.scope(cancel, async {
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (mut outcome, activations) =
-                        if c.is_owner() || super::access::AGENT_WORK.contains(&method.as_str()) {
-                            match request.await {
-                                Ok((res, acts)) => (res, acts),
-                                Err(e) => (Err(e), Vec::new()),
-                            }
-                        } else {
-                            match mare_shared::authority::scope(super::services::grant(&c), request).await {
-                                Ok((res, acts)) => (res, acts),
-                                Err(e) => (Err(e), Vec::new()),
-                            }
-                        };
+                    let (mut outcome, activations) = if c.is_owner() || agent_work {
+                        match request.await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
+                    } else {
+                        match mare_shared::authority::scope(super::services::grant(&c), request).await {
+                            Ok((res, acts)) => (res, acts),
+                            Err(e) => (Err(e), Vec::new()),
+                        }
+                    };
                     if !c.closed.get() && c.flush_events().await {
                         c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
                         let reply = match outcome {
@@ -706,7 +698,7 @@ pub(super) async fn serve_inner<R, W>(
                 };
                 if conn.output_lost.get() && busy {
                     if let Some(id) = state.get("turn_id").and_then(J::as_str)
-                        && host.kernel.listener_count("frontend/abort-turn") > 0
+                        && host.kernel.service_method("agent", "cancel").is_some()
                     {
                         let _ = host.abort_turn(id).await;
                     } else {
@@ -1154,7 +1146,7 @@ pub(super) mod tests {
                 }
 
                 for (method, params) in [
-                    ("prompt", json!({"text":"hi"})),
+                    ("agent.prompt", json!({"session_id":"x","input":"hi"})),
                     ("options.get", json!({})),
                     ("options.set", json!({"values":{"effort":"low"}})),
                     ("tools.register", json!({"tools":[]})),
@@ -1249,26 +1241,24 @@ pub(super) mod tests {
                 let entered_pre_start = Arc::new(tokio::sync::Notify::new());
                 let release_pre_start = Arc::new(tokio::sync::Notify::new());
                 let prompt_started = Arc::new(AtomicBool::new(false));
+                let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
                 {
                     let lua = host.lua();
                     let ctx = host.kernel.host_ctx().unwrap();
                     let owner = host.kernel.host_owner().unwrap();
 
-                    let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel
-                        .host_on(&ctx, owner, "frontend/abort-turn", abort_turn_fn, mare_kernel::HostOn::default())
-                        .unwrap();
-
                     let started = prompt_started.clone();
-                    let prompt_fn = lua
-                        .create_function(move |lua, _: mlua::MultiValue| {
+                    let start_fn = lua
+                        .create_function(move |_, _: mlua::MultiValue| {
                             started.store(true, Ordering::SeqCst);
-                            mare_shared::lua::json_to_lua(lua, &json!({ "text": "unexpected" }))
+                            Ok(())
                         })
                         .unwrap();
-                    // a bail: answers before the agent's own frontend/prompt handler
                     host.kernel
-                        .host_on(&ctx, owner, "frontend/prompt", prompt_fn, mare_kernel::HostOn { prepend: true })
+                        .host_on(&ctx, owner, "agent/start", start_fn, mare_kernel::HostOn { prepend: true })
                         .unwrap();
                 }
 
@@ -1286,8 +1276,8 @@ pub(super) mod tests {
                     }
                 }
 
-                // Pause inside `resume_error(host)` (`session.info`), a pre-start async
-                // boundary in `methods::PROMPT` before `frontend/prompt` or any turn ID exists.
+                // Pause inside `open_session(conn)` (`session.info`), a pre-start async
+                // boundary in `services::call` before `agent.prompt` runs.
                 {
                     let lua = host.lua();
                     let entered = entered_pre_start.clone();
@@ -1349,7 +1339,7 @@ pub(super) mod tests {
                 }
                 rpc_send(
                     &mut cw,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
+                    json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"hello"}}),
                 )
                 .await;
                 loop {
@@ -1516,7 +1506,7 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
-                        "peer": { "allow": ["prompt", "session.create"] },
+                        "peer": { "allow": ["agent.prompt", "agent.wait", "session.create"] },
                         "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
@@ -1540,28 +1530,30 @@ pub(super) mod tests {
 
                 rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
                 let info1 = rpc_read_reply(&mut cr1, 2).await;
+                assert!(info1.get("error").is_none(), "session.create failed: {info1}");
                 let sid = info1["result"]["session_id"].as_str().unwrap().to_string();
 
                 rpc_send(
                     &mut cw1,
-                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hello-reconnect","wait":true,"requestId":"r-reconn"}}),
+                    json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"hello-reconnect","request_id":"r-reconn"}}),
                 )
                 .await;
                 let first = rpc_read_reply(&mut cr1, 3).await;
-                let turn_id = first["result"]["turnId"].clone();
+                let turn_id = first["result"]["turn_id"].clone();
                 assert!(turn_id.is_string(), "{first}");
                 assert_ne!(first["result"]["duplicate"], true, "{first}");
+                rpc_send(
+                    &mut cw1,
+                    json!({"jsonrpc":"2.0","id":4,"method":"agent.wait","params":{"session_id":sid,"turn_id":turn_id}}),
+                )
+                .await;
+                let _ = rpc_read_reply(&mut cr1, 4).await;
 
                 drop(cw1);
                 drop(cr1);
                 tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
 
-                assert!(
-                    host.prompt_receipts.get(&sid, "r-reconn").is_some(),
-                    "disconnect must not clear prompt request cache"
-                );
-
-                // Second connection retries the same requestId: must be idempotent without re-running.
+                // Second connection retries the same request_id: must be idempotent without re-running.
                 let (client2, server2) = tokio::io::duplex(65536);
                 let (sr2, sw2) = tokio::io::split(server2);
                 let task2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, false, std::future::pending()));
@@ -1574,16 +1566,16 @@ pub(super) mod tests {
 
                 rpc_send(
                     &mut cw2,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello-reconnect","wait":true,"requestId":"r-reconn"}}),
+                    json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"hello-reconnect","request_id":"r-reconn"}}),
                 )
                 .await;
                 let replay = rpc_read_reply(&mut cr2, 2).await;
-                assert_eq!(replay["result"]["turnId"], turn_id, "{replay}");
+                assert_eq!(replay["result"]["turn_id"], turn_id, "{replay}");
                 assert_eq!(replay["result"]["duplicate"], true, "{replay}");
 
                 rpc_send(
                     &mut cw2,
-                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"different-payload","wait":true,"requestId":"r-reconn"}}),
+                    json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"different-payload","request_id":"r-reconn"}}),
                 )
                 .await;
                 let conflict = rpc_read_reply(&mut cr2, 3).await;
@@ -1593,7 +1585,7 @@ pub(super) mod tests {
                 drop(cr2);
                 tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
 
-                // Primary connection shutdown/drop must also not clear the cache.
+                // Primary connection shutdown/drop must also not clear the receipt.
                 let (client3, server3) = tokio::io::duplex(65536);
                 let (sr3, sw3) = tokio::io::split(server3);
                 let task3 = tokio::task::spawn_local(serve(host.clone(), sr3, sw3, true, std::future::pending()));
@@ -1602,190 +1594,18 @@ pub(super) mod tests {
 
                 rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
                 let _ = rpc_read_reply(&mut cr3, 1).await;
-                rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})).await;
+                rpc_send(
+                    &mut cw3,
+                    json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"hello-reconnect","request_id":"r-reconn"}}),
+                )
+                .await;
+                let replay3 = rpc_read_reply(&mut cr3, 2).await;
+                assert_eq!(replay3["result"]["duplicate"], true, "{replay3}");
+                rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}})).await;
                 cw3.flush().await.unwrap();
                 drop(cw3);
                 drop(cr3);
                 tokio::time::timeout(Duration::from_secs(5), task3).await.unwrap().unwrap();
-
-                assert!(
-                    host.prompt_receipts.get(&sid, "r-reconn").is_some(),
-                    "primary connection close must not clear prompt request cache"
-                );
-                host.prompt_receipts.remove_session(&sid);
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn prompt_receipts_are_isolated_per_host_instance() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let _host_guard = HOST_LOCK.lock().await;
-                let make_host = |dir: std::path::PathBuf| async move {
-                    Host::new(mare_host::HostOptions {
-                        cwd: dir,
-                        mode: mare_plugin::Mode::Print,
-                        config: json!({
-                            "model": "faux/echo",
-                            "plugins": { "permissions": { "enabled": false } }
-                        }),
-                        load_init: false,
-                        project_trusted: false,
-                        args: json!({ "no_session": true }),
-                        no_user_plugins: true,
-                    })
-                    .await
-                    .unwrap()
-                };
-                let d1 = tempfile::tempdir().unwrap();
-                let d2 = tempfile::tempdir().unwrap();
-                let h1 = make_host(d1.path().to_owned()).await;
-                let h2 = make_host(d2.path().to_owned()).await;
-
-                let (c1, s1) = tokio::io::duplex(65536);
-                let (sr1, sw1) = tokio::io::split(s1);
-                let t1 = tokio::task::spawn_local(serve(h1.clone(), sr1, sw1, true, std::future::pending()));
-                let (cr1, mut cw1) = tokio::io::split(c1);
-                let mut cr1 = BufReader::new(cr1);
-
-                let (c2, s2) = tokio::io::duplex(65536);
-                let (sr2, sw2) = tokio::io::split(s2);
-                let t2 = tokio::task::spawn_local(serve(h2.clone(), sr2, sw2, true, std::future::pending()));
-                let (cr2, mut cw2) = tokio::io::split(c2);
-                let mut cr2 = BufReader::new(cr2);
-
-                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
-                let init1 = rpc_read_reply(&mut cr1, 1).await;
-                let sid1 = init1["result"]["session_id"].as_str().unwrap_or_default().to_string();
-                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
-                let init2 = rpc_read_reply(&mut cr2, 1).await;
-                let sid2 = init2["result"]["session_id"].as_str().unwrap_or_default().to_string();
-                assert!(!sid1.is_empty() && !sid2.is_empty());
-
-                rpc_send(
-                    &mut cw1,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"host-one","wait":true,"requestId":"shared-rid"}}),
-                )
-                .await;
-                let r1 = rpc_read_reply(&mut cr1, 2).await;
-                assert!(r1["error"].is_null(), "h1 prompt failed: {r1}");
-                assert!(h1.prompt_receipts.get(&sid1, "shared-rid").is_some());
-                assert!(
-                    h2.prompt_receipts.get(&sid1, "shared-rid").is_none(),
-                    "h1 prompt receipt for sid1={sid1:?} must not appear in h2"
-                );
-
-                // h2 runs its own prompt with the same requestId without colliding with h1's receipts.
-                rpc_send(
-                    &mut cw2,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"host-two-different","wait":true,"requestId":"shared-rid"}}),
-                )
-                .await;
-                let r2 = rpc_read_reply(&mut cr2, 2).await;
-                assert!(
-                    r2["error"].is_null() && r2["result"]["duplicate"].is_null(),
-                    "h2 prompt receipts must be isolated from h1: {r2}"
-                );
-                assert!(h2.prompt_receipts.get(&sid2, "shared-rid").is_some());
-                assert!(h1.prompt_receipts.get(&sid2, "shared-rid").is_none());
-
-                drop(cw1);
-                drop(cw2);
-                t1.abort();
-                t2.abort();
-                let _ = t1.await;
-                let _ = t2.await;
-                h1.shutdown().await;
-                h2.shutdown().await;
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let _host_guard = HOST_LOCK.lock().await;
-                let dir = tempfile::tempdir().unwrap();
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": { "permissions": { "enabled": false } }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
-
-                let (c, s) = tokio::io::duplex(65536);
-                let (sr, sw) = tokio::io::split(s);
-                let task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
-                let (cr, mut cw) = tokio::io::split(c);
-                let mut cr = BufReader::new(cr);
-
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
-                let init = rpc_read_reply(&mut cr, 1).await;
-                let sid_a = init["result"]["session_id"].as_str().unwrap_or_default().to_string();
-                assert!(!sid_a.is_empty());
-
-                // First prompt records receipt under sid_a; exact duplicate returns cached duplicate.
-                rpc_send(
-                    &mut cw,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"first-body","wait":true,"requestId":"r-dup"}}),
-                )
-                .await;
-                let p1 = rpc_read_reply(&mut cr, 2).await;
-                assert!(p1["error"].is_null() && p1["result"]["duplicate"].is_null(), "{p1}");
-
-                rpc_send(
-                    &mut cw,
-                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"first-body","wait":true,"requestId":"r-dup"}}),
-                )
-                .await;
-                let dup = rpc_read_reply(&mut cr, 3).await;
-                assert_eq!(dup["result"]["duplicate"], true, "same session + same payload must deduplicate: {dup}");
-
-                rpc_send(
-                    &mut cw,
-                    json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"text":"mutated-body","wait":true,"requestId":"r-dup"}}),
-                )
-                .await;
-                let conflict = rpc_read_reply(&mut cr, 4).await;
-                assert!(
-                    !conflict["error"].is_null(),
-                    "same requestId with different payload must fail cleanly: {conflict}"
-                );
-
-                // Starting a new session on the same Host yields a fresh session scope so r-dup is free.
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
-                let sn = rpc_read_reply(&mut cr, 5).await;
-                assert!(sn["error"].is_null(), "session.create failed: {sn}");
-                let sid_b = sn["result"]["session_id"].as_str().unwrap_or_default().to_string();
-                assert!(!sid_b.is_empty() && sid_b != sid_a, "expected distinct session id, got {sid_b} vs {sid_a}");
-
-                rpc_send(
-                    &mut cw,
-                    json!({"jsonrpc":"2.0","id":6,"method":"prompt","params":{"text":"second-body","wait":true,"requestId":"r-dup"}}),
-                )
-                .await;
-                let p2 = rpc_read_reply(&mut cr, 6).await;
-                assert!(
-                    p2["error"].is_null() && p2["result"]["duplicate"].is_null(),
-                    "new session on same Host must isolate prompt receipts from previous session: {p2}"
-                );
-                assert!(host.prompt_receipts.get(&sid_a, "r-dup").is_some());
-                assert!(host.prompt_receipts.get(&sid_b, "r-dup").is_some());
-
-                drop(cw);
-                task.abort();
-                let _ = task.await;
-                host.shutdown().await;
             })
             .await;
     }
@@ -1889,15 +1709,10 @@ pub(super) mod tests {
                 .unwrap();
 
                 let entered = Arc::new(tokio::sync::Notify::new());
-                {
-                    let lua = host.lua();
-                    let ctx = host.kernel.host_ctx().unwrap();
-                    let owner = host.kernel.host_owner().unwrap();
-                    let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel
-                        .host_on(&ctx, owner, "frontend/abort-turn", abort_turn, mare_kernel::HostOn::default())
-                        .unwrap();
-                }
+                let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
 
                 let (client, server) = tokio::io::duplex(65536);
                 let (sr, sw) = tokio::io::split(server);
@@ -1933,7 +1748,7 @@ pub(super) mod tests {
 
                 rpc_send(
                     &mut cw,
-                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
+                    json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"hello"}}),
                 )
                 .await;
                 entered.notified().await;
@@ -2105,7 +1920,7 @@ pub(super) mod tests {
             config: json!({
                 "model": "faux/echo",
                 "plugins": { "permissions": { "enabled": false } },
-                "peer": { "allow": ["steer", "follow_up", "prompt"] }
+                "peer": { "allow": ["agent.steer", "agent.prompt"] }
             }),
             load_init: false,
             project_trusted: false,
@@ -2242,8 +2057,12 @@ pub(super) mod tests {
                 let _host_guard = HOST_LOCK.lock().await;
                 let g = setup_gated_host(true, false).await;
                 let turn_task = start_busy_turn(&g).await;
+                let sid = super::super::call_service(&g.host, "session", "info", vec![]).await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
 
-                // 1a. Pre-commit cancellation via $/cancelRequest on `steer`, `follow_up`, and busy `prompt`.
+                // 1a. Pre-commit cancellation via $/cancelRequest on `agent.steer`, `agent.prompt` (queue), and busy `agent.prompt`.
                 let (client, server) = tokio::io::duplex(65536);
                 let (sr, sw) = tokio::io::split(server);
                 let mut server_task =
@@ -2257,9 +2076,9 @@ pub(super) mod tests {
                 let mut cr = cr.lines();
 
                 for (req_id, method, params) in [
-                    (2, methods::STEER, json!({ "text": "cancelled-steer" })),
-                    (3, methods::FOLLOW_UP, json!({ "text": "cancelled-follow" })),
-                    (4, methods::PROMPT, json!({ "text": "cancelled-busy-prompt" })),
+                    (2, "agent.steer", json!({ "session_id": sid, "input": "cancelled-steer" })),
+                    (3, "agent.prompt", json!({ "session_id": sid, "input": "cancelled-follow", "when_busy": "queue" })),
+                    (4, "agent.prompt", json!({ "session_id": sid, "input": "cancelled-busy-prompt" })),
                 ] {
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":req_id,"method":method,"params":params})).await;
                     tokio::select! {
@@ -2286,7 +2105,7 @@ pub(super) mod tests {
                             break;
                         }
                     }
-                    g.pre_commit_release.notify_one();
+                    g.pre_commit_release.notify_waiters();
                     let reply = match early_reply {
                         Some(reply) => reply,
                         None => rpc_read_framed_reply(&mut cr, req_id).await,
@@ -2313,14 +2132,19 @@ pub(super) mod tests {
                 let _ = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task).await.unwrap().unwrap().unwrap();
                 g.host.shutdown().await;
 
-                // 1b. Pre-commit disconnect on `steer`, `follow_up`, and busy `prompt` must not enqueue or persist.
-                for (method, expected_text, params) in [
-                    (methods::STEER, "disconnected-steer", json!({ "text": "disconnected-steer" })),
-                    (methods::FOLLOW_UP, "disconnected-follow", json!({ "text": "disconnected-follow" })),
-                    (methods::PROMPT, "disconnected-busy-prompt", json!({ "text": "disconnected-busy-prompt" })),
+                // 1b. Pre-commit disconnect on `agent.steer` and busy `agent.prompt` must not enqueue or persist.
+                for (method, expected_text, input_val) in [
+                    ("agent.steer", "disconnected-steer", "disconnected-steer"),
+                    ("agent.prompt", "disconnected-follow", "disconnected-follow"),
+                    ("agent.prompt", "disconnected-busy-prompt", "disconnected-busy-prompt"),
                 ] {
                     let g = setup_gated_host(true, false).await;
                     let turn_task = start_busy_turn(&g).await;
+                    let sid = super::super::call_service(&g.host, "session", "info", vec![]).await.unwrap()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let params = json!({ "session_id": sid, "input": input_val });
                     let (client, server) = tokio::io::duplex(65536);
                     let (sr, sw) = tokio::io::split(server);
                     let mut server_task =
@@ -2347,7 +2171,7 @@ pub(super) mod tests {
                     tokio::time::timeout(Duration::from_secs(5), disconnect_observed.notified())
                         .await
                         .unwrap_or_else(|_| panic!("server did not observe disconnect for {method}"));
-                    g.pre_commit_release.notify_one();
+                    g.pre_commit_release.notify_waiters();
                     tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
 
                     assert!(
@@ -2375,14 +2199,19 @@ pub(super) mod tests {
                 }
 
                 // 2. Post-commit disconnect must still complete publication/finalization
-                // for `steer`, `follow_up`, and busy `prompt`, hitting real `steer` vs `follow` queues.
-                for (method, queue_key, expected_text, params) in [
-                    (methods::STEER, "steer", "committed-steer", json!({ "text": "committed-steer" })),
-                    (methods::FOLLOW_UP, "follow", "committed-follow", json!({ "text": "committed-follow" })),
-                    (methods::PROMPT, "follow", "committed-busy-prompt", json!({ "text": "committed-busy-prompt" })),
+                // for `agent.steer` and busy `agent.prompt`, hitting real `steer` vs `follow` queues.
+                for (method, queue_key, expected_text, input_val) in [
+                    ("agent.steer", "steer", "committed-steer", "committed-steer"),
+                    ("agent.prompt", "follow", "committed-follow", "committed-follow"),
+                    ("agent.prompt", "follow", "committed-busy-prompt", "committed-busy-prompt"),
                 ] {
                     let g = setup_gated_host(false, true).await;
                     let turn_task = start_busy_turn(&g).await;
+                    let sid = super::super::call_service(&g.host, "session", "info", vec![]).await.unwrap()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let params = json!({ "session_id": sid, "input": input_val });
                     let (client, server) = tokio::io::duplex(65536);
                     let (sr, sw) = tokio::io::split(server);
                     let mut server_task =
@@ -2667,33 +2496,64 @@ pub(super) mod tests {
                 assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
 
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
-                let info = rpc_read_reply(&mut cr, 2).await;
-                let sid = info["result"]["session_id"].as_str().unwrap().to_string();
+                let info1 = rpc_read_reply(&mut cr, 2).await;
+                let sid1 = info1["result"]["session_id"].as_str().unwrap().to_string();
 
                 rpc_send(
                     &mut cw,
-                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hello-del","wait":true,"requestId":"r-del-ev"}}),
+                    json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid1,"input":"hello-del","request_id":"r-del-ev"}}),
                 )
                 .await;
-                let reply = rpc_read_reply(&mut cr, 3).await;
-                assert!(reply["result"]["turnId"].is_string(), "{reply}");
-                assert!(host.prompt_receipts.get(&sid, "r-del-ev").is_some());
-
-                host.prompt_receipts.insert("other-session-keep".into(), "r-other".into(), [0u8; 32], json!({"turnId":"t2"}));
-                host.kernel.emit_json("session/deleted", json!({ "session_id": sid })).await;
-
-                assert!(
-                    host.prompt_receipts.get(&sid, "r-del-ev").is_none(),
-                    "session/deleted listener in serve.rs must clear deleted session receipts"
-                );
-                assert!(
-                    host.prompt_receipts.get("other-session-keep", "r-other").is_some(),
-                    "session/deleted for one session must not clear another session's receipts"
-                );
-                host.prompt_receipts.remove_session("other-session-keep");
-
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}})).await;
+                let reply1 = rpc_read_reply(&mut cr, 3).await;
+                let turn1 = reply1["result"]["turn_id"].as_str().expect("turn_id").to_string();
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"agent.wait","params":{"session_id":sid1,"turn_id":turn1}})).await;
                 let _ = rpc_read_reply(&mut cr, 4).await;
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+                let info2 = rpc_read_reply(&mut cr, 5).await;
+                let sid2 = info2["result"]["session_id"].as_str().unwrap().to_string();
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":6,"method":"agent.prompt","params":{"session_id":sid2,"input":"hello-other","request_id":"r-other"}}),
+                )
+                .await;
+                let reply2 = rpc_read_reply(&mut cr, 6).await;
+                let turn2 = reply2["result"]["turn_id"].as_str().expect("turn_id").to_string();
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"agent.wait","params":{"session_id":sid2,"turn_id":turn2}})).await;
+                let _ = rpc_read_reply(&mut cr, 7).await;
+
+                // Deleting sid1 must not affect sid2's cached request_id receipt.
+                host.kernel.emit_json("session/deleted", json!({ "session_id": sid1 })).await;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":8,"method":"agent.prompt","params":{"session_id":sid2,"input":"hello-other-diff","request_id":"r-other"}}),
+                )
+                .await;
+                let keep_conflict = rpc_read_reply(&mut cr, 8).await;
+                assert_eq!(
+                    keep_conflict["error"]["data"]["code"], "request_id_conflict",
+                    "session/deleted for sid1 must not clear sid2 receipts: {keep_conflict}"
+                );
+
+                // Deleting sid2 must clear sid2's cached request_id receipt so reuse with new input succeeds.
+                host.kernel.emit_json("session/deleted", json!({ "session_id": sid2 })).await;
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":9,"method":"agent.prompt","params":{"session_id":sid2,"input":"hello-after-del","request_id":"r-other"}}),
+                )
+                .await;
+                let cleared_reply = rpc_read_reply(&mut cr, 9).await;
+                assert!(
+                    cleared_reply["result"]["turn_id"].is_string(),
+                    "session/deleted for sid2 must clear sid2 receipts: {cleared_reply}"
+                );
+                let turn_after = cleared_reply["result"]["turn_id"].as_str().unwrap().to_string();
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"agent.wait","params":{"session_id":sid2,"turn_id":turn_after}})).await;
+                let _ = rpc_read_reply(&mut cr, 10).await;
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"shutdown","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr, 11).await;
                 drop(cw);
                 drop(cr);
                 tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
@@ -2757,23 +2617,40 @@ mod envelope {
 const RELOAD_EXEMPT: &[&str] = &[
     methods::INITIALIZE,
     methods::SHUTDOWN,
-    methods::PROMPT,
-    methods::PROMPT_TRY,
-    methods::ABORT,
+    "agent.prompt",
+    "agent.cancel",
     "subagent.cancel",
     "cells.cancel",
     methods::STATE_GET,
     "status.get",
 ];
 
+fn agent_service_method<'a>(method: &str, params: &'a Option<J>) -> Option<&'a str> {
+    if method == methods::SERVICES_CALL
+        && params.as_ref().and_then(|p| p.get("service")).and_then(J::as_str) == Some("agent")
+    {
+        params.as_ref().and_then(|p| p.get("method")).and_then(J::as_str)
+    } else {
+        None
+    }
+}
+
+fn is_agent_service_work(method: &str, params: &Option<J>) -> bool {
+    matches!(
+        agent_service_method(method, params),
+        Some("prompt" | "steer" | "cancel" | "continue" | "update_queued" | "delete_queued")
+    )
+}
+
 /// Wait until no reload is in progress before `method` runs (not for [`RELOAD_EXEMPT`]); a
 /// cancelled request stops waiting with a cancelled error.
 async fn reload_settled(
     conn: &Rc<Conn>,
     method: &str,
+    params: &Option<J>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<(), proto::RpcError> {
-    if RELOAD_EXEMPT.contains(&method) {
+    if RELOAD_EXEMPT.contains(&method) || matches!(agent_service_method(method, params), Some("prompt" | "cancel")) {
         return Ok(());
     }
     tokio::select! {

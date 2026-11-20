@@ -252,14 +252,22 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(process.stdout.take().unwrap()), process.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
+    let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected approval"));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     for (path, should_exist) in [("root-plain.txt", true), ("root-human.txt", true), ("child-human.txt", true)] {
         let mut approvals = 0;
-        let response = rpc.call("prompt", json!({"text":"write exact file","wait":true}), |request| {
+        let start = rpc.call("agent.prompt", json!({"session_id": sid, "input": "write exact file"}), |request| {
             assert_eq!(request["method"], "approval.request", "{request}");
             approvals += 1;
             json!({"decision":"allow"})
         });
+        assert!(start.get("error").is_none(), "{start}");
+        let response =
+            rpc.call("agent.wait", json!({"session_id": sid, "turn_id": start["result"]["turn_id"]}), |request| {
+                assert_eq!(request["method"], "approval.request", "{request}");
+                approvals += 1;
+                json!({"decision":"allow"})
+            });
         assert!(response.get("error").is_none(), "{response}");
         assert_eq!(approvals, 1, "{path}: {response}");
         assert_eq!(home.path().join(path).exists(), should_exist, "{path}: {response}");

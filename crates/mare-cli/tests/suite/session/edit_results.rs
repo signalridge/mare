@@ -98,7 +98,7 @@ async fn an_older_session_with_full_texts_still_loads_views_and_undoes() {
         // loads: the result comes back with its texts, the file is not rewritten
         let (o, n): (String, String) = eval(
             &h,
-            r#"for _, m in ipairs(A:messages()) do
+            r#"for _, m in ipairs(A:list_messages().data) do
                  if m.role == "tool_result" then D = m.details return D.old, D.new end
                end"#,
         )

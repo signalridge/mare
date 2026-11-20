@@ -54,7 +54,8 @@ function M.create(ctx, cfg, S)
 	--- tool declarations — after a compaction the provider's number is void, and the estimate
 	--- alone must not leave those out
 	function m.measure(msgs)
-		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ctx.agent:messages()) + m.overhead()
+		local ag = ctx.agent --[[@as mare.AgentSpi]]
+		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
 		if not S.transaction and S.svc.usage and S.usage_version == S.version then
 			used = math.max(used, S.svc.usage:context_tokens() or 0)
 		end

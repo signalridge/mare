@@ -433,13 +433,13 @@ mod tests {
     // notification has already been consumed while waiting for the prompt reply.
     fn event_and_reply_in_order(event_first: bool) {
         let event = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"agent/tool-start"}}"#;
-        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"started":true}}"#;
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"started"}}"#;
         let (first, second) = if event_first { (event, reply) } else { (reply, event) };
         let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
         let child =
             Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut client = RpcClient::from_child(child);
-        assert_eq!(client.call("prompt", json!({}))["started"], true);
+        assert_eq!(client.call("agent.prompt", json!({}))["status"], "started");
         assert_eq!(client.wait_event("agent/tool-start")["type"], "agent/tool-start");
         client.wait_exit();
     }

@@ -208,7 +208,8 @@ return {
 				return nil, "Session switch in progress; retry /side afterwards"
 			end
 			local owner_id = session_id()
-			local agent_msgs = ctx.agent:messages() or {}
+			local agent_spi = ctx.agent --[[@as mare.AgentSpi]]
+			local agent_msgs = agent_spi:messages() or {}
 			local sess_spi = sess --[[@as mare.SessionSpi]]
 			local snap_ctx = sess_spi:snapshot_context({
 				session_id = owner_id,

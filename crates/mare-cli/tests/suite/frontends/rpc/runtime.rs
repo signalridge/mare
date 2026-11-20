@@ -264,8 +264,15 @@ fn rpc_jobs_list_read_background_and_kill() {
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
-    let prompt_res = rpc.call("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
+    let session_id = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    let prompt_start =
+        rpc.call("agent.prompt", json!({ "session_id": session_id, "input": "start job" }), |_| json!(null));
+    assert!(prompt_start.get("error").is_none(), "{prompt_start}");
+    let prompt_res = rpc.call(
+        "agent.wait",
+        json!({ "session_id": session_id, "turn_id": prompt_start["result"]["turn_id"] }),
+        |_| json!(null),
+    );
     assert!(prompt_res.get("error").is_none(), "{prompt_res}");
 
     let listed = rpc.call("jobs.list", json!({ "session_id": session_id }), |_| json!(null));
@@ -332,8 +339,9 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         root.path(),
     );
     let init = client.call("initialize", json!({ "capabilities": {} }));
-    let session_id = init["session_id"].as_str().unwrap().to_string();
-    client.call("prompt", json!({ "text": "start job", "wait": true }));
+    let session_id = init["session_id"].as_str().expect("session_id").to_string();
+    let p_start = client.call("agent.prompt", json!({ "session_id": session_id, "input": "start job" }));
+    client.call("agent.wait", json!({ "session_id": session_id, "turn_id": p_start["turn_id"] }));
 
     // Prefix wildcard `"jobs.*"` grants nothing under exact-name authorization.
     {
@@ -683,7 +691,11 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({"capabilities": {"approvals": true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let rid = rpc.request("prompt", json!({"text": "go", "wait": true}));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    let start_res =
+        rpc.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| panic!("unexpected callback"));
+    assert!(start_res.get("error").is_none(), "{start_res}");
+    let rid = rpc.request("agent.wait", json!({"session_id": sid, "turn_id": start_res["result"]["turn_id"]}));
     let mut saw_approval = false;
     loop {
         let m = rpc.read();
@@ -846,7 +858,13 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     assert!(!svc_text.contains(SECRET), "RPC service result leaked plaintext: {svc_res}");
     assert!(svc_text.contains("[[mare-value:"), "expected projection placeholder in RPC result: {svc_res}");
 
-    let prompt_res = rpc.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+    let prompt_start = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "hi" }), |_| json!(null));
+    assert!(prompt_start.get("error").is_none(), "{prompt_start}");
+    let prompt_res =
+        rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": prompt_start["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
     assert!(prompt_res.get("error").is_none(), "{prompt_res}");
     assert!(rpc.call("shutdown", json!({}), |_| json!(null)).get("error").is_none());
     let msgs: Vec<serde_json::Value> = rpc.into_messages().collect();

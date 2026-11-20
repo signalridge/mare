@@ -43,6 +43,7 @@ local CONTRACT = {
 		reload_generation = method(
 			"the running (or latest) reload's generation: one more per plugin reload and per config row update"
 		),
+		session_epoch = method("the current event stream session epoch", {}, {}, "peer"),
 	},
 }
 
@@ -93,6 +94,10 @@ return function(prims, Service)
 
 	function Kernel:reload_generation()
 		return prims.reload.generation()
+	end
+
+	function Kernel:session_epoch()
+		return k.session_epoch()
 	end
 
 	return Kernel

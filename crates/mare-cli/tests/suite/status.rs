@@ -318,7 +318,8 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let init =
         rpc.call("initialize", json!({ "protocolVersion": "2.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
-    let id = rpc.request("prompt", json!({ "text": "go" }));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     let (mut states, mut seqs, mut done) = (vec![], vec![], false);
     while !(done && states.last().is_some_and(|s: &String| s == "idle")) {
         let m = rpc.read();

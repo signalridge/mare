@@ -73,9 +73,17 @@ async fn approvals_turned_on_twice_ask_the_host_once() {
             let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let (host, server_task, mut cr, mut cw) = start(dir.path(), json!([turn("ran"), {"text": "done"}])).await;
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             initialize(&mut cr, &mut cw, 1, true).await;
             initialize(&mut cr, &mut cw, 2, true).await;
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"go"}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
             let mut asked = 0;
             loop {
                 let m = next(&mut cr, "the approved turn's end").await;
@@ -107,13 +115,21 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
             let (host, server_task, mut cr, mut cw) = start(dir.path(), script).await;
             let before = approval_voters(&host);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             initialize(&mut cr, &mut cw, 1, true).await;
             assert_eq!(
                 approval_voters(&host),
                 [before[0] + 1, before[1] + 1],
                 "approvals=true must register one voter per point"
             );
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
             let ask = loop {
                 let m = next(&mut cr, "approval.request").await;
                 if m["method"] == "approval.request" {
@@ -144,7 +160,11 @@ async fn approvals_turned_off_end_the_pending_request_and_ask_no_more() {
             assert_eq!(approval_voters(&host), before, "approvals=false left the host's approval voters registered");
 
             // and the next approval is decided without asking the host
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"text":"again"}})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"agent.prompt","params":{"session_id":sid,"input":"again"}}),
+            )
+            .await;
             let mut decided = false;
             loop {
                 let m = next(&mut cr, "the second turn's end").await;
@@ -174,11 +194,19 @@ async fn answerer_lease_replacement_revokes_previous_answerer_and_cancels_pendin
             let (host, task1, mut cr1, mut cw1) = start(dir.path(), script).await;
             let before = approval_voters(&host);
 
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             initialize(&mut cr1, &mut cw1, 1, true).await;
             assert_eq!(approval_voters(&host), [before[0] + 1, before[1] + 1]);
 
             // Turn 1 asks conn1 for approval and waits on conn1's response.
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
             let ask1 = loop {
                 let m = next(&mut cr1, "conn1 approval.request").await;
                 if m["method"] == "approval.request" {
@@ -215,17 +243,29 @@ async fn answerer_lease_replacement_revokes_previous_answerer_and_cancels_pendin
             // Subsequent approvals go to conn2, not conn1.
             rpc_send(
                 &mut cw2,
-                json!({"jsonrpc":"2.0","id":11,"method":"prompt","params":{"text":"second","wait":true}}),
+                json!({"jsonrpc":"2.0","id":11,"method":"agent.prompt","params":{"session_id":sid,"input":"second"}}),
             )
             .await;
             let mut asked_on_2 = 0;
+            let mut wait_sent = false;
             loop {
                 let m = next(&mut cr2, "conn2 approval.request and turn2 response").await;
+                if m["id"] == 11 && !wait_sent {
+                    assert!(m["error"].is_null(), "{m}");
+                    let tid = m["result"]["turn_id"].as_str().unwrap();
+                    rpc_send(
+                        &mut cw2,
+                        json!({"jsonrpc":"2.0","id":12,"method":"agent.wait","params":{"session_id":sid,"turn_id":tid}}),
+                    )
+                    .await;
+                    wait_sent = true;
+                    continue;
+                }
                 if m["method"] == "approval.request" {
                     asked_on_2 += 1;
                     rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
                 }
-                if m["id"] == 11 {
+                if m["id"] == 12 {
                     break;
                 }
             }
@@ -251,6 +291,10 @@ async fn approval_request_aborts_without_sending_when_taken_over_during_flush_ev
             let dir = tempfile::tempdir().unwrap();
             let script = json!([turn("first"), {"text": "done"}, turn("second"), {"text": "done"}]);
             let (host, task1, mut cr1, mut cw1) = start(dir.path(), script).await;
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             initialize(&mut cr1, &mut cw1, 1, true).await;
 
             struct BarrierReset;
@@ -263,7 +307,11 @@ async fn approval_request_aborts_without_sending_when_taken_over_during_flush_ev
             let (barrier_entered, barrier_release) = super::forward_approvals::tests::arm_flush_gate();
 
             // Trigger prompt on conn1; conn1 suspends inside flush_events().await after the pre-await check.
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
             tokio::time::timeout(Duration::from_secs(5), barrier_entered)
                 .await
                 .expect("conn1 must pause inside flush_events()")
@@ -305,17 +353,29 @@ async fn approval_request_aborts_without_sending_when_taken_over_during_flush_ev
             // New owner conn2 still handles subsequent approvals normally.
             rpc_send(
                 &mut cw2,
-                json!({"jsonrpc":"2.0","id":11,"method":"prompt","params":{"text":"second","wait":true}}),
+                json!({"jsonrpc":"2.0","id":11,"method":"agent.prompt","params":{"session_id":sid,"input":"second"}}),
             )
             .await;
             let mut asked_on_2 = 0;
+            let mut wait_sent = false;
             loop {
                 let m = next(&mut cr2, "conn2 approval.request and turn2 response").await;
+                if m["id"] == 11 && !wait_sent {
+                    assert!(m["error"].is_null(), "{m}");
+                    let tid = m["result"]["turn_id"].as_str().unwrap();
+                    rpc_send(
+                        &mut cw2,
+                        json!({"jsonrpc":"2.0","id":12,"method":"agent.wait","params":{"session_id":sid,"turn_id":tid}}),
+                    )
+                    .await;
+                    wait_sent = true;
+                    continue;
+                }
                 if m["method"] == "approval.request" {
                     asked_on_2 += 1;
                     rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
                 }
-                if m["id"] == 11 {
+                if m["id"] == 12 {
                     break;
                 }
             }
@@ -362,8 +422,16 @@ async fn answerer_disconnect_fails_pending_approval_closed_without_transferring_
             initialize(&mut cr_ans, &mut cw_ans, 10, true).await;
             assert!(host.answerer.holder().is_some());
 
-            // Start a turn on primary (with wait=false); approval.request lands on secondary Answerer.
-            rpc_send(&mut cw_primary, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go"}})).await;
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            // Start a turn on primary; approval.request lands on secondary Answerer.
+            rpc_send(
+                &mut cw_primary,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
             let ask = loop {
                 let m = next(&mut cr_ans, "answerer approval.request").await;
                 if m["method"] == "approval.request" {
@@ -443,18 +511,34 @@ async fn peer_initialize_cannot_preempt_or_interfere_with_owner_answerer() {
             assert_eq!(caps["elicitation"], false);
             assert_eq!(host.answerer.holder(), Some(holder_before), "Peer initialize must not touch AnswererSlot");
 
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             // Owner still receives and approves the prompt's approval.request.
             rpc_send(
                 &mut cw_owner,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"go","wait":true}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
             )
             .await;
+            let mut wait_sent = false;
             loop {
                 let m = next(&mut cr_owner, "owner approval and turn end").await;
+                if m["id"] == 2 && !wait_sent {
+                    assert!(m["error"].is_null(), "{m}");
+                    let tid = m["result"]["turn_id"].as_str().unwrap();
+                    rpc_send(
+                        &mut cw_owner,
+                        json!({"jsonrpc":"2.0","id":3,"method":"agent.wait","params":{"session_id":sid,"turn_id":tid}}),
+                    )
+                    .await;
+                    wait_sent = true;
+                    continue;
+                }
                 if m["method"] == "approval.request" {
                     rpc_send(&mut cw_owner, json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"allow"}})).await;
                 }
-                if m["id"] == 2 {
+                if m["id"] == 3 {
                     break;
                 }
             }

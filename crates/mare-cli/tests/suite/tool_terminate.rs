@@ -24,7 +24,7 @@ async fn turns(calls: serde_json::Value, extra: &str) -> i64 {
     let env = TestEnv::new().await;
     let h = env.host().faux(script(calls)).no_session().build().await;
     expose(&h);
-    let turns: i64 = eval(&h, &format!("{TOOLS}\n{extra}\nA:prompt(nil, 'go')\nreturn TURNS")).await;
+    let turns: i64 = eval(&h, &format!("{TOOLS}\n{extra}\nA:wait(A:prompt('go').turn_id)\nreturn TURNS")).await;
     h.shutdown().await;
     turns
 }

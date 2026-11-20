@@ -7,7 +7,11 @@ use super::*;
 /// One prompt: answers each `callback.call` with a deny (recording its arguments) and collects the
 /// `agent/tool-result` events until the prompt's reply.
 fn turn_denied(s: &mut Session) -> (Vec<Value>, Vec<Value>) {
-    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let info = s.primary.call("state.get", json!({}), |_| json!(null));
+    let sid = info["result"]["session_id"].as_str().unwrap().to_string();
+    let started = s.primary.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = s.primary.request("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }));
     let (mut calls, mut results) = (Vec::new(), Vec::new());
     loop {
         let m = s.primary.read();

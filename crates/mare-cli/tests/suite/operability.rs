@@ -196,7 +196,7 @@ async fn pasted_images_are_stored_as_session_attachments() {
         expose(&h);
         let back: String = eval(
             &h,
-            r#"for _, m in ipairs(A:messages()) do
+            r#"for _, m in ipairs(A:list_messages().data) do
                  for _, b in ipairs(m.content) do if b.type == "image" then return b.data end end
                end
                return "none""#,
@@ -269,7 +269,7 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
                  { role = "assistant", content = { { type = "text", text = "new answer" } } },
                }
                local res = K:run("summarize the branch", { summarize_only = true, messages = msgs })
-               return res.summary, res.dropped, #A:messages()"#,
+               return res.summary, res.dropped, #A:list_messages().data"#,
         )
         .await;
         assert!(summary.contains("BRANCH-SUMMARY"), "{summary}");
@@ -297,7 +297,7 @@ async fn branch_summary_rejects_a_tool_call_without_its_result() {
                  { role = "assistant", content = {{ type = "tool_call", id = "missing-result", name = "read", arguments = {} }} },
                }
                local ok, res = pcall(K.run, K, "summarize", { summarize_only = true, messages = msgs })
-               return ok and res.summary ~= nil, ok and "" or res.message, (not ok and res.data and res.data.kind) or "", n, #A:messages()"#,
+               return ok and res.summary ~= nil, ok and "" or res.message, (not ok and res.data and res.data.kind) or "", n, #A:list_messages().data"#,
         )
         .await;
         assert!(!summary && error.contains("missing-result") && kind == "invalid_history", "{error}: {kind}");
@@ -329,7 +329,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
                local ok1, r1 = pcall(K.run, K, "summarize", { summarize_only = true, messages = msgs })
                t:wait()
                local next_res = K:run("summarize", { summarize_only = true, messages = msgs })
-               return ok1 and r1.summary ~= nil, tostring(not ok1 and r1.data and r1.data.kind or ""), event.handled == true, tostring(next_res.summary), #A:messages()"#,
+               return ok1 and r1.summary ~= nil, tostring(not ok1 and r1.data and r1.data.kind or ""), event.handled == true, tostring(next_res.summary), #A:list_messages().data"#,
         )
         .await;
         assert!(!first && kind == "cancelled" && handled, "{first} {kind} {handled}");

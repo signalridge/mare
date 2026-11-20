@@ -754,7 +754,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 t.key(KeyCode::Enter,Modifiers::NONE);
                 t.until("queued input",|screen|screen.contains(text)).await;
             }
-            let before:String=eval(&t.vt.host,"local q=A:queued().follow;return q[1].id..','..q[2].id").await;
+            let before:String=eval(&t.vt.host,"local q=A:list_queue().data;return q[1].input_id..','..q[2].input_id").await;
             exec(&t.vt.host,"MENU_PENDING=true").await;
             t.key(KeyCode::Enter,Modifiers::NONE);
             t.until("queue menu",|screen|screen.contains("Steer now") && screen.contains("Interrupt and send")).await;
@@ -763,9 +763,9 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             exec(&t.vt.host,"MOVED:recv()").await;
             if selection==1 {
                 t.until("both steering entries",|screen|screen.matches("(steering)").count()==2).await;
-                let after:String=eval(&t.vt.host,"local q=A:queued();assert(#q.follow==0 and #q.steer==2);return q.steer[1].id..','..q.steer[2].id").await;
+                let after:String=eval(&t.vt.host,"local q=A:list_queue().data;assert(#q==2 and q[1].lane=='steer' and q[2].lane=='steer');return q[1].input_id..','..q[2].input_id").await;
                 assert_eq!(after,before,"Steer now must move the whole batch without replacing identities");
-                exec(&t.vt.host,"A:abort({keep_inbox=true});RELEASE:send(true)").await;
+                exec(&t.vt.host,"A:cancel({clear_queue=false});RELEASE:send(true)").await;
                 t.until_vt("cancelled held turn",|t|!t.vt.busy()).await;
             } else {
                 exec(&t.vt.host,"RELEASE:send(true);CONSUME:recv()").await;
@@ -778,10 +778,10 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
             let h=t._env.host().resume().build().await;
             expose(&h);
             if selection==1 {
-                let after:String=eval(&h,"local q=A:queued().follow;assert(#q==2);return q[1].id..','..q[2].id").await;
+                let after:String=eval(&h,"local q=A:list_queue().data;assert(#q==2);return q[1].input_id..','..q[2].input_id").await;
                 assert_eq!(after,before,"every moved item survives restart");
             } else {
-                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages()) do if m._queue_id then n=n+1 end end;return #A:queued().follow,n").await;
+                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:list_messages().data) do if m._queue_id then n=n+1 end end;return #A:list_queue().data,n").await;
                 assert_eq!((queued,delivered),(0,2),"sent menu inputs never replay after restart");
             }
             h.shutdown().await;

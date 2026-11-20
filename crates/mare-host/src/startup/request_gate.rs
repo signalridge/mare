@@ -104,9 +104,17 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         lua.create_function(move |lua, id: Option<String>| {
             if let Some(host) = weak.upgrade() {
                 mare_binding::peers::session_cell(lua).set(id.clone());
-                host.kernel.switch_session_identity(id);
+                let epoch = host.kernel.switch_session_identity(id);
                 host.sync_net_origin();
+                return Ok(Some(epoch));
             }
+            Ok(None)
+        })?,
+    )?;
+    host.kernel.register_host_internal(
+        "mark_committed",
+        lua.create_function(|_, ()| {
+            mare_kernel::mark_service_call_committed();
             Ok(())
         })?,
     )?;

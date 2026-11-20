@@ -107,7 +107,7 @@ async fn an_abort_during_turn_stopping_ends_the_run_interrupted() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
         expose(&h);
-        exec(&h, r#"C.cordis:on("agent/turn-stopping", function() A:abort({ cause = "hook" }) end)"#).await;
+        exec(&h, r#"C.cordis:on("agent/turn-stopping", function() A:cancel() end)"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         assert_eq!(res["termination_reason"], "interrupted", "{res}");
@@ -198,7 +198,7 @@ async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
         assert_ne!(res["text"], "must not retry with a larger context");
         let (attempts, committed): (i64, i64) = eval(
             &h,
-            "local n = 0; for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end; return COMPACT_ATTEMPTS, n",
+            "local n = 0; for _, m in ipairs(A:list_messages().data) do if m.compaction then n = n + 1 end end; return COMPACT_ATTEMPTS, n",
         )
         .await;
         assert_eq!(attempts, 1, "a nonshrinking full-range summary must stop immediately");
@@ -441,14 +441,14 @@ async fn follow_up_runs_after_the_current_turn() {
         wait_until(WAIT_SECS, "follow-up turn", || {
             let h = h.clone();
             async move {
-                let last: String = eval(&h, "local m = A:messages(); local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;
+                let last: String = eval(&h, "local m = A:list_messages().data; local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;
                 last == "assistant:follow answer" && !h.is_busy().await
             }
         })
         .await;
         let order: String = eval(
             &h,
-            r#"local t = {} for _, m in ipairs(A:messages()) do if m.role == "user" then t[#t + 1] = m.content[1].text end end
+            r#"local t = {} for _, m in ipairs(A:list_messages().data) do if m.role == "user" then t[#t + 1] = m.content[1].text end end
                return table.concat(t, "|")"#,
         )
         .await;
@@ -722,7 +722,11 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
         .await;
         let pending: String = eval(&h, "local p = A:pending_request() return p and p.id or ''").await;
         assert_eq!(pending, id, "resume picks up the interrupted request");
-        let res: String = eval(&h, "local r = A:continue() return tostring(r.error)").await;
+        let res: String = eval(
+            &h,
+            "local s = A:continue(); local r = s.turn_id and A:wait(s.turn_id) or s; return tostring(r.error)",
+        )
+        .await;
         assert_eq!(res, "nil", "the retry succeeded");
         let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
         assert_eq!(fp, format!("req:{id}"), "the retry reuses the request id");
@@ -751,13 +755,23 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             &h,
             r#"
             local out = {}
-            out.idle_ok, out.idle_reason = A:abort_turn({ turn_id = "t-none" })
-            out.bad_args = not pcall(A.abort_turn, A, {})
+            local idle_cancel = A:cancel({ turn_id = "t-none", clear_queue = false })
+            out.idle_has_turn_id = idle_cancel.turn_id ~= nil
+            out.bad_args = not pcall(A.cancel, A, { turn_id = "" })
             local at_commit_tx, at_commit_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
-            local done_tx, done_rx = mare.task.channel()
             local delivered = 0
             C.cordis:on("agent/turn-start", function() delivered = delivered + 1 end)
+            local start_tx, start_rx = mare.task.channel()
+            local go_tx, go_rx = mare.task.channel()
+            local gated = false
+            C.cordis:on("agent/start", function()
+                if not gated then
+                    gated = true
+                    start_tx:send(true)
+                    go_rx:recv()
+                end
+            end)
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
                     if m._queue_id then
@@ -767,19 +781,24 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
                     end
                 end
             end)
-            assert(A:follow_up("keep me"))
-            local run = mare.task.spawn(function() done_tx:send(A:prompt("go")) end)
+            local started = A:prompt("go")
+            assert(start_rx:recv())
+            assert(A:prompt("keep me", { when_busy = "queue" }).status == "queued")
+            go_tx:send(true)
             assert(at_commit_rx:recv())
-            local turn_id = A:state().turn_id
-            out.wrong_ok, out.wrong_reason = A:abort_turn({ turn_id = "t-other" })
-            out.busy_after_wrong = A:busy()
-            out.right_ok = A:abort_turn({ turn_id = turn_id })
+            local turn_id = A:get().turn_id
+            local wrong_cancel = A:cancel({ turn_id = "t-other", clear_queue = false })
+            out.wrong_has_turn_id = wrong_cancel.turn_id ~= nil
+            out.busy_after_wrong = A:get().busy
+            local right_cancel = A:cancel({ turn_id = turn_id, clear_queue = false })
+            out.right_turn_id = right_cancel.turn_id
+            out.expected_turn_id = turn_id
             release_tx:send(true)
-            run:wait()
-            out.result_error = done_rx:recv().error
-            out.stale_ok, out.stale_reason = A:abort_turn({ turn_id = turn_id })
-            local q = A:queued()
-            out.follow = q.follow and q.follow[1] and q.follow[1].text or ""
+            out.result_error = A:wait(started.turn_id).error
+            local stale_cancel = A:cancel({ turn_id = turn_id, clear_queue = false })
+            out.stale_has_turn_id = stale_cancel.turn_id ~= nil
+            local q = A:list_queue().data
+            out.follow = q[1] and q[1].text or ""
             out.delivered = delivered
             return mare.json.encode(out)
         "#,
@@ -788,16 +807,13 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
         .parse()
         .unwrap();
         h.shutdown().await;
-        assert_eq!(r["idle_ok"], false, "{r}");
-        assert_eq!(r["idle_reason"], "no active turn to interrupt", "{r}");
+        assert_eq!(r["idle_has_turn_id"], false, "{r}");
         assert_eq!(r["bad_args"], true, "{r}");
-        assert_eq!(r["wrong_ok"], false, "{r}");
-        assert!(r["wrong_reason"].as_str().unwrap().starts_with("expected active turn id t-other but found "), "{r}");
+        assert_eq!(r["wrong_has_turn_id"], false, "{r}");
         assert_eq!(r["busy_after_wrong"], true, "a stale id leaves the turn running: {r}");
-        assert_eq!(r["right_ok"], true, "{r}");
+        assert_eq!(r["right_turn_id"], r["expected_turn_id"], "{r}");
         assert_eq!(r["result_error"], "aborted", "{r}");
-        assert_eq!(r["stale_ok"], false, "a finished turn is refused: {r}");
-        assert_eq!(r["stale_reason"], "no active turn to interrupt", "{r}");
+        assert_eq!(r["stale_has_turn_id"], false, "a finished turn returns empty turn_id: {r}");
         assert_eq!(r["follow"], "keep me", "queued input stays: {r}");
         assert_eq!(r["delivered"], 1, "the queued follow-up did not run: {r}");
     })
@@ -858,10 +874,11 @@ async fn duplicate_provider_call_ids_are_rewritten_and_kept_as_provider_call_id(
                 end,
             })
             llm:set_model("dup-call-id-probe/m1")
-            local res = A:prompt("go")
+            local started = A:prompt("go")
+            local res = A:wait(started.turn_id)
             assert(res and not res.error, tostring(res and res.error))
             return mare.json.encode({
-                messages = A:messages(),
+                messages = A:list_messages().data,
                 path = C.cordis:get("session"):info().path,
             })
         "#,

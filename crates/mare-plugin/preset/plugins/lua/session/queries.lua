@@ -10,6 +10,7 @@ return function(D)
 		return {
 			id = S.id,
 			generation = S.generation,
+			session_epoch = ctx.kernel:session_epoch(),
 			path = S.path,
 			-- where the file is (or will be, from the first message on): fixed per session,
 			-- so files kept next to it (snapshot journal) can be placed before it exists
@@ -178,7 +179,7 @@ return function(D)
 			parent_session_id = S.parent_session,
 			leaf_id = S.leaf,
 			loaded = true,
-			status = (ctx.agent and ctx.agent:busy()) and "busy" or "idle",
+			status = (ctx.agent and ctx.agent:activity().busy) and "busy" or "idle",
 			ephemeral = disabled == true,
 			archived = archived,
 			created_at = created,
@@ -427,7 +428,7 @@ return function(D)
 					parent_session_id = parent_id,
 					leaf_id = is_loaded and S.leaf or nil,
 					loaded = is_loaded,
-					status = is_loaded and ((ctx.agent and ctx.agent:busy()) and "busy" or "idle") or nil,
+					status = is_loaded and ((ctx.agent and ctx.agent:activity().busy) and "busy" or "idle") or nil,
 					ephemeral = is_loaded and (disabled == true) or nil,
 					archived = is_arch,
 					created_at = created,

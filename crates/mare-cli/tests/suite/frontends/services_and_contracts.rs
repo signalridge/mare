@@ -1075,7 +1075,7 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config")).unwrap();
-    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.queue_list\" } } }\n")
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { \"agent.list_queue\" } } }\n")
         .unwrap();
     let script = root.path().join("faux.json");
     std::fs::write(&script, r#"[{"text":"busy done"}]"#).unwrap();
@@ -1102,64 +1102,67 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
     client.call("events.subscribe", json!({ "include": ["agent/*"] }));
 
-    let prompt = client.call("prompt", json!({ "text": "busy turn", "wait": false }));
-    assert_eq!(prompt["started"], true, "{prompt}");
+    let prompt = client.call("agent.prompt", json!({ "session_id": session, "input": "busy turn" }));
+    assert_eq!(prompt["status"], "started", "{prompt}");
     while held_hook.borrow().is_none() {
         let msg = client.read();
         client.dispatch(msg);
     }
 
     let queued = client.call(
-        "prompt",
-        json!({ "text": "queued follow-up", "attachments": [{ "mime": "image/png", "data": "AQID" }] }),
+        "agent.prompt",
+        json!({
+            "session_id": session,
+            "when_busy": "queue",
+            "input": [
+                { "type": "text", "text": "queued follow-up" },
+                { "type": "image", "mime": "image/png", "data": "AQID" }
+            ]
+        }),
     );
-    assert_eq!(queued["queued"], true, "{queued}");
+    assert_eq!(queued["status"], "queued", "{queued}");
     client.wait_event("agent/queue");
-    client.call("steer", json!({ "text": "queued steer" }));
+    client.call("agent.steer", json!({ "session_id": session, "input": "queued steer" }));
     client.wait_event("agent/queue");
 
-    let listed = client.call("agent.queue_list", json!({ "session_id": session }));
-    assert!(!listed.to_string().contains("AQID"), "queue_list must not include image bytes: {listed}");
+    let listed = client.call("agent.list_queue", json!({ "session_id": session }));
+    assert!(!listed.to_string().contains("AQID"), "list_queue must not include image bytes: {listed}");
     let items = listed["data"].as_array().expect("data array");
     assert_eq!(items.len(), 2, "{listed}");
-    assert_eq!(items[0]["delivery"], "steer", "{listed}");
+    assert_eq!(items[0]["lane"], "steer", "{listed}");
     assert_eq!(items[0]["text"], "queued steer", "{listed}");
-    assert_eq!(items[1]["delivery"], "follow_up", "{listed}");
+    assert_eq!(items[1]["lane"], "follow_up", "{listed}");
     assert_eq!(items[1]["text"], "queued follow-up", "{listed}");
     assert_eq!(items[1]["images"][0]["mime"], "image/png", "{listed}");
-    let steer_id = items[0]["id"].as_str().unwrap().to_string();
-    let follow_id = items[1]["id"].as_str().unwrap().to_string();
+    let steer_id = items[0]["input_id"].as_str().unwrap().to_string();
+    let follow_id = items[1]["input_id"].as_str().unwrap().to_string();
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
-    let peer_list = peer.call("agent.queue_list", json!({ "session_id": session }));
+    let peer_list = peer.call("agent.list_queue", json!({ "session_id": session }));
     assert_eq!(peer_list["result"]["data"].as_array().map(Vec::len), Some(2), "{peer_list}");
-    let denied_remove = peer.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
+    let denied_remove = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
     assert_eq!(denied_remove["error"]["data"]["code"], "denied", "{denied_remove}");
-    let denied_clear = peer.call("agent.queue_clear", json!({ "session_id": session }));
+    let denied_clear = peer.call("agent.cancel", json!({ "session_id": session }));
     assert_eq!(denied_clear["error"]["data"]["code"], "denied", "{denied_clear}");
 
-    let removed = client.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
-    assert_eq!(removed["id"], follow_id, "{removed}");
-    assert_eq!(removed["delivery"], "follow_up", "{removed}");
-    assert_eq!(removed["images"][0]["mime"], "image/png", "{removed}");
-    assert!(!removed.to_string().contains("AQID"), "{removed}");
+    client.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
     let queue_ev = client.wait_event("agent/queue");
     assert_eq!(queue_ev["data"]["follow"].as_array().map(Vec::len), Some(0), "{queue_ev}");
 
-    let after_remove = client.call("agent.queue_list", json!({ "session_id": session }));
+    let after_remove = client.call("agent.list_queue", json!({ "session_id": session }));
     assert_eq!(after_remove["data"].as_array().map(Vec::len), Some(1), "{after_remove}");
-    assert_eq!(after_remove["data"][0]["id"], steer_id, "{after_remove}");
+    assert_eq!(after_remove["data"][0]["input_id"], steer_id, "{after_remove}");
 
-    let unknown = client.call_err("agent.queue_remove", json!({ "session_id": session, "id": "missing-id" }));
-    assert!(unknown.to_string().contains("queue_item_not_found"), "{unknown}");
+    let unknown = client.call_err("agent.delete_queued", json!({ "session_id": session, "input_id": "missing-id" }));
+    assert_eq!(unknown["data"]["code"], "agent.unknown_input", "{unknown}");
 
-    let cleared = client.call("agent.queue_clear", json!({ "session_id": session }));
-    assert_eq!(cleared["cancelled"].as_array().map(Vec::len), Some(1), "{cleared}");
-    assert_eq!(cleared["cancelled"][0]["id"], steer_id, "{cleared}");
+    let cleared = client.call("agent.cancel", json!({ "session_id": session }));
+    assert_eq!(cleared["removed"].as_array().map(Vec::len), Some(1), "{cleared}");
+    assert_eq!(cleared["removed"][0]["input_id"], steer_id, "{cleared}");
     let clear_ev = client.wait_event("agent/queue");
     assert_eq!(clear_ev["data"]["steer"].as_array().map(Vec::len), Some(0), "{clear_ev}");
-    assert_eq!(client.call("agent.queue_list", json!({ "session_id": session }))["data"], json!([]));
+    assert_eq!(client.call("agent.list_queue", json!({ "session_id": session }))["data"], json!([]));
 
     let held_id = held_hook.borrow_mut().take().unwrap();
     client.send(json!({ "id": held_id, "result": { "value": { "decision": "allow" } } }));
@@ -1837,9 +1840,11 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     // 4. `turn_id` propagation during an active turn.
     *mode.lock().unwrap() = "ok";
     seen_calls.lock().unwrap().clear();
-    let prompt_res = client.call("prompt", json!({ "text": "go", "wait": true }));
-    let turn_id = prompt_res["turnId"].clone();
+    let sid = client.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
+    let prompt_res = client.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+    let turn_id = prompt_res["turn_id"].clone();
     assert!(turn_id.is_string(), "{prompt_res}");
+    client.call("agent.wait", json!({ "session_id": sid, "turn_id": turn_id }));
     {
         let calls = seen_calls.lock().unwrap();
         let turn_cb = calls.iter().find(|c| c["params"]["arguments"]["name"] == "from-turn").unwrap();
@@ -2043,7 +2048,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(
         home.join("config/init.lua"),
-        "mare.setup { peer = { allow = { 'hooks.subscribe', 'prompt' } }, public_events = { 'tool/before' } }",
+        "mare.setup { peer = { allow = { 'hooks.subscribe', 'agent.prompt' } }, public_events = { 'tool/before' } }",
     )
     .unwrap();
     let faux = root.path().join("faux.json");
@@ -2078,6 +2083,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
 
     // Re-initialize with capabilities.callbacks = true.
     let init1 = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let sid = init1["session_id"].as_str().expect("session_id").to_string();
 
     // Old mode/batch methods and hook.call reverse method are gone from schema.
     let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
@@ -2137,7 +2143,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         }
         false
     }));
-    let _ = client.call("prompt", json!({ "text": "step 1", "wait": true }));
+    let p1 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 1" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p1["turn_id"] }));
     assert!(seen_status.load(std::sync::atomic::Ordering::SeqCst) >= 1, "emit hook did not receive callback.call");
     assert!(seen_build.load(std::sync::atomic::Ordering::SeqCst) >= 1, "waterfall hook did not receive callback.call");
 
@@ -2146,7 +2153,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     assert_eq!(client.call("registrations.release", json!({ "registration_id": build_reg }))["removed"], json!(true));
     let before_rel =
         (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst));
-    let _ = client.call("prompt", json!({ "text": "step 2", "wait": true }));
+    let p2 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 2" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p2["turn_id"] }));
     assert_eq!(
         (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst),),
         before_rel,
@@ -2173,7 +2181,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
             .to_string();
     client.on_method = None;
     let disconnect_started = std::time::Instant::now();
-    let denied_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
+    let p3 = client.call("agent.prompt", json!({ "session_id": sid, "input": "step 3" }));
+    let denied_req = client.request("agent.wait", json!({ "session_id": sid, "turn_id": p3["turn_id"] }));
     loop {
         let msg = client.read();
         if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
@@ -2193,7 +2202,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         disconnect_started.elapsed()
     );
     assert!(res.is_object(), "{res}");
-    let tool_err = res["result"]["messages"]
+    let tool_err = res["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -2202,7 +2211,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     assert_eq!(tool_err["is_error"], json!(true), "disconnected voter must deny read: {tool_err}");
     assert!(!res.to_string().contains("hello"), "a.txt leaked past tool/before: {res}");
     assert!(
-        !client.events.iter().filter(|ev| ev["turn_id"] == res["turnId"]).any(|ev| ev.to_string().contains("hello")),
+        !client.events.iter().filter(|ev| ev["turn_id"] == res["turn_id"]).any(|ev| ev.to_string().contains("hello")),
         "a.txt leaked into step 3 events: {:?}",
         client.events
     );
@@ -2238,8 +2247,9 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     ]);
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    let _ = client
+    let init = client
         .call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 999_999_999u64 }));
+    let sid = init["session_id"].as_str().expect("session_id").to_string();
 
     // `timeout_ms <= 0` is rejected (`invalid_arguments`, schema minimum = 1).
     for bad in [0i64, -10] {
@@ -2268,9 +2278,10 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     }));
     client.call("events.subscribe", json!({ "include": ["agent/tool-end"] }));
     let t0 = std::time::Instant::now();
-    let res = client.call("prompt", json!({ "text": "read it", "wait": true }));
+    let p0 = client.call("agent.prompt", json!({ "session_id": sid, "input": "read it" }));
+    let res = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p0["turn_id"] }));
     assert!(t0.elapsed() < std::time::Duration::from_secs(3), "clamped policy timeout took {:?}", t0.elapsed());
-    let tool_err = res["result"]["messages"]
+    let tool_err = res["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -2292,13 +2303,14 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
             .unwrap()
             .to_string();
     let t_rw = std::time::Instant::now();
-    let res_rw = client.call("prompt", json!({ "text": "read rw", "wait": true }));
+    let p_rw = client.call("agent.prompt", json!({ "session_id": sid, "input": "read rw" }));
+    let res_rw = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_rw["turn_id"] }));
     assert!(
         t_rw.elapsed() < std::time::Duration::from_secs(3),
         "clamped tool/rewrite timeout took {:?}",
         t_rw.elapsed()
     );
-    let rw_tool_err = res_rw["result"]["messages"]
+    let rw_tool_err = res_rw["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -2318,7 +2330,8 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
             .unwrap()
             .to_string();
     let t1 = std::time::Instant::now();
-    let _ = client.call("prompt", json!({ "text": "trigger status", "wait": true }));
+    let p_bus = client.call("agent.prompt", json!({ "session_id": sid, "input": "trigger status" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_bus["turn_id"] }));
     assert!(t1.elapsed() < std::time::Duration::from_secs(3), "bus timeout_ms took {:?}", t1.elapsed());
     assert!(seen_cancel.load(std::sync::atomic::Ordering::SeqCst), "expected $/cancelRequest for bus timeout_ms");
     client.call("registrations.release", json!({ "registration_id": bus_sub }));
@@ -2329,7 +2342,8 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
     let _bus_default_sub =
         client.call("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }));
     let t2 = std::time::Instant::now();
-    let _ = client.call("prompt", json!({ "text": "trigger default bus cap", "wait": true }));
+    let p_def = client.call("agent.prompt", json!({ "session_id": sid, "input": "trigger default bus cap" }));
+    let _ = client.call("agent.wait", json!({ "session_id": sid, "turn_id": p_def["turn_id"] }));
     assert!(
         t2.elapsed() < std::time::Duration::from_secs(3),
         "omitted bus timeout_ms bypassed policy_timeout_ms and took {:?}",
@@ -2340,4 +2354,377 @@ fn hooks_subscribe_enforces_timeout_bounds_and_expires_in_flight() {
         "expected $/cancelRequest for omitted bus timeout_ms"
     );
     client.shutdown_and_wait();
+}
+
+#[test]
+fn agent_steer_and_cancel_contracts_enforce_turn_states_idempotency_and_peers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let work = root.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = root.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "turn-one" }, { "text": "turn-two" }]).to_string()).unwrap();
+    let env = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--peer", "--yolo", "--model", "faux/echo"], &env, &work);
+    let held_hook: std::rc::Rc<std::cell::RefCell<Option<Value>>> = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let held_slot = std::rc::Rc::clone(&held_hook);
+    client.on_method = Some(Box::new(move |_c, msg| {
+        if msg["method"] == "callback.call"
+            && msg["params"]["arguments"]["event"] == "request/ready"
+            && held_slot.borrow().is_none()
+        {
+            *held_slot.borrow_mut() = Some(msg["id"].clone());
+            return true;
+        }
+        false
+    }));
+    let init = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+    client.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
+    client.call("events.subscribe", json!({ "include": ["agent/*"] }));
+
+    // Legacy wire names are removed.
+    for (legacy, body) in [
+        ("prompt", json!({ "text": "legacy" })),
+        ("prompt.try", json!({ "text": "legacy" })),
+        ("steer", json!({ "text": "legacy" })),
+        ("follow_up", json!({ "text": "legacy" })),
+        ("abort", json!({})),
+    ] {
+        let err = client.call_err(legacy, body);
+        assert_eq!(err["code"], -32601, "legacy `{legacy}` must be removed: {err}");
+    }
+
+    // Idle steer returns agent.no_active_turn error; idle cancel is idempotent with empty removed.
+    let idle_steer = client.call_err("agent.steer", json!({ "session_id": session, "input": "idle steer" }));
+    assert_eq!(idle_steer["data"]["code"], "agent.no_active_turn", "{idle_steer}");
+    let idle_cancel = client.call("agent.cancel", json!({ "session_id": session }));
+    assert!(idle_cancel.get("turn_id").is_none(), "{idle_cancel}");
+    assert_eq!(idle_cancel["removed"], json!([]), "{idle_cancel}");
+    assert_eq!(client.call("agent.list_queue", json!({ "session_id": session }))["data"], json!([]));
+
+    // Hold turn 1 so we have an active turn_id.
+    let started = client.call("agent.prompt", json!({ "session_id": session, "input": "hold turn 1" }));
+    assert_eq!(started["status"], "started", "{started}");
+    let turn_id = started["turn_id"].as_str().expect("turn_id").to_string();
+    while held_hook.borrow().is_none() {
+        let msg = client.read();
+        client.dispatch(msg);
+    }
+
+    // Busy prompt with when_busy="reject" rejects with `busy` error; when_busy="queue" queues.
+    let busy_rej =
+        client.call_err("agent.prompt", json!({ "session_id": session, "input": "reject me", "when_busy": "reject" }));
+    assert_eq!(busy_rej["data"]["code"], "busy", "{busy_rej}");
+    let busy_q = client.call(
+        "agent.prompt",
+        json!({ "session_id": session, "input": "queued follow", "when_busy": "queue", "request_id": "prompt-q-1" }),
+    );
+    assert_eq!(busy_q["status"], "queued", "{busy_q}");
+    let q_input_id = busy_q["input_id"].as_str().expect("input_id").to_string();
+
+    // Update + delete queued item via contract methods.
+    let updated = client.call(
+        "agent.update_queued",
+        json!({ "session_id": session, "input_id": q_input_id, "input": "edited follow", "lane": "steer" }),
+    );
+    assert_eq!(updated["input_id"], q_input_id, "{updated}");
+    assert_eq!(updated["lane"], "steer", "{updated}");
+    assert_eq!(updated["text"], "edited follow", "{updated}");
+    client.call("agent.delete_queued", json!({ "session_id": session, "input_id": q_input_id }));
+    assert_eq!(client.call("agent.list_queue", json!({ "session_id": session }))["data"], json!([]));
+
+    // Wrong expected_turn_id -> agent.turn_mismatch with active turn_id; wrong cancel turn_id -> no-op.
+    let stale_steer = client.call_err(
+        "agent.steer",
+        json!({ "session_id": session, "input": "wrong turn", "expected_turn_id": "turn-other" }),
+    );
+    assert_eq!(stale_steer["data"]["code"], "agent.turn_mismatch", "{stale_steer}");
+    assert_eq!(stale_steer["data"]["data"]["turn_id"], turn_id, "{stale_steer}");
+    let stale_cancel = client.call("agent.cancel", json!({ "session_id": session, "turn_id": "turn-other" }));
+    assert!(stale_cancel.get("turn_id").is_none(), "{stale_cancel}");
+    assert_eq!(stale_cancel["removed"], json!([]), "{stale_cancel}");
+    assert_eq!(client.call("agent.get", json!({ "session_id": session }))["busy"], true);
+
+    // Matching expected_turn_id with ContentPart[] + request_id queues & replays cleanly.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    let steer_args = json!({
+        "session_id": session,
+        "input": [
+            { "type": "text", "text": "steer ordered" },
+            { "type": "image", "mime": "image/png", "data": png },
+            { "type": "file", "path": "notes.md", "mime": "text/markdown", "name": "notes" }
+        ],
+        "expected_turn_id": turn_id,
+        "request_id": "steer-req-1",
+    });
+    let steered = client.call("agent.steer", steer_args.clone());
+    let input_id = steered["input_id"].as_str().expect("input_id").to_string();
+    assert_ne!(steered.get("duplicate").and_then(Value::as_bool), Some(true), "{steered}");
+    client.wait_event("agent/queue");
+
+    let replay_steer = client.call("agent.steer", steer_args);
+    assert_eq!(replay_steer["input_id"], input_id, "{replay_steer}");
+    assert_eq!(replay_steer["duplicate"], true, "{replay_steer}");
+
+    let steer_conflict = client.call_err(
+        "agent.steer",
+        json!({ "session_id": session, "input": "changed", "expected_turn_id": turn_id, "request_id": "steer-req-1" }),
+    );
+    assert_eq!(steer_conflict["data"]["code"], "request_id_conflict", "{steer_conflict}");
+
+    // Cancel with clear_queue=false cancels turn 1 and retains the steered queue item.
+    let cancel_keep = client.call(
+        "agent.cancel",
+        json!({ "session_id": session, "turn_id": turn_id, "clear_queue": false, "request_id": "cancel-keep-1" }),
+    );
+    assert_eq!(cancel_keep["turn_id"], turn_id, "{cancel_keep}");
+    assert_eq!(cancel_keep["removed"], json!([]), "{cancel_keep}");
+    let held_id = held_hook.borrow_mut().take().unwrap();
+    client.send(json!({ "id": held_id, "result": { "decision": "deny", "reason": "aborted" } }));
+    client.wait_event("agent/end");
+
+    let listed = client.call("agent.list_queue", json!({ "session_id": session }));
+    assert_eq!(listed["data"].as_array().map(Vec::len), Some(1), "{listed}");
+
+    // Start turn 2, enqueue a peer steer? First test peer denied when ungranted, then granted.
+    let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
+    peer.call("initialize", json!({ "protocolVersion": init["protocolVersion"] }));
+    let denied = peer.call("agent.steer", json!({ "session_id": session, "input": "peer denied" }));
+    assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
+
+    client.call("options.set", json!({ "values": { "peer": { "allow": ["agent.steer", "agent.cancel"] } } }));
+    let started2 = client.call("agent.prompt", json!({ "session_id": session, "input": "hold turn 2" }));
+    assert_eq!(started2["status"], "started", "{started2}");
+    let turn2_id = started2["turn_id"].as_str().expect("turn2").to_string();
+    while held_hook.borrow().is_none() {
+        let msg = client.read();
+        client.dispatch(msg);
+    }
+
+    let peer_steer =
+        peer.call("agent.steer", json!({ "session_id": session, "input": "peer steer", "expected_turn_id": turn2_id }));
+    assert!(peer_steer["result"]["input_id"].is_string(), "{peer_steer}");
+    let peer_bad_path = peer
+        .call("agent.steer", json!({ "session_id": session, "input": [{ "type": "image", "path": "secret.png" }] }));
+    assert_eq!(peer_bad_path["error"]["code"], -32602, "{peer_bad_path}");
+
+    // Peer cancel drains queued items and returns full attachment bytes.
+    let cancel_req = json!({ "session_id": session, "request_id": "cancel-drain-1" });
+    let cancelled = peer.call("agent.cancel", cancel_req.clone());
+    assert_eq!(cancelled["result"]["turn_id"], turn2_id, "{cancelled}");
+    let removed = cancelled["result"]["removed"].as_array().expect("removed");
+    assert_eq!(removed.len(), 2, "{cancelled}");
+    assert_eq!(removed[0]["images"][0]["data"], png, "{cancelled}");
+    let held_id2 = held_hook.borrow_mut().take().unwrap();
+    client.send(json!({ "id": held_id2, "result": { "decision": "deny", "reason": "aborted" } }));
+    client.wait_event("agent/end");
+
+    let cancel_replay = client.call("agent.cancel", cancel_req);
+    assert_eq!(cancel_replay["turn_id"], turn2_id, "{cancel_replay}");
+    assert_eq!(cancel_replay["duplicate"], true, "{cancel_replay}");
+    let cancel_conflict = client.call_err(
+        "agent.cancel",
+        json!({ "session_id": session, "clear_queue": false, "request_id": "cancel-drain-1" }),
+    );
+    assert_eq!(cancel_conflict["data"]["code"], "request_id_conflict", "{cancel_conflict}");
+
+    drop(peer);
+    client.shutdown_and_wait();
+}
+
+#[tokio::test]
+async fn agent_cancel_interrupts_when_poisoned_or_reloading_via_direct_or_services_call() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([{ "text": "hold turn" }])).build().await;
+        let lua = host.lua().clone();
+        let ctx = host.kernel.host_ctx().unwrap();
+        let owner = host.kernel.host_owner().unwrap();
+
+        let started_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let gate_release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let s_n = started_notify.clone();
+        let g_r = gate_release.clone();
+        let hook_fn = lua
+            .create_async_function(move |lua, _: mlua::MultiValue| {
+                let s_n = s_n.clone();
+                let g_r = g_r.clone();
+                async move {
+                    s_n.notify_one();
+                    g_r.notified().await;
+                    mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+                }
+            })
+            .unwrap();
+        host.kernel
+            .host_voter(
+                &ctx,
+                owner,
+                "request/ready",
+                hook_fn,
+                mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() },
+            )
+            .unwrap();
+
+        let (client, server) = tokio::io::duplex(65536);
+        let (sr, sw) = tokio::io::split(server);
+        let server_task = tokio::task::spawn_local(mare_cli::rpc::serve(
+            host.clone(),
+            sr,
+            sw,
+            true,
+            std::future::pending(),
+        ));
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = BufReader::new(cr).lines();
+
+        async fn send(w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, v: Value) {
+            let line = format!("{}\n", serde_json::to_string(&v).unwrap());
+            w.write_all(line.as_bytes()).await.unwrap();
+        }
+        async fn recv_id(
+            r: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+            id: i64,
+        ) -> Value {
+            loop {
+                let line = r.next_line().await.unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v.get("id").and_then(Value::as_i64) == Some(id) {
+                    return v;
+                }
+            }
+        }
+
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        let init = recv_id(&mut cr, 1).await;
+        let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
+
+        send(&mut cw, json!({ "jsonrpc": "2.0", "id": 2, "method": "agent.prompt", "params": { "session_id": session_id, "input": "work" } })).await;
+        let prompt_res = recv_id(&mut cr, 2).await;
+        assert_eq!(prompt_res["result"]["status"], "started", "{prompt_res}");
+        let turn_id = prompt_res["result"]["turn_id"].as_str().unwrap().to_string();
+        started_notify.notified().await;
+
+        // Poison the session barrier AND hold the reload barrier concurrently:
+        // services.call("agent", "cancel") must STILL cancel the active turn without waiting or failing.
+        mare_binding::exec_gate::poison(&lua, "disk transaction failed");
+        let _reload_hold = host.kernel.reload_hold();
+        send(
+            &mut cw,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "services.call",
+                "params": {
+                    "service": "agent",
+                    "method": "cancel",
+                    "arguments": { "session_id": session_id, "turn_id": turn_id }
+                }
+            }),
+        )
+        .await;
+        let cancel_res = tokio::time::timeout(std::time::Duration::from_secs(2), recv_id(&mut cr, 3))
+            .await
+            .expect("agent.cancel must not wait on reload barrier");
+        assert!(cancel_res.get("error").is_none(), "agent.cancel must succeed when poisoned: {cancel_res}");
+        assert_eq!(cancel_res["result"]["turn_id"], turn_id, "{cancel_res}");
+        assert_eq!(cancel_res["result"]["removed"], json!([]), "{cancel_res}");
+        let st = host.state().await;
+        assert!(
+            st["turn_cancelled"] == true || st["busy"] == false,
+            "turn must be cancelled or already settled: {st}"
+        );
+
+        gate_release.notify_one();
+        drop(_reload_hold);
+        send(
+            &mut cw,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "agent.wait",
+                "params": { "session_id": session_id, "turn_id": turn_id }
+            }),
+        )
+        .await;
+        let wait_res = tokio::time::timeout(std::time::Duration::from_secs(5), recv_id(&mut cr, 4))
+            .await
+            .expect("agent.wait after cancel");
+        assert!(wait_res.get("error").is_none(), "{wait_res}");
+        assert_eq!(wait_res["result"]["status"], "cancelled", "{wait_res}");
+        drop(cw);
+        drop(cr);
+        let _ = server_task.await;
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agent_public_methods_strip_internal_opts_while_spi_accepts_them() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "public-ok" }])).build().await;
+        expose(&h);
+
+        let (forged_ok, forged_err, qo_ok, qo_err, img_ok, img_err, upd_ok, upd_err, spi_status, q_after_spi_rew): (
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local img = { { type = "image", mime = "image/png", data = "AQID" } }
+            local function run_err(fn, ...)
+                local ok, err = pcall(fn, ...)
+                return ok, tostring(type(err) == "table" and err.message or err)
+            end
+
+            -- Public agent.prompt rejects internal-only fields (contract + guard).
+            local ok_forged, err_forged = run_err(A.prompt, A, "forged", { turn_id = "forged-turn" })
+            local ok_qo, err_qo = run_err(A.prompt, A, "public msg", { queue_only = true })
+            local ok_img, err_img = run_err(A.prompt, A, "public msg", { images = img })
+
+            -- SPI submit accepts queue_only and images without waking an idle agent.
+            local queued = A:submit("spi queued", { queue_only = true, images = img })
+            local q = A:list_queue().data
+            assert(#q == 1 and q[1].input_id == queued.input_id, mare.json.encode(q))
+
+            -- Public update_queued rejects internal images while SPI rewrite_queued keeps them.
+            local ok_upd, err_upd = run_err(A.update_queued, A, q[1].input_id, { input = "edited-pub", images = img })
+            A:rewrite_queued(q[1].input_id, { input = "edited-spi", images = img })
+            local after_spi = mare.json.encode(A:list_queue().data)
+
+            return ok_forged, err_forged, ok_qo, err_qo, ok_img, err_img, ok_upd, err_upd, queued.status, after_spi
+            "#,
+        )
+        .await;
+
+        assert!(!forged_ok && forged_err.contains("turn_id"), "{forged_err}");
+        assert!(!qo_ok && qo_err.contains("queue_only"), "{qo_err}");
+        assert!(!img_ok && img_err.contains("images"), "{img_err}");
+        assert!(!upd_ok && upd_err.contains("images"), "{upd_err}");
+        assert_eq!(spi_status, "queued");
+        assert!(
+            q_after_spi_rew.contains(r#""images":[{"mime":"image/png"}]"#) && q_after_spi_rew.contains("edited-spi"),
+            "SPI rewrite_queued must accept internal images: {q_after_spi_rew}"
+        );
+        h.shutdown().await;
+    })
+    .await;
 }

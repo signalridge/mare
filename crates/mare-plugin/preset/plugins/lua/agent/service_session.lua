@@ -172,19 +172,21 @@ return function(S)
 		D.inputs.restore(q)
 	end
 
-	local function queue_image_meta(img)
+	local function queue_image_meta(img, include_bytes)
 		local safe = mare.projection.project(img)
 		local mime = (type(safe.mime) == "string" and safe.mime ~= "" and safe.mime)
 			or (type(safe.mime_type) == "string" and safe.mime_type ~= "" and safe.mime_type)
 			or "image/png"
+		local data = include_bytes and type(safe.data) == "string" and safe.data ~= "" and safe.data or nil
 		return {
 			mime = mime,
 			path = type(safe.path) == "string" and safe.path or nil,
-			size = type(safe.size) == "number" and math.floor(safe.size) or nil,
+			size = type(safe.size) == "number" and math.floor(safe.size) or (data and #data or nil),
+			data = data,
 		}
 	end
 
-	local function queue_view_content(blocks)
+	local function queue_view_content(blocks, include_bytes)
 		if type(blocks) ~= "table" or #blocks == 0 then
 			return nil
 		end
@@ -192,7 +194,7 @@ return function(S)
 		for _, block in ipairs(blocks) do
 			if type(block) == "table" then
 				if block.type == "image" then
-					local meta = queue_image_meta(block)
+					local meta = queue_image_meta(block, include_bytes)
 					meta.type = "image"
 					out[#out + 1] = meta
 				else
@@ -203,28 +205,28 @@ return function(S)
 		return mare.json.array(out)
 	end
 
-	local function queue_view_item(delivery, item)
+	local function queue_view_item(lane, item, include_bytes)
 		local safe_text, safe_images =
 			D.inputs.project_entry_fields(type(item.text) == "string" and item.text or "", item.images, nil)
 		local images = {}
 		for _, img in ipairs(safe_images or {}) do
 			if type(img) == "table" then
-				images[#images + 1] = queue_image_meta(img)
+				images[#images + 1] = queue_image_meta(img, include_bytes)
 			end
 		end
 		return {
-			id = tostring(item.id or ""),
-			delivery = delivery,
+			input_id = tostring(item.id or ""),
+			lane = lane,
 			text = type(safe_text) == "string" and safe_text or "",
-			content = queue_view_content(item.content),
+			content = queue_view_content(item.content, include_bytes),
 			images = mare.json.array(images),
 		}
 	end
 
-	local function queue_view_items(entries, deliveries)
+	local function queue_view_items(entries, deliveries, include_bytes)
 		local items = {}
 		for i, item in ipairs(entries) do
-			items[#items + 1] = queue_view_item(deliveries[i], item)
+			items[#items + 1] = queue_view_item(deliveries[i], item, include_bytes)
 		end
 		return items
 	end
@@ -232,77 +234,103 @@ return function(S)
 		D.inputs.queue_view_items = queue_view_items
 	end
 
-	function agent.queued(_, _)
-		return D.inputs.snapshot()
-	end
-	function agent.queue_list(_, _)
+	function agent.list_queue(_, _)
 		local entries, deliveries = D.inputs.list_entries(D.inputs.snapshot())
 		return { data = mare.json.array(queue_view_items(entries, deliveries)) }
 	end
-	function agent.queue_remove(_, _, id)
+	function agent.delete_queued(_, _, input_id)
 		local removed = D.inputs.mutate(function(q)
-			local item, delivery = D.inputs.remove_entry(q, id)
+			local item = D.inputs.remove_entry(q, input_id)
 			if item then
-				return queue_view_item(delivery, item), true
+				return true, true
 			end
-			return nil, false
+			return false, false
 		end)
 		if not removed then
-			require("mare_lib").fail("agent.queue_item_not_found", "queue item not found: " .. tostring(id))
+			require("mare_lib").fail("agent.unknown_input", "queue item not found: " .. tostring(input_id))
 		end
-		return removed
-	end
-	function agent.queue_clear(_, _)
-		local cancelled = D.inputs.mutate(function(q)
-			local entries, deliveries = D.inputs.drain_entries(q)
-			local items = queue_view_items(entries, deliveries)
-			return items, #items > 0
-		end)
-		return { cancelled = mare.json.array(cancelled) }
+		return {}
 	end
 	function agent.prepare_commit(_, _, q, messages, turn_id)
 		return D.inputs.prepare(q, messages, turn_id)
 	end
-	function agent.edit_queued(_, _, id, text, images, image_markers)
-		return D.inputs.mutate(function(q)
-			if text == nil then
-				local removed = D.inputs.remove_entry(q, id) ~= nil
-				return removed, removed
+	local function agent_update_queued(input_id, opts)
+		local lib = require("mare_lib")
+		if type(opts) ~= "table" or (opts.input == nil and opts.lane == nil) then
+			lib.fail("invalid_arguments", "update_queued requires `input` or `lane`")
+		end
+		if opts.lane ~= nil and opts.lane ~= "steer" and opts.lane ~= "follow_up" then
+			lib.fail("invalid_arguments", "lane must be `steer` or `follow_up`")
+		end
+		local next_text, next_images, next_markers, next_content
+		if opts.input ~= nil then
+			next_text, next_images, next_markers, next_content = D.validate.normalize_input(opts.input, opts)
+			if
+				next_text:match("^%s*$")
+				and not (next_images and #next_images > 0)
+				and not (next_content and #next_content > 0)
+			then
+				lib.fail("invalid_arguments", "input must not be empty")
 			end
-			local item = D.inputs.find_entry(q, id)
-			if item then
-				-- Project edited fields along the same path as `entry` before `session/commit-ready`
-				-- or `queued()` observes them, and drop stale prebuilt `content`.
-				item.text, item.images, item.image_markers = D.inputs.project_entry_fields(text, images, image_markers)
-				item.content = nil
-				return true
+		end
+		local updated = D.inputs.mutate(function(q)
+			local item, kind, idx = D.inputs.find_entry(q, input_id)
+			if not item then
+				return nil, false
 			end
-			return false, false
+			if opts.input ~= nil then
+				item.text, item.images, item.image_markers =
+					D.inputs.project_entry_fields(next_text, next_images, next_markers)
+				item.content = next_content
+			end
+			local lane = kind.delivery
+			if opts.lane ~= nil then
+				local target_key = opts.lane == "steer" and "steer" or "follow"
+				if target_key ~= kind.key then
+					table.remove(q[kind.key], idx)
+					q[target_key][#q[target_key] + 1] = item
+				end
+				lane = opts.lane
+			end
+			return queue_view_item(lane, item), true
 		end)
+		if not updated then
+			lib.fail("agent.unknown_input", "queue item not found: " .. tostring(input_id))
+		end
+		return updated
 	end
-	function agent.move_queued(_, _, target)
-		assert(target == "steer" or target == "follow", "invalid queue target")
-		return D.inputs.mutate(function(q)
-			local all = D.inputs.drain_entries(q)
-			q[target] = all
-		end)
+	function agent.update_queued(_, _, input_id, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "update_queued options must be a table")
+		end
+		local public_opts = opts and { input = opts.input, lane = opts.lane } or nil
+		return agent_update_queued(input_id, public_opts)
+	end
+	function agent.rewrite_queued(_, _, input_id, opts)
+		return agent_update_queued(input_id, opts)
 	end
 	--- the persistence fault (SPEC §3.6 part four): the error of the session write that
 	--- failed, nil once the missing records are written again
 	function agent.persist_error(_, _)
 		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
-	function agent.state(_, _)
+	function agent.get(_, _)
 		local m = ctx.llm:current()
+		local extra, extra_errors = D.activity.extras()
 		return {
 			busy = A.busy,
 			turn_id = A.busy and A.turn_id or nil,
-			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
-			model = m and m.ref,
-			effort = ctx.llm:effort(),
-			message_count = #A.messages,
 			session_id = A.session_id,
 			queued = #A.steer + #A.follow,
+			message_count = #A.messages,
+			model = m and m.ref or nil,
+			effort = ctx.llm:effort(),
+			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
+			interrupted = agent.interrupted(nil, nil),
+			activity = {
+				extra = mare.projection.project(extra),
+				extra_errors = mare.projection.project(extra_errors),
+			},
 		}
 	end
 end

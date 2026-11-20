@@ -90,12 +90,13 @@ async fn resume_ignores_forged_reserved_records_and_restores_trusted_baseline() 
             &format!(
                 r#"
                 C.cordis:get("session"):load({{ path = {path} }})
-                while C.cordis:get("agent"):busy() do mare.task.yield() end
-                local r = C.cordis:get("agent"):prompt('follow prompt', {{}})
+                local ag = C.cordis:get("agent")
+                while ag:get().busy do mare.task.yield() end
+                local r = ag:wait(ag:prompt('follow prompt', {{}}).turn_id)
                 assert(not r.error, tostring(r.error))
-                while C.cordis:get("agent"):busy() do mare.task.yield() end
+                while ag:get().busy do mare.task.yield() end
                 local cur = mare.proc.sandbox.current()
-                return C.cordis:get("permissions"):preset(), cur and cur.level or 'none', mare.json.encode(C.cordis:get("agent"):messages())
+                return C.cordis:get("permissions"):preset(), cur and cur.level or 'none', mare.json.encode(C.cordis:get("agent"):list_messages().data)
                 "#,
                 path = serde_json::to_string(&sess_path.to_string_lossy().into_owned()).unwrap(),
             ),
@@ -171,9 +172,9 @@ async fn hydrate_refuses_symlinked_attachments_dir_and_tampered_hash() {
             &format!(
                 r#"
                 C.cordis:get("session"):load({{ path = {pa} }})
-                local ma = mare.json.encode(C.cordis:get("agent"):messages())
+                local ma = mare.json.encode(C.cordis:get("agent"):list_messages().data)
                 C.cordis:get("session"):load({{ path = {pb} }})
-                local mb = mare.json.encode(C.cordis:get("agent"):messages())
+                local mb = mare.json.encode(C.cordis:get("agent"):list_messages().data)
                 return ma, mb
                 "#,
                 pa = serde_json::to_string(&sess_a.to_string_lossy().into_owned()).unwrap(),
@@ -214,9 +215,10 @@ async fn file_ref_directory_filters_deny_read_and_respects_budget() {
             &h,
             r#"
             mare.proc.sandbox.set_current({ level = 'workspace-write', deny_read = { 'sub/hidden.txt' } })
-            local r = C.cordis:get("agent"):prompt('check @sub', {})
+            local ag = C.cordis:get("agent")
+            local r = ag:wait(ag:prompt('check @sub', {}).turn_id)
             assert(not r.error, tostring(r.error))
-            return mare.json.encode(C.cordis:get("agent"):messages())
+            return mare.json.encode(C.cordis:get("agent"):list_messages().data)
             "#,
         )
         .await;

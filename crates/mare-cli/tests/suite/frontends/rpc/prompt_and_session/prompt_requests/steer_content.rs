@@ -94,27 +94,33 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         "plugins.provider-openai.transport=http",
     ];
     let mut client = RpcClient::spawn(&args, &env, &work);
-    client.call("initialize", json!({ "protocolVersion": "2.0" }));
-    assert_eq!(client.call("prompt", json!({ "text": "hold turn" }))["started"], true);
+    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let sid = init["session_id"].as_str().expect("session_id").to_string();
+    assert_eq!(client.call("agent.prompt", json!({ "session_id": sid, "input": "hold turn" }))["status"], "started");
     let _first = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
     let gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     client.call(
-        "follow_up",
+        "agent.prompt",
         json!({
-            "text": "follow text",
-            "content": [
+            "session_id": sid,
+            "when_busy": "queue",
+            "input": [
+                { "type": "text", "text": "follow text" },
                 { "type": "text", "text": "ordered part" },
                 { "type": "image", "mime": "image/png", "data": png },
             ],
         }),
     );
     client.call(
-        "steer",
+        "agent.steer",
         json!({
-            "text": "steer text",
-            "attachments": [{ "mime": "image/gif", "data": gif }],
+            "session_id": sid,
+            "input": [
+                { "type": "text", "text": "steer text" },
+                { "type": "image", "mime": "image/gif", "data": gif },
+            ],
         }),
     );
 
@@ -154,7 +160,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         .and_then(|mut s| s.write_all(b"GET /__stop HTTP/1.1\r\nHost: localhost\r\n\r\n"));
     drop(server);
 
-    // Abort before consumption returns queued steer/follow_up items with their images and content.
+    // Cancel before consumption returns queued steer/follow_up items with their images and content.
     let script = tmp.path().join("faux.json");
     std::fs::write(&script, r#"[{"text":"never reached"}]"#).unwrap();
     let faux_env = BTreeMap::from([
@@ -174,25 +180,41 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         }
         false
     }));
-    rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let init2 = rpc.call("initialize", json!({ "capabilities": { "callbacks": true } }));
+    let sid2 = init2["session_id"].as_str().expect("session_id").to_string();
     rpc.call("hooks.subscribe", json!({ "event": "request/ready", "callbacks": ["handle"] }));
-    assert_eq!(rpc.call("prompt", json!({ "text": "hold abort", "wait": false }))["started"], true);
+    assert_eq!(rpc.call("agent.prompt", json!({ "session_id": sid2, "input": "hold abort" }))["status"], "started");
     while held_hook.borrow().is_none() {
         let msg = rpc.read();
         rpc.dispatch(msg);
     }
     rpc.call(
-        "follow_up",
+        "agent.prompt",
         json!({
-            "text": "abort follow",
-            "content": [{ "type": "image", "mime": "image/png", "data": png }],
+            "session_id": sid2,
+            "when_busy": "queue",
+            "input": [
+                { "type": "text", "text": "abort follow" },
+                { "type": "image", "mime": "image/png", "data": png },
+            ],
         }),
     );
-    rpc.call("steer", json!({ "text": "abort steer", "attachments": [{ "mime": "image/gif", "data": gif }] }));
-    let aborted = rpc.call("abort", json!({}));
-    let cancelled = aborted["cancelled"].as_array().unwrap();
+    rpc.call(
+        "agent.steer",
+        json!({
+            "session_id": sid2,
+            "input": [
+                { "type": "text", "text": "abort steer" },
+                { "type": "image", "mime": "image/gif", "data": gif },
+            ],
+        }),
+    );
+    let aborted = rpc.call("agent.cancel", json!({ "session_id": sid2 }));
+    let cancelled = aborted["removed"].as_array().unwrap();
     assert_eq!(cancelled.len(), 2, "{aborted}");
+    assert_eq!(cancelled[0]["lane"], "steer", "{aborted}");
     assert_eq!(cancelled[0]["images"][0]["data"], gif, "{aborted}");
+    assert_eq!(cancelled[1]["lane"], "follow_up", "{aborted}");
     assert_eq!(cancelled[1]["images"][0]["data"], png, "{aborted}");
     assert_eq!(cancelled[1]["content"][1]["data"], png, "{aborted}");
     let held_id = held_hook.borrow_mut().take().unwrap();
@@ -215,20 +237,21 @@ fn rpc_steer_rejects_invalid_image_before_queueing() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut rpc = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, tmp.path());
-    rpc.call("initialize", json!({ "capabilities": {} }));
+    let init = rpc.call("initialize", json!({ "capabilities": {} }));
+    let sid = init["session_id"].as_str().expect("session_id").to_string();
     let err =
-        rpc.call_err("steer", json!({ "text": "bad", "attachments": [{ "url": "https://example.com/nope.png" }] }));
+        rpc.call_err("agent.steer", json!({ "session_id": sid, "input": [{ "type": "image", "mime": "image/png" }] }));
     assert_eq!(err["code"], -32602, "{err}");
     let audio_err = rpc.call_err(
-        "steer",
-        json!({ "text": "hear", "attachments": [{ "kind": "audio", "mime": "audio/mp3", "data": "AAAA" }] }),
+        "agent.steer",
+        json!({ "session_id": sid, "input": [{ "type": "audio", "mime": "audio/mp3", "data": "AAAA" }] }),
     );
     assert_eq!(audio_err["data"]["code"], "unsupported", "{audio_err}");
     let video_err = rpc.call_err(
-        "follow_up",
-        json!({ "text": "watch", "content": [{ "type": "video", "mime": "video/mp4", "data": "AAAA" }] }),
+        "agent.prompt",
+        json!({ "session_id": sid, "when_busy": "queue", "input": [{ "type": "video", "mime": "video/mp4", "data": "AAAA" }] }),
     );
     assert_eq!(video_err["data"]["code"], "unsupported", "{video_err}");
-    assert_eq!(rpc.call("state.get", json!({}))["queued"], 0);
+    assert_eq!(rpc.call("agent.get", json!({ "session_id": sid }))["queued"], 0);
     rpc.shutdown_and_wait();
 }

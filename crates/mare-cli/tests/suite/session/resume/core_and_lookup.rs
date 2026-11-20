@@ -12,8 +12,26 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         h.prompt("hi", json!({})).await.unwrap();
         exec(
             &h,
-            r#"L:set_model("faux/echo2") L:set_model("faux/echo")
-          L:set_effort("high") A:follow_up("queued while busy")"#,
+            r#"
+            L:set_model("faux/echo2") L:set_model("faux/echo")
+            L:set_effort("high")
+            local held_tx, held_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if held_tx then
+                    local tx = held_tx; held_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = "deny", reason = "gate" }
+                end
+            end)
+            local held_turn = A:prompt("hold")
+            held_rx:recv()
+            A:prompt("queued while busy", { when_busy = "queue" })
+            A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+            rel_tx:send(true)
+            A:wait(held_turn.turn_id)
+            "#,
         )
         .await;
         h.shutdown().await;
@@ -27,7 +45,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         let (model, effort, queued): (String, String, String) =
-            eval(&h, "return L:current().ref, L:raw_effort(), (A:queued().follow[1] or {}).text or ''").await;
+            eval(&h, "return L:current().ref, L:raw_effort(), (A:list_queue().data[1] or {}).text or ''").await;
         assert_eq!((model.as_str(), effort.as_str()), ("faux/echo", "high"));
         assert_eq!(queued, "queued while busy", "queued input restored after the restart");
         h.shutdown().await;
@@ -145,7 +163,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
             &eval::<String>(
                 &h,
                 r#"local out = {}
-                   for _, m in ipairs(A:messages()) do
+                   for _, m in ipairs(A:list_messages().data) do
                      if m.role == "tool_result" then
                        out[#out + 1] = { m.tool_name, m.content[1] and m.content[1].text or "" }
                      end

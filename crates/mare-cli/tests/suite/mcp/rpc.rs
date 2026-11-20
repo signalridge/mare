@@ -162,17 +162,21 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
         &mut stdin,
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":true,"approvals":true}}}),
     );
-    loop {
+    let sid = loop {
         let m = read_msg(&mut stdout);
         if m["id"] == 1 {
             assert_eq!(m["result"]["capabilities"]["callbacks"]["elicitation"], true, "{m}");
-            break;
+            break m["result"]["session_id"].as_str().unwrap().to_string();
         }
-    }
+    };
 
     // 1. Form mode elicitation -> accept with content
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"form","wait":true}}));
+    send(
+        &mut stdin,
+        json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"form"}}),
+    );
     let mut form_reqs = vec![];
+    let mut wait2_sent = false;
     loop {
         let m = read_msg(&mut stdout);
         if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
@@ -182,13 +186,18 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
                 json!({"jsonrpc":"2.0","id":m["id"],"result":{"action":"accept","content":{"name":"Ada"}}}),
             );
         } else if m["id"] == 2 {
-            assert_eq!(m["result"]["result"]["text"], "form done", "{m}");
-            let tool = m["result"]["result"]["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|msg| msg["role"] == "tool_result")
-                .unwrap();
+            let turn2_id = m["result"]["turn_id"].clone();
+            if !wait2_sent {
+                wait2_sent = true;
+                send(
+                    &mut stdin,
+                    json!({"jsonrpc":"2.0","id":20,"method":"agent.wait","params":{"session_id":sid,"turn_id":turn2_id}}),
+                );
+            }
+        } else if m["id"] == 20 {
+            assert_eq!(m["result"]["text"], "form done", "{m}");
+            let tool =
+                m["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
             assert_eq!(tool["content"][0]["text"], "accept", "{tool}");
             break;
         }
@@ -200,7 +209,7 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(form_reqs[0]["requestedSchema"]["required"][0], "name");
 
     // 2. URL mode elicitation -> decline
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"url","wait":true}}));
+    send(&mut stdin, json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"url"}}));
     let mut url_reqs = vec![];
     loop {
         let m = read_msg(&mut stdout);
@@ -208,13 +217,14 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
             url_reqs.push(m["params"].clone());
             send(&mut stdin, json!({"jsonrpc":"2.0","id":m["id"],"result":{"action":"decline"}}));
         } else if m["id"] == 3 {
-            assert_eq!(m["result"]["result"]["text"], "url done", "{m}");
-            let tool = m["result"]["result"]["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|msg| msg["role"] == "tool_result")
-                .unwrap();
+            send(
+                &mut stdin,
+                json!({"jsonrpc":"2.0","id":30,"method":"agent.wait","params":{"session_id":sid,"turn_id":m["result"]["turn_id"]}}),
+            );
+        } else if m["id"] == 30 {
+            assert_eq!(m["result"]["text"], "url done", "{m}");
+            let tool =
+                m["result"]["messages"].as_array().unwrap().iter().find(|msg| msg["role"] == "tool_result").unwrap();
             assert_eq!(tool["content"][0]["text"], "decline", "{tool}");
             break;
         }
@@ -225,23 +235,42 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     assert_eq!(url_reqs[0]["elicitationId"], "elicit-url-1");
 
     // 3. Abort while mcp.elicitation is pending sends $/cancelRequest for its request id
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"text":"slow","wait":true}}));
+    send(
+        &mut stdin,
+        json!({"jsonrpc":"2.0","id":4,"method":"agent.prompt","params":{"session_id":sid,"input":"slow"}}),
+    );
+    let mut turn4_id = None;
     let elicit_id = loop {
         let m = read_msg(&mut stdout);
-        if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
+        if m["id"] == 4 {
+            turn4_id = Some(m["result"]["turn_id"].clone());
+        } else if m.get("method").and_then(Value::as_str) == Some("mcp.elicitation") {
             break m["id"].clone();
         }
     };
-    send(&mut stdin, json!({"jsonrpc":"2.0","id":5,"method":"abort","params":{}}));
-    let (mut saw_cancel, mut saw_prompt_done, mut saw_abort_done) = (false, false, false);
-    while !(saw_cancel && saw_prompt_done && saw_abort_done) {
+    send(
+        &mut stdin,
+        json!({"jsonrpc":"2.0","id":5,"method":"agent.cancel","params":{"session_id":sid,"turn_id":turn4_id}}),
+    );
+    let (mut saw_cancel, mut saw_abort_done, mut saw_wait_done) = (false, false, false);
+    let mut wait4_sent = false;
+    while !(saw_cancel && saw_abort_done && saw_wait_done) {
         let m = read_msg(&mut stdout);
         if m.get("method").and_then(Value::as_str) == Some("$/cancelRequest") && m["params"]["id"] == elicit_id {
             saw_cancel = true;
         } else if m["id"] == 4 {
-            saw_prompt_done = true;
+            turn4_id = Some(m["result"]["turn_id"].clone());
         } else if m["id"] == 5 {
             saw_abort_done = true;
+            if !wait4_sent {
+                wait4_sent = true;
+                send(
+                    &mut stdin,
+                    json!({"jsonrpc":"2.0","id":40,"method":"agent.wait","params":{"session_id":sid,"turn_id":turn4_id}}),
+                );
+            }
+        } else if m["id"] == 40 {
+            saw_wait_done = true;
         }
     }
     send(&mut stdin, json!({"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}));

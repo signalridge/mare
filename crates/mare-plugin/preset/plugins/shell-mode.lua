@@ -107,7 +107,7 @@ return {
 					code,
 					body
 				)
-				if agent:busy() then
+				if agent:activity().busy then
 					-- mid-run: deliver after the current tool results, like a steer message
 					agent:steer(xml)
 				else

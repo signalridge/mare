@@ -109,7 +109,7 @@ async fn a_slow_peer_gets_lagged_then_a_new_baseline_without_disconnect_inproc()
                 config: json!({
                     "model": "faux/echo",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt"] }
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "agent.prompt"] }
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -261,12 +261,16 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
             }
 
             // Connect Live Client 1 (primary).
-            let (mut cr1, mut cw1, st1, _) = open_test_conn(&host, true, 1 << 20).await;
+            let (mut cr1, mut cw1, st1, sid) = open_test_conn(&host, true, 1 << 20).await;
             rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{}})).await;
             let _ = read_reply_and_pre(&mut cr1, 2).await;
 
             // Start a prompt that pauses mid-stream after emitting "alpha".
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hi"}})).await;
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"hi"}}),
+            )
+            .await;
             half_stream_sent.notified().await;
 
             // Drain Live Client 1 events until we observe the "alpha" agent/stream notification!
@@ -401,7 +405,7 @@ async fn baseline_supersede_disconnect_release_and_wire_projection() {
                 config: json!({
                     "model": "faux/echo",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.create"] }
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "agent.prompt", "session.create"] }
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -419,7 +423,7 @@ async fn baseline_supersede_disconnect_release_and_wire_projection() {
                     .load(
                         r#"
                         local s, ag = ...
-                        ag:steer("check SUPA_RUNTIME_SECRET_42", { images = { { mime = "image/png", data = "BASE64_SHOULD_NOT_BE_IN_CUT", size = 123, path = "/tmp/p.png" } } })
+                        ag:set_queued({ steer = { { id = "q1", text = "check SUPA_RUNTIME_SECRET_42", images = { { mime = "image/png", data = "BASE64_SHOULD_NOT_BE_IN_CUT", size = 123, path = "/tmp/p.png" } } } } })
                         s:persist_message({ message = { role = "user", content = { { type = "text", text = "entry SUPA_RUNTIME_SECRET_42" } } } })
                         _G.__sec_lease = mare.projection.register("SUPA_RUNTIME_SECRET_42")
                         _G.__sec_ref = _G.__sec_lease.reference
@@ -650,7 +654,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
             {
                 let lua = host.kernel.lua();
                 let fn_q: mlua::Function =
-                    lua.load(r#"local ag = ...; ag:steer("S2_PRIVATE_STEER")"#).into_function().unwrap();
+                    lua.load(r#"local ag = ...; ag:set_queued({ steer = { { id = "q2", text = "S2_PRIVATE_STEER", images = {} } } })"#).into_function().unwrap();
                 fn_q.call::<()>(host.kernel.service("agent").unwrap()).unwrap();
             }
             for i in 0..=(mare_kernel::SESSION_LOG_CAPACITY + 64) {
@@ -718,7 +722,7 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
                 config: json!({
                     "model": "toolgate/stream",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt"] }
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "agent.prompt"] }
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -775,7 +779,19 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
             rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{}})).await;
             let _ = read_reply_and_pre(&mut cr1, 2).await;
 
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"run tool","wait":true}})).await;
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"run tool"}}),
+            )
+            .await;
+            let (pr_start, _) = read_reply_and_pre(&mut cr1, 3).await;
+            assert!(pr_start.get("error").is_none(), "{pr_start}");
+            let tid = pr_start["result"]["turn_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":4,"method":"agent.wait","params":{"session_id":sid,"turn_id":tid}}),
+            )
+            .await;
             tool_mid.notified().await;
             loop {
                 let m = rpc_read(&mut cr1).await;
@@ -807,7 +823,7 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
             assert_eq!(tc_skel["offset"], 7, "tool_call delta offset must equal 7 bytes (`{{\"msg\":`): {tc_skel}");
 
             release_tool.notify_one();
-            let (pr_reply, _) = read_reply_and_pre(&mut cr1, 3).await;
+            let (pr_reply, _) = read_reply_and_pre(&mut cr1, 4).await;
             assert!(pr_reply.get("error").is_none(), "{pr_reply}");
 
             drop((cw2, cr2));

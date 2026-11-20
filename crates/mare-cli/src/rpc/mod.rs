@@ -751,19 +751,19 @@ pub(crate) async fn call_service_checked(host: &Host, service: &str, method: &st
     call_service_inner(host, service, method, args, true).await
 }
 
-/// Active session identity `(id, generation?)` from `session.info`.
+/// Active session identity `(id, session_epoch?)` from `session.info`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionIdentity {
     pub id: String,
-    pub generation: Option<String>,
+    pub session_epoch: Option<String>,
 }
 
 impl SessionIdentity {
     pub(super) fn from_info(info: Option<&J>) -> Option<Self> {
         let info = info?;
         let id = info.get("id").and_then(J::as_str).filter(|s| !s.is_empty())?.to_string();
-        let generation = info.get("generation").and_then(J::as_str).map(str::to_string);
-        Some(Self { id, generation })
+        let session_epoch = info.get("session_epoch").and_then(J::as_str).map(str::to_string);
+        Some(Self { id, session_epoch })
     }
 
     pub(super) async fn current(host: &Host) -> Option<Self> {
@@ -772,28 +772,9 @@ impl SessionIdentity {
     }
 
     pub(super) fn expected_session(&self) -> Option<J> {
-        self.generation.as_deref().map(|generation| json!({ "session_id": self.id, "generation": generation }))
-    }
-}
-
-pub(crate) async fn call_service_scoped(
-    host: &Host,
-    service: &str,
-    method: &str,
-    args: Vec<J>,
-    session_scoped: bool,
-) -> Result<J, proto::RpcError> {
-    let req_cancel = request_cancel();
-    let session_cancel = session_scoped.then(|| host.session_cancel_token());
-    match mare_shared::cancel::or_cancel_both(
-        call_service(host, service, method, args),
-        &req_cancel,
-        session_cancel.as_ref(),
-    )
-    .await
-    {
-        Ok(res) => res.map_err(failure),
-        Err(_) => Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled"))),
+        self.session_epoch
+            .as_deref()
+            .map(|session_epoch| json!({ "session_id": self.id, "session_epoch": session_epoch }))
     }
 }
 

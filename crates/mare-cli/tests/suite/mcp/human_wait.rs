@@ -197,27 +197,27 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({"capabilities":{"ui":true,"approvals":true}}), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let mut inputs = 0;
+    let started = rpc.call("agent.prompt", json!({"session_id": sid, "input": "ask my name"}), |_| json!(null));
+    let mut handle_cb = |call: &Value| match call["method"].as_str().unwrap() {
+        "ui.select" => json!({"index":0}),
+        "ui.input" => {
+            inputs += 1;
+            // sleep-ok: simulates human response delay exceeding 1s threshold while turn waits on elicitation
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            json!({"text":"Ada"})
+        }
+        "approval.request" => json!({"decision":"allow"}),
+        other => panic!("unexpected callback {other}: {call}"),
+    };
     let done =
-        rpc.call("prompt", json!({"text":"ask my name", "wait":true}), |call| match call["method"].as_str().unwrap() {
-            "ui.select" => json!({"index":0}),
-            "ui.input" => {
-                inputs += 1;
-                std::thread::sleep(std::time::Duration::from_millis(1200));
-                json!({"text":"Ada"})
-            }
-            "approval.request" => json!({"decision":"allow"}),
-            other => panic!("unexpected callback {other}: {call}"),
-        });
+        rpc.call("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}), &mut handle_cb);
     assert_eq!(inputs, 1, "registered tool did not reach real RPC input: {done}");
-    assert_eq!(done["result"]["result"]["text"], "completed", "{done}");
+    assert_eq!(done["result"]["text"], "completed", "{done}");
     assert!(std::fs::read_to_string(log).unwrap().contains("tools/call"));
-    let tool = done["result"]["result"]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|message| message["role"] == "tool_result")
-        .unwrap();
+    let tool =
+        done["result"]["messages"].as_array().unwrap().iter().find(|message| message["role"] == "tool_result").unwrap();
     assert_ne!(tool["is_error"], true, "{tool}");
     assert_eq!(tool["content"][0]["text"], "accept", "{tool}");
     rpc.call("shutdown", json!({}), |_| json!(null));
@@ -358,7 +358,14 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
             json!(null)
         });
     assert!(init.get("error").is_none(), "{init}");
-    let first_id = rpc.request("prompt", json!({"text":"first", "wait":true}));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
+    let first_start =
+        rpc.call("agent.prompt", json!({"session_id": sid, "input":"first"}), |call| match call["method"].as_str() {
+            Some("ui.select") => json!({"index":0}),
+            Some("approval.request") => json!({"decision":"allow"}),
+            _ => json!(null),
+        });
+    let first_id = rpc.request("agent.wait", json!({"session_id": sid, "turn_id": first_start["result"]["turn_id"]}));
     let input_id = loop {
         let message = rpc.read();
         match message["method"].as_str() {
@@ -370,7 +377,7 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
             _ => {}
         }
     };
-    let abort_id = rpc.request("abort", json!({}));
+    let abort_id = rpc.request("agent.cancel", json!({"session_id": sid}));
     let mut cancelled_input = false;
     let mut aborted = false;
     let mut first_finished = false;
@@ -388,7 +395,10 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
         }
     }
     let before = std::time::Instant::now();
-    let next_id = rpc.request("prompt", json!({"text":"second", "wait":true}));
+    let next_start = rpc.call("agent.prompt", json!({"session_id": sid, "input":"second"}), |call| {
+        if call["method"] == "approval.request" { json!({"decision":"allow"}) } else { json!(null) }
+    });
+    let next_id = rpc.request("agent.wait", json!({"session_id": sid, "turn_id": next_start["result"]["turn_id"]}));
     let done = loop {
         let message = rpc.read();
         match message["method"].as_str() {
@@ -407,7 +417,7 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
         before.elapsed() < std::time::Duration::from_millis(1000),
         "next tool consumed the abandoned callback timeout"
     );
-    assert_eq!(done["result"]["result"]["text"], "second done", "{done}");
+    assert_eq!(done["result"]["text"], "second done", "{done}");
     assert!(done.to_string().contains("timed out after 100ms"), "{done}");
     // A late UI answer must find no pending callback and cannot revive the old request.
     rpc.send(json!({"jsonrpc":"2.0","id":input_id,"result":{"text":"late"}}));

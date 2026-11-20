@@ -76,7 +76,6 @@ impl Host {
                 };
                 let current_identity = h.kernel.event_log().session_identity();
                 if !origin_matches(&current_identity, ask.origin.as_ref()) {
-                    let _ = ask.reply.send(false);
                     let approval_id = mare_binding::codec::random_hex(16);
                     h.emit_approval_pair(
                         &approval_id,
@@ -92,6 +91,7 @@ impl Host {
                         }),
                     )
                     .await;
+                    let _ = ask.reply.send(false);
                     continue;
                 }
                 let (frozen_sid, frozen_epoch) = match &ask.origin {

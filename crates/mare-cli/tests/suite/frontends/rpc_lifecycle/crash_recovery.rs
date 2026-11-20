@@ -22,10 +22,12 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
-    rpc.call_holding("prompt", json!({"text":"hold before model","wait":false}));
+    rpc.call_holding("agent.prompt", json!({"session_id":sid,"input":"hold before model"}));
     let held = loop {
         let frame = rpc.read();
         if frame["method"] == "callback.call" {
@@ -33,11 +35,11 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         }
     };
     let accepted = rpc.call(
-        "prompt",
-        json!({"text":"crash boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"crash boundary image"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         allow,
     );
-    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":allow(&held)}));
@@ -63,13 +65,20 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     for expected in [1, 0] {
         let mut child = spawn(Some(&path));
         let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        rpc.call("initialize", json!({}), |_| json!(null));
+        let init_r = rpc.call("initialize", json!({}), |_| json!(null));
+        let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
         let state = rpc.call("state.get", json!({}), |_| json!(null));
         assert_eq!(state["result"]["queued"], expected, "{state}");
         let sid = state["result"]["session_id"].as_str().unwrap().to_string();
         if expected == 1 {
-            let result = rpc.call("prompt", json!({"text":"retry after crash","wait":true}), |_| json!(null));
+            let result =
+                rpc.call("agent.prompt", json!({"session_id":sid_r,"input":"retry after crash"}), |_| json!(null));
             assert!(result["error"].is_null(), "{result}");
+            let waited =
+                rpc.call("agent.wait", json!({"session_id":sid_r,"turn_id":result["result"]["turn_id"]}), |_| {
+                    json!(null)
+                });
+            assert!(waited["error"].is_null(), "{waited}");
         }
         let messages = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
         let rows = messages["result"]["data"].as_array().unwrap();
@@ -118,10 +127,11 @@ fn wait_for_latch(mark: &std::path::Path, mut child_done: impl FnMut() -> Option
 
 fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
     rpc: &mut LineRpc<R, W>,
+    sid: &str,
     text: &str,
     allow: impl Fn(&Value) -> Value,
 ) -> Value {
-    let req = rpc.request("prompt", json!({"text": text, "wait": false}));
+    let req = rpc.request("agent.prompt", json!({"session_id": sid, "input": text}));
     let mut prompt_done = false;
     let mut held = None;
     while !(prompt_done && held.is_some()) {
@@ -188,24 +198,26 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub1 = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub1["error"].is_null(), "{sub1}");
     let sub2 =
         rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub2["error"].is_null(), "{sub2}");
-    let _held = hold_turn_at_request_ready(&mut rpc, "hold before model", allow);
+    let _held = hold_turn_at_request_ready(&mut rpc, &sid, "hold before model", allow);
     let accepted = rpc.call(
-        "prompt",
-        json!({"text":"abort receipt image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"abort receipt image"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         allow,
     );
-    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     // armed after the prompt's own agent/queue: the next one is the abort's commit
     std::fs::write(home.path().join("arm"), "").unwrap();
-    let abort_req = rpc.request("abort", json!({"requestId":"abort-req-1"}));
+    let abort_req = rpc.request("agent.cancel", json!({"session_id":sid,"request_id":"abort-req-1"}));
     loop {
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned unexpectedly early: {frame}");
@@ -233,16 +245,19 @@ return {{
 
     let mut child = spawn(Some(&path));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init2 =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid2 = init2["result"]["session_id"].as_str().expect("session_id").to_string();
     rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
-    let held_new = hold_turn_at_request_ready(&mut rpc, "newer turn", allow);
-    let newer = rpc.call("prompt", json!({"text":"newer queued item"}), allow);
-    assert_eq!(newer["result"]["queued"], true, "{newer}");
+    let held_new = hold_turn_at_request_ready(&mut rpc, &sid2, "newer turn", allow);
+    let newer = rpc.call("agent.prompt", json!({"session_id":sid2,"input":"newer queued item"}), allow);
+    assert_eq!(newer["result"]["status"], "queued", "{newer}");
 
-    let replay = rpc.call("abort", json!({"requestId":"abort-req-1"}), allow);
-    assert_eq!(replay["result"]["ok"], true, "{replay}");
-    assert_eq!(replay["result"]["cancelled"][0]["text"], "abort receipt image", "{replay}");
-    assert_eq!(replay["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{replay}");
+    let replay = rpc.call("agent.cancel", json!({"session_id":sid2,"request_id":"abort-req-1"}), allow);
+    assert!(replay["error"].is_null(), "{replay}");
+    assert!(replay["result"]["removed"].is_array(), "{replay}");
+    assert_eq!(replay["result"]["removed"][0]["text"], "abort receipt image", "{replay}");
+    assert_eq!(replay["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{replay}");
 
     let state = rpc.call("state.get", json!({}), allow);
     assert_eq!(state["result"]["queued"], 1, "replay must not clear newer queue items: {state}");
@@ -303,15 +318,18 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
+    let init =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
+    let seed = rpc.call("agent.prompt", json!({"session_id":sid,"input":"seed session"}), allow);
     assert!(seed["error"].is_null(), "{seed}");
+    let _ = rpc.call("agent.wait", json!({"session_id":sid,"turn_id":seed["result"]["turn_id"]}), allow);
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
 
     let attach_req = rpc.request(
-        "prompt",
-        json!({"text":"attachment crash","attachments":[{"mime":"image/png","data":"AQIDBA=="}],"wait":true}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"attachment crash"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
     );
     let _ = attach_req;
     wait_for_latch(&home.path().join("latched"), || None);
@@ -321,7 +339,8 @@ return {{
 
     let mut child = spawn(Some(&path), false);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call("initialize", json!({}), |_| json!(null));
+    let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
     let sid = state["result"]["session_id"].as_str().unwrap().to_string();
@@ -330,8 +349,9 @@ return {{
         !messages.to_string().contains("attachment crash"),
         "SIGKILL during attachment preparation must not commit partial message: {messages}"
     );
-    let after = rpc.call("prompt", json!({"text":"after attachment crash","wait":true}), |_| json!(null));
+    let after = rpc.call("agent.prompt", json!({"session_id":sid_r,"input":"after attachment crash"}), |_| json!(null));
     assert!(after["error"].is_null(), "{after}");
+    let _ = rpc.call("agent.wait", json!({"session_id":sid_r,"turn_id":after["result"]["turn_id"]}), |_| json!(null));
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
@@ -384,18 +404,21 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
-    let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
+    let seed = rpc.call("agent.prompt", json!({"session_id":sid,"input":"seed session"}), allow);
     assert!(seed["error"].is_null(), "{seed}");
+    let _ = rpc.call("agent.wait", json!({"session_id":sid,"turn_id":seed["result"]["turn_id"]}), allow);
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
-    let held = hold_turn_at_request_ready(&mut rpc, "hold turn", allow);
+    let held = hold_turn_at_request_ready(&mut rpc, &sid, "hold turn", allow);
     std::fs::write(home.path().join("arm"), "").unwrap();
     let queue_req = rpc.request(
-        "prompt",
-        json!({"text":"publish boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"publish boundary image"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
     );
     let _ = queue_req;
     wait_for_latch(&home.path().join("latched"), || None);
@@ -408,13 +431,16 @@ return {{
 
     let mut child = spawn(Some(&path));
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call("initialize", json!({}), |_| json!(null));
+    let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "{state}");
-    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
-    let delivered = rpc.call("prompt", json!({"text":"deliver after publish crash","wait":true}), |_| json!(null));
+    let delivered =
+        rpc.call("agent.prompt", json!({"session_id":sid_r,"input":"deliver after publish crash"}), |_| json!(null));
     assert!(delivered["error"].is_null(), "{delivered}");
-    let messages = rpc.call("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    let _ =
+        rpc.call("agent.wait", json!({"session_id":sid_r,"turn_id":delivered["result"]["turn_id"]}), |_| json!(null));
+    let messages = rpc.call("agent.list_messages", json!({ "session_id": sid_r }), |_| json!(null));
     let body = messages.to_string();
     assert!(body.contains("publish boundary image") && body.contains("AQIDBA=="), "{messages}");
     rpc.call("shutdown", json!({}), |_| json!(null));
@@ -469,23 +495,25 @@ return {{
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
     let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let init =
+        rpc.call("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
     let sub1 = rpc.call("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub1["error"].is_null(), "{sub1}");
     let sub2 =
         rpc.call("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub2["error"].is_null(), "{sub2}");
-    let _held = hold_turn_at_request_ready(&mut rpc, "hold before abort", allow);
+    let _held = hold_turn_at_request_ready(&mut rpc, &sid, "hold before abort", allow);
     let accepted = rpc.call(
-        "prompt",
-        json!({"text":"rollback boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        "agent.prompt",
+        json!({"session_id":sid,"input":[{"type":"text","text":"rollback boundary image"},{"type":"image","mime":"image/png","data":"AQIDBA=="}]}),
         allow,
     );
-    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    assert_eq!(accepted["result"]["status"], "queued", "{accepted}");
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"]["data"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
 
-    let abort_req = rpc.request("abort", json!({"requestId":"abort-rollback-1"}));
+    let abort_req = rpc.request("agent.cancel", json!({"session_id":sid,"request_id":"abort-rollback-1"}));
     let empty_table =
         |v: &Value| v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty());
     loop {
@@ -512,13 +540,15 @@ return {{
 
     let mut child = spawn(Some(&path), false);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call("initialize", json!({}), |_| json!(null));
+    let init_r = rpc.call("initialize", json!({}), |_| json!(null));
+    let sid_r = init_r["result"]["session_id"].as_str().expect("session_id").to_string();
     let state = rpc.call("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "rolled-back abort must keep queued input: {state}");
-    let retry = rpc.call("abort", json!({"requestId":"abort-rollback-1"}), |_| json!(null));
-    assert_eq!(retry["result"]["ok"], true, "{retry}");
-    assert_eq!(retry["result"]["cancelled"][0]["text"], "rollback boundary image", "{retry}");
-    assert_eq!(retry["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{retry}");
+    let retry = rpc.call("agent.cancel", json!({"session_id":sid_r,"request_id":"abort-rollback-1"}), |_| json!(null));
+    assert!(retry["error"].is_null(), "{retry}");
+    assert!(retry["result"]["removed"].is_array(), "{retry}");
+    assert_eq!(retry["result"]["removed"][0]["text"], "rollback boundary image", "{retry}");
+    assert_eq!(retry["result"]["removed"][0]["images"][0]["data"], "AQIDBA==", "{retry}");
     let state = rpc.call("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
     rpc.call("shutdown", json!({}), |_| json!(null));

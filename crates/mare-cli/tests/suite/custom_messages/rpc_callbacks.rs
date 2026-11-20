@@ -202,10 +202,21 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
         assert!(entry_arr.iter().any(|e| e["type"] == "custom" && e["kind"] == "rpc/entry"), "{entries}");
         assert!(entry_arr.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "custom"), "{entries}");
 
-        let prompt =
-            rpc_call_collecting(&mut rpc, "prompt", json!({ "text": "after-rpc-custom", "wait": true }), &mut events);
+        let started = rpc_call_collecting(
+            &mut rpc,
+            "agent.prompt",
+            json!({ "session_id": resumed_sid, "input": "after-rpc-custom" }),
+            &mut events,
+        );
+        assert!(started["error"].is_null(), "{started}");
+        let prompt = rpc_call_collecting(
+            &mut rpc,
+            "agent.wait",
+            json!({ "session_id": resumed_sid, "turn_id": started["result"]["turn_id"] }),
+            &mut events,
+        );
         assert!(prompt["error"].is_null(), "{prompt}");
-        assert_eq!(prompt["result"]["result"]["text"], "echo: after-rpc-custom", "{prompt}");
+        assert_eq!(prompt["result"]["text"], "echo: after-rpc-custom", "{prompt}");
 
         assert!(
             events.iter().any(|e| e["type"] == "session/entry" && e["data"]["entry"]["kind"] == "rpc/entry"),

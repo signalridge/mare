@@ -90,11 +90,11 @@ async fn custom_message_validate_render_display_and_model_context() {
         let echo: String = eval(
             &h,
             r#"
-            local msgs = A:messages()
+            local msgs = A:list_messages().data
             assert(#msgs == 2, "expected 2 custom messages in agent context, got " .. #msgs)
             assert(msgs[1].role == "custom" and msgs[1].custom_type == "audit/note")
             assert(msgs[2].role == "custom" and msgs[2].display == false)
-            local r = A:continue()
+            local r = A:wait(A:continue().turn_id)
             assert(not r.error, tostring(r.error))
             return r.text
             "#,
@@ -112,7 +112,7 @@ async fn custom_message_validate_render_display_and_model_context() {
                 display = false,
                 details = { tag = "ctx" },
             })
-            local r = A:continue()
+            local r = A:wait(A:continue().turn_id)
             assert(not r.error, tostring(r.error))
             return r.text
             "#,
@@ -178,9 +178,9 @@ async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer(
         let (session_path, model_echo): (String, String) = eval(
             &h,
             r#"
-            assert(#A:messages() == 0, "custom entries must never enter model context")
+            assert(#A:list_messages().data == 0, "custom entries must never enter model context")
             assert(#ENTRY_EVENTS == 3, "expected 3 session/entry events")
-            local r = A:prompt("only-user-prompt")
+            local r = A:wait(A:prompt("only-user-prompt").turn_id)
             assert(not r.error, tostring(r.error))
             return S:info().path, r.text
             "#,
@@ -240,7 +240,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             -- 1. next_turn waits until the next prompt starts
             local q = M:append({ type = "ctx/pre", content = "queued-next-turn", display = false, delivery = { deliver_as = "next_turn" } })
             assert(q.status == "queued", q.status)
-            assert(#A:messages() == 0, "next_turn must wait until prompt starts")
+            assert(#A:list_messages().data == 0, "next_turn must wait until prompt starts")
             "#,
         )
         .await;
@@ -262,7 +262,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
                     assert(fu.status == "queued", fu.status)
                     GATE_RELEASE_TX:send(true)
                 end)
-                local res = A:prompt("start")
+                local res = A:wait(A:prompt("start").turn_id)
                 assert(not res.error, tostring(res.error))
                 return res
                 "#,
@@ -274,7 +274,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
         let prompt_res = done_rx.await.unwrap();
         assert_eq!(prompt_res["text"], "echo: followup-custom", "expected follow_up custom message to drive turn 3: {prompt_res}");
 
-        let msgs = eval_json(&h, "return A:messages()").await;
+        let msgs = eval_json(&h, "return A:list_messages().data").await;
         let arr = msgs.as_array().unwrap();
         // Order: user("start"), custom(next_turn), assistant(tool_call), tool_result(gate-ok),
         // assistant("after-tool"), custom(follow_up), assistant("followup-custom"), custom(deferred)
@@ -341,7 +341,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
                 STEER_STATUS = st.status
                 GATE_RELEASE_TX:send(true)
             end)
-            local r = A:prompt("start-steer")
+            local r = A:wait(A:prompt("start-steer").turn_id)
             assert(STEER_STATUS == "queued", tostring(STEER_STATUS))
             assert(not r.error, tostring(r.error))
             return r
@@ -350,7 +350,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         .await;
         assert_eq!(res["text"], "echo: steer-note", "steer custom message must drive turn 2: {res}");
 
-        let msgs = eval_json(&h, "return A:messages()").await;
+        let msgs = eval_json(&h, "return A:list_messages().data").await;
         let arr = msgs.as_array().unwrap();
         assert_eq!(arr.len(), 5, "expected user, assistant(tool_call), tool_result, custom(steer), assistant: {msgs}");
         assert_eq!(arr[0]["role"], "user");
@@ -403,7 +403,8 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         );
         assert!(reg["error"].is_null(), "{reg}");
 
-        let prompt_id = json!(rpc.request("prompt", json!({ "text": "go", "wait": true })));
+        let prompt_resp = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+        assert!(prompt_resp["error"].is_null(), "{prompt_resp}");
         let tool_cb = loop {
             let m = rpc.read();
             if m.get("method").and_then(Value::as_str) == Some("tool.call") {
@@ -429,13 +430,12 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         assert_eq!(steer_resp["result"]["status"], "queued", "{steer_resp}");
         assert!(steer_resp["result"].get("ok").is_none(), "{steer_resp}");
         rpc.send(json!({ "jsonrpc": "2.0", "id": tool_cb["id"], "result": { "content": "gate-done" } }));
-        let prompt_resp = loop {
-            let m = rpc.read();
-            if m["id"] == prompt_id {
-                break m;
-            }
-        };
-        assert_eq!(prompt_resp["result"]["result"]["text"], "echo: rpc-steer-note", "{prompt_resp}");
+        let wait_resp = rpc.call(
+            "agent.wait",
+            json!({ "session_id": sid, "turn_id": prompt_resp["result"]["turn_id"] }),
+            |_| json!(null),
+        );
+        assert_eq!(wait_resp["result"]["text"], "echo: rpc-steer-note", "{wait_resp}");
 
         let _ = rpc.call("shutdown", json!({}), |_| json!(null));
         let _ = child.wait();

@@ -27,9 +27,10 @@ return function(deps)
 			return new, before, estimate(new)
 		end
 		local prepared_overhead = deps.overhead()
-		local snapshot_hash = mare.crypto.sha256(mare.json.encode(ctx.agent:messages()))
+		local ag = ctx.agent --[[@as mare.AgentSpi]]
+		local snapshot_hash = mare.crypto.sha256(mare.json.encode(ag:messages()))
 		local function unchanged()
-			return deps.unchanged() and mare.crypto.sha256(mare.json.encode(ctx.agent:messages())) == snapshot_hash
+			return deps.unchanged() and mare.crypto.sha256(mare.json.encode(ag:messages())) == snapshot_hash
 		end
 		local function publish(new)
 			ctx.agent:set_messages(new, { notify = false })

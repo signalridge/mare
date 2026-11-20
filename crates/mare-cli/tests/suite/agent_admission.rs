@@ -12,18 +12,19 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
             &h,
             r#"
             local info = S:info()
-            OWNER = { session_id = info.id, generation = info.generation }
+            OWNER = { session_id = info.id, session_epoch = info.session_epoch }
             STARTS = {}; C.cordis:on("agent/start", function(e) STARTS[#STARTS+1] = e end)
             ENDS = {}; C.cordis:on("agent/end", function(e) ENDS[#ENDS+1] = e end)
-            FIRST = A:try_prompt("automatic", OWNER, {source="test"})
-            SECOND = A:try_prompt("must never queue", OWNER)
-            return mare.json.encode({ first=FIRST, second=SECOND, busy=A:busy() })
+            FIRST = A:prompt("automatic", {when_busy="reject", expected_session=OWNER, source="test"})
+            local second_ok, second_err = pcall(A.prompt, A, "must never queue", {when_busy="reject", expected_session=OWNER})
+            return mare.json.encode({ first=FIRST, second_ok=second_ok, second_code=type(second_err)=="table" and second_err.code or tostring(second_err), busy=A:get().busy })
         "#,
         )
         .await;
         let result: serde_json::Value = serde_json::from_str(&result_json).unwrap();
         assert_eq!(result["first"]["status"], "started", "{result}");
-        assert_eq!(result["second"]["status"], "busy", "{result}");
+        assert_eq!(result["second_ok"], false, "{result}");
+        assert_eq!(result["second_code"], "busy", "{result}");
         assert_eq!(result["busy"], true);
         wait_until(10, "owned turn to finish", || {
             let h = h.clone();
@@ -31,7 +32,7 @@ async fn idle_admission_reserves_before_spawn_and_never_queues_busy_work() {
         })
         .await;
         let (start_turn, end_turn, text, count): (String, String, String, usize) =
-            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:messages()").await;
+            eval(&h, "return STARTS[1].turn_id, ENDS[1].turn_id, ENDS[1].text, #A:list_messages().data").await;
         assert_eq!(Some(start_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(Some(end_turn.as_str()), result["first"]["turn_id"].as_str());
         assert_eq!(text, "accepted");
@@ -50,20 +51,27 @@ async fn idle_admission_fences_generation_and_validates_options_without_side_eff
         let statuses: Vec<String> = eval(
             &h,
             r#"
-            local info = S:info(); local owner = {session_id=info.id,generation=info.generation}
-            local a = A:try_prompt("old",{session_id=info.id,generation="old"})
-            local b = A:try_prompt(" ",owner)
-            local c = A:try_prompt("x",owner,{turn_id="forged"})
-            local d = A:try_prompt("x",owner,"bad")
-            local e = A:try_prompt("x",owner,{tools={42}})
-            local f = A:try_prompt("x",{session_id="wrong",generation=info.generation})
-            return {a.status,b.status,c.status,d.status,e.status,f.status}
+            local info = S:info(); local owner = {session_id=info.id,session_epoch=info.session_epoch}
+            local ok_a, err_a = pcall(A.prompt, A, "old",{when_busy="reject", expected_session={session_id=info.id,session_epoch="old"}})
+            local ok_b = pcall(A.prompt, A, " ", {when_busy="reject", expected_session=owner})
+            local ok_c = pcall(A.prompt, A, "x", {when_busy="reject", expected_session=owner, turn_id="forged"})
+            local ok_d = pcall(A.prompt, A, "x", "bad")
+            local ok_e = pcall(A.prompt, A, "x", {when_busy="reject", expected_session=owner, tools={42}})
+            local ok_f, err_f = pcall(A.prompt, A, "x",{when_busy="reject", expected_session={session_id="wrong",session_epoch=info.session_epoch}})
+            return {
+                (not ok_a and type(err_a) == "table" and err_a.code) or "unexpected",
+                ok_b and "accepted" or "rejected",
+                ok_c and "accepted" or "rejected",
+                ok_d and "accepted" or "rejected",
+                ok_e and "accepted" or "rejected",
+                (not ok_f and type(err_f) == "table" and err_f.code) or "unexpected",
+            }
         "#,
         )
         .await;
-        assert_eq!(statuses, ["stale", "rejected", "rejected", "rejected", "rejected", "stale"]);
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
-        assert_eq!(eval::<usize>(&h, "return #A:messages()").await, 0);
+        assert_eq!(statuses, ["stale_session", "rejected", "rejected", "rejected", "rejected", "stale_session"]);
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
+        assert_eq!(eval::<usize>(&h, "return #A:list_messages().data").await, 0);
         h.shutdown().await;
     })
     .await
@@ -89,11 +97,12 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
                 ENDS[#ENDS + 1] = e
                 if #ENDS == 1 then
                     local i = S:info()
-                    CANCELLED_ADMISSION = A:try_prompt('cancelled successor', {session_id=i.id, generation=i.generation}).status
+                    local ok_ca, err_ca = pcall(A.prompt, A, 'cancelled successor', {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
+                    CANCELLED_ADMISSION = (not ok_ca and type(err_ca) == "table" and err_ca.code) or "unexpected"
                 end
             end)
             local info = S:info()
-            START = A:try_prompt("run", {session_id=info.id, generation=info.generation})
+            START = A:prompt("run", {when_busy="reject", expected_session={session_id=info.id, session_epoch=info.session_epoch}})
         "#,
         )
         .await;
@@ -102,22 +111,22 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
             async move { eval::<bool>(&h, "return STREAM").await }
         })
         .await;
-        exec(&h, r#"C.cordis:get("bus"):emit("frontend/abort-turn", {turn_id="wrong"})"#).await;
-        assert!(eval::<bool>(&h, "return A:busy()").await);
-        exec(&h, r#"C.cordis:get("bus"):emit("frontend/abort-turn", {turn_id=START.turn_id})"#).await;
+        exec(&h, r#"A:cancel({turn_id="wrong"})"#).await;
+        assert!(eval::<bool>(&h, "return A:get().busy").await);
+        exec(&h, r#"A:cancel({turn_id=START.turn_id})"#).await;
         wait_until(10, "cancelled run", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
         })
         .await;
         assert!(eval::<bool>(&h, "return ENDS[1].turn_id == START.turn_id").await);
-        assert_eq!(eval::<String>(&h, "return CANCELLED_ADMISSION").await, "rejected");
+        assert_eq!(eval::<String>(&h, "return CANCELLED_ADMISSION").await, "agent.rejected");
 
         let next_status: String = eval(
             &h,
             r#"
             local i = S:info()
-            NEXT = A:try_prompt("after cancel", {session_id=i.id, generation=i.generation})
+            NEXT = A:prompt("after cancel", {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
             return NEXT.status
         "#,
         )
@@ -140,10 +149,14 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:create()").await;
-        let status: String = eval(&h, "return A:try_prompt('old work',OLD).status").await;
-        assert_eq!(status, "stale");
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        exec(&h, "local i=S:info(); OLD={session_id=i.id,session_epoch=i.session_epoch}; S:create()").await;
+        let code: String = eval(
+            &h,
+            "local ok, err = pcall(A.prompt, A, 'old work',{when_busy='reject', expected_session=OLD}); return (not ok and type(err) == 'table' and err.code) or 'unexpected'",
+        )
+        .await;
+        assert_eq!(code, "stale_session");
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
         h.shutdown().await;
     })
     .await
@@ -185,39 +198,59 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({}), |_| json!(null));
-    assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
+    assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "agent.prompt"));
     let info = rpc.call("session.create", json!({}), |_| json!(null));
     let owner = &info["result"];
-    let session_gen =
-        std::fs::read_to_string(home.path().join("gen.txt")).expect("test plugin wrote current session generation");
-    let stale =
-        rpc.call("prompt.try", json!({"text":"old","sessionId":owner["session_id"],"generation":"old"}), |_| {
-            json!(null)
-        });
-    assert_eq!(stale["result"]["status"], "stale");
-    let invalid_opt = rpc.call(
-        "prompt.try",
+    let sid = owner["session_id"].as_str().unwrap();
+    let session_epoch = rpc.call("events.subscribe", json!({}), |_| json!(null))["result"]["session_epoch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stale = rpc.call(
+        "agent.prompt",
         json!({
-            "text": "bad opt",
-            "sessionId": owner["session_id"],
-            "generation": session_gen,
-            "options": { "turnId": "forged" }
+            "session_id": sid,
+            "input": "old",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": "old" }
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(
+        (stale["error"]["code"].as_i64(), stale["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("stale_session")),
+        "{stale}"
+    );
+    let invalid_opt = rpc.call(
+        "agent.prompt",
+        json!({
+            "session_id": sid,
+            "input": "bad opt",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": session_epoch },
+            "turn_id": "forged"
         }),
         |_| json!(null),
     );
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
-        "text": "start",
-        "sessionId": owner["session_id"],
-        "generation": session_gen,
-        "options": { "source": "rpc-test", "system": "be brief" }
+        "session_id": sid,
+        "input": "start",
+        "when_busy": "reject",
+        "expected_session": { "session_id": sid, "session_epoch": session_epoch },
+        "source": "rpc-test",
+        "system": "be brief"
     });
-    let started = rpc.call("prompt.try", params.clone(), |_| json!(null));
+    let started = rpc.call("agent.prompt", params.clone(), |_| json!(null));
     assert_eq!(started["result"]["status"], "started", "{started}");
     assert!(started["result"]["turn_id"].is_string(), "{started}");
-    let busy = rpc.call("prompt.try", params, |_| json!(null));
-    assert_eq!(busy["result"]["status"], "busy", "{busy}");
-    rpc.call("abort", json!({}), |_| json!(null));
+    let busy = rpc.call("agent.prompt", params, |_| json!(null));
+    assert_eq!(
+        (busy["error"]["code"].as_i64(), busy["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("busy")),
+        "{busy}"
+    );
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
@@ -234,7 +267,7 @@ async fn idle_admission_freezes_images_before_async_execution() {
             IMAGE_END=nil; C.cordis:on("agent/end",function(e) IMAGE_END=e end)
             local i=S:info()
             local images={{type="image",data="original",mime="image/png"}}
-            local result=A:try_prompt("image input",{session_id=i.id,generation=i.generation},{images=images})
+            local result=A:submit("image input",{when_busy="reject", expected_session={session_id=i.id,session_epoch=i.session_epoch}, images=images})
             assert(result.status == "started")
             images[1].data="mutated"
         "#,
@@ -267,7 +300,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
         let h = env.host().faux(json!([{ "text": "unused" }])).build().await;
         expose(&h);
         global(&h, "LOCKED_PATH", path.to_string_lossy().to_string());
-        let status: String = eval(
+        let code: String = eval(
             &h,
             r#"
             mare.ui.connected=function() return true end
@@ -277,12 +310,13 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             mare.ui.select=function() return 2 end
             S:load({ path = LOCKED_PATH })
             local i=S:info(); assert(i.readonly)
-            return A:try_prompt("should reject",{session_id=i.id,generation=i.generation}).status
+            local ok_r, err_r = pcall(A.prompt, A, "should reject",{when_busy="reject", expected_session={session_id=i.id,session_epoch=i.session_epoch}})
+            return (not ok_r and type(err_r) == "table" and err_r.code) or "unexpected"
         "#,
         )
         .await;
-        assert_eq!(status, "rejected");
-        assert!(!eval::<bool>(&h, "return A:busy()").await);
+        assert_eq!(code, "agent.rejected");
+        assert!(!eval::<bool>(&h, "return A:get().busy").await);
         drop(lock);
 
         let poisoned_json: String = eval(
@@ -291,18 +325,13 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             S:create()
             local i = S:info()
             mare.task.fail_session("disk full")
-            -- refused at the published agent's call boundary (raised, the barrier's error) or by
-            -- the admission itself (status rejected): either way the provider does not run
-            local ok, res = pcall(A.try_prompt, A, "after poison", {session_id=i.id, generation=i.generation})
-            if not ok then
-                res = { status = "rejected", error = tostring(res) }
-            end
-            return mare.json.encode(res)
+            local ok, res = pcall(A.prompt, A, "after poison", {when_busy="reject", expected_session={session_id=i.id, session_epoch=i.session_epoch}})
+            return mare.json.encode({ ok = ok, error = tostring(res) })
         "#,
         )
         .await;
         let poisoned: serde_json::Value = serde_json::from_str(&poisoned_json).unwrap();
-        assert_eq!(poisoned["status"], "rejected", "{poisoned}");
+        assert_eq!(poisoned["ok"], false, "{poisoned}");
         assert!(poisoned["error"].as_str().unwrap_or("").contains("disk full"), "{poisoned}");
         h.shutdown().await;
     })
@@ -319,27 +348,37 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
             &h,
             r#"
             local i = S:info()
-            local owner = { session_id = i.id, generation = i.generation }
-            local vid_img = A:try_prompt("watch", owner, {
+            local owner = { session_id = i.id, session_epoch = i.session_epoch }
+            local ok_vid_img, err_vid_img = pcall(A.submit, A, "watch", {
+                when_busy = "reject",
+                expected_session = owner,
                 images = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local vid_content = A:try_prompt("watch", owner, {
+            local ok_vid_content, err_vid_content = pcall(A.submit, A, "watch", {
+                when_busy = "reject",
+                expected_session = owner,
                 content = { { type = "video", mime = "video/mp4", data = "AAAA" } },
             })
-            local aud_img = A:try_prompt("listen", owner, {
+            local ok_aud_img, err_aud_img = pcall(A.submit, A, "listen", {
+                when_busy = "reject",
+                expected_session = owner,
                 images = { { type = "audio", mime = "audio/wav", data = "AAAA" } },
             })
-            return mare.json.encode({ vid_img = vid_img, vid_content = vid_content, aud_img = aud_img })
+            return mare.json.encode({
+                ok_vid_img = ok_vid_img, err_vid_img = tostring(err_vid_img),
+                ok_vid_content = ok_vid_content, err_vid_content = tostring(err_vid_content),
+                ok_aud_img = ok_aud_img, err_aud_img = tostring(err_aud_img),
+            })
         "#,
         )
         .await;
         let reply: serde_json::Value = serde_json::from_str(&reply_json).unwrap();
-        assert_eq!(reply["vid_img"]["status"], "rejected", "{reply}");
-        assert!(reply["vid_img"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
-        assert_eq!(reply["vid_content"]["status"], "rejected", "{reply}");
-        assert!(reply["vid_content"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
-        assert_eq!(reply["aud_img"]["status"], "rejected", "{reply}");
-        assert!(reply["aud_img"]["error"].as_str().unwrap_or("").contains("audio"), "{reply}");
+        assert_eq!(reply["ok_vid_img"], false, "{reply}");
+        assert!(reply["err_vid_img"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["ok_vid_content"], false, "{reply}");
+        assert!(reply["err_vid_content"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["ok_aud_img"], false, "{reply}");
+        assert!(reply["err_aud_img"].as_str().unwrap_or("").contains("audio"), "{reply}");
         h.shutdown().await;
     })
     .await
@@ -381,8 +420,8 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             C.cordis:on("agent/stream", function() STREAM = true end)
             C.cordis:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
             local info = S:info()
-            OWNER = { session_id = info.id, generation = info.generation }
-            START = A:try_prompt("busy turn", OWNER)
+            OWNER = { session_id = info.id, session_epoch = info.session_epoch }
+            START = A:prompt("busy turn", {when_busy="reject", expected_session=OWNER})
             assert(START.status == "started")
         "#,
         )
@@ -402,7 +441,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         .await;
         assert!(!compact_ok, "compaction must be rejected while agent turn is busy, got ok=true");
         assert!(!compact_err.is_empty(), "expected rejection reason, got: {compact_err}");
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "aborted turn end", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
@@ -451,28 +490,31 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             &h2,
             r#"
             local info = S:info()
-            local owner = { session_id = info.id, generation = info.generation }
-            local try_res = A:try_prompt("during compact", owner)
-            local prompt_res = A:prompt("during compact")
-            local cont_res = A:continue()
+            local owner = { session_id = info.id, session_epoch = info.session_epoch }
+            local ok_try, err_try = pcall(A.prompt, A, "during compact", {when_busy="reject", expected_session=owner})
+            local ok_prompt, err_prompt = pcall(A.prompt, A, "during compact")
+            local ok_cont, err_cont = pcall(A.continue, A)
             return mare.json.encode({
-                try_res = try_res,
-                prompt_res = prompt_res,
-                cont_res = cont_res,
-                agent_busy = A:busy(),
+                ok_try = ok_try,
+                try_code = type(err_try) == "table" and err_try.code or tostring(err_try),
+                ok_prompt = ok_prompt,
+                err_prompt = tostring(err_prompt),
+                ok_cont = ok_cont,
+                cont_code = type(err_cont) == "table" and err_cont.code or tostring(err_cont),
+                agent_busy = A:get().busy,
             })
         "#,
         )
         .await;
         let blocked: serde_json::Value = serde_json::from_str(&blocked_json).unwrap();
-        assert_eq!(blocked["try_res"]["status"], "busy", "try_prompt must not start during compaction: {blocked}");
-        assert!(
-            blocked["prompt_res"]["error"].is_string(),
-            "prompt must be rejected during compaction: {blocked}"
-        );
-        assert!(
-            blocked["cont_res"]["error"].is_string(),
-            "continue must be rejected during compaction: {blocked}"
+        assert_eq!(blocked["ok_try"], false, "{blocked}");
+        assert_eq!(blocked["try_code"], "busy", "when_busy=reject must return busy during compaction: {blocked}");
+        assert_eq!(blocked["ok_prompt"], false, "prompt must be rejected during compaction: {blocked}");
+        assert!(blocked["err_prompt"].as_str().unwrap_or("").contains("compaction"), "{blocked}");
+        assert_eq!(blocked["ok_cont"], false, "{blocked}");
+        assert_eq!(
+            blocked["cont_code"], "busy",
+            "continue must report busy during compaction: {blocked}"
         );
         assert_eq!(blocked["agent_busy"], false, "{blocked}");
 
@@ -530,7 +572,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
             async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
@@ -626,19 +668,23 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let id = rpc.request("session.create", json!({}));
     let info = inbox.reply(&mut lines, id);
     let owner = info["result"].clone();
-    let owner_gen = std::fs::read_to_string(home.path().join("gen.txt")).unwrap();
+    let sid = owner["session_id"].as_str().unwrap().to_string();
+    let owner_epoch_id = rpc.request("events.subscribe", json!({}));
+    let owner_epoch = inbox.reply(&mut lines, owner_epoch_id)["result"]["session_epoch"].as_str().unwrap().to_string();
 
     // Build enough history for compaction.
     for text in ["msg 1", "msg 2", "msg 3"] {
-        let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
-        inbox.reply(&mut lines, id);
+        let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": text }));
+        let st = inbox.reply(&mut lines, id);
+        let wid = rpc.request("agent.wait", json!({ "session_id": sid, "turn_id": st["result"]["turn_id"] }));
+        inbox.reply(&mut lines, wid);
     }
     inbox.clear_events();
 
     // (a) A slow turn (long enough that it cannot end on its own here), then compact -> rejected.
-    let id = rpc.request("prompt", json!({ "text": "slow", "wait": false }));
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "slow" }));
     let started = inbox.reply(&mut lines, id);
-    assert_eq!(started["result"]["started"], true, "{started}");
+    assert_eq!(started["result"]["status"], "started", "{started}");
     inbox.event(&mut lines, "agent/stream");
     let id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     let compact_while_busy = inbox.reply(&mut lines, id);
@@ -646,15 +692,15 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         compact_while_busy["error"]["data"]["code"], "compact.not_compacted",
         "RPC compact.run must be rejected while agent turn is busy: {compact_while_busy}"
     );
-    let id = rpc.request("abort", json!({}));
+    let id = rpc.request("agent.cancel", json!({ "session_id": sid }));
     inbox.reply(&mut lines, id);
     inbox.event(&mut lines, "agent/end");
 
-    // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
+    // (b) & (c) A slow compaction: prompt is rejected, when_busy=reject reports busy, agent.cancel cancels it.
     let compact_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     inbox.event(&mut lines, "compact/start");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
-    let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
+    let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "during compact" }));
     let prompt_during_compact = inbox.reply(&mut lines, id);
     assert!(
         prompt_during_compact.get("error").is_some(),
@@ -666,18 +712,24 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         "{prompt_during_compact}"
     );
     let id = rpc.request(
-        "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["session_id"], "generation": owner_gen }),
+        "agent.prompt",
+        json!({
+            "session_id": sid,
+            "input": "during compact",
+            "when_busy": "reject",
+            "expected_session": { "session_id": sid, "session_epoch": owner_epoch }
+        }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(
-        try_during_compact["result"]["status"], "busy",
-        "RPC prompt.try must report busy while compaction is running: {try_during_compact}"
+        (try_during_compact["error"]["code"].as_i64(), try_during_compact["error"]["data"]["code"].as_str()),
+        (Some(-32000), Some("busy")),
+        "RPC agent.prompt when_busy=reject must report busy while compaction is running: {try_during_compact}"
     );
-    let abort_id = rpc.request("abort", json!({}));
+    let abort_id = rpc.request("agent.cancel", json!({ "session_id": sid }));
     // either reply may come first; both are kept
     let abort_res = inbox.reply(&mut lines, abort_id);
-    assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
+    assert!(abort_res.get("error").is_none(), "{abort_res}");
     let compact_res = inbox.reply(&mut lines, compact_id);
     assert_eq!(
         compact_res["error"]["data"]["code"], "compact.not_compacted",
@@ -1041,7 +1093,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         assert!(!second_done, "second compaction should still be running");
         assert!(still_busy, "old compaction cleanup must not clear new compaction's busy()");
 
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "second compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SECOND_DONE and not K:busy()").await }
@@ -1108,7 +1160,7 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
         .await;
         let (ok, kind, stages_ran, cancelled, encoded): (bool, Option<String>, i64, bool, String) = eval(
             &h,
-            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:messages())",
+            "return OK == true, KIND, STAGES_RAN, #ENDS == 1 and ENDS[1].cancelled == true, mare.json.encode(A:list_messages().data)",
         )
         .await;
         assert!(!ok);
@@ -1183,7 +1235,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         assert!(notice.contains("compaction in progress"), "expected compaction rejection notice, got: {notice}");
         assert_eq!(draft, "do not drop me");
 
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
@@ -1210,8 +1262,14 @@ async fn ui_input_execution_failure_does_not_restore_draft() {
             AGENT_ENDS = {}
             PROMPT_DONE = false
             local orig_prompt = A.prompt
+            local orig_submit = A.submit
             A.prompt = function(...)
                 local r = orig_prompt(...)
+                PROMPT_DONE = true
+                return r
+            end
+            A.submit = function(...)
+                local r = orig_submit(...)
                 PROMPT_DONE = true
                 return r
             end
@@ -1301,11 +1359,12 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.create", json!({}), |_| json!(null));
+    let s = rpc.call("session.create", json!({}), |_| json!(null));
+    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
 
     // Start an active turn so subsequent prompts enter the busy -> follow_up -> session/commit-ready path.
-    let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
-    assert_eq!(active["result"]["started"], true, "{active}");
+    let active = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "active" }), |_| json!(null));
+    assert_eq!(active["result"]["status"], "started", "{active}");
     loop {
         let ev = rpc.read();
         if ev.get("method").and_then(|m| m.as_str()) == Some("event")
@@ -1315,16 +1374,18 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
         }
     }
 
-    // Request A (wait=true, requestId="req-policy") enters session/commit-ready and blocks on the HTTP gate.
-    let req_a = rpc.request("prompt", json!({ "text": "follow", "wait": true, "requestId": "req-policy" }));
+    // Request A (request_id="req-policy") enters session/commit-ready and blocks on the HTTP gate.
+    let req_a =
+        rpc.request("agent.prompt", json!({ "session_id": sid, "input": "follow", "request_id": "req-policy" }));
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = accept_tx.send(listener.accept());
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // Concurrent retry B (wait=false, same requestId and content) arrives while A is still blocked.
-    let req_b = rpc.request("prompt", json!({ "text": "follow", "wait": false, "requestId": "req-policy" }));
+    // Concurrent retry B (same request_id and content) arrives while A is still blocked.
+    let req_b =
+        rpc.request("agent.prompt", json!({ "session_id": sid, "input": "follow", "request_id": "req-policy" }));
 
     // Ordering barrier instead of a sleep: the server dispatches requests in order on one thread
     // and B reaches A's pending entry without I/O, so once a later request has answered, a wrong
@@ -1360,7 +1421,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     );
     assert!(resp_a.get("error").is_some(), "request A must fail when policy denies: {resp_a}");
 
-    rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }
@@ -1420,10 +1481,11 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.create", json!({}), |_| json!(null));
+    let s = rpc.call("session.create", json!({}), |_| json!(null));
+    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
 
-    let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
-    assert_eq!(active["result"]["started"], true, "{active}");
+    let active = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "active" }), |_| json!(null));
+    assert_eq!(active["result"]["status"], "started", "{active}");
     loop {
         let ev = rpc.read();
         if ev.get("method").and_then(|m| m.as_str()) == Some("event")
@@ -1433,39 +1495,40 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
         }
     }
 
-    // Request A (wait=false) commits to the inbox and pauses in agent/queue.
-    let req_a = rpc.request("prompt", json!({ "text": "follow once", "wait": false, "requestId": "req-queue-cancel" }));
+    // Request A commits to the inbox and pauses in agent/queue.
+    let req_a = rpc.request(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "follow once", "request_id": "req-queue-cancel" }),
+    );
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = accept_tx.send(listener.accept());
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // Cancel A while it is in agent/queue (after inbox commit), then release the barrier.
+    // Cancel A while it is in agent/queue (after inbox commit): post-commit completion still succeeds and records receipt.
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    // The cancel is handled while A is still parked: its own reply arrives before the release.
-    let resp_a = rpc.wait(req_a, |_| json!(null));
-    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
-    assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-        (Some(-32800), Some("cancelled")),
-        "{resp_a}"
-    );
+    let barrier = rpc.call("peer.info", json!({}), |_| json!(null));
+    assert!(barrier.get("error").is_none(), "{barrier}");
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert_eq!(resp_a["result"]["status"], "queued", "{resp_a}");
+    assert!(resp_a["result"]["input_id"].is_string(), "{resp_a}");
 
-    // Retrying with the same requestId must return queued=true, duplicate=true (and not enqueue again).
-    let retry =
-        rpc.call("prompt", json!({ "text": "follow once", "wait": false, "requestId": "req-queue-cancel" }), |_| {
-            json!(null)
-        });
-    assert_eq!(retry["result"]["queued"], true, "retry must return queued=true: {retry}");
+    // Retrying with the same request_id must return status="queued", duplicate=true (and not enqueue again).
+    let retry = rpc.call(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "follow once", "request_id": "req-queue-cancel" }),
+        |_| json!(null),
+    );
+    assert_eq!(retry["result"]["status"], "queued", "retry must return status=queued: {retry}");
     assert_eq!(retry["result"]["duplicate"], true, "retry must be marked duplicate=true: {retry}");
 
-    rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }
@@ -1530,25 +1593,33 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
-    rpc.call("session.create", json!({}), |_| json!(null));
+    let s = rpc.call("session.create", json!({}), |_| json!(null));
+    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
 
-    // Send wait=true prompt; claim_prompt sets A.busy = true, then the test plugin's first agent/start listener pauses.
-    let req_a = rpc.request("prompt", json!({ "text": "first", "wait": true, "requestId": "req-wait-true-cancel" }));
+    // Send agent.prompt; claim_prompt sets A.busy = true, then the test plugin's first agent/start listener pauses.
+    // Then wait on the turn via agent.wait and cancel the waiter via $/cancelRequest.
+    let started = rpc.call(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "first", "request_id": "req-wait-true-cancel" }),
+        |_| json!(null),
+    );
+    let turn_id = started["result"]["turn_id"].as_str().unwrap().to_string();
+    let req_w = rpc.request("agent.wait", json!({ "session_id": sid, "turn_id": turn_id }));
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = accept_tx.send(listener.accept());
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // Cancel while paused in the first agent/start listener (before the others run).
-    rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    // The cancel is handled while the turn is still parked: A's reply arrives before the release.
-    let resp_a = rpc.wait(req_a, |_| json!(null));
-    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
+    // Cancel agent.wait while the turn is paused in the first agent/start listener (before the others run).
+    rpc.notify("$/cancelRequest", json!({ "id": req_w }));
+    // The cancel is handled while the turn is still parked: wait's reply arrives before the release.
+    let resp_w = rpc.wait(req_w, |_| json!(null));
+    assert_eq!(resp_w["error"]["message"], "service call was cancelled", "{resp_w}");
     assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
+        (resp_w["error"]["code"].as_i64(), resp_w["error"]["data"]["code"].as_str()),
         (Some(-32800), Some("cancelled")),
-        "{resp_a}"
+        "{resp_w}"
     );
 
     // Release the barrier.
@@ -1568,11 +1639,10 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
         }
     }
 
-    let next = rpc.call("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
-    assert_eq!(next["result"]["started"], true, "subsequent prompt must start cleanly: {next}");
-    assert_eq!(next["result"]["queued"], false, "subsequent prompt must not be queued: {next}");
+    let next = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "second" }), |_| json!(null));
+    assert_eq!(next["result"]["status"], "started", "subsequent prompt must start cleanly: {next}");
 
-    rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }
@@ -1637,10 +1707,11 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.create", json!({}), |_| json!(null));
+    let s = rpc.call("session.create", json!({}), |_| json!(null));
+    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
 
-    let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
-    assert_eq!(active["result"]["started"], true, "{active}");
+    let active = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "active" }), |_| json!(null));
+    assert_eq!(active["result"]["status"], "started", "{active}");
     loop {
         let ev = rpc.read();
         if ev.get("method").and_then(|m| m.as_str()) == Some("event")
@@ -1650,9 +1721,11 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
         }
     }
 
-    // Request A (wait=false) commits to the inbox and pauses in the first agent/queue listener.
-    let req_a =
-        rpc.request("prompt", json!({ "text": "follow once", "wait": false, "requestId": "req-hook-start-cancel" }));
+    // Request A commits to the inbox and pauses in the first agent/queue listener.
+    let req_a = rpc.request(
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "follow once", "request_id": "req-hook-start-cancel" }),
+    );
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = accept_tx.send(listener.accept());
@@ -1661,30 +1734,27 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
 
     // Cancel A while it is paused there (after inbox commit, before the other agent/queue listeners), then release the barrier.
     rpc.notify("$/cancelRequest", json!({ "id": req_a }));
-    // The cancel is handled while A is still parked: its own reply arrives before the release.
-    let resp_a = rpc.wait(req_a, |_| json!(null));
-    assert_eq!(resp_a["error"]["message"], "connection closed", "{resp_a}");
-    assert_eq!(
-        (resp_a["error"]["code"].as_i64(), resp_a["error"]["data"]["code"].as_str()),
-        (Some(-32800), Some("cancelled")),
-        "{resp_a}"
-    );
+    let barrier = rpc.call("peer.info", json!({}), |_| json!(null));
+    assert!(barrier.get("error").is_none(), "{barrier}");
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert_eq!(resp_a["result"]["status"], "queued", "{resp_a}");
+    assert!(resp_a["result"]["input_id"].is_string(), "{resp_a}");
 
-    // Retrying with the same requestId must return queued=true, duplicate=true (and not enqueue again).
+    // Retrying with the same request_id must return status="queued", duplicate=true (and not enqueue again).
     let retry = rpc.call(
-        "prompt",
-        json!({ "text": "follow once", "wait": false, "requestId": "req-hook-start-cancel" }),
+        "agent.prompt",
+        json!({ "session_id": sid, "input": "follow once", "request_id": "req-hook-start-cancel" }),
         |_| json!(null),
     );
-    assert_eq!(retry["result"]["queued"], true, "retry must return queued=true: {retry}");
+    assert_eq!(retry["result"]["status"], "queued", "retry must return status=queued: {retry}");
     assert_eq!(retry["result"]["duplicate"], true, "retry must be marked duplicate=true: {retry}");
 
-    rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }
@@ -1712,18 +1782,14 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 inject = {{ "policy" }},
                 apply = function(ctx)
                     local blocked = false
-                    -- the pause point is this plugin's own frontend/prompt listener, ordered before every other one
-                    -- frontend/prompt is a bail: returning nothing passes the prompt on unchanged
-                    ctx:on("frontend/prompt", function()
-                        if not blocked then
-                            blocked = true
-                            mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
-                        end
-                    end, {{ prepend = true }})
                     ctx.policy:voter("session/commit-ready", function(ev)
                         if ev and ev.inbox and ev.inbox.follow then
                             for _, item in ipairs(ev.inbox.follow) do
                                 if item.text == "req-A" then
+                                    if not blocked then
+                                        blocked = true
+                                        mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+                                    end
                                     return {{ decision = "deny", reason = "denied after B started" }}
                                 end
                             end
@@ -1760,20 +1826,25 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
-    rpc.call("session.create", json!({}), |_| json!(null));
+    let s = rpc.call("session.create", json!({}), |_| json!(null));
+    let sid = s["result"]["session_id"].as_str().unwrap().to_string();
 
-    // Request A (wait=true) pauses in frontend/prompt before admission.
-    let req_a = rpc.request("prompt", json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }));
+    // Start req-B so the agent is busy and req-A goes through queue/commit-ready.
+    let resp_b =
+        rpc.call("agent.prompt", json!({ "session_id": sid, "input": "req-B", "request_id": "req-B-cross" }), |_| {
+            json!(null)
+        });
+    assert_eq!(resp_b["result"]["status"], "started", "req-B must succeed: {resp_b}");
+
+    // Request A pauses in session/commit-ready on the HTTP barrier.
+    let req_a =
+        rpc.request("agent.prompt", json!({ "session_id": sid, "input": "req-A", "request_id": "req-A-cross" }));
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = accept_tx.send(listener.accept());
     });
     let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
 
-    // While A is waiting in frontend/prompt, request B starts a turn (emitting agent/start).
-    let resp_b =
-        rpc.call("prompt", json!({ "text": "req-B", "wait": false, "requestId": "req-B-cross" }), |_| json!(null));
-    assert_eq!(resp_b["result"]["started"], true, "req-B must succeed: {resp_b}");
     loop {
         let ev = rpc.read();
         if ev.get("method").and_then(|m| m.as_str()) == Some("event")
@@ -1783,7 +1854,7 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
         }
     }
 
-    // Release A's frontend/prompt barrier -> A is denied.
+    // Release A's barrier -> A is denied.
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf);
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
@@ -1793,15 +1864,14 @@ fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
     let resp_a = rpc.wait(req_a, |_| json!(null));
     assert!(resp_a.get("error").is_some(), "req-A must be rejected: {resp_a}");
 
-    // Retrying A with the same requestId must NOT return a forged started=true receipt.
+    // Retrying A with the same request_id must NOT return a forged receipt.
     let retry_a =
-        rpc.call("prompt", json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }), |_| json!(null));
-    assert!(
-        retry_a.get("error").is_some(),
-        "retry of denied req-A must fail, not return forged started receipt: {retry_a}"
-    );
+        rpc.call("agent.prompt", json!({ "session_id": sid, "input": "req-A", "request_id": "req-A-cross" }), |_| {
+            json!(null)
+        });
+    assert!(retry_a.get("error").is_some(), "retry of denied req-A must fail, not return forged receipt: {retry_a}");
 
-    rpc.call("abort", json!({}), |_| json!(null));
+    rpc.call("agent.cancel", json!({ "session_id": sid }), |_| json!(null));
     drop(rpc);
     let _ = child.wait();
 }

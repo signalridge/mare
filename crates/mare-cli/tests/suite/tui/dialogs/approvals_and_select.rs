@@ -307,7 +307,7 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
         t.idle().await;
         assert!(!cwd.join("c.txt").exists(), "denied write must not run");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
-        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:list_messages().data)").await;
         assert!(messages.contains("denied by the user: use scratch. Do not retry"), "{messages}");
         // the overlay and its search are untouched: no key leaked into the query
         t.until("the search prompt again, the dialogs gone", |s| {

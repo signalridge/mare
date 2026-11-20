@@ -92,10 +92,13 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
         .spawn()
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call("initialize", json!({}), |_| json!(null));
+    let init = c.call("initialize", json!({}), |_| json!(null));
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     c.call("events.subscribe", json!({"include": ["agent/tool-result"]}), |_| json!(null));
 
-    let prompt = c.request("prompt", json!({"text": "go", "wait": true}));
+    let started = c.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let wait_id = c.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let catalog = mare_protocol::schema();
     let mut results = Vec::new();
     loop {
@@ -105,7 +108,7 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
                 .unwrap_or_else(|e| panic!("RPC event failed schema: {e}: {line}"));
             assert_valid_tool_result_payload(&catalog, &line["params"]["data"]);
             results.push(line["params"]["data"].clone());
-        } else if line.get("id").and_then(Value::as_u64) == Some(prompt) {
+        } else if line.get("id").and_then(Value::as_u64) == Some(wait_id) {
             assert!(line.get("result").is_some(), "{line}");
             break;
         }
@@ -207,14 +210,17 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             .spawn()
             .unwrap();
         let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        c.call("initialize", json!({}), |_| json!(null));
+        let init = c.call("initialize", json!({}), |_| json!(null));
+        let sid = init["result"]["session_id"].as_str().unwrap().to_string();
         c.call("events.subscribe", json!({"include": ["agent/tool-result"]}), |_| json!(null));
-        let prompt = c.request("prompt", json!({"text": "go", "wait": true}));
+        let started = c.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+        assert!(started["error"].is_null(), "{started}");
+        let wait_id = c.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
         loop {
             let line = c.read();
             assert_ne!(
                 line.get("id").and_then(Value::as_u64),
-                Some(prompt),
+                Some(wait_id),
                 "{label}: invalid agent/tool-result did not fail RPC stream: {line}"
             );
             if line["method"] == "stream.failed" {

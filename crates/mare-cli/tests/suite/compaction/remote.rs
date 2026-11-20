@@ -52,7 +52,7 @@ async fn remote_with_image(supported: bool) -> (bool, String, String) {
              return nil, "server down", "server"
            end
            pcall(K.run, K)
-           return called, tostring(sent), mare.json.encode(A:messages())"#,
+           return called, tostring(sent), mare.json.encode(A:list_messages().data)"#,
     )
     .await;
     h.shutdown().await;
@@ -105,7 +105,7 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let h = openai_host(&mut env, &server).await;
         global(&h, "U", h.service_table("usage").unwrap());
         let (ok, method): (bool, String) =
-            eval(&h, "local r = K:run(); return r.status == 'compacted', tostring(A:messages()[1].method)").await;
+            eval(&h, "local r = K:run(); return r.status == 'compacted', tostring(A:list_messages().data[1].method)").await;
         assert!(ok);
         assert_eq!(method, "remote");
         assert_eq!(server.count("/openai/responses/compact"), 1);
@@ -141,7 +141,7 @@ async fn invalid_remote_compaction_still_counts_reported_usage() {
             &h,
             r#"
             local result, _, kind = L:compact_remote({ model = L:current(), system = "",
-                messages = A:messages(), tools = {} })
+                messages = A:list_messages().data, tools = {} })
             local u = U:totals()
             return result ~= nil, tostring(kind), u.side_requests, u.input, u.output, u.cache_read"#,
         )
@@ -163,7 +163,7 @@ async fn local_summary_is_the_fallback_when_remote_compaction_fails() {
         let h = openai_host(&mut env, &server).await;
         let (ok, method, text): (bool, String, String) = eval(
             &h,
-            "local r = K:run(); local m = A:messages(); return r.status == 'compacted', tostring(m[1].method), mare.json.encode(m)",
+            "local r = K:run(); local m = A:list_messages().data; return r.status == 'compacted', tostring(m[1].method), mare.json.encode(m)",
         )
         .await;
         assert!(ok, "the local summary took over");
@@ -225,12 +225,12 @@ async fn remote_compaction_discards_an_async_in_place_history_change() {
             local editor = mare.task.spawn(function()
                 while not requested do mare.task.sleep(1) end
                 A:messages()[2].content[1].text = "NEW-CONTENT-IN-PLACE"
-                expected = mare.json.encode(A:messages())
+                expected = mare.json.encode(A:list_messages().data)
                 changed = true
             end)
             local ok, err = pcall(K.run, K)
             editor:wait()
-            return ok, tostring(err), expected, mare.json.encode(A:messages()), calls
+            return ok, tostring(err), expected, mare.json.encode(A:list_messages().data), calls
         "#,
         )
         .await;
@@ -272,7 +272,7 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
             local ok, err = pcall(K.run, K)
             local same = A:messages()[1] == original
             mare.crypto.sha256 = hash
-            local after = mare.json.encode(A:messages())
+            local after = mare.json.encode(A:list_messages().data)
             return ok, tostring(err), same, after, called
         "#,
         )
@@ -327,7 +327,7 @@ async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
             S.append_compaction=original
             local summaries=0
             for _,entry in ipairs(S:entries()) do if entry.type=='compaction' then summaries=summaries+1 end end
-            return result[1]==true,tostring(result[2]),mare.json.encode(A:messages()),summaries,S:info().path
+            return result[1]==true,tostring(result[2]),mare.json.encode(A:list_messages().data),summaries,S:info().path
         "#,
         )
         .await;

@@ -199,7 +199,7 @@ return function(D)
 	--- (Claude Code). Refused while a turn runs.
 	function session.rewind_conversation(_, _, before, opts)
 		opts = opts or {}
-		if ctx.agent:busy() then
+		if ctx.agent:activity().busy then
 			return nil, "a turn is running — interrupt it first"
 		end
 		ensure_full()

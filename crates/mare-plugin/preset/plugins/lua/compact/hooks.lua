@@ -28,7 +28,8 @@ local function setup_model_admission(ctx, S, metrics, run_compact)
 		end
 		-- An explicit auto threshold cannot waive the target request pressure budget.
 		b.limit = math.min(b.limit, b.pressure)
-		if metrics.estimate(ctx.agent:messages()) + metrics.overhead(ev.model, true) < b.limit then
+		local ag = ctx.agent --[[@as mare.AgentSpi]]
+		if metrics.estimate(ag:messages()) + metrics.overhead(ev.model, true) < b.limit then
 			return
 		end
 		if ev.source_unknown then
@@ -38,7 +39,7 @@ local function setup_model_admission(ctx, S, metrics, run_compact)
 					.. ": context exceeds the target budget and no source model is recorded; select a larger context window or restore an explicit source model first"
 			)
 		end
-		local original = ctx.agent:messages()
+		local original = ag:messages()
 		local hash = mare.crypto.sha256(mare.json.encode(original))
 		local cleanup <close> = setmetatable({}, {
 			__close = function()
@@ -130,7 +131,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 				local called, res = pcall(run_compact, nil, { reason = "auto" })
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
-					msgs = table.copy(ctx.agent:messages())
+					msgs = table.copy((ctx.agent --[[@as mare.AgentSpi]]):messages())
 					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
 				else
 					fail_backoff =
@@ -172,7 +173,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	ctx:on("compact/after", function(ev)
 		if ev.reason ~= "auto" and ev.ok then
 			reset_compaction_guard()
-			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
+			S.last_compacted = metrics.estimate((ctx.agent --[[@as mare.AgentSpi]]):messages()) + metrics.overhead()
 		end
 	end)
 end
@@ -236,6 +237,10 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 			description = "Compact the conversation (/compact [focus])",
 			availability = "idle",
 			run = function(args)
+				if ctx.agent:activity().busy then
+					ui.notify("Wait for the current run to finish", "warning")
+					return false, "Wait for the current run to finish"
+				end
 				local session = S.svc.session
 				local owner = session and session.info and session:info().id or nil
 				ctx:spawn(function()

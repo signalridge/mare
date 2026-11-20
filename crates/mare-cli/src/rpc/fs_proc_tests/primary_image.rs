@@ -39,13 +39,17 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
                 tokio::task::spawn_local(serve(host_no_perms.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_no_perms, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let no_perms = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert_eq!(no_perms["error"]["code"], codes::INVALID_PARAMS, "{no_perms}");
@@ -79,13 +83,17 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
                 tokio::task::spawn_local(serve(host_forbidden.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_forbidden, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let forbidden = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert_eq!(forbidden["error"]["code"], codes::INVALID_PARAMS, "{forbidden}");
@@ -125,24 +133,36 @@ async fn rpc_primary_image_permissions_read_rule_and_symlink() {
             let server_task = tokio::task::spawn_local(serve(host_allow.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_allow, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let ok_res = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}], "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert!(ok_res.get("error").is_none(), "{ok_res}");
+            let _ = call_rpc(
+                &mut cw,
+                &mut cr,
+                101,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": ok_res["result"]["turn_id"]}),
+            )
+            .await;
             #[cfg(unix)]
             {
                 let sym_res = call_rpc(
                     &mut cw,
                     &mut cr,
                     2,
-                    "prompt",
-                    json!({"text": "hi", "attachments": [{"path": "link.png"}]}),
+                    "agent.prompt",
+                    json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "link.png"}]}),
                 )
                 .await;
                 assert_eq!(sym_res["error"]["code"], codes::INVALID_PARAMS, "{sym_res}");
@@ -228,13 +248,17 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             let server_task = tokio::task::spawn_local(serve(host_dummy.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_dummy, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let no_adj = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert_eq!(no_adj["error"]["code"], codes::INVALID_PARAMS, "{no_adj}");
@@ -266,16 +290,28 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             let server_task = tokio::task::spawn_local(serve(host_rel.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_rel, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let rel_ok = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "../pictures/outside_allowed.png"}], "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "../pictures/outside_allowed.png"}]}),
             )
             .await;
             assert!(rel_ok.get("error").is_none(), "expected ../pictures/outside_allowed.png to succeed: {rel_ok}");
+            let _ = call_rpc(
+                &mut cw,
+                &mut cr,
+                102,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": rel_ok["result"]["turn_id"]}),
+            )
+            .await;
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
@@ -316,13 +352,17 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             let server_task = tokio::task::spawn_local(serve(host_verdict.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_verdict, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
             let blocked = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "blocked_by_verdict.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "blocked_by_verdict.png"}]}),
             )
             .await;
             assert_eq!(blocked["error"]["code"], codes::INVALID_PARAMS, "{blocked}");
@@ -336,11 +376,19 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 &mut cw,
                 &mut cr,
                 2,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}], "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert!(allowed.get("error").is_none(), "expected allowed.png to pass verdict sandbox: {allowed}");
+            let _ = call_rpc(
+                &mut cw,
+                &mut cr,
+                103,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": allowed["result"]["turn_id"]}),
+            )
+            .await;
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
@@ -393,14 +441,18 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             let server_task = tokio::task::spawn_local(serve(host_grant.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_grant, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
             let missing_dotdot = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "missing/../allowed.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "missing/../allowed.png"}]}),
             )
             .await;
             assert_eq!(missing_dotdot["error"]["code"], codes::INVALID_PARAMS, "{missing_dotdot}");
@@ -409,8 +461,8 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 &mut cw,
                 &mut cr,
                 2,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "secret.png"}]}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "secret.png"}]}),
             )
             .await;
             assert!(
@@ -428,21 +480,37 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 &mut cw,
                 &mut cr,
                 3,
-                "prompt",
-                json!({"text": "hi", "attachments": [{"path": "allowed.png"}], "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": [{"type": "text", "text": "hi"}, {"type": "image", "path": "allowed.png"}]}),
             )
             .await;
             assert!(
                 allowed_under_deny.get("error").is_none(),
                 "expected allowed.png to succeed under deny_read policy: {allowed_under_deny}"
             );
+            let _ = call_rpc(
+                &mut cw,
+                &mut cr,
+                104,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": allowed_under_deny["result"]["turn_id"]}),
+            )
+            .await;
 
-            let fileref_res = call_rpc(
+            let fileref_start = call_rpc(
                 &mut cw,
                 &mut cr,
                 4,
-                "prompt",
-                json!({"text": "read @secret.txt and @allowed.txt and @bad_utf8.bin", "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": "read @secret.txt and @allowed.txt and @bad_utf8.bin"}),
+            )
+            .await;
+            let fileref_res = call_rpc(
+                &mut cw,
+                &mut cr,
+                105,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": fileref_start["result"]["turn_id"]}),
             )
             .await;
             assert!(
@@ -502,14 +570,27 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             let server_task = tokio::task::spawn_local(serve(host_no_perms.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
+            let sid = super::call_service(&host_no_perms, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
 
-            let rpc_no_perms = call_rpc(
+            let rpc_no_perms_start = call_rpc(
                 &mut cw,
                 &mut cr,
                 1,
-                "prompt",
-                json!({"text": "read @secret.txt", "wait": true}),
+                "agent.prompt",
+                json!({"session_id": sid, "input": "read @secret.txt"}),
+            )
+            .await;
+            assert!(rpc_no_perms_start.get("error").is_none(), "{rpc_no_perms_start}");
+            let rpc_no_perms = call_rpc(
+                &mut cw,
+                &mut cr,
+                106,
+                "agent.wait",
+                json!({"session_id": sid, "turn_id": rpc_no_perms_start["result"]["turn_id"]}),
             )
             .await;
             assert!(rpc_no_perms.get("error").is_none(), "{rpc_no_perms}");
@@ -518,7 +599,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                 !rpc_no_perms_json.contains("top-secret-text"),
                 "primary RPC without permissions leaked secret.txt: {rpc_no_perms_json}"
             );
-            let msg0 = &rpc_no_perms["result"]["result"]["messages"][0];
+            let msg0 = &rpc_no_perms["result"]["messages"][0];
             assert_eq!(msg0["source"], "rpc", "primary RPC must preserve source=rpc: {msg0}");
             assert_eq!(
                 msg0["content"][1],

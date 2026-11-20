@@ -264,7 +264,8 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
             .spawn()
             .unwrap();
         let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let _init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Direct web.fetch RPC in read-only blocks non-public address 127.0.0.1.
         let ro_rpc_local = rpc.call("web.fetch", json!({ "url": format!("{}/plain", server.base) }), |_| json!(null));
@@ -282,13 +283,21 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(ro_rpc_pub["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{ro_rpc_pub}");
 
         // Model tool web_fetch via prompt in read-only blocks 127.0.0.1 without hitting server.
-        let p1 = rpc.call("prompt", json!({ "text": "go", "wait": true }), |_| panic!("unexpected approval"));
+        let p1_s =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| panic!("unexpected approval"));
+        assert!(p1_s.get("error").is_none(), "{p1_s}");
+        let p1 = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": p1_s["result"]["turn_id"] }), |_| {
+            panic!("unexpected approval")
+        });
         assert!(p1.get("error").is_none(), "{p1}");
         assert_eq!(server.count("/plain"), 0);
 
         // Model tool web_fetch via prompt in read-only asks approval for public IP; denying blocks it.
         let mut tool_approvals = 0;
-        let p2 = rpc.call("prompt", json!({ "text": "go2", "wait": true }), |req| {
+        let p2_s =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "go2" }), |_| panic!("unexpected approval"));
+        assert!(p2_s.get("error").is_none(), "{p2_s}");
+        let p2 = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": p2_s["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             tool_approvals += 1;
             json!({ "decision": "deny" })
@@ -351,11 +360,14 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
             .spawn()
             .unwrap();
         let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let _init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let init = rpc.call("initialize", json!({ "capabilities": { "approvals": true } }), |_| json!(null));
+        let sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
         // Model tool web_fetch asks approval under untrusted -> deny -> allow.
         let mut a1 = 0;
-        let _ = rpc.call("prompt", json!({ "text": "t1", "wait": true }), |req| {
+        let s1 =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t1" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s1["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a1 += 1;
             json!({ "decision": "deny" })
@@ -364,7 +376,9 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert_eq!(server.count("/plain"), 0);
 
         let mut a2 = 0;
-        let _ = rpc.call("prompt", json!({ "text": "t2", "wait": true }), |req| {
+        let s2 =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t2" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s2["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a2 += 1;
             json!({ "decision": "allow" })
@@ -374,7 +388,9 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
 
         // Model tool web_fetch approved at tool/before, then redirect hop to 198.18.0.5 is blocked without hitting /steal.
         let mut a3 = 0;
-        let _ = rpc.call("prompt", json!({ "text": "t3", "wait": true }), |req| {
+        let s3 =
+            rpc.call("agent.prompt", json!({ "session_id": sid, "input": "t3" }), |_| panic!("unexpected approval"));
+        let _ = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": s3["result"]["turn_id"] }), |req| {
             assert_eq!(req["method"], "approval.request", "{req}");
             a3 += 1;
             json!({ "decision": "allow" })

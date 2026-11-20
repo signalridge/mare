@@ -5,7 +5,8 @@ return function(ctx, is_side_call, on_change)
 		return ctx:get("agent")
 	end
 
-	local initial = get_agent() and get_agent():busy() and "working" or "finished"
+	local initial_ag = get_agent()
+	local initial = initial_ag and (initial_ag:get() or {}).busy and "working" or "finished"
 	local state = {
 		state = initial,
 		detail = nil,
@@ -34,7 +35,7 @@ return function(ctx, is_side_call, on_change)
 			return
 		end
 		local ag = get_agent()
-		if ag and ag:busy() then
+		if ag and (ag:get() or {}).busy then
 			state.state = "working"
 			state.detail = nil
 		elseif state.state == "working" or state.state == "needs_approval" or state.state == "needs_input" then

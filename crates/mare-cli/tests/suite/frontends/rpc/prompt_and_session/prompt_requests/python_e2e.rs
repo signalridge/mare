@@ -48,7 +48,7 @@ fn rpc_python_client_end_to_end() {
 
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     let pre_init_calls = [
-        ("prompt", json!({ "text": "blocked" })),
+        ("agent.prompt", json!({ "session_id": "s1", "input": "blocked" })),
         ("options.get", json!({})),
         ("options.set", json!({ "values": { "effort": "low" } })),
         ("tools.register", json!({ "tools": [] })),
@@ -80,9 +80,10 @@ fn rpc_python_client_end_to_end() {
             "callbackTimeoutMs": 10000,
         }),
     );
+    let sid = init["session_id"].as_str().unwrap().to_string();
     let methods = init["capabilities"]["methods"].as_array().unwrap();
     assert!(init["protocolVersion"].as_str().unwrap().starts_with("2."), "{init}");
-    assert!(methods.iter().any(|m| m == "prompt"), "{init}");
+    assert!(methods.iter().any(|m| m == "agent.prompt"), "{init}");
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
         assert!(!methods.iter().any(|v| v == m), "unexpected {m}: {init}");
     }
@@ -102,14 +103,26 @@ fn rpc_python_client_end_to_end() {
     for (cap, payload) in [
         (
             "video",
-            json!({ "text": "watch", "attachments": [{ "kind": "video", "mime": "video/mp4", "data": "AAAA" }] }),
+            json!({ "session_id": sid, "input": [{ "type": "text", "text": "watch" }, { "type": "video", "mime": "video/mp4", "data": "AAAA" }] }),
         ),
-        ("video", json!({ "text": "watch", "attachments": [{ "path": "clip.mp4" }] })),
-        ("video", json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] })),
-        ("audio", json!({ "text": "listen", "attachments": [{ "kind": "audio", "path": "note.txt" }] })),
-        ("audio", json!({ "text": "listen", "content": [{ "type": "image", "data": "AAAA", "mime": "audio/ogg" }] })),
+        (
+            "video",
+            json!({ "session_id": sid, "input": [{ "type": "text", "text": "watch" }, { "type": "video", "path": "clip.mp4" }] }),
+        ),
+        (
+            "video",
+            json!({ "session_id": sid, "input": [{ "type": "text", "text": "watch" }, { "type": "file", "path": "clip.mp4" }] }),
+        ),
+        (
+            "audio",
+            json!({ "session_id": sid, "input": [{ "type": "text", "text": "listen" }, { "type": "audio", "path": "note.txt" }] }),
+        ),
+        (
+            "audio",
+            json!({ "session_id": sid, "input": [{ "type": "text", "text": "listen" }, { "type": "image", "data": "AAAA", "mime": "audio/ogg" }] }),
+        ),
     ] {
-        let err = c.call_err("prompt", payload.clone());
+        let err = c.call_err("agent.prompt", payload.clone());
         assert!(
             err["code"] == -32000 && err["data"] == json!({ "code": "unsupported", "data": { "capability": cap } }),
             "{payload}: {err}"
@@ -190,8 +203,9 @@ fn rpc_python_client_end_to_end() {
         true
     }));
 
-    let r = c.call("prompt", json!({ "text": "go", "wait": true }));
-    let result = &r["result"];
+    let r = c.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+    let turn = r["turn_id"].clone();
+    let result = c.call("agent.wait", json!({ "session_id": sid, "turn_id": turn }));
     assert_eq!(result["text"], "done", "{result}");
     let tool_names: Vec<&str> = c.tool_calls.iter().map(|t| t["name"].as_str().unwrap()).collect();
     let mut expected_tools = vec!["lookup"];
@@ -230,7 +244,6 @@ fn rpc_python_client_end_to_end() {
         }),
         "{tool_updates:?}"
     );
-    let turn = r["turnId"].clone();
     assert!(c.events.iter().any(|e| e["turn_id"] == turn && e["type"] == "agent/start"));
     let eseq: Vec<u64> = c.events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(eseq.windows(2).all(|w| w[0] < w[1]), "{eseq:?}");
@@ -250,8 +263,8 @@ fn rpc_python_client_end_to_end() {
 
     // 2. prompt without waiting; abort while the host tool is pending
     c.events.clear();
-    let r = c.call("prompt", json!({ "text": "again" }));
-    assert_eq!(r["started"], true, "{r}");
+    let r = c.call("agent.prompt", json!({ "session_id": sid, "input": "again" }));
+    assert_eq!(r["status"], "started", "{r}");
     while !c.tool_calls.iter().any(|t| t["name"] == "slow") {
         let msg = c.read();
         c.dispatch(msg);
@@ -263,7 +276,9 @@ fn rpc_python_client_end_to_end() {
     assert_eq!(live_update["data"]["partial"]["output"], "working...", "{live_update}");
     let err = c.call_err("session.create", json!({}));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
-    assert_eq!(c.call("abort", json!({}))["ok"], true);
+    let cancelled = c.call("agent.cancel", json!({ "session_id": sid }));
+    assert!(cancelled["turn_id"].is_string(), "{cancelled}");
+    assert!(cancelled["removed"].is_array(), "{cancelled}");
     c.tool_update(&slow_call_id, json!({ "output": "late-after-cancel" }));
     let end = c.wait_event("agent/end");
     assert!(!end.to_string().contains("never reached"), "{end}");
@@ -285,12 +300,13 @@ fn rpc_python_client_end_to_end() {
     ];
     std::fs::write(&script, serde_json::to_string(&script_turns).unwrap()).unwrap();
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
-    c.call(
+    let init = c.call(
         "initialize",
         json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 60000 }),
     );
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
-    c.request("prompt", json!({ "text": "go" }));
+    let sid = init["session_id"].as_str().unwrap().to_string();
+    c.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     loop {
         let m = c.read();
         if m.get("method").and_then(Value::as_str) == Some("callback.call") {
@@ -318,6 +334,7 @@ fn rpc_python_client_end_to_end() {
         "initialize",
         json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true, "approvals": true } }),
     );
+    let sid = init["session_id"].as_str().unwrap().to_string();
     assert_eq!(init["capabilities"]["callbacks"]["approvals"], true, "{init}");
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
     c.on_hook = Some(Box::new(|params| {
@@ -330,9 +347,10 @@ fn rpc_python_client_end_to_end() {
     c.on_approval = Some(Box::new(|p| {
         if p["command"].as_str().unwrap().ends_with("one") { json!("allow_session") } else { json!("abort") }
     }));
-    let r = c.call("prompt", json!({ "text": "go", "wait": true }));
+    let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+    let r = c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
     assert!(one.exists() && !two.exists(), "{r}");
-    assert_eq!(r["result"]["error"], "aborted", "{r}");
+    assert_eq!(r["error"], "aborted", "{r}");
     let first = &c.approvals[0];
     assert!(
         first["kind"] == "tool" && first["tool"] == "bash" && first["cwd"] == subdir.display().to_string(),
@@ -367,11 +385,13 @@ fn rpc_python_client_end_to_end() {
     std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
     let mut c =
         RpcClient::spawn(&["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"], &env, &work);
-    c.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "approvals": true } }));
+    let init = c.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "approvals": true } }));
+    let sid = init["session_id"].as_str().unwrap().to_string();
     let gd = grant_dir_str.clone();
     c.on_approval =
         Some(Box::new(move |_| json!({ "decision": "allow", "permissions": { "write": [gd] }, "scope": "session" })));
-    c.call("prompt", json!({ "text": "write report", "wait": true }));
+    let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "write report" }));
+    c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
     assert_eq!(c.approvals.len(), 1, "{:?}", c.approvals);
     assert_eq!(c.approvals[0]["requestedPermissions"]["network"], true, "{:?}", c.approvals);
     assert_eq!(c.approvals[0]["scope"], "session", "{:?}", c.approvals);
@@ -464,9 +484,10 @@ fn rpc_python_client_end_to_end() {
             base_args.push("--no-session");
         }
         let mut c = RpcClient::spawn(&base_args, &rpc_env, work);
-        c.call("initialize", json!({ "protocolVersion": "2.0" }));
-        let started = c.call("prompt", json!({ "text": "first turn" }));
-        assert!(started["started"] == true && started["queued"] != true, "{started}");
+        let init = c.call("initialize", json!({ "protocolVersion": "2.0" }));
+        let sid = init["session_id"].as_str().unwrap().to_string();
+        let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "first turn" }));
+        assert_eq!(started["status"], "started", "{started}");
         let (_, first) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
         assert!(first.to_string().contains("first turn"), "{first}");
 
@@ -478,9 +499,18 @@ fn rpc_python_client_end_to_end() {
             "data": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
             "mime": "image/gif",
         });
-        let queued =
-            c.call("prompt", json!({ "text": "queued image", "attachments": [image, second_image], "wait": true }));
-        assert!(queued["queued"] == true && queued["started"] != true, "{queued}");
+        let queued = c.call(
+            "agent.prompt",
+            json!({
+                "session_id": sid,
+                "input": [
+                    { "type": "text", "text": "queued image" },
+                    { "type": "image", "data": image["data"], "mime": "image/png" },
+                    { "type": "image", "data": second_image["data"], "mime": "image/gif" },
+                ],
+            }),
+        );
+        assert_eq!(queued["status"], "queued", "{queued}");
 
         if crash {
             c.kill_and_wait();
@@ -530,9 +560,11 @@ fn rpc_python_client_end_to_end() {
             let mut cont_args = base_args.clone();
             cont_args.push("--continue");
             let mut c2 = RpcClient::spawn(&cont_args, &rpc_env, work);
-            c2.call("initialize", json!({ "protocolVersion": "2.0" }));
-            let completed = c2.call("prompt", json!({ "text": "fresh turn", "wait": true }));
-            assert!(completed["queued"] != true, "{completed}");
+            let init2 = c2.call("initialize", json!({ "protocolVersion": "2.0" }));
+            let sid2 = init2["session_id"].as_str().unwrap().to_string();
+            let completed = c2.call("agent.prompt", json!({ "session_id": sid2, "input": "fresh turn" }));
+            assert_eq!(completed["status"], "started", "{completed}");
+            c2.call("agent.wait", json!({ "session_id": sid2, "turn_id": completed["turn_id"] }));
             let (_, replayed) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
             let users: Vec<&Value> =
                 replayed["input"].as_array().unwrap().iter().filter(|item| item["role"] == "user").collect();
@@ -574,7 +606,7 @@ fn rpc_python_client_end_to_end() {
             ("MARE_FAUX_SCRIPT".to_string(), s.display().to_string()),
         ]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &rpc_env, &work);
-        c.call(
+        let init = c.call(
             "initialize",
             json!({
                 "protocolVersion": "2.0",
@@ -583,6 +615,7 @@ fn rpc_python_client_end_to_end() {
                 "callbackTimeoutMs": 10000,
             }),
         );
+        let sid = init["session_id"].as_str().unwrap().to_string();
         c.call(
             "tools.register",
             json!({
@@ -599,9 +632,10 @@ fn rpc_python_client_end_to_end() {
             }
             _ => Some(json!({ "content": "unexpected" })),
         }));
-        let r = c.call("prompt", json!({ "text": "go", "wait": true }));
+        let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+        let result = c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
         c.wait_status("idle");
-        assert_eq!(r["result"]["text"], "done", "{r}");
+        assert_eq!(result["text"], "done", "{result}");
         // PROV-I1b: a tool's image stays in its tool_result message; the empty one stays empty
         let expected_content = |name: &str| {
             if name == "image_only_tool" {
@@ -651,10 +685,7 @@ fn rpc_python_client_end_to_end() {
             .collect();
         assert_eq!(image_user_msgs.len(), 0, "no separate user message carries the tool image");
 
-        let sid = c.call("state.get", json!({}))["session_id"].as_str().unwrap().to_string();
-        for msg_source in
-            [&r["result"]["messages"], &c.call("agent.list_messages", json!({ "session_id": sid }))["data"]]
-        {
+        for msg_source in [&result["messages"], &c.call("agent.list_messages", json!({ "session_id": sid }))["data"]] {
             let tr: Vec<&Value> =
                 msg_source.as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").collect();
             let names: Vec<&str> = tr.iter().map(|m| m["tool_name"].as_str().unwrap()).collect();
@@ -769,7 +800,8 @@ mare.config_sensitive("plugins.probe.private_value")
             ("MARE_FAUX_SCRIPT".to_string(), s.display().to_string()),
         ]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &rpc_env, &work);
-        c.call("initialize", json!({ "capabilities": { "tools": true }, "callbackTimeoutMs": 10000 }));
+        let init = c.call("initialize", json!({ "capabilities": { "tools": true }, "callbackTimeoutMs": 10000 }));
+        let sid = init["session_id"].as_str().unwrap().to_string();
         c.call(
             "tools.register",
             json!({
@@ -782,7 +814,8 @@ mare.config_sensitive("plugins.probe.private_value")
             }),
         );
         c.on_tool = Some(Box::new(|_| Some(json!({ "content": "final answer", "terminate": true }))));
-        c.call("prompt", json!({ "text": "go", "wait": true }));
+        let started = c.call("agent.prompt", json!({ "session_id": sid, "input": "go" }));
+        c.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
         c.wait_status("idle");
         let starts: Vec<&Value> = c.events.iter().filter(|e| e["type"] == "agent/turn-start").collect();
         assert_eq!(starts.len(), 1, "{starts:?}");

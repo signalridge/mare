@@ -45,7 +45,7 @@ async fn switching_rejects_an_inflight_agent_persistence_write() {
         assert_eq!(eval::<String>(&h, "return S:info().id").await, old_id);
         assert!(std::fs::read_to_string(&old_path).unwrap().contains("OLD-LATE"));
         assert_eq!(std::fs::read(&target).unwrap(), target_before);
-        assert!(eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("OLD-LATE"));
+        assert!(eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await.contains("OLD-LATE"));
         h.shutdown().await;
     })
     .await
@@ -98,7 +98,7 @@ async fn session_reload_during_persistence_never_moves_an_old_message() {
         assert!(!ok && error.contains("session changed"), "{error}");
         assert!(!std::fs::read_to_string(&old_path).unwrap().contains("OLD-LATE"));
         assert!(!std::fs::read_to_string(&new_path).unwrap().contains("OLD-LATE"));
-        assert!(!eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("OLD-LATE"));
+        assert!(!eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await.contains("OLD-LATE"));
         h.shutdown().await;
     })
     .await

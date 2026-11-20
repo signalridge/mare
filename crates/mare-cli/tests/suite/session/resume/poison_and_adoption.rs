@@ -34,7 +34,7 @@ async fn completion_notification_failure_still_delivers_commit_events() {
         assert_eq!(active, path.to_string_lossy());
         assert!(!switching);
         assert_eq!(events, "messages,changed,loaded");
-        assert_eq!(eval::<String>(&h, "return A:queued().follow[1].text").await, "queued");
+        assert_eq!(eval::<String>(&h, "return A:list_queue().data[1].text").await, "queued");
         h.shutdown().await;
     })
     .await
@@ -79,8 +79,8 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         &h,
         r#"
         J = mare.store.open(PROBE, {existing=true, auxiliary=true})
-        local session_before, agent_before = S:info().id, A:state().session_id
-        local messages_before = mare.json.encode(A:messages())
+        local session_before, agent_before = S:info().id, A:get().session_id
+        local messages_before = mare.json.encode(A:list_messages().data)
         local original = A.adopt_session
         A.adopt_session = function(self, snapshot)
             A:set_session_id(snapshot.id)
@@ -93,7 +93,7 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         local ok, err = pcall(S.load, S, { path = TARGET })
         A.adopt_session = original
         return ok, tostring(err), session_before, S:info().id,
-            agent_before, A:state().session_id, messages_before, mare.json.encode(A:messages())
+            agent_before, A:get().session_id, messages_before, mare.json.encode(A:list_messages().data)
     "#,
     )
     .await;
@@ -116,10 +116,10 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         -- the property: the poisoned session's provider is not executed (whoever looks the method
         -- up, a proxied call is refused with the barrier's error before the provider runs)
         local proxy = C.cordis:get('agent')
-        local before = mare.json.encode(A:messages())
+        local before = mare.json.encode(A:list_messages().data)
         local proxy_ok, proxy_err = pcall(function() return proxy:prompt('must not run') end)
         assert(tostring(proxy_err):find('restart', 1, true), 'not the barrier: ' .. tostring(proxy_err))
-        assert(mare.json.encode(A:messages()) == before, 'the provider ran: the agent context changed')
+        assert(mare.json.encode(A:list_messages().data) == before, 'the provider ran: the agent context changed')
         local event = C.cordis.bus:bail('frontend/prompt', {text='must not run'})
         assert(PROMPT_DISPATCHED == false, 'the blocked event was dispatched')
         -- the published agent refuses at its call boundary (raised, the barrier's error)
@@ -169,8 +169,8 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     assert!(!eval::<bool>(&h, "return INPUT_ESCAPED").await);
     assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
     assert!(h.continue_turn().await.is_err());
-    assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages())").await, messages_after);
-    assert!(!eval::<bool>(&h, "return A:busy()").await);
+    assert_eq!(eval::<String>(&h, "return mare.json.encode(A:list_messages().data)").await, messages_after);
+    assert!(!eval::<bool>(&h, "return A:get().busy").await);
     assert!(!eval::<bool>(&h, "return TURN_STARTED").await);
     let (entries_after, records_after): (String, String) =
         eval(&h, "return mare.json.encode(S:entries()), mare.json.encode(S:records())").await;

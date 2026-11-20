@@ -149,8 +149,69 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     let named = object.remove("session_id");
     let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?.to_owned();
     let unknown = || failure("unknown_session", format!("session `{named}` is not open in this process"));
+    if service == "agent" {
+        if matches!(method, "prompt" | "continue") {
+            if conn.is_owner() && conn.host.kernel.service_method("agent", "cancel").is_none() {
+                return Err(failure("unsupported", "agent does not support turn-scoped cancellation"));
+            }
+            if conn.output_lost.get() {
+                return Err(proto::RpcError::core(proto::ErrorCode::Internal, "RPC output disconnected"));
+            }
+            if let Some(err) = mare_shared::cancel::or_cancel_both(
+                crate::headless::resume_error(&conn.host),
+                &request_cancel(),
+                Some(&conn.host.session_cancel_token()),
+            )
+            .await
+            .map_err(|_| failure("cancelled", "connection closed"))?
+            {
+                return Err(failure(
+                    "unavailable",
+                    format!("startup blocked: {err} — session.create or session.load can fix it"),
+                ));
+            }
+            if let Some(schema) = object.get("output_schema").filter(|s| !s.is_null()) {
+                mare_shared::schema::OutputSchema::compile(schema.clone())
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .and_then(|_| {
+                        mare_shared::lua::json_to_lua_lossless(conn.host.lua(), schema)
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                    })
+                    .map_err(|e| invalid(&format!("invalid output_schema: {e}")))?;
+            }
+        }
+        if matches!(method, "prompt" | "steer" | "update_queued")
+            && let Some(J::Array(parts)) = object.get_mut("input")
+        {
+            for part in parts.iter_mut() {
+                let Some(part_obj) = part.as_object_mut() else { continue };
+                if part_obj.get("type").and_then(J::as_str) == Some("image")
+                    && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
+                    && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+                {
+                    if !conn.is_owner() {
+                        return Err(invalid(
+                            "peer connections cannot attach image paths; pass inline base64 `data` instead",
+                        ));
+                    }
+                    let encoded = super::dispatch::read_policy_image(conn, &path).await?;
+                    part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
+                    part_obj.insert("data".into(), J::String(encoded.data));
+                    part_obj.remove("path");
+                }
+            }
+        }
+        if matches!(method, "prompt" | "steer") {
+            if !conn.is_owner() {
+                object.insert("source".into(), J::String("peer".into()));
+            } else if object.get("source").is_none_or(J::is_null) {
+                object.insert("source".into(), J::String("rpc".into()));
+            }
+        }
+    }
     // hold first, then read the instance: no switch can fall between the check and the call
-    let hold = SessionHold::take(conn)?;
+    let allow_poisoned = conn.host.kernel.allows_when_poisoned(service, method);
+    let hold = SessionHold::take(conn, allow_poisoned)?;
     let instance = open_session(conn).await;
     if instance.as_ref().map(|(id, _)| id.as_str()) != Some(named.as_str()) {
         return Err(unknown());
@@ -170,6 +231,14 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     if after != instance {
         return Err(failure("stale_session", format!("session `{named}` changed while `{service}.{method}` ran")));
     }
+    if service == "agent"
+        && method == "cancel"
+        && value.get("turn_id").and_then(J::as_str).is_some()
+        && value.get("duplicate").and_then(J::as_bool) != Some(true)
+    {
+        conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
+        conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
+    }
     Ok(value)
 }
 
@@ -177,7 +246,10 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
 /// no unbound way through: without a session provider that can hold, the call is refused.
 struct SessionHold(Option<Function>);
 impl SessionHold {
-    fn take(conn: &Conn) -> Result<Self, proto::RpcError> {
+    fn take(conn: &Conn, allow_poisoned: bool) -> Result<Self, proto::RpcError> {
+        if allow_poisoned && mare_binding::exec_gate::poison_reason(conn.host.lua()).is_some() {
+            return Ok(Self(None));
+        }
         let unavailable = |why: String| failure("unavailable", why);
         let session = conn
             .host

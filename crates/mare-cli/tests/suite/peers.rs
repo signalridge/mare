@@ -212,6 +212,18 @@ impl Session {
         let e: Value = serde_json::from_str(&std::fs::read_to_string(&self.json_path).unwrap()).unwrap();
         e["name"].as_str().unwrap().to_string()
     }
+    fn sid(&mut self) -> String {
+        self.primary.call("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string()
+    }
+    fn prompt_wait(&mut self, text: &str) -> Value {
+        let sid = self.sid();
+        let started = self.primary.call("agent.prompt", json!({ "session_id": sid, "input": text }), |_| json!(null));
+        if started.get("error").is_some() {
+            return started;
+        }
+        self.primary
+            .call("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }), |_| json!(null))
+    }
     fn shutdown(mut self) {
         self.primary.call("shutdown", json!({}), |_| json!(null));
         let _ = self.child.wait();
@@ -395,7 +407,10 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     );
     assert!(reg.get("error").is_none(), "{reg}");
     // still not allowed: what the session didn't list
-    assert_eq!(err_code(&a.call("prompt", json!({ "text": "x" }), |_| json!(null))), METHOD_NOT_FOUND);
+    assert_eq!(
+        a.call("agent.prompt", json!({ "session_id": "s", "input": "x" }), |_| json!(null))["error"]["data"]["code"],
+        "denied"
+    );
     assert_eq!(err_code(&a.call("options.get", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
     assert_eq!(err_code(&a.call("config.describe", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
 
@@ -411,14 +426,14 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
         a.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": "from-peer" } }));
         a
     });
-    let r = s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
+    let r = s.prompt_wait("go");
     let a = a_thread.join().unwrap();
-    assert!(r["result"]["result"].to_string().contains("from-peer"), "{r}");
+    assert!(r["result"].to_string().contains("from-peer"), "{r}");
 
     drop(a);
     std::thread::sleep(Duration::from_millis(300));
-    let r = s.primary.call("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
-    let dump = r["result"]["result"].to_string();
+    let r = s.prompt_wait("again");
+    let dump = r["result"].to_string();
     assert!(!dump.contains("from-peer") && dump.to_lowercase().contains("peer_tool"), "{r}");
     s.shutdown();
 }
@@ -430,6 +445,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     // Re-initialize primary with tools capability enabled.
     let init = s.primary.call("initialize", json!({ "capabilities": { "tools": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
+    let sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let reg = s.primary.call(
         "tools.register",
         json!({ "tools": [{ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" } }] }),
@@ -438,7 +454,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     assert!(reg.get("error").is_none(), "{reg}");
 
     let mut peer = s.peer_with(json!({ "tools": true }));
-    let prompt_id = s.primary.request("prompt", json!({ "text": "go", "wait": false }));
+    let prompt_id = s.primary.request("agent.prompt", json!({ "session_id": sid, "input": "go" }));
     let mut events = Vec::new();
     let call_msg = loop {
         let m = s.primary.read();
@@ -447,7 +463,7 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
         } else if m["method"] == "tool.call" {
             break m;
         } else if m["id"] == prompt_id {
-            assert_eq!(m["result"]["started"], true, "{m}");
+            assert_eq!(m["result"]["status"], "started", "{m}");
         }
     };
     let call_id = call_msg["params"]["callId"].as_str().unwrap().to_owned();
@@ -864,30 +880,37 @@ fn published_fields_reach_the_registry_and_stay_current() {
 fn disconnecting_peers_does_not_abort_primary_turn() {
     let mut s = session(json!([{ "text": "finished normally", "delay_ms": 30 }]), "");
     let _wd = watchdog(s.child.id(), 45);
+    let sid = s.sid();
     let a = s.peer();
     let b = s.peer();
-    let id = s.primary.request("prompt", json!({"text": "go", "wait": true}));
+    let started = s.primary.call("agent.prompt", json!({"session_id": sid, "input": "go"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = s.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     wait_event(&mut s.primary, "agent/start", "go");
     drop(a);
     drop(b);
     let result = s.primary.wait(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "finished normally", "{result}");
+    assert_eq!(result["result"]["text"], "finished normally", "{result}");
     s.shutdown();
 }
 
 #[test]
 fn primary_output_loss_aborts_a_peer_started_turn() {
-    let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
+    let mut s =
+        session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'agent.prompt', 'agent.wait' }");
     let _wd = watchdog(s.child.id(), 45);
+    let sid = s.sid();
     s.primary.call("events.subscribe", json!({"include":["agent/start","agent/stream"]}), |_| json!(null));
     let mut peer = s.peer();
-    let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
+    let started = peer.call("agent.prompt", json!({"session_id": sid, "input":"peer owns this turn"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = peer.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     wait_event(&mut s.primary, "agent/start", "peer owns this turn");
     let Session { mut child, primary, .. } = s;
     let LineRpc { r, w, .. } = primary;
     drop(r); // close stdout while stdin stays open to isolate output-loss handling
     let result = peer.wait(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["error"], "aborted", "{result}");
+    assert_eq!(result["result"]["error"], "aborted", "{result}");
     drop(w);
     drop(peer);
     let _ = child.wait();
@@ -915,11 +938,14 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         &[("unencodable.lua", unencodable)],
     );
     let _wd = watchdog(s.child.id(), 45);
+    let sid = s.sid();
     // the primary does not select the broken event; only the peer's stream meets it
     s.primary.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
     let mut peer = s.peer();
     peer.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
-    let id = s.primary.request("prompt", json!({"text":"go", "wait":true}));
+    let started = s.primary.call("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let id = s.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let mut dropped_count = 0u64;
     while dropped_count == 0 {
         let line = peer.read();
@@ -929,7 +955,7 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         }
     }
     let result = s.primary.wait(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "primary completed", "{result}");
+    assert_eq!(result["result"]["text"], "primary completed", "{result}");
     let status = peer.call("status.get", json!({}), |_| json!(null));
     assert!(status.get("result").is_some(), "peer connection must remain alive after dropped event: {status}");
     drop(peer);
@@ -952,8 +978,8 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
             break;
         }
     }
-    let primary = s.primary.call("prompt", json!({"text":"go", "wait":true}), |_| json!(null));
-    assert_eq!(primary["result"]["result"]["text"], "primary still works", "{primary}");
+    let primary = s.prompt_wait("go");
+    assert_eq!(primary["result"]["text"], "primary still works", "{primary}");
     // Once the peer is shut down, its already-written prefix may be drained, followed by EOF.
     let mut data = [0u8; 8192];
     loop {
@@ -969,7 +995,7 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
 
 #[test]
 fn peer_requires_successful_initialize_before_business_methods() {
-    let s = session(json!([]), "allow = { 'prompt' }");
+    let s = session(json!([]), "allow = { 'agent.prompt' }");
     let _wd = watchdog(s.child.id(), 30);
 
     // Shutdown is allowed before initialize and ends only the peer connection.
@@ -983,7 +1009,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
         ("peer.info", json!({})),
         ("status.get", json!({})),
         ("events.subscribe", json!({"include": ["status/changed"]})),
-        ("prompt", json!({"text":"hi"})),
+        ("agent.prompt", json!({"session_id": "s", "input": "hi"})),
     ] {
         assert_eq!(err_code(&c.call(method, params, |_| json!(null))), -32600, "{method}");
     }
@@ -1044,8 +1070,11 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     let after = c.call("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
     assert_eq!(after["result"]["reduce_motion"], before["result"]["reduce_motion"], "no partial write");
 
-    // `peer.allow` was not escalated, so `prompt` is still denied.
-    assert_eq!(err_code(&c.call("prompt", json!({ "text": "hi" }), |_| json!(null))), METHOD_NOT_FOUND);
+    // `peer.allow` was not escalated, so `agent.prompt` is still denied.
+    assert_eq!(
+        c.call("agent.prompt", json!({ "session_id": "s", "input": "hi" }), |_| json!(null))["error"]["data"]["code"],
+        "denied"
+    );
 
     // Primary connection can still change owner-only options.
     let primary_ok =
@@ -1076,7 +1105,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
         |_| json!(null),
     );
     for msg in ["msg 1", "msg 2", "msg 3"] {
-        s.primary.call("prompt", json!({ "text": msg, "wait": true }), |_| json!(null));
+        s.prompt_wait(msg);
     }
 
     // Start compaction asynchronously and wait for compact/start.
@@ -1138,7 +1167,8 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     }
 
     // Clean up compaction.
-    s.primary.call("abort", json!({}), |_| json!(null));
+    let sid = s.sid();
+    s.primary.call("agent.cancel", json!({ "session_id": sid, "mode": "halt" }), |_| json!(null));
     drop(c);
     s.shutdown();
 }
@@ -1168,7 +1198,10 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
         peer.call("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
     assert_eq!(refused_pub["error"]["data"]["code"], "denied", "hooks.subscribe must deny peers: {refused_pub}");
 
-    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let sid = s.sid();
+    let started = s.primary.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = s.primary.request("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }));
     let mut seen = Vec::new();
     let mut barrier = None;
     loop {
@@ -1186,7 +1219,7 @@ fn a_peer_include_or_hook_never_reaches_non_public_events() {
         assert_ne!(m["method"], "stream.failed", "{m}");
     }
     let result = s.primary.wait(id, |_| json!(null));
-    assert_eq!(result["result"]["result"]["text"], "primary done", "{result}");
+    assert_eq!(result["result"]["text"], "primary done", "{result}");
     assert!(seen.contains(&"agent/start".to_string()) && seen.contains(&"agent/end".to_string()), "{seen:?}");
     assert!(!seen.iter().any(|k| k == "context/transform"), "a non-public event reached the peer: {seen:?}");
     drop(peer);
@@ -1382,7 +1415,10 @@ end }"#;
         let r = peer.call("hooks.subscribe", hooks, |_| json!(null));
         assert_eq!(r["error"]["data"]["code"], "denied", "peer {event}: {r}");
     }
-    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let sid = s.sid();
+    let started = s.primary.call("agent.prompt", json!({ "session_id": sid, "input": "go" }), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = s.primary.request("agent.wait", json!({ "session_id": sid, "turn_id": started["result"]["turn_id"] }));
     let mut primary_frames = Vec::new();
     loop {
         let m = s.primary.read();
@@ -1630,7 +1666,10 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
     let _wd = watchdog(session.child.id(), 45);
     let mut peer = session.peer();
     peer.call("events.subscribe",json!({"include":["tool/before","tool/approval","approval/requested","approval/resolved","agent/tool-start","agent/tool-result"]}),|_|json!(null));
-    let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
+    let sid = session.sid();
+    let started = session.primary.call("agent.prompt", json!({"session_id": sid, "input":"go"}), |_| json!(null));
+    assert!(started["error"].is_null(), "{started}");
+    let id = session.primary.request("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}));
     let mut primary_audit = false;
     loop {
         let line = session.primary.read();
@@ -1707,8 +1746,10 @@ fn deliver_confirmed(s: &mut Session, text: &str, queue_only: bool) -> Value {
 /// was rejected (with a reason), never "delivered".
 #[test]
 fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
-    let refuse = r#"return { name = "refuse-follow-up", apply = function(ctx)
-        ctx:on("frontend/follow-up", function() return { error = "refused by test" } end, { prepend = true })
+    let refuse = r#"return { name = "refuse-follow-up", inject = { "agent" }, apply = function(ctx)
+        ctx.agent.queue_custom = function() error("refused by test") end
+        ctx.agent.prompt = function() error("refused by test") end
+        ctx.agent.submit = function() error("refused by test") end
     end }"#;
     let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);
     let _wd = watchdog(s.child.id(), 60);
@@ -1865,7 +1906,7 @@ fn peer_ui_allow_permits_readonly_and_refuses_mutating_and_lua_only_methods() {
 fn peer_session_list_and_primary_session_mutations() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
     let _wd = watchdog(s.child.id(), 45);
-    let p_res = s.primary.call("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
+    let p_res = s.prompt_wait("hello-peer");
     assert!(p_res.get("error").is_none(), "{p_res}");
 
     let primary_list = s.primary.call("session.list", json!({}), |_| json!(null));
@@ -1925,7 +1966,7 @@ fn peer_session_list_and_primary_session_mutations() {
 fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.list", "session.get" }"#);
     let _wd = watchdog(s.child.id(), 45);
-    let p_res = s.primary.call("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
+    let p_res = s.prompt_wait("host-proj");
     assert!(p_res.get("error").is_none(), "{p_res}");
 
     let work_dir = dunce::canonicalize(s._home.path().join("work")).unwrap();
@@ -1946,10 +1987,21 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
         .unwrap();
     let mut other_rpc =
         LineRpc::new(BufReader::new(other_child.stdout.take().unwrap()), other_child.stdin.take().unwrap());
-    assert!(other_rpc.call("initialize", json!({}), |_| json!(null)).get("error").is_none());
+    let init_other = other_rpc.call("initialize", json!({}), |_| json!(null));
+    assert!(init_other.get("error").is_none());
+    let other_init_sid = init_other["result"]["session_id"].as_str().unwrap().to_string();
+    let other_p =
+        other_rpc.call("agent.prompt", json!({ "session_id": other_init_sid, "input": "other-proj-secret" }), |_| {
+            json!(null)
+        });
+    assert!(other_p.get("error").is_none(), "{other_p}");
     assert!(
         other_rpc
-            .call("prompt", json!({ "text": "other-proj-secret", "wait": true }), |_| json!(null))
+            .call(
+                "agent.wait",
+                json!({ "session_id": other_init_sid, "turn_id": other_p["result"]["turn_id"] }),
+                |_| json!(null)
+            )
             .get("error")
             .is_none()
     );
@@ -2081,11 +2133,17 @@ return {
     let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
     let _wd = watchdog(s.child.id(), 45);
 
-    let ok_turn = s.primary.call("prompt", json!({ "text": "hello healthy", "wait": true }), |_| json!(null));
-    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
-
     let pre = s.primary.call("state.get", json!({}), |_| json!(null));
     let sid = pre["result"]["session_id"].as_str().unwrap().to_string();
+
+    let ok_start =
+        s.primary.call("agent.prompt", json!({ "session_id": sid, "input": "hello healthy" }), |_| json!(null));
+    assert!(ok_start.get("error").is_none(), "{ok_start}");
+    let ok_turn =
+        s.primary.call("agent.wait", json!({ "session_id": sid, "turn_id": ok_start["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
+    assert!(ok_turn.get("error").is_none(), "{ok_turn}");
 
     let rec_res = s.primary.call(
         "session.add_record",

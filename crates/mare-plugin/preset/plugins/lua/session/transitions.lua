@@ -187,15 +187,8 @@ return function(D)
 			return false
 		end
 		if ctx.agent then
-			if ctx.agent:busy() then
-				return false
-			end
-			local state = ctx.agent.state and ctx.agent:state() or {}
-			if state.settling then
-				return false
-			end
-			local queued = ctx.agent.queued and ctx.agent:queued() or {}
-			if #(queued.steer or {}) > 0 or #(queued.follow or {}) > 0 then
+			local state = ctx.agent:activity()
+			if state.busy or state.settling or (state.queued or 0) > 0 then
 				return false
 			end
 		end
@@ -283,7 +276,7 @@ return function(D)
 		if cancel:is_cancelled() then
 			return rejected("transition cancelled")
 		end
-		if mare.exec.current() or session.switching() or (ctx.agent and ctx.agent:busy()) then
+		if mare.exec.current() or session.switching() or (ctx.agent and ctx.agent:activity().busy) then
 			return rejected("session is busy")
 		end
 		local policy = ctx.policy:decide(
@@ -361,7 +354,7 @@ return function(D)
 		local source = { session_id = S.id, generation = S.generation }
 		local id = mare.crypto.random_hex(16)
 		if opts.defer and not can_run_now() then
-			local ast = ctx.agent and ctx.agent.state and ctx.agent:state() or nil
+			local ast = ctx.agent and ctx.agent:activity() or nil
 			if parent == nil and ast and ast.turn_cancelled then
 				return rejected("transition cancelled")
 			end

@@ -397,7 +397,7 @@ async fn manual_compact_retries_after_server_context_window_error() {
         )
         .await;
         let (ok, err, summary): (bool, String, String) =
-            eval(&h, "local ok, err = pcall(K.run, K); return ok and err.status == 'compacted', tostring(err), mare.json.encode(A:messages())").await;
+            eval(&h, "local ok, err = pcall(K.run, K); return ok and err.status == 'compacted', tostring(err), mare.json.encode(A:list_messages().data)").await;
         assert!(ok, "compaction should recover after dropping oldest unit: {err}");
         assert!(summary.contains("COMPACT_OK"), "{summary}");
         h.shutdown().await;
@@ -446,7 +446,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:messages())").await;
+            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:list_messages().data)").await;
         assert!(!ok, "compaction should fail after retries are exhausted");
         assert!(msgs.contains("KEEP-ME-USER") && msgs.contains("KEEP-ME-ASSISTANT"), "history must be preserved: {msgs}");
         h.shutdown().await;
@@ -498,7 +498,7 @@ async fn manual_compact_non_retryable_invalid_request_does_not_retry() {
         )
         .await;
         let (ok, msgs): (bool, String) =
-            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:messages())").await;
+            eval(&h, "local ok, res = pcall(K.run, K); return ok and res.status == 'compacted', mare.json.encode(A:list_messages().data)").await;
         assert!(!ok);
         assert!(msgs.contains("USER-1") && msgs.contains("ASSISTANT-1"), "{msgs}");
         h.shutdown().await;

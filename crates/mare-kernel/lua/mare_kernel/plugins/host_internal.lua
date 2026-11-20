@@ -64,5 +64,13 @@ return function(prims)
 		return enter(owner, call_async, "session", "run_query", fn, ...)
 	end
 
+	function HostInternalService:mark_committed()
+		local owner = consumer_owner(self)
+		if owner == nil then
+			error("permission denied: host-internal `agent` capability is restricted to built-in `agent` plugin", 2)
+		end
+		return enter(owner, call, "agent", "mark_committed")
+	end
+
 	return HostInternalService
 end

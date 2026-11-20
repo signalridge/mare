@@ -230,24 +230,29 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
             &h,
             r#"
             -- `attachments` is nil here; content/images/videos must still be inspected (no ipairs nil-hole skip).
-            local r_content = A:prompt('watch', {
+            local ok_content, r_content = pcall(A.submit, A, 'watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
-            local r_images = A:prompt('watch', {
+            assert(not ok_content, 'content video must fail')
+            local ok_images, r_images = pcall(A.submit, A, 'watch', {
                 images = { { kind = 'video', mime = 'video/mp4', data = 'AAAA' } },
             })
-            local r_videos = A:prompt('watch', {
+            assert(not ok_images, 'images video must fail')
+            local ok_videos, r_videos = pcall(A.submit, A, 'watch', {
                 videos = { { path = 'clip.mp4' } },
             })
-            local r_audio = A:prompt('listen', {
+            assert(not ok_videos, 'videos field must fail')
+            local ok_audio, r_audio = pcall(A.submit, A, 'listen', {
                 content = { { type = 'audio', mime = 'audio/pcm', data = 'AAAA' } },
             })
-            local ok_steer, r_steer = pcall(A.steer, A, 'watch', {
+            assert(not ok_audio, 'content audio must fail')
+            local ok_steer, r_steer = pcall(A.steer_input, A, 'watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
             assert(not ok_steer, 'steer with video must fail')
-            local ok_follow, r_follow = pcall(A.follow_up, A, 'watch', {
+            local ok_follow, r_follow = pcall(A.submit, A, 'watch', {
                 images = { { mime = 'video/webm', data = 'AAAA' } },
+                when_busy = 'queue',
             })
             assert(not ok_follow, 'follow_up with video must fail')
 
@@ -259,18 +264,19 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
                 m.video = true
                 return m
             end
-            local r_flagged = A:prompt('watch', {
+            local ok_flagged, r_flagged = pcall(A.submit, A, 'watch', {
                 content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
             })
+            assert(not ok_flagged, 'flagged video must fail')
             llm.current = orig_current
 
-            return tostring(r_content.error),
-                tostring(r_images.error),
-                tostring(r_videos.error),
-                tostring(r_audio.error),
+            return tostring(r_content),
+                tostring(r_images),
+                tostring(r_videos),
+                tostring(r_audio),
                 tostring(r_steer),
                 tostring(r_follow),
-                tostring(r_flagged.error)
+                tostring(r_flagged)
             "#,
         )
         .await;

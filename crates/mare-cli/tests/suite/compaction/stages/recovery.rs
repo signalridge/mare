@@ -51,7 +51,7 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
         );
         let h = env.host().faux(json!([])).config(cfg).resume().build().await;
         expose(&h);
-        let resumed: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let resumed: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
         assert!(resumed.contains("SHORT-SUMMARY") && resumed.contains(old_id), "{resumed}");
         h.shutdown().await;
     })
@@ -201,7 +201,7 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
         assert_eq!(res["text"], "after-prune-retry", "{res}");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
+            "return mare.json.encode(A:list_messages().data):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the pruned tool result must stay in effect");
@@ -264,7 +264,7 @@ async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
         assert_eq!(eval::<i64>(&h, "return AGENT_REQUESTS").await, 1, "no model request after the failed compaction");
         let (pruned, path): (bool, String) = eval(
             &h,
-            "return mare.json.encode(A:messages()):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
+            "return mare.json.encode(A:list_messages().data):find('tool result middle pruned', 1, true) ~= nil, S:info().path",
         )
         .await;
         assert!(pruned, "the committed pruning stays in effect");
@@ -383,7 +383,7 @@ async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry(
                local ok1, err1 = pcall(K.run, K, nil)
                fail_measure = false
                local ok2, err2 = pcall(K.run, K)
-               return ok1, tostring(err1), ok2 and err2.status == "compacted", tostring(err2), mare.json.encode(A:messages())"#,
+               return ok1, tostring(err1), ok2 and err2.status == "compacted", tostring(err2), mare.json.encode(A:list_messages().data)"#,
         )
         .await;
         assert!(
@@ -466,7 +466,7 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    { role = "assistant", content = { { type = "text", text = "reply world" } } }
                })
                K:register_stage("same_proj", function()
-                   local msgs = A:messages()
+                   local msgs = A:list_messages().data
                    A:set_messages(msgs)
                    U:set_context(1000)
                    return true

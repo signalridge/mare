@@ -1,9 +1,28 @@
 {
-  "agent.list_messages": {
-    "description": "List messages currently in the agent model context for the open session.",
+  "agent.cancel": {
+    "description": "Cancel or halt the active turn (optionally checking `turn_id` and/or clearing queued inputs) and return any removed queued items.",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "clear_queue": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "cancel",
+            "halt"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
@@ -16,65 +35,29 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "data": {
-          "items": {
-            "additionalProperties": true,
-            "type": "object"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    }
-  },
-  "agent.queue_clear": {
-    "description": "Clear both steer and follow-up queues without cancelling the running turn.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "type": "object",
-      "required": [
-        "session_id"
-      ]
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "cancelled": {
+        "duplicate": {
+          "type": "boolean"
+        },
+        "removed": {
           "items": {
             "additionalProperties": false,
             "properties": {
               "content": {
-                "description": "Optional ordered content blocks with image bytes stripped.",
+                "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
                 "items": {
                   "type": "object"
                 },
                 "type": "array"
               },
-              "delivery": {
-                "description": "Delivery lane (`steer` or `follow_up`).",
-                "enum": [
-                  "steer",
-                  "follow_up"
-                ],
-                "type": "string"
-              },
-              "id": {
-                "description": "Stable queued input id.",
-                "type": "string"
-              },
               "images": {
-                "description": "Queued image attachment metadata.",
+                "description": "Queued image attachments.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "data": {
+                      "description": "Base64 payload (included when returned by `agent.cancel` for draft recovery).",
+                      "type": "string"
+                    },
                     "mime": {
                       "description": "MIME type of the queued image attachment.",
                       "type": "string"
@@ -95,33 +78,85 @@
                 },
                 "type": "array"
               },
+              "input_id": {
+                "description": "Stable queued input id.",
+                "type": "string"
+              },
+              "lane": {
+                "description": "Delivery lane (`steer` or `follow_up`).",
+                "enum": [
+                  "steer",
+                  "follow_up"
+                ],
+                "type": "string"
+              },
               "text": {
                 "description": "Queued input text.",
                 "type": "string"
               }
             },
             "required": [
-              "id",
-              "delivery",
+              "input_id",
+              "lane",
               "text",
               "images"
             ],
             "type": "object"
           },
           "type": "array"
+        },
+        "turn_id": {
+          "type": "string"
         }
       },
       "required": [
-        "cancelled"
+        "removed"
       ],
       "type": "object"
     }
   },
-  "agent.queue_list": {
-    "description": "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).",
+  "agent.continue": {
+    "description": "Resume an interrupted turn or run queued follow-ups.",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "effort": {
+          "type": "string"
+        },
+        "expected_session": {
+          "additionalProperties": false,
+          "properties": {
+            "session_epoch": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "session_epoch"
+          ],
+          "type": "object"
+        },
+        "output_schema": {
+          "type": "object"
+        },
+        "source": {
+          "type": "string"
+        },
+        "system": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ]
+          },
+          "type": "array"
+        },
         "session_id": {
           "type": "string"
         }
@@ -134,82 +169,22 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "data": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "content": {
-                "description": "Optional ordered content blocks with image bytes stripped.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "delivery": {
-                "description": "Delivery lane (`steer` or `follow_up`).",
-                "enum": [
-                  "steer",
-                  "follow_up"
-                ],
-                "type": "string"
-              },
-              "id": {
-                "description": "Stable queued input id.",
-                "type": "string"
-              },
-              "images": {
-                "description": "Queued image attachment metadata.",
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "mime": {
-                      "description": "MIME type of the queued image attachment.",
-                      "type": "string"
-                    },
-                    "path": {
-                      "description": "Optional workspace path of the image.",
-                      "type": "string"
-                    },
-                    "size": {
-                      "description": "Optional byte length of the image.",
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "mime"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "text": {
-                "description": "Queued input text.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "delivery",
-              "text",
-              "images"
-            ],
-            "type": "object"
-          },
-          "type": "array"
+        "turn_id": {
+          "type": "string"
         }
       },
       "required": [
-        "data"
+        "turn_id"
       ],
       "type": "object"
     }
   },
-  "agent.queue_remove": {
-    "description": "Remove one queued input by id and return its item metadata.",
+  "agent.delete_queued": {
+    "description": "Remove one queued input item by `input_id`.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "input_id": {
           "type": "string"
         },
         "session_id": {
@@ -217,7 +192,528 @@
         }
       },
       "required": [
-        "id",
+        "input_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "agent.get": {
+    "description": "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "additionalProperties": false,
+          "properties": {
+            "extra": {
+              "description": "Registered plugin activity snapshots (projected).",
+              "type": "object"
+            },
+            "extra_errors": {
+              "description": "Errors from failed activity snapshot providers.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "extra",
+            "extra_errors"
+          ],
+          "type": "object"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "interrupted": {
+          "type": "boolean"
+        },
+        "message_count": {
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "queued": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "turn_cancelled": {
+          "type": "boolean"
+        },
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "busy",
+        "queued"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.list_messages": {
+    "description": "Current conversation messages visible to the model (optionally paginated by cursor and limit).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.list_queue": {
+    "description": "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "images": {
+                "description": "Queued image attachments.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "description": "Base64 payload (included when returned by `agent.cancel` for draft recovery).",
+                      "type": "string"
+                    },
+                    "mime": {
+                      "description": "MIME type of the queued image attachment.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Optional workspace path of the image.",
+                      "type": "string"
+                    },
+                    "size": {
+                      "description": "Optional byte length of the image.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "mime"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "input_id": {
+                "description": "Stable queued input id.",
+                "type": "string"
+              },
+              "lane": {
+                "description": "Delivery lane (`steer` or `follow_up`).",
+                "enum": [
+                  "steer",
+                  "follow_up"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "description": "Queued input text.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_id",
+              "lane",
+              "text",
+              "images"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.prompt": {
+    "description": "Submit user input to the agent; starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "type": "string"
+        },
+        "expected_session": {
+          "additionalProperties": false,
+          "properties": {
+            "session_epoch": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "session_epoch"
+          ],
+          "type": "object"
+        },
+        "input": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "description": "Base64-encoded binary payload for `image`/`audio`/`video` parts.",
+                "type": "string"
+              },
+              "duration_secs": {
+                "description": "Duration in seconds for `audio`/`video` parts.",
+                "type": "number"
+              },
+              "mime": {
+                "description": "MIME type for media or file parts.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional display filename for `file` parts.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Workspace path for `file` or local `image` parts.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Text body for `text` parts.",
+                "type": "string"
+              },
+              "transcription": {
+                "description": "Optional transcript for `audio` parts.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Content part discriminator.",
+                "enum": [
+                  "text",
+                  "image",
+                  "file",
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "output_schema": {
+          "type": "object"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "system": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ]
+          },
+          "type": "array"
+        },
+        "when_busy": {
+          "enum": [
+            "queue",
+            "reject"
+          ],
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "duplicate": {
+          "type": "boolean"
+        },
+        "input_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "started",
+            "queued"
+          ],
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.steer": {
+    "description": "Inject steering input into the currently running turn.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_turn_id": {
+          "type": "string"
+        },
+        "input": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "description": "Base64-encoded binary payload for `image`/`audio`/`video` parts.",
+                "type": "string"
+              },
+              "duration_secs": {
+                "description": "Duration in seconds for `audio`/`video` parts.",
+                "type": "number"
+              },
+              "mime": {
+                "description": "MIME type for media or file parts.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional display filename for `file` parts.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Workspace path for `file` or local `image` parts.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Text body for `text` parts.",
+                "type": "string"
+              },
+              "transcription": {
+                "description": "Optional transcript for `audio` parts.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Content part discriminator.",
+                "enum": [
+                  "text",
+                  "image",
+                  "file",
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "duplicate": {
+          "type": "boolean"
+        },
+        "input_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input_id"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.update_queued": {
+    "description": "Update the content and/or lane of one queued input item.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "description": "Base64-encoded binary payload for `image`/`audio`/`video` parts.",
+                "type": "string"
+              },
+              "duration_secs": {
+                "description": "Duration in seconds for `audio`/`video` parts.",
+                "type": "number"
+              },
+              "mime": {
+                "description": "MIME type for media or file parts.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional display filename for `file` parts.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Workspace path for `file` or local `image` parts.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Text body for `text` parts.",
+                "type": "string"
+              },
+              "transcription": {
+                "description": "Optional transcript for `audio` parts.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Content part discriminator.",
+                "enum": [
+                  "text",
+                  "image",
+                  "file",
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "input_id": {
+          "type": "string"
+        },
+        "lane": {
+          "enum": [
+            "steer",
+            "follow_up"
+          ],
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input_id",
         "session_id"
       ],
       "type": "object"
@@ -226,29 +722,21 @@
       "additionalProperties": false,
       "properties": {
         "content": {
-          "description": "Optional ordered content blocks with image bytes stripped.",
+          "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
           "items": {
             "type": "object"
           },
           "type": "array"
         },
-        "delivery": {
-          "description": "Delivery lane (`steer` or `follow_up`).",
-          "enum": [
-            "steer",
-            "follow_up"
-          ],
-          "type": "string"
-        },
-        "id": {
-          "description": "Stable queued input id.",
-          "type": "string"
-        },
         "images": {
-          "description": "Queued image attachment metadata.",
+          "description": "Queued image attachments.",
           "items": {
             "additionalProperties": false,
             "properties": {
+              "data": {
+                "description": "Base64 payload (included when returned by `agent.cancel` for draft recovery).",
+                "type": "string"
+              },
               "mime": {
                 "description": "MIME type of the queued image attachment.",
                 "type": "string"
@@ -269,16 +757,124 @@
           },
           "type": "array"
         },
+        "input_id": {
+          "description": "Stable queued input id.",
+          "type": "string"
+        },
+        "lane": {
+          "description": "Delivery lane (`steer` or `follow_up`).",
+          "enum": [
+            "steer",
+            "follow_up"
+          ],
+          "type": "string"
+        },
         "text": {
           "description": "Queued input text.",
           "type": "string"
         }
       },
       "required": [
-        "id",
-        "delivery",
+        "input_id",
+        "lane",
         "text",
         "images"
+      ],
+      "type": "object"
+    }
+  },
+  "agent.wait": {
+    "description": "Block until the specified (or active) turn settles and return its `Turn` snapshot.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "completed_at": {
+          "description": "Unix epoch milliseconds when the turn finished.",
+          "type": "integer"
+        },
+        "error": {
+          "description": "Error message when `status` is `failed` or `cancelled`.",
+          "type": "string"
+        },
+        "error_kind": {
+          "description": "Classified failure kind when present.",
+          "type": "string"
+        },
+        "messages": {
+          "description": "Session messages visible at turn end.",
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "not_sent": {
+          "description": "True when the prompt failed before reaching the provider.",
+          "type": "boolean"
+        },
+        "save_warning": {
+          "description": "Quarantine/save failure warning when another error took precedence.",
+          "type": "string"
+        },
+        "started_at": {
+          "description": "Unix epoch milliseconds when the turn started.",
+          "type": "integer"
+        },
+        "status": {
+          "description": "Turn completion outcome (or `running` when `wait` timed out).",
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed",
+            "running"
+          ],
+          "type": "string"
+        },
+        "structured": {
+          "description": "Validated structured output when `output_schema` was supplied."
+        },
+        "termination_reason": {
+          "description": "Turn termination reason (`stop`, `aborted`, `error`, etc.).",
+          "type": "string"
+        },
+        "text": {
+          "description": "Final assistant text produced during the turn.",
+          "type": "string"
+        },
+        "timed_out": {
+          "description": "True when `agent.wait` returned on `timeout_ms` before settlement.",
+          "type": "boolean"
+        },
+        "turn_id": {
+          "description": "Turn identifier.",
+          "type": "string"
+        },
+        "usage": {
+          "description": "Aggregated token/cost usage for the turn.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "turn_id",
+        "status",
+        "started_at"
       ],
       "type": "object"
     }

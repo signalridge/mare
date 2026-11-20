@@ -515,18 +515,19 @@ impl Host {
                 mare_shared::lua::json_to_lua(&lua, &vote)
             }
         })?;
-        let history = self
-            .call_service("agent", "messages", MultiValue::new())
-            .await
-            .ok()
-            .and_then(|values| values.into_iter().next())
-            .map(|value| {
-                // Strict and bounded while walking the Lua value: an oversized history or a
-                // non-JSON field fails this review (deny) instead of allocating or dropping.
-                mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let history = if self.kernel.service(crate::frontend::AGENT_SERVICE).is_some() {
+            let value = self
+                .call_service(crate::frontend::AGENT_SERVICE, "messages", MultiValue::new())
+                .await?
+                .into_iter()
+                .next()
+                .unwrap_or(Value::Nil);
+            // Strict and bounded while walking the Lua value: an oversized history or a
+            // non-JSON field fails this review (deny) instead of allocating or dropping.
+            mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?
+        } else {
+            serde_json::Value::Null
+        };
         let mut parent_verdict = verdict.clone();
         if let Some(object) = parent_verdict.as_object_mut() {
             match proposed_rule::snapshot(verdict) {

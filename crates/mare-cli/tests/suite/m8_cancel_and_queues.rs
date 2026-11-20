@@ -236,6 +236,20 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
                 end
             end)
 
+            local hold_tx, hold_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if hold_tx then
+                    local tx = hold_tx
+                    hold_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                    return { decision = "deny", reason = "gate" }
+                end
+            end)
+            local held_turn = A:prompt("hold")
+            hold_rx:recv()
+
             C.cordis:get("policy"):voter("session/commit-ready", function()
                 if block_commit then
                     entered_tx:send(true)
@@ -247,7 +261,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
             for _, order in ipairs({ "cancel_first", "release_first" }) do
                 block_commit = true
                 local holder = mare.task.spawn(function()
-                    A:follow_up("holder-" .. order)
+                    A:prompt("holder-" .. order, { when_busy = "queue" })
                 end)
                 assert(entered_rx:recv() == true)
                 block_commit = false
@@ -259,7 +273,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
                 local racer = mare.task.spawn(function()
                     racer_started_tx:send(true)
                     racer_ok, racer_err = pcall(function()
-                        A:follow_up("racer-" .. order, { cancel = tok })
+                        A:submit("racer-" .. order, { when_busy = "queue", cancel = tok })
                     end)
                     racer_done = true
                 end)
@@ -287,7 +301,7 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
 
                 -- Subsequent queue mutation must still acquire the lock without deadlocking.
                 local after_ok = mare.task.timeout(1000, function()
-                    A:follow_up("after-" .. order)
+                    A:prompt("after-" .. order, { when_busy = "queue" })
                 end)
                 assert(after_ok, "inputs lock token leaked after cancel race: " .. order)
 
@@ -296,6 +310,9 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
                 assert(queued_texts["after-" .. order], "after input missing from queue for " .. order)
             end
 
+            A:cancel({ turn_id = held_turn.turn_id, clear_queue = false })
+            rel_tx:send(true)
+            A:wait(held_turn.turn_id)
             return true
             "#,
         )

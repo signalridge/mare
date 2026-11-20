@@ -30,7 +30,7 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
             "model": "primary/m",
             "fallback_models": ["fallback/m"],
             "plugins": { "permissions": { "enabled": false } },
-            "peer": { "allow": if peer_hooks { vec!["prompt", "hooks.subscribe"] } else { vec!["prompt"] } },
+            "peer": { "allow": if peer_hooks { vec!["agent.prompt", "agent.wait", "hooks.subscribe"] } else { vec!["agent.prompt", "agent.wait"] } },
             "public_events": if peer_hooks { vec!["request/build"] } else { vec![] },
         }),
         load_init: false,
@@ -339,15 +339,19 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
             let (pr, mut pw) = tokio::io::split(client);
             let mut pr = BufReader::new(pr);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
             rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             while rpc_read(&mut pr).await["id"] != 1 {}
             rpc_send(
                 &mut pw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt",
-                       "params":{"text":"go","wait":true,"outputSchema":schema}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt",
+                       "params":{"session_id":sid,"input":"go","output_schema":schema}}),
             )
             .await;
-            let reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let start_reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
                 loop {
                     let msg = read_until_eof(&mut pr).await.expect("EOF before the prompt reply");
                     if msg["id"] == 2 {
@@ -357,9 +361,34 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             })
             .await
             .expect("no prompt reply");
+            let reply = if let Some(turn_id) = start_reply["result"]["turn_id"].as_str() {
+                rpc_send(
+                    &mut pw,
+                    json!({"jsonrpc":"2.0","id":3,"method":"agent.wait",
+                           "params":{"session_id":sid,"turn_id":turn_id}}),
+                )
+                .await;
+                tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    loop {
+                        let msg = read_until_eof(&mut pr).await.expect("EOF before the wait reply");
+                        if msg["id"] == 3 {
+                            return msg;
+                        }
+                    }
+                })
+                .await
+                .expect("no wait reply")
+            } else {
+                start_reply
+            };
             let text = reply.to_string();
-            assert!(!text.contains("invalid outputSchema"), "the schema itself is valid: {reply}");
-            assert!(text.contains("request/build") && text.contains("conversion failed"), "{reply}");
+            assert!(!text.contains("invalid output_schema"), "the schema itself is valid: {reply}");
+            assert!(
+                (text.contains("request/build") && text.contains("conversion failed"))
+                    || (reply["error"]["data"]["code"] == "invalid_arguments"
+                        && text.contains("schema validation resource limit exceeded")),
+                "{reply}"
+            );
             let sent: Vec<String> = lua.load("return SENT").eval().unwrap();
             assert!(sent.is_empty(), "provider requests were sent: {sent:?}");
 

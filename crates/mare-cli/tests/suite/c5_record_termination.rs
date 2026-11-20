@@ -185,12 +185,19 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
         let resp = request("session.add_record", forged, &mut notifications);
         assert!(resp.get("error").is_some(), "RPC session.add_record must reject reserved kind {reserved}: {resp}");
     }
-    let _s2 = request("session.create", json!({}), &mut notifications);
+    let s2 = request("session.create", json!({}), &mut notifications);
     assert_eq!(request("session.add_record", write, &mut notifications)["error"]["data"]["code"], "unknown_session");
     assert_eq!(request("session.list_records", owner, &mut notifications)["error"]["data"]["code"], "unknown_session");
+    let s2_id = s2["result"]["session_id"].as_str().unwrap().to_owned();
 
-    let prompt_res = request("prompt", json!({ "text": "hello", "wait": true }), &mut notifications);
-    assert_eq!(prompt_res["result"]["result"]["termination_reason"], "completed", "{prompt_res}");
+    let started = request("agent.prompt", json!({ "session_id": s2_id, "input": "hello" }), &mut notifications);
+    assert!(started.get("error").is_none(), "{started}");
+    let prompt_res = request(
+        "agent.wait",
+        json!({ "session_id": s2_id, "turn_id": started["result"]["turn_id"] }),
+        &mut notifications,
+    );
+    assert_eq!(prompt_res["result"]["termination_reason"], "completed", "{prompt_res}");
     let end = notifications
         .iter()
         .find(|n| n["method"] == "event" && n["params"]["type"] == "agent/end")
@@ -343,11 +350,14 @@ fn b18c_session_items_records_and_agent_list_messages() {
 
     let s1 = rpc.call("session.create", json!({}), |_| json!(null))["result"].clone();
     let s1_id = s1["session_id"].as_str().unwrap().to_string();
-    assert!(
-        rpc.call("prompt", json!({ "text": "echo top-secret-b18c", "wait": true }), |_| json!(null))
-            .get("error")
-            .is_none()
-    );
+    let started =
+        rpc.call("agent.prompt", json!({ "session_id": s1_id, "input": "echo top-secret-b18c" }), |_| json!(null));
+    assert!(started.get("error").is_none(), "{started}");
+    let waited =
+        rpc.call("agent.wait", json!({ "session_id": s1_id, "turn_id": started["result"]["turn_id"] }), |_| {
+            json!(null)
+        });
+    assert!(waited.get("error").is_none(), "{waited}");
 
     let msgs = rpc.call("agent.list_messages", json!({ "session_id": s1_id }), |_| json!(null));
     let msg_arr = msgs["result"]["data"].as_array().expect("agent.list_messages must return { data }");

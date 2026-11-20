@@ -392,7 +392,7 @@ async fn agent_end_usage_cost_handles_mixed_reported_and_estimated_requests() {
             r#"
             local captured
             C.cordis:on("agent/end", function(ev) captured = ev end)
-            AGENT:prompt(nil, "hi", {})
+            A:wait(AGENT:prompt("hi", {}).turn_id)
             return captured and captured.usage and captured.usage.cost or nil, USAGE:totals().cost
             "#,
         )
@@ -774,7 +774,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             LLM:set_model("cheap/cheap-1")
             local captured
             C.cordis:on("agent/end", function(ev) captured = ev end)
-            AGENT:prompt(nil, "hi", {})
+            A:wait(AGENT:prompt("hi", {}).turn_id)
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil
             "#,
@@ -789,7 +789,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             LLM:set_model("openrouter/anthropic/claude-sonnet-5-5")
             local captured
             C.cordis:on("agent/end", function(ev) captured = ev end)
-            local res = AGENT:prompt(nil, "hi", {})
+            local res = A:wait(AGENT:prompt("hi", {}).turn_id)
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil,
                 mare.json.encode({ captured = captured, res = res })
@@ -804,7 +804,7 @@ async fn agent_end_fallback_model_missing_usage_and_cost_source() {
             r#"
             local captured
             C.cordis:on("agent/end", function(ev) captured = ev end)
-            AGENT:prompt(nil, "hi", {})
+            A:wait(AGENT:prompt("hi", {}).turn_id)
             return captured and captured.usage and captured.usage.cost or nil,
                 captured and captured.usage and captured.usage.cost_source or nil
             "#,
