@@ -254,7 +254,7 @@ return function(ctx, cfg, store, peers, svc)
 	local function watch(m)
 		local title = view_title(m)
 		views[title] = m.key
-		svc.session:open_transcript(m.path, title, { keys = VIEW_KEYS })
+		svc.session:load_transcript(m.path, title, { keys = VIEW_KEYS })
 	end
 
 	--- the /agents screen; `focus` = the member key (or "peer/<pid>") to start on

@@ -155,8 +155,8 @@ return function(D)
 		end, "ui style " .. tostring(name))
 	end
 
-	--- override(name, fn) — plugin-scoped mare.ui.override; released when caller is disposed
-	function service.override(_, caller, name, fn)
+	--- register_override(name, fn) — plugin-scoped mare.ui.override; released when caller is disposed
+	function service.register_override(_, caller, name, fn)
 		local release = U.override(name, fn)
 		caller:effect(function()
 			return release

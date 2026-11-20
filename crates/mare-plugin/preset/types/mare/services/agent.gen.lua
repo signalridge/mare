@@ -5,15 +5,15 @@
 ---@class mare.AgentService
 local M = {}
 
+--- Remove one queued input by input_id and return its item metadata.
+---@param input_id string
+---@return {content?: table[], delivery: "steer"|"follow_up", images: {mime: string, path?: string, size?: integer}[], input_id: string, text: string}
+function M:delete_queued(input_id) end
+
 --- Clear both steer and follow-up queues without cancelling the running turn.
----@return {cancelled: ({content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string})[]}
+---@return {cancelled: ({content?: table[], delivery: "steer"|"follow_up", images: {mime: string, path?: string, size?: integer}[], input_id: string, text: string})[]}
 function M:queue_clear() end
 
 --- Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).
----@return {data: ({content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string})[]}
+---@return {data: ({content?: table[], delivery: "steer"|"follow_up", images: {mime: string, path?: string, size?: integer}[], input_id: string, text: string})[]}
 function M:queue_list() end
-
---- Remove one queued input by id and return its item metadata.
----@param id string
----@return {content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string}
-function M:queue_remove(id) end

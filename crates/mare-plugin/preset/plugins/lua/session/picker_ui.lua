@@ -208,7 +208,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 	elseif key == "ctrl+t" and a.session then
 		-- The whole conversation, read-only (Codex ctrl+t; Claude Code's preview).
 		local title = a.session.title or a.session.preview or a.session.id
-		return true, table.pack(P.open_transcript(a.session.path, title))
+		return true, table.pack(P.load_transcript(a.session.path, title))
 	elseif key == "ctrl+g" then
 		-- The other screen (agents-ui: two screens, cross-linked).
 		local commands = P.ctx:get("commands")

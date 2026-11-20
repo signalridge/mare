@@ -380,10 +380,10 @@ return function(D)
 	end
 
 	--- select_model(ref, opts?) -> model: provider plumbing (spi) behind set_model; also takes
-	--- `restoring` / `checked` for history restoration. opts.save = false (or scope = "session"):
+	--- `restoring` / `checked` for history restoration. opts.save = false (or target = "session"):
 	--- this session only (restored on resume), the default in state.json stays as it is
 	function llm.select_model(self, caller, ref, opts)
-		local save = resolve_save(opts, "scope", "model scope")
+		local save = resolve_save(opts, "target", "model target")
 		local failure = mare.task.session_error()
 		if failure then
 			error(failure, 0)
@@ -471,7 +471,7 @@ return function(D)
 		end
 		-- the result is encoded and checked against the contract before anything changes
 		mare.contracts.validate("llm", "set_model", descriptor)
-		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
+		self:select_model(caller, ref, opts and { target = opts.target, save = opts.save })
 		return descriptor
 	end
 
@@ -822,7 +822,7 @@ return function(D)
 				values[#values + 1] = v
 			end
 			parameters[#parameters + 1] = {
-				id = tostring(d.id),
+				parameter_id = tostring(d.id),
 				name = text(d.name),
 				type = text(d.type),
 				default = d.default,
@@ -839,7 +839,7 @@ return function(D)
 		-- declared type, so a result built here always matches the contract.
 		return {
 			ref = tostring(m.ref),
-			id = tostring(m.id),
+			model_id = tostring(m.id),
 			provider = tostring(m.provider),
 			name = text(m.name),
 			context_window = whole(m.context_window),

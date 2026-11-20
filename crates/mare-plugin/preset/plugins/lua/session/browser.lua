@@ -454,7 +454,7 @@ return function(deps)
 			cfg = cfg,
 			ctx = ctx,
 			S = S,
-			open_transcript = deps.open_transcript,
+			load_transcript = deps.load_transcript,
 			index_rows = index_rows,
 			open_elsewhere = open_elsewhere,
 			list_width = list_width,

@@ -8,7 +8,7 @@ local queue_image = object({
 	size = { type = "integer", description = "Optional byte length of the image." },
 }, { "mime" })
 local queue_item = object({
-	id = { type = "string", description = "Stable queued input id." },
+	input_id = { type = "string", description = "Stable queued input id." },
 	delivery = {
 		type = "string",
 		enum = { "steer", "follow_up" },
@@ -21,21 +21,20 @@ local queue_item = object({
 		description = "Optional ordered content blocks with image bytes stripped.",
 	},
 	images = { type = "array", items = queue_image, description = "Queued image attachment metadata." },
-}, { "id", "delivery", "text", "images" })
+}, { "input_id", "delivery", "text", "images" })
 return {
 	["agent"] = {
 		essential = true,
 		doc = "Agent turns, queues, activity, and session state.",
 		errors = {
-			queue_item_not_found = { doc = "no queued input with that id in this session" },
+			unknown_input = { doc = "no queued input with that input_id in this session" },
 		},
 		methods = {
 			prompt = { access = "peer" },
 			try_prompt = { access = "peer" },
 			steer = { access = "peer" },
 			follow_up = { access = "peer" },
-			abort = { access = "peer", poisoned = "allow" },
-			abort_turn = { access = "peer" },
+			cancel = { access = "peer", poisoned = "allow" },
 			queued = { access = "peer", poisoned = "allow" },
 			edit_queued = { access = "peer" },
 			move_queued = { access = "peer" },
@@ -47,14 +46,14 @@ return {
 				params = object({}),
 				result = list_of(queue_item),
 			},
-			queue_remove = {
-				doc = "Remove one queued input by id and return its item metadata.",
+			delete_queued = {
+				doc = "Remove one queued input by input_id and return its item metadata.",
 				expose = "both",
 				scope = "session",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
+				params = object({ input_id = string }, { "input_id" }),
+				order = { "input_id" },
 				result = queue_item,
-				errors = { "queue_item_not_found" },
+				errors = { "unknown_input" },
 			},
 			queue_clear = {
 				doc = "Clear both steer and follow-up queues without cancelling the running turn.",
@@ -64,7 +63,6 @@ return {
 				result = object({ cancelled = { type = "array", items = queue_item } }, { "cancelled" }),
 			},
 			prepare_commit = { access = "peer" },
-			halt = { access = "peer", poisoned = "allow" },
 			busy = { access = "peer", poisoned = "allow" },
 			messages = { access = "peer", poisoned = "allow" },
 			activity = { access = "peer" },

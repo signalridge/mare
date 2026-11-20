@@ -107,7 +107,7 @@ async fn an_abort_during_turn_stopping_ends_the_run_interrupted() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
         expose(&h);
-        exec(&h, r#"C.cordis:on("agent/turn-stopping", function() A:abort({ cause = "hook" }) end)"#).await;
+        exec(&h, r#"C.cordis:on("agent/turn-stopping", function() A:cancel({ cause = "hook" }) end)"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         assert_eq!(res["termination_reason"], "interrupted", "{res}");
@@ -743,8 +743,8 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             &h,
             r#"
             local out = {}
-            out.idle_ok, out.idle_reason = A:abort_turn({ turn_id = "t-none" })
-            out.bad_args = not pcall(A.abort_turn, A, {})
+            out.idle_ok, out.idle_reason = A:cancel({ turn_id = "t-none" })
+            out.bad_args = not pcall(A.cancel, A, { turn_id = "" })
             local at_commit_tx, at_commit_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             local done_tx, done_rx = mare.task.channel()
@@ -763,13 +763,13 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             local run = mare.task.spawn(function() done_tx:send(A:prompt("go")) end)
             assert(at_commit_rx:recv())
             local turn_id = A:state().turn_id
-            out.wrong_ok, out.wrong_reason = A:abort_turn({ turn_id = "t-other" })
+            out.wrong_ok, out.wrong_reason = A:cancel({ turn_id = "t-other" })
             out.busy_after_wrong = A:busy()
-            out.right_ok = A:abort_turn({ turn_id = turn_id })
+            out.right_ok = A:cancel({ turn_id = turn_id })
             release_tx:send(true)
             run:wait()
             out.result_error = done_rx:recv().error
-            out.stale_ok, out.stale_reason = A:abort_turn({ turn_id = turn_id })
+            out.stale_ok, out.stale_reason = A:cancel({ turn_id = turn_id })
             local q = A:queued()
             out.follow = q.follow and q.follow[1] and q.follow[1].text or ""
             out.delivered = delivered

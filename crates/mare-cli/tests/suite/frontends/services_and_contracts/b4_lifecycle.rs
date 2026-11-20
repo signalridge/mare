@@ -197,56 +197,104 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
     client.shutdown_and_wait();
 }
 
-#[test]
-fn rpc_rate_limits_are_pushed_with_usage_changed() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
-    std::fs::write(
-        home.join("config/plugins/push_limits.lua"),
-        r#"return {
-    name = "push_limits",
-    inject = { "bus", "commands" },
-    apply = function(ctx)
-        ctx.commands:register("push-limits", {
-            description = "emit llm/rate-limits for test",
-            run = function()
-                ctx.bus:emit("llm/rate-limits", {
-                    provider = "openai",
-                    limits = {
-                        primary = { used_percent = 42, window_minutes = 300, reset_at = 1700000000 },
-                    },
-                })
-                return "ok"
-            end,
-        })
-    end,
-}
-"#,
-    )
-    .unwrap();
-    let faux = root.path().join("faux.json");
-    std::fs::write(&faux, "[]").unwrap();
-    let env = std::collections::BTreeMap::from([
-        ("MARE_HOME".to_string(), home.display().to_string()),
-        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
-    ]);
-    let mut client =
-        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
-    let init = client.call("initialize", json!({}));
-    let session = init["session_id"].as_str().expect("session_id").to_string();
-    client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
-    client.call("commands.run", json!({ "line": "/push-limits" }));
-    let ev = client.wait_event("usage/changed");
-    let pushed = &ev["data"]["rate_limits"]["openai"];
-    assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
-    assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
-    assert_eq!(pushed["primary"]["reset_at"], 1700000000, "{ev}");
-    assert!(pushed["at"].is_number(), "{ev}");
+#[tokio::test]
+async fn rpc_rate_limits_are_pushed_with_usage_changed() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-    let usage = client.call("usage.get", json!({ "session_id": session }));
-    assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
-    client.shutdown_and_wait();
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut events = Vec::new();
+        let mut next_id = 0u64;
+        async fn rpc_call(
+            cli_w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+            lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+            events: &mut Vec<Value>,
+            next_id: &mut u64,
+            method: &str,
+            params: Value,
+        ) -> Value {
+            *next_id += 1;
+            let id = *next_id;
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                    .await
+                    .expect("rpc reply timed out")
+                    .unwrap()
+                    .expect("rpc stream closed");
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["id"] == id {
+                    assert!(msg.get("error").is_none(), "{method}: {msg}");
+                    return msg["result"].clone();
+                }
+                if msg["method"] == "event" {
+                    events.push(msg["params"].clone());
+                }
+            }
+        }
+        let init = rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "initialize", json!({})).await;
+        let session = init["session_id"].as_str().expect("session_id").to_string();
+        rpc_call(
+            &mut cli_w,
+            &mut lines,
+            &mut events,
+            &mut next_id,
+            "events.subscribe",
+            json!({ "include": ["usage/changed"] }),
+        )
+        .await;
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", {
+                provider = "openai",
+                limits = { primary = { used_percent = 42, window_minutes = 300, reset_at = 1700000000 } },
+            })"#,
+        )
+        .await;
+        let usage =
+            rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "usage.get", json!({ "session_id": session }))
+                .await;
+        let ev = loop {
+            if let Some(found) = events.iter().find(|e| e["type"] == "usage/changed") {
+                break found.clone();
+            }
+            let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("usage/changed timed out")
+                .unwrap()
+                .expect("rpc stream closed");
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["method"] == "event" {
+                events.push(msg["params"].clone());
+            }
+        };
+        let pushed = &ev["data"]["rate_limits"]["openai"];
+        assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
+        assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
+        assert_eq!(pushed["primary"]["reset_at"], 1700000000, "{ev}");
+        assert!(pushed["at"].is_number(), "{ev}");
+        assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
+
+        rpc_call(&mut cli_w, &mut lines, &mut events, &mut next_id, "shutdown", json!({})).await;
+        drop((cli_w, lines));
+        stop.cancel();
+        let _ = srv_task.await;
+        h.shutdown().await;
+    })
+    .await;
 }
 
 #[test]
@@ -308,20 +356,20 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     assert_eq!(items[1]["delivery"], "follow_up", "{listed}");
     assert_eq!(items[1]["text"], "queued follow-up", "{listed}");
     assert_eq!(items[1]["images"][0]["mime"], "image/png", "{listed}");
-    let steer_id = items[0]["id"].as_str().unwrap().to_string();
-    let follow_id = items[1]["id"].as_str().unwrap().to_string();
+    let steer_id = items[0]["input_id"].as_str().unwrap().to_string();
+    let follow_id = items[1]["input_id"].as_str().unwrap().to_string();
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     peer.call("initialize", json!({ "protocolVersion": initialized["protocolVersion"] }));
     let peer_list = peer.call("agent.queue_list", json!({ "session_id": session }));
     assert_eq!(peer_list["result"]["data"].as_array().map(Vec::len), Some(2), "{peer_list}");
-    let denied_remove = peer.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
+    let denied_remove = peer.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
     assert_eq!(denied_remove["error"]["data"]["code"], "denied", "{denied_remove}");
     let denied_clear = peer.call("agent.queue_clear", json!({ "session_id": session }));
     assert_eq!(denied_clear["error"]["data"]["code"], "denied", "{denied_clear}");
 
-    let removed = client.call("agent.queue_remove", json!({ "session_id": session, "id": follow_id }));
-    assert_eq!(removed["id"], follow_id, "{removed}");
+    let removed = client.call("agent.delete_queued", json!({ "session_id": session, "input_id": follow_id }));
+    assert_eq!(removed["input_id"], follow_id, "{removed}");
     assert_eq!(removed["delivery"], "follow_up", "{removed}");
     assert_eq!(removed["images"][0]["mime"], "image/png", "{removed}");
     assert!(!removed.to_string().contains("AQID"), "{removed}");
@@ -330,14 +378,14 @@ fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
 
     let after_remove = client.call("agent.queue_list", json!({ "session_id": session }));
     assert_eq!(after_remove["data"].as_array().map(Vec::len), Some(1), "{after_remove}");
-    assert_eq!(after_remove["data"][0]["id"], steer_id, "{after_remove}");
+    assert_eq!(after_remove["data"][0]["input_id"], steer_id, "{after_remove}");
 
-    let unknown = client.call_err("agent.queue_remove", json!({ "session_id": session, "id": "missing-id" }));
-    assert!(unknown.to_string().contains("queue_item_not_found"), "{unknown}");
+    let unknown = client.call_err("agent.delete_queued", json!({ "session_id": session, "input_id": "missing-id" }));
+    assert!(unknown.to_string().contains("unknown_input"), "{unknown}");
 
     let cleared = client.call("agent.queue_clear", json!({ "session_id": session }));
     assert_eq!(cleared["cancelled"].as_array().map(Vec::len), Some(1), "{cleared}");
-    assert_eq!(cleared["cancelled"][0]["id"], steer_id, "{cleared}");
+    assert_eq!(cleared["cancelled"][0]["input_id"], steer_id, "{cleared}");
     let clear_ev = client.wait_event("queue/changed");
     assert_eq!(clear_ev["data"]["steer"].as_array().map(Vec::len), Some(0), "{clear_ev}");
     assert_eq!(client.call("agent.queue_list", json!({ "session_id": session }))["data"], json!([]));

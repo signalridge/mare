@@ -654,17 +654,33 @@ return function(D)
 	function agent.queue_custom(self, caller, msg, mode)
 		return agent_queue_custom(s, self, caller, msg, mode)
 	end
-	--- Abort returns the complete queued inputs; the editor receives the same attachments.
-	function agent.abort(self, caller, opts)
-		return agent_abort(s, self, caller, opts)
-	end
-	--- halt(reason): end the running run before its next request, with `reason` as its error
-	--- (not an interrupt: no turn_aborted marker); e.g. compaction can't free room (SPEC §5.5.1).
-	--- Idle: nothing to stop.
-	function agent.halt(_, _, reason)
-		if s.A.busy then
-			s.A.halt = s.A.halt or tostring(reason or "halted")
+	--- Cancel the active turn and/or drain queued inputs; `turn_id` restricts cancellation to that
+	--- turn, and `soft = true` stops before the next request with `reason` as the run error.
+	function agent.cancel(self, caller, opts)
+		if type(opts) == "table" and opts.soft == true then
+			if s.A.busy then
+				s.A.halt = s.A.halt or tostring(opts.reason or "halted")
+			end
+			return
 		end
+		if type(opts) == "table" and opts.turn_id ~= nil then
+			local turn_id = opts.turn_id
+			if type(turn_id) ~= "string" or turn_id == "" then
+				error("agent.cancel({ turn_id }) needs non-empty turn_id", 2)
+			end
+			if not (s.A.busy and s.A.token) then
+				return false, "no active turn to interrupt"
+			end
+			if s.A.turn_id ~= turn_id then
+				return false, ("expected active turn id %s but found %s"):format(turn_id, tostring(s.A.turn_id))
+			end
+			s.A.token:cancel()
+			return true
+		end
+		if type(opts) == "table" and next(opts) ~= nil and opts.keep_inbox == nil and opts.cause == nil then
+			error("agent.cancel: invalid options", 2)
+		end
+		return agent_abort(s, self, caller, opts)
 	end
 	function agent.busy(_, _)
 		return s.A.busy

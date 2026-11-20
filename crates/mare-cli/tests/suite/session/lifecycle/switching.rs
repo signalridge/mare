@@ -205,7 +205,7 @@ async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
             r#"
             BUSY, ABORTS = true, 0
             A.busy = function() return BUSY end
-            A.abort = function() ABORTS = ABORTS + 1; BUSY = false end
+            A.cancel = function() ABORTS = ABORTS + 1; BUSY = false end
             CM:run("/new")
             CM:run("/new")"#,
         )
@@ -238,7 +238,7 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
             r#"
             BUSY = true
             A.busy = function() return BUSY end
-            A.abort = function() BUSY = false end
+            A.cancel = function() BUSY = false end
             CM:run("/new")
             S:new()
             CHANGED_ID = S:info().id

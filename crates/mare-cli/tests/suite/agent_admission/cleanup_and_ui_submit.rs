@@ -73,7 +73,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
         assert!(!second_done, "second compaction should still be running");
         assert!(still_busy, "old compaction cleanup must not clear new compaction's busy()");
 
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "second compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return SECOND_DONE and not K:busy()").await }
@@ -212,7 +212,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         assert!(notice.contains("compaction in progress"), "expected compaction rejection notice, got: {notice}");
         assert_eq!(draft, "do not drop me");
 
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }

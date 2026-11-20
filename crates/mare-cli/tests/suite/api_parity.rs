@@ -1655,6 +1655,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "install",
         "uninstall",
         "register",
+        "run",
         "watch",
         "subscribe",
         "render",
@@ -1705,44 +1706,26 @@ fn contract_vocabulary_and_shape_invariants() {
 
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &[];
-    const EXEMPT_NEXT_CURSOR: &[&str] = &["web.list_providers"];
-    const EXEMPT_LIST_DATA: &[&str] = &["web.search"];
-    const EXEMPT_ID_OR_HANDLE: &[&str] = &[
-        "agent.queue_clear",
-        "agent.queue_list",
-        "agent.queue_remove",
-        "llm.get_model",
-        "llm.list_models",
-        "llm.set_model",
-        "web.list_providers",
-    ];
+    const EXEMPT_NEXT_CURSOR: &[&str] = &[];
+    const EXEMPT_LIST_DATA: &[&str] = &[];
+    const EXEMPT_ID_OR_HANDLE: &[&str] = &[];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
-    const EXEMPT_METHOD_VERB: &[&str] = &[
-        "agent.abort",
-        "agent.abort_turn",
-        "agent.halt",
-        "agent.queue_remove",
-        "commands.run",
-        "session.open_transcript",
-        "ui.override",
-    ];
+    const EXEMPT_METHOD_VERB: &[&str] = &[];
     const EXEMPT_STATUS_ENUM: &[&str] = &["baseline.read", "session.list", "session.update"];
-    const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
+    const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &[];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[];
     const EXEMPT_LOCAL_ACCESS: &[&str] = &[
-        "agent.abort",
-        "agent.abort_turn",
         "agent.activity",
         "agent.adopt_session",
         "agent.append",
         "agent.baseline_cut",
         "agent.busy",
+        "agent.cancel",
         "agent.check_session_revision",
         "agent.continue",
         "agent.edit_queued",
         "agent.follow_up",
-        "agent.halt",
         "agent.interrupted",
         "agent.messages",
         "agent.move_queued",
@@ -1828,7 +1811,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.load",
         "session.baseline_cut",
         "session.new",
-        "session.open_transcript",
+        "session.load_transcript",
         "session.path_to",
         "session.persist_message",
         "session.prepare_children",

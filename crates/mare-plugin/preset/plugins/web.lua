@@ -89,7 +89,7 @@ return {
 		local function selected_id(res)
 			for _, p in ipairs(res.data) do
 				if p.selected then
-					return p.id
+					return p.provider_id
 				end
 			end
 			return nil
@@ -152,7 +152,7 @@ return {
 						for _, p in ipairs(res.data) do
 							lines[#lines + 1] = kind
 								.. ": "
-								.. p.id
+								.. p.provider_id
 								.. (p.available and " (available)" or " (unavailable)")
 						end
 					end

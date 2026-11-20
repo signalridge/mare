@@ -99,7 +99,7 @@ async fn frontend_queue_rejects_missing_or_invalid_acknowledgements() {
             r#"
             REPLY = {}
             A_RAW.follow_up = function() return REPLY end
-            A_RAW.abort = function() return REPLY end
+            A_RAW.cancel = function() return REPLY end
         "#,
         )
         .await;
@@ -159,7 +159,7 @@ async fn abort_queue_write_failure_retains_full_inputs() {
             mare.ui.set_editor = function(text, opts) EDITOR_CALLS=EDITOR_CALLS+1; EDITOR_TEXT=text; EDITOR_IMAGES=opts.images end
         "#).await;
         let (ok, error, unchanged, calls): (bool, String, bool, i64) = eval(&h, r#"
-            local ok, err = pcall(A.abort, A)
+            local ok, err = pcall(A.cancel, A)
             return ok, tostring(err), BEFORE_ABORT == mare.json.encode(A:queued()), EDITOR_CALLS
         "#).await;
         assert!(!ok);
@@ -168,7 +168,7 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         assert_eq!(calls, 0, "no editor transfer before durable clear succeeds");
         let encoded: String = eval(&h, r#"
             REJECT_QUEUE = false
-            local entries = A:abort()
+            local entries = A:cancel()
             return mare.json.encode({entries=entries, images=EDITOR_IMAGES, text=EDITOR_TEXT, calls=EDITOR_CALLS, pending=#A:queued().steer + #A:queued().follow})
         "#).await;
         let result: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -204,7 +204,7 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
             local built,err=pcall(require('agent.service'),{ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={},follow={session=function() end}})
             loaded['agent.service_events'],loaded['agent.service_session']=events,session
             assert(built,err)
-            local ok=pcall(service.abort,service,nil)
+            local ok=pcall(service.cancel,service,nil)
             return ok,state.token:is_cancelled(),#state.follow
         "#).await;
         assert_eq!(result, (false, true, 1));
@@ -281,7 +281,7 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
             blocked_rx:recv()
             local started_tx,started_rx=mare.task.channel()
             local reply_tx,reply_rx=mare.task.channel()
-            local abort=mare.task.spawn(function() started_tx:send(true);reply_tx:send(A:abort()) end)
+            local abort=mare.task.spawn(function() started_tx:send(true);reply_tx:send(A:cancel()) end)
             started_rx:recv()
             release_tx:send(true)
             local entries=reply_rx:recv()
@@ -389,7 +389,7 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
             local reply_tx,reply_rx=mare.task.channel()
             local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer, A, 'old-turn-only input'))) end)
             queue_rx:recv()
-            A:abort({keep_inbox=true})
+            A:cancel({keep_inbox=true})
             release1:send(true)
             old:wait()
             local fresh=mare.task.spawn(function() A:prompt('new turn') end)
@@ -398,7 +398,7 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
             local result=reply_rx:recv()
             steering:wait()
             local pending=#A:queued().steer+#A:queued().follow
-            A:abort({keep_inbox=true})
+            A:cancel({keep_inbox=true})
             release2:send(true)
             fresh:wait()
             return result[1],tostring(result[2]),pending
@@ -481,7 +481,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
-                assert(C.cordis:get("agent"):abort({ keep_inbox = true }))
+                assert(C.cordis:get("agent"):cancel({ keep_inbox = true }))
             end)
             assert(started_rx:recv())
             release_tx:send(true)
@@ -551,7 +551,7 @@ async fn abort_keep_inbox_during_turn_stopping_stops_before_next_turn() {
             assert(stopping_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
-                assert(C.cordis:get("agent"):abort({ keep_inbox = true }))
+                assert(C.cordis:get("agent"):cancel({ keep_inbox = true }))
             end)
             assert(started_rx:recv())
             release_tx:send(true)
@@ -618,7 +618,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             assert(at_commit_rx:recv())
             local abort_task = mare.task.spawn(function()
                 started_tx:send(true)
-                assert(A:abort_turn({ turn_id = A:state().turn_id }))
+                assert(A:cancel({ turn_id = A:state().turn_id }))
             end)
             assert(started_rx:recv())
             release_tx:send(true)
@@ -814,8 +814,8 @@ async fn queue_remove_is_persisted_before_it_returns() {
             local listed = A:queue_list()
             assert(#listed.data == 1 and listed.data[1].delivery == 'follow_up')
             assert(listed.data[1].images[1].mime == 'image/png' and listed.data[1].images[1].data == nil)
-            local removed = A:queue_remove(listed.data[1].id)
-            assert(removed.id == listed.data[1].id and removed.images[1].data == nil)
+            local removed = A:delete_queued(listed.data[1].input_id)
+            assert(removed.input_id == listed.data[1].input_id and removed.images[1].data == nil)
             assert(#A:queue_list().data == 0)
             return true
             "#,
@@ -852,7 +852,7 @@ async fn queue_list_remove_and_clear_project_registered_secrets() {
             local kept = mare.projection.register(secret)
             local listed = A:queue_list()
             assert(#listed.data == 1)
-            local item_id = listed.data[1].id
+            local item_id = listed.data[1].input_id
 
             local secret2 = "QUEUE_VIEW_SECRET_92"
             local kept2 = mare.projection.register(secret2)
@@ -862,7 +862,7 @@ async fn queue_list_remove_and_clear_project_registered_secrets() {
                 content = { { type = "text", text = "content " .. secret2 } },
             }))
             local listed2 = A:queue_list()
-            local removed = A:queue_remove(item_id)
+            local removed = A:delete_queued(item_id)
             local cleared = A:queue_clear()
             return mare.json.encode({
                 ref1 = kept.reference,

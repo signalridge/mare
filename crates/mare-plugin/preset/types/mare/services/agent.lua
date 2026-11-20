@@ -172,15 +172,7 @@ function AgentService:follow_up(text, opts) end
 --- drafts above any newer draft; callers receive the original entries, including attachments.
 ---@return mare.QueuedInput[]
 ---@param opts? {keep_inbox?: boolean} cancel work while retaining the durable inbox for send-now
-function AgentService:abort(opts) end
---- Cancel the active turn only when it is `turn_id` (Codex `turn/interrupt { turnId }`): a caller
---- holding an older turn's id (a goal round, a scheduled task) never cancels a newer one. Queued
---- input stays; the turn ends interrupted. `false` with the reason when no turn is active or the
---- active one is another.
----@param req {turn_id: string}
----@return boolean cancelled
----@return string? reason
-function AgentService:abort_turn(req) end
+function AgentService:cancel(opts) end
 --- A detached deep snapshot; mutations use edit_queued or move_queued.
 ---@return {steer: mare.QueuedInput[], follow: mare.QueuedInput[]}
 function AgentService:queued() end
@@ -198,10 +190,6 @@ function AgentService:move_queued(target) end
 ---@return function publish, function valid, table[] messages
 ---@param turn_id? string
 function AgentService:prepare_commit(inbox, messages, turn_id) end
---- End the running run before its next request with `reason` as its error (not an interrupt);
---- e.g. the compact plugin's thrash guard. Idle: no effect.
----@param reason string
-function AgentService:halt(reason) end
 ---@return boolean
 function AgentService:busy() end
 ---@return mare.Message[]

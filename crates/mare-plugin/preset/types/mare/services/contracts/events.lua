@@ -415,6 +415,7 @@ return {
 				doc = "Emitted when identical tool calls repeat and trigger a reminder.",
 				mode = "emit",
 				expose = "lua",
+				emitters = { "repeat-guard" },
 				data = object({ tool = string, count = integer }, { "tool", "count" }),
 			},
 		},

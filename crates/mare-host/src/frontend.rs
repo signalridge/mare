@@ -40,7 +40,7 @@ impl Host {
 
     /// Whether the active `agent` service supports conditional turn-scoped cancellation.
     pub fn supports_abort_turn(&self) -> bool {
-        self.service_table(AGENT_SERVICE).and_then(|t| t.get::<Function>("abort_turn").ok()).is_some()
+        self.service_table(AGENT_SERVICE).and_then(|t| t.get::<Function>("cancel").ok()).is_some()
     }
 
     fn prepare_agent_opts(
@@ -198,7 +198,7 @@ impl Host {
             None => serde_json::json!({}),
         };
         let args = MultiValue::from_vec(vec![self.json(&payload)?]);
-        let mut iter = self.call_service(AGENT_SERVICE, "abort", args).await?.into_iter();
+        let mut iter = self.call_service(AGENT_SERVICE, "cancel", args).await?.into_iter();
         let first = iter.next().unwrap_or(Value::Nil);
         let reply = if let Value::Table(tbl) = &first
             && (tbl.contains_key("ok")? || tbl.contains_key("error")?)
@@ -262,7 +262,7 @@ impl Host {
     /// Abort only the named turn. A frontend that cannot verify the ID must decline.
     pub async fn abort_turn(&self, turn_id: &str) -> Result<()> {
         let args = MultiValue::from_vec(vec![self.json(&serde_json::json!({ "turn_id": turn_id }))?]);
-        self.call_service(AGENT_SERVICE, "abort_turn", args).await.map(|_| ())
+        self.call_service(AGENT_SERVICE, "cancel", args).await.map(|_| ())
     }
 
     pub async fn is_busy(&self) -> bool {

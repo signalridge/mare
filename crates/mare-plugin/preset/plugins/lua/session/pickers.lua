@@ -51,8 +51,8 @@ return function(D)
 				after_pick = function(...)
 					return after_pick(...)
 				end,
-				open_transcript = function(path, title)
-					return session.open_transcript(session, ctx, path, title)
+				load_transcript = function(path, title)
+					return session.load_transcript(session, ctx, path, title)
 				end,
 				switching = function()
 					return D.store.switching()

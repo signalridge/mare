@@ -42,13 +42,13 @@ return {
 				result = model,
 			},
 			set_model = {
-				doc = "Select a model after admitting its context budget; scope session keeps the default, "
+				doc = "Select a model after admitting its context budget; target session keeps the default, "
 					.. "global (the default) also saves it. A compaction error keeps the old selection.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
 				params = object(
-					{ ref = string, scope = { type = "string", enum = { "session", "global" } }, save = boolean },
+					{ ref = string, target = { type = "string", enum = { "session", "global" } }, save = boolean },
 					{ "ref" }
 				),
 				order = { "ref", "..." },

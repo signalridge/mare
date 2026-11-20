@@ -41,7 +41,7 @@ return function(D)
 				new_pending = true
 				local aborted, abort_err = true, nil
 				if was_busy then
-					aborted, abort_err = pcall(ctx.agent.abort, ctx.agent)
+					aborted, abort_err = pcall(ctx.agent.cancel, ctx.agent)
 				end
 				if not aborted then
 					new_pending = false
@@ -375,7 +375,7 @@ return function(D)
 				return
 			end
 			if ctx.agent:busy() then
-				ctx.agent:abort()
+				ctx.agent:cancel()
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
 			local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
@@ -451,7 +451,7 @@ return function(D)
 				end
 				local p, id = S.path, S.id
 				if ctx.agent:busy() then
-					ctx.agent:abort()
+					ctx.agent:cancel()
 				end
 				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove
 				-- an open session journal while this process holds its lock.

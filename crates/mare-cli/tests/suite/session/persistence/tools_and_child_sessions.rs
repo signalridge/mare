@@ -140,7 +140,7 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
             c.append({ type = "message", message = { role = "user", content = { { type = "text", text = "check it" } } } })
             c.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = "ok" } } } })
             local entries = mare.store.read(c.path)       -- still open for writing
-            S:open_transcript(c.path)
+            S:load_transcript(c.path)
             local roles = {}
             for _, e in ipairs(entries) do if e.type == "message" then roles[#roles + 1] = e.message.role end end
             local got

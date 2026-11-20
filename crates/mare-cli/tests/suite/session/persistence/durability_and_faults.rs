@@ -59,7 +59,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  local S = require('cordis').class('ProbeSession', mare.Service)
                  function S:constructor(c) S.super.constructor(self, c, 'session') end
                  for _, name in ipairs({
-                   'record', 'set_sandbox_mode', 'short_id', 'open_transcript', 'new', 'load',
+                   'record', 'set_sandbox_mode', 'short_id', 'load_transcript', 'new', 'load',
                    'set_leaf', 'set_name', 'update', 'label_item', 'archive', 'unarchive', 'delete',
                    'rewind', 'rewind_conversation', 'fork', 'commit', 'append_compaction', 'append_prune',
                  }) do

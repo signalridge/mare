@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::common::*;
 
-const LUA_SELECTED_ID: &str = "local function selected_id(res) for _, p in ipairs(res.data) do if p.selected then return p.id end end return res.reason end";
+const LUA_SELECTED_ID: &str = "local function selected_id(res) for _, p in ipairs(res.data) do if p.selected then return p.provider_id end end return res.reason end";
 
 async fn call_service_confined(
     h: &mare_host::Host,

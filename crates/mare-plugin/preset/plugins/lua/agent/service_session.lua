@@ -213,7 +213,7 @@ return function(S)
 			end
 		end
 		return {
-			id = tostring(item.id or ""),
+			input_id = tostring(item.id or ""),
 			delivery = delivery,
 			text = type(safe_text) == "string" and safe_text or "",
 			content = queue_view_content(item.content),
@@ -239,16 +239,16 @@ return function(S)
 		local entries, deliveries = D.inputs.list_entries(D.inputs.snapshot())
 		return { data = mare.json.array(queue_view_items(entries, deliveries)) }
 	end
-	function agent.queue_remove(_, _, id)
+	function agent.delete_queued(_, _, input_id)
 		local removed = D.inputs.mutate(function(q)
-			local item, delivery = D.inputs.remove_entry(q, id)
+			local item, delivery = D.inputs.remove_entry(q, input_id)
 			if item then
 				return queue_view_item(delivery, item), true
 			end
 			return nil, false
 		end)
 		if not removed then
-			require("mare_lib").fail("agent.queue_item_not_found", "queue item not found: " .. tostring(id))
+			require("mare_lib").fail("agent.unknown_input", "queue item not found: " .. tostring(input_id))
 		end
 		return removed
 	end

@@ -52,7 +52,7 @@ return {
 			short_id = function(_, id)
 				return id
 			end,
-			open_transcript = function() end,
+			load_transcript = function() end,
 			new = function()
 				return cur
 			end,

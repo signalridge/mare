@@ -334,7 +334,7 @@ return function(D)
 				kept = kept,
 				message = text,
 			}
-			ctx.agent:halt(text)
+			ctx.agent:cancel({ soft = true, reason = text })
 		end
 		release_admission()
 		local changed_any = did or S.version > version_before

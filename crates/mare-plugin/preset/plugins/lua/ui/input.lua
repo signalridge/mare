@@ -44,7 +44,7 @@ return function(D)
 				else
 					-- Keep every stable identity durably queued while the current turn stops.
 					ctx:get("agent"):move_queued("follow")
-					ctx:get("agent"):abort({ keep_inbox = true })
+					ctx:get("agent"):cancel({ keep_inbox = true })
 					while ctx:get("agent"):busy() do
 						mare.task.sleep(20)
 					end
@@ -152,7 +152,7 @@ return function(D)
 		end
 		local agent_service = ctx:get("agent")
 		if agent_service and agent_service:busy() then
-			agent_service:abort()
+			agent_service:cancel()
 			last_esc = 0
 			return
 		end

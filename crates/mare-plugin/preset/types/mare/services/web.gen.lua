@@ -13,7 +13,7 @@ function M:fetch(url, opts) end
 
 --- Registered web backends of `kind` sorted by id, each marked `selected` when active.
 ---@param kind "search"|"fetch"
----@return {data: {available: boolean, id: string, selected: boolean, unconfined: boolean}[], next_cursor?: string, reason?: string}
+---@return {data: {available: boolean, provider_id: string, selected: boolean, unconfined: boolean}[], reason?: string}
 function M:list_providers(kind) end
 
 --- Register a fetch backend owned by the caller; removed automatically on disposal.
@@ -29,5 +29,5 @@ function M:register_search(backend) end
 --- Search the web using the currently selected search backend under active sandbox limits.
 ---@param queries string[]
 ---@param opts? {timeout_ms?: integer, cancel?: (fun(): mare.Token|nil)}
----@return mare.WebSearchResult
+---@return {content?: string, data: {published_at?: string, snippet?: string, summary?: string, title?: string, url: string}[], truncated?: boolean}
 function M:search(queries, opts) end

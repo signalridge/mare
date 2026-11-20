@@ -299,7 +299,7 @@ return {
 			child = { access = "peer" },
 			children = { access = "peer", poisoned = "allow" },
 			short_id = { access = "peer", poisoned = "allow" },
-			open_transcript = { access = "peer" },
+			load_transcript = { access = "peer" },
 			entries = { access = "peer", poisoned = "allow" },
 			path_to = { access = "peer", poisoned = "allow" },
 			leaf = { access = "peer", poisoned = "allow" },

@@ -125,14 +125,14 @@ return function(ctx, cfg, svc)
 		local data = mare.json.array({})
 		for _, e in pairs(registry(kind)) do
 			data[#data + 1] = {
-				id = e.id,
+				provider_id = e.id,
 				available = available(e, model),
 				unconfined = e.unconfined,
 				selected = chosen ~= nil and chosen.id == e.id,
 			}
 		end
 		table.sort(data, function(a, b)
-			return a.id < b.id
+			return a.provider_id < b.provider_id
 		end)
 		if chosen then
 			return { data = data }

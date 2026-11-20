@@ -65,8 +65,8 @@ async fn web_queries_deduplicate_run_concurrently_and_merge_fairly() {
             local tok = mare.task.token()
             local opts = { cancel = function() return tok end }
             local r = C.cordis:get('web'):search({ "a", "b", "a" }, opts)
-            assert(#queries == 2 and #r.sources == 3 and r.truncated)
-            assert(r.sources[1].url == "a1" and r.sources[2].url == "b1" and r.sources[3].url == "shared")
+            assert(#queries == 2 and #r.data == 3 and r.truncated)
+            assert(r.data[1].url == "a1" and r.data[2].url == "b1" and r.data[3].url == "shared")
             local ok, err = pcall(function() C.cordis:get('web'):search({ "slow", "fail" }, opts) end)
             assert(not ok and tostring(err):find("query failed", 1, true), tostring(err))
             dispose()
@@ -107,7 +107,7 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
     assert(not pcall(function() ctx.web:fetch("test",opts) end))
     second();second()
     local list1=ctx.web:list_providers("fetch").data
-    assert(#list1==1 and list1[1].id=="one" and list1[1].selected)
+    assert(#list1==1 and list1[1].provider_id=="one" and list1[1].selected)
     dispose()
     local ready_tx,ready_rx=mare.task.channel()
     local slow_dispose=ctx.web:register_fetch({id="slow",fetch=function(_,call)
@@ -277,7 +277,7 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
         providers,
-        json!({ "data": [{ "id": "rpc-fetch", "available": true, "unconfined": true, "selected": true }] })
+        json!({ "data": [{ "provider_id": "rpc-fetch", "available": true, "unconfined": true, "selected": true }] })
     );
 
     let fetched = rpc.call_raw("web.fetch", json!({ "url": "https://example.test/page" }), |req| {
@@ -299,7 +299,7 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         let q = req["params"]["request"]["queries"][0].as_str().unwrap();
         json!({ "sources": [{ "url": format!("https://example.test/{q}"), "title": q }] })
     });
-    assert_eq!(searched["result"]["sources"].as_array().unwrap().len(), 2);
+    assert_eq!(searched["result"]["data"].as_array().unwrap().len(), 2);
 
     // $/cancelRequest aborts an inflight web.fetch and cancels the pending web.call callback.
     let slow_id = rpc.request("web.fetch", json!({ "url": "https://example.test/slow" }));
@@ -482,7 +482,7 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
         providers,
-        json!({ "data": [{ "id": "http-text", "available": true, "unconfined": false, "selected": true }] })
+        json!({ "data": [{ "provider_id": "http-text", "available": true, "unconfined": false, "selected": true }] })
     );
 
     let ok_fetch = rpc.call_raw("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
@@ -528,7 +528,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let providers = c.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null));
     let data = providers["result"]["data"].as_array().unwrap();
     assert_eq!(data.len(), 1, "{providers}");
-    assert_eq!(data[0]["id"], json!("http-text"));
+    assert_eq!(data[0]["provider_id"], json!("http-text"));
     assert_eq!(data[0]["selected"], json!(true));
     assert_eq!(data[0]["available"], json!(true));
 
@@ -681,7 +681,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         assert!(reg.get("error").is_none(), "permitted peer must be allowed to web.register: {reg}");
         let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }));
         assert!(
-            listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["id"] == "peer-owned")),
+            listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["provider_id"] == "peer-owned")),
             "peer registration missing from web.list_providers: {listed}"
         );
         let unreg = peer.call("web.unregister", json!({ "kind": "fetch", "id": "peer-owned" }));

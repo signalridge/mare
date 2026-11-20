@@ -495,7 +495,7 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                                     function Session:info(...) return rpc_test_session_info(...) end
                                     for _, name in ipairs({
                                         "record", "records", "set_sandbox_mode", "available", "switching",
-                                        "child", "children", "short_id", "open_transcript", "entries",
+                                        "child", "children", "short_id", "load_transcript", "entries",
                                         "path_to", "leaf", "entry_id", "id_of", "file_changes", "load",
                                         "set_leaf", "set_name", "update", "label_item", "archive",
                                         "unarchive", "delete", "rewind", "rewind_conversation", "fork",

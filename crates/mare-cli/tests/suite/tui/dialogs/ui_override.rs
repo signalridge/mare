@@ -410,7 +410,7 @@ async fn ui_override_plugin_owner_cleanup_and_init_lua_reload() {
                 name = "ov-a",
                 inject = { "ui" },
                 apply = function(ctx)
-                    ctx.ui:override("notify", function(opts, next)
+                    ctx.ui:register_override("notify", function(opts, next)
                         opts.text = "[A]" .. tostring(opts.text)
                         return next(opts)
                     end)
@@ -424,7 +424,7 @@ async fn ui_override_plugin_owner_cleanup_and_init_lua_reload() {
                 name = "ov-b",
                 inject = { "ui" },
                 apply = function(ctx)
-                    ctx.ui:override("notify", function(opts, next)
+                    ctx.ui:register_override("notify", function(opts, next)
                         opts.text = "[B]" .. tostring(opts.text)
                         return next(opts)
                     end)

@@ -64,7 +64,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       child = function() return nil end,
       children = function() return {} end,
       short_id = function(_, id) return id end,
-      open_transcript = function() end,
+      load_transcript = function() end,
       new = function() open("stub-") end,
       list = function()
         local out = {}

@@ -247,9 +247,9 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         assert_eq!(cap["default_effort"], "custom_max");
         assert_eq!(cap["efforts"], json!(["low", "custom_max"]));
         let params = cap["parameters"].as_array().unwrap();
-        assert_eq!(params[0]["id"], "effort");
+        assert_eq!(params[0]["parameter_id"], "effort");
         assert_eq!(params[0]["values"], json!(["low", "custom_max"]));
-        let param = |id: &str| params.iter().find(|p| p["id"] == id).unwrap().clone();
+        let param = |id: &str| params.iter().find(|p| p["parameter_id"] == id).unwrap().clone();
         // false is a value, not "unset": both values survive, on the RPC path and in Lua
         assert_eq!(param("effort")["cycleable"], true, "{cap}");
         assert_eq!(param("verbosity")["cycleable"], false, "{cap}");
@@ -257,7 +257,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
             &host,
             r#"local d = LLM:capabilities("probe/ready-model")
                local by = {}
-               for _, p in ipairs(d.parameters) do by[p.id] = p end
+               for _, p in ipairs(d.parameters) do by[p.parameter_id] = p end
                -- strict: a missing value (nil) must not pass as false
                return by.effort.cycleable == true, by.verbosity.cycleable == false"#,
         )
@@ -320,19 +320,19 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             })
             -- through the Lua proxy, as plugins call it (the contract checks the options)
             local P = C.cordis:get("llm")
-            P:set_model("probe/m1", { scope = "global" })
+            P:set_model("probe/m1", { target = "global" })
             P:set_effort("high", { persistence = "global" })
 
-            -- Invalid scopes / conflicting flags must fail.
-            local ok, err = pcall(P.set_model, P, "probe/m2", { scope = "invalid" })
+            -- Invalid targets / conflicting flags must fail.
+            local ok, err = pcall(P.set_model, P, "probe/m2", { target = "invalid" })
             assert(not ok and err.code == "invalid_arguments", tostring(err))
-            assert(not pcall(P.set_model, P, "probe/m2", { scope = "session", save = true }))
+            assert(not pcall(P.set_model, P, "probe/m2", { target = "session", save = true }))
             assert(not pcall(P.set_effort, P, "low", { persistence = "invalid" }))
             assert(not pcall(P.set_effort, P, "low", { persistence = "session", save = true }))
             assert(not pcall(P.set_model, P, "probe/m2", { restoring = true }), "restoration flags are spi only")
 
             -- Session-scoped model & effort through the contract do not overwrite state.json defaults.
-            local m_res = C.cordis:get("llm"):set_model("probe/m2", { scope = "session" })
+            local m_res = C.cordis:get("llm"):set_model("probe/m2", { target = "session" })
             assert(m_res.ref == "probe/m2" and m_res.provider == "probe")
             assert(next(C.cordis:get("llm"):set_effort("low", { persistence = "session" })) == nil)
             assert(LLM:effort() == "low")
@@ -358,7 +358,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
         exec(
             &host,
             r#"
-            local m_res = C.cordis:get("llm"):set_model("probe/m2", { scope = "global" })
+            local m_res = C.cordis:get("llm"):set_model("probe/m2", { target = "global" })
             assert(m_res.ref == "probe/m2")
             C.cordis:get("llm"):set_effort("low", { persistence = "global" })
             assert(LLM:effort() == "low")
@@ -519,8 +519,9 @@ fn c11_get_model_by_ref_over_real_rpc() {
         r["result"].clone()
     };
     let ready = get(&mut rpc, json!({ "session_id": session, "ref": "probe/ready-model" }));
-    let param =
-        |d: &Value, id: &str| d["parameters"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    let param = |d: &Value, id: &str| {
+        d["parameters"].as_array().unwrap().iter().find(|p| p["parameter_id"] == id).unwrap().clone()
+    };
     assert_eq!(param(&ready, "mode")["cycleable"], true, "{ready}");
     assert_eq!(param(&ready, "verbosity")["cycleable"], false, "{ready}");
     let hidden = get(&mut rpc, json!({ "session_id": session, "ref": "probe/secret-model" }));
@@ -557,7 +558,7 @@ fn c11_headless_login_and_usage_over_real_rpc() {
     std::fs::write(
         home.path().join("config/plugins/probe.lua"),
         r#"
-        return { name = "probe", inject = { "llm", "bus", "usage" }, apply = function(ctx)
+        return { name = "probe", inject = { "llm", "usage" }, apply = function(ctx)
             ctx.llm:register_provider({
                 name = "fakeauth",
                 label = "Fake Auth",
@@ -565,10 +566,6 @@ fn c11_headless_login_and_usage_over_real_rpc() {
                 is_configured = function() return ctx.llm:auth_get("fakeauth") ~= nil end,
                 login = function(io) ctx.llm:login_api_key("fakeauth", "Fake API key", io) end,
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
-            })
-            ctx.bus:emit("llm/rate-limits", {
-                provider = "fakeauth",
-                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
             })
         end }
         "#,
@@ -596,8 +593,6 @@ fn c11_headless_login_and_usage_over_real_rpc() {
     let usage = rpc.call_raw("usage.get", json!({ "session_id": session }), |_| json!(null));
     assert!(usage["error"].is_null(), "{usage}");
     let res = &usage["result"];
-    assert_eq!(res["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage}");
-    assert_eq!(res["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage}");
     assert_eq!(res["totals"]["requests"], 0, "{usage}");
     assert_eq!(res["context_tokens"], 0, "{usage}");
 
@@ -605,4 +600,55 @@ fn c11_headless_login_and_usage_over_real_rpc() {
     assert!(shutdown["error"].is_null(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
+
+    // Also verify `rate_limits` projection over JSON-RPC when `llm/rate-limits` arrives from root.
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"C.cordis:get("bus"):emit("llm/rate-limits", {
+                provider = "fakeauth",
+                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
+            })"#,
+        )
+        .await;
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut next_id = 0u64;
+        let mut call = async |method: &str, params: Value| -> Value {
+            next_id += 1;
+            let id = next_id;
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = lines.next_line().await.unwrap().unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["id"] == id {
+                    return msg;
+                }
+            }
+        };
+        let init = call("initialize", json!({})).await;
+        let sid = init["result"]["session_id"].clone();
+        let usage = call("usage.get", json!({ "session_id": sid })).await;
+        assert!(usage["error"].is_null(), "{usage}");
+        assert_eq!(usage["result"]["rate_limits"]["fakeauth"]["primary"]["used_percent"], 42, "{usage}");
+        assert_eq!(usage["result"]["rate_limits"]["fakeauth"]["credits"], "unlimited", "{usage}");
+        call("shutdown", json!({})).await;
+        drop((cli_w, lines));
+        stop.cancel();
+        let _ = srv_task.await;
+        h.shutdown().await;
+    }));
 }

@@ -114,7 +114,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       child = function() return nil end,
       children = function() return {} end,
       short_id = function(_, id) return id end,
-      open_transcript = function() end,
+      load_transcript = function() end,
       new = function() return cur end,
       list = function()
         local out = {}

@@ -100,9 +100,9 @@ async fn idle_admission_owned_turn_can_be_cancelled_and_re_admitted_after_settle
             async move { eval::<bool>(&h, "return STREAM").await }
         })
         .await;
-        exec(&h, r#"A:abort_turn({turn_id="wrong"})"#).await;
+        exec(&h, r#"A:cancel({turn_id="wrong"})"#).await;
         assert!(eval::<bool>(&h, "return A:busy()").await);
-        exec(&h, r#"A:abort_turn({turn_id=START.turn_id})"#).await;
+        exec(&h, r#"A:cancel({turn_id=START.turn_id})"#).await;
         wait_until(10, "cancelled run", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
@@ -383,7 +383,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         .await;
         assert!(!compact_ok, "compaction must be rejected while agent turn is busy, got ok=true");
         assert!(!compact_err.is_empty(), "expected rejection reason, got: {compact_err}");
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "aborted turn end", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #ENDS >= 1").await }
@@ -508,7 +508,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
             async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy()").await }
         })
         .await;
-        exec(&h, "A:abort()").await;
+        exec(&h, "A:cancel()").await;
         wait_until(10, "compaction cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }

@@ -55,7 +55,7 @@ return function(run, request, call, limit)
 			end
 			rank = rank + 1
 		end
-		return { sources = sources, content = table.concat(answers, "\n\n"), truncated = truncated }
+		return { data = sources, content = table.concat(answers, "\n\n"), truncated = truncated }
 	end
 	local winner, result = mare.task.select(table.unpack(branches))
 	assert(winner == #branches, "WEB_ABORTED")

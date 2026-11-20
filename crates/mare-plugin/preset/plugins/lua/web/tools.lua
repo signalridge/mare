@@ -57,7 +57,7 @@ return function(ctx, cfg, svc, web, has_selected)
 				local d = result.details or {}
 				local spans
 				if kind == "search" then
-					local count = #(d.sources or {})
+					local count = #(d.data or {})
 					spans = {
 						ui.Span("Search: "):hl("MareToolName"),
 						ui.Span(table.concat(args.queries, ", ")):hl("MareToolArgs"),
@@ -122,11 +122,11 @@ return function(ctx, cfg, svc, web, has_selected)
 						end
 						lines[#lines + 1] = value.content
 					else
-						assert(type(value.sources) == "table", "WEB_INVALID_RESULT: sources must be array")
+						assert(type(value.data) == "table", "WEB_INVALID_RESULT: data must be array")
 						if value.content then
 							lines[#lines + 1] = value.content
 						end
-						for i, source in ipairs(value.sources) do
+						for i, source in ipairs(value.data) do
 							if i > cfg.search_max_results then
 								value.truncated = true
 								break
@@ -146,7 +146,7 @@ return function(ctx, cfg, svc, web, has_selected)
 								.. snippet
 						end
 					end
-					if kind == "search" and #value.sources == 0 and not (value.content and value.content ~= "") then
+					if kind == "search" and #value.data == 0 and not (value.content and value.content ~= "") then
 						lines[#lines + 1] = "No results found."
 					end
 					if kind == "search" and value.truncated then

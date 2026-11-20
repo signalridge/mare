@@ -253,7 +253,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     assert!(error["code"] == -32000 && error["data"] == json!({ "code": "unavailable" }), "{error}");
 
     let set_echo2 = |c: &mut crate::common::rpc::RpcClient| -> Value {
-        c.call_err("llm.set_model", json!({ "ref": "faux/echo2", "scope": "session", "session_id": session }))
+        c.call_err("llm.set_model", json!({ "ref": "faux/echo2", "target": "session", "session_id": session }))
     };
     set_mode(&mut client, "refuse");
     let error = set_echo2(&mut client);

@@ -10,8 +10,8 @@ return {
 	["proc"] = {
 		doc = "Caller-owned sandboxed piped and PTY child processes (Lua-only primitive).",
 		errors = {
-			busy = { doc = "too many active processes for this owner; kill or wait for one to exit" },
-			invalid_arguments = { doc = "invalid arguments, unknown process_id, or sandbox policy denial" },
+			process_limit_reached = { doc = "too many active processes for this owner; kill or wait for one to exit" },
+			unknown_process = { doc = "no active process with that process_id for this owner" },
 		},
 		methods = {
 			spawn = {
@@ -31,7 +31,7 @@ return {
 				}, { "process_id", "command" }),
 				order = { "..." },
 				result = object({ process_id = string }, { "process_id" }),
-				errors = { "busy", "invalid_arguments" },
+				errors = { "process_limit_reached" },
 			},
 			write = {
 				doc = "Write base64 bytes to stdin or PTY of an owned process, optionally closing piped stdin.",
@@ -43,7 +43,7 @@ return {
 				}, { "process_id" }),
 				order = { "..." },
 				result = object({}),
-				errors = { "invalid_arguments" },
+				errors = { "unknown_process" },
 			},
 			resize = {
 				doc = "Resize the PTY of an owned process started with tty = true.",
@@ -54,7 +54,7 @@ return {
 				}, { "process_id", "size" }),
 				order = { "..." },
 				result = object({}),
-				errors = { "invalid_arguments" },
+				errors = { "unknown_process" },
 			},
 			kill = {
 				doc = "Terminate an owned running process and its process group.",
@@ -64,7 +64,7 @@ return {
 				}, { "process_id" }),
 				order = { "..." },
 				result = object({}),
-				errors = { "invalid_arguments" },
+				errors = { "unknown_process" },
 			},
 		},
 	},
