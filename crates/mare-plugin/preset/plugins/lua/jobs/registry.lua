@@ -333,7 +333,8 @@ return function(D)
 			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
 		end
 		local max = resolve_read_max(opts)
-		local offset = opts and tonumber(opts.offset) and math.max(0, math.floor(tonumber(opts.offset))) or 0
+		local raw_offset = opts and tonumber(opts.offset)
+		local offset = raw_offset and math.max(0, math.floor(raw_offset)) or 0
 		local r = j.handle:read_at(offset, { max_bytes = max })
 		sync_exited(j)
 		local total_bytes = (j.handle:status().bytes or r.next or 0)
