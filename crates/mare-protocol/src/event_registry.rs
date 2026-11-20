@@ -423,6 +423,15 @@ protocol_events! {
         doc: "Interactive prompt finished with answered, cancelled, or unavailable.",
         example: json!({"interaction_id": "int-1", "kind": "select", "outcome": "answered"}),
     },
+    "keymap/changed" => KeymapChanged(events::KeymapChanged) {
+        mode: Emit,
+        delivery: Lossy,
+        ignorable: false,
+        retain: true,
+        on_error: Continue,
+        doc: "Runtime keymap bindings changed (set, del, or detach cleanup).",
+        example: json!({"context": "editor", "key": "ctrl+t", "action": "transcript"}),
+    },
 }
 
 /// Event wire name constant for unified process status changes (carried inside `event` envelope).
@@ -582,7 +591,7 @@ mod tests {
                     def.name
                 );
             }
-            let expected_delivery = if matches!(def.name, "notice" | "queue/changed" | "status/changed") {
+            let expected_delivery = if matches!(def.name, "notice" | "queue/changed" | "status/changed" | "keymap/changed") {
                 EventDelivery::Lossy
             } else {
                 EventDelivery::Required

@@ -58,6 +58,7 @@ mod serve;
 mod services;
 mod stream_pump;
 mod tree_hooks;
+mod ui_bridge;
 #[cfg(test)]
 mod wait_probe;
 
@@ -312,6 +313,47 @@ impl RpcRuntime {
         }
     }
 
+    pub(super) fn broadcast_ui(&self, host: &Host, method: &str, params: J) {
+        let mut targets = std::collections::BTreeSet::new();
+        if let Some(holder) = host.answerer.holder() {
+            targets.insert(holder.0);
+        }
+        for cid in host.shell.attached_conns() {
+            targets.insert(cid.0);
+        }
+        let conns: Vec<Rc<Conn>> = {
+            let map = self.connections.borrow();
+            targets.into_iter().filter_map(|id| map.get(&mare_host::ConnId(id)).and_then(Weak::upgrade)).collect()
+        };
+        for c in conns {
+            if !c.closed.get() {
+                c.notify(method, params.clone());
+            }
+        }
+    }
+
+    pub(super) fn broadcast_takeover(&self, session_id: &str, host: &Host, component: &str, payload: J) {
+        let holders = host.shell.takeover_holders(component);
+        if holders.is_empty() {
+            return;
+        }
+        let params = serde_json::to_value(proto::UiComponentUpdateParams {
+            session_id: session_id.to_string(),
+            component: component.to_string(),
+            payload,
+        })
+        .unwrap_or(J::Null);
+        let conns: Vec<Rc<Conn>> = {
+            let map = self.connections.borrow();
+            holders.into_iter().filter_map(|cid| map.get(&cid).and_then(Weak::upgrade)).collect()
+        };
+        for c in conns {
+            if !c.closed.get() {
+                c.notify(methods::UI_COMPONENT_UPDATE, params.clone());
+            }
+        }
+    }
+
     pub(super) fn clone_base_opts(&self, cwd_override: Option<&str>) -> Result<HostOptions, proto::RpcError> {
         let mut opts = self.base_opts.borrow().clone();
         if let Some(raw) = cwd_override {
@@ -398,6 +440,8 @@ pub(super) struct GlobalRegistrations {
     pub services: Vec<(String, proto::services::RegisterParams)>,
 }
 
+type SessionKeymapHandles = HashMap<String, Vec<(SyncWeak<Host>, mlua::Table)>>;
+
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
     id: mare_host::ConnId,
@@ -459,6 +503,8 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
+    /// connection-owned `mare.keymap.set` handles grouped by `session_id` (`C9-6a`)
+    keymap_handles: RefCell<SessionKeymapHandles>,
 }
 
 #[derive(Clone, Default)]
@@ -632,6 +678,7 @@ impl Conn {
         self.suppressed_subscriptions.borrow_mut().remove(session_id);
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
+        self.keymap_handles.borrow_mut().remove(session_id);
         self.cancel_answerer_pending_for_session(session_id, "session closed");
         self.sub_wake.notify_one();
     }

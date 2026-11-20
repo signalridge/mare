@@ -214,6 +214,7 @@ pub(super) async fn serve_inner<R, W>(
         inflight_notify: tokio::sync::Notify::new(),
         principal,
         peer_pid,
+        keymap_handles: RefCell::new(HashMap::new()),
     });
     for rt in rpc.active_sessions() {
         if conn.ensure_session_ctx(&rt.session_id, &rt.host).await.is_err() {
@@ -564,6 +565,7 @@ pub(super) async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     conn.subscriptions.borrow_mut().clear();
+    ui_bridge::cleanup_conn(&conn).await;
     events.abort();
     let _ = events.await;
     if owns_process_lifecycle {
@@ -646,6 +648,10 @@ mod service_refusal_tests;
 #[cfg(test)]
 #[path = "multi_session_tests.rs"]
 mod multi_session_tests;
+
+#[cfg(test)]
+#[path = "c9_ui_tests.rs"]
+mod c9_ui_tests;
 
 #[cfg(test)]
 #[path = "serve_tests.rs"]

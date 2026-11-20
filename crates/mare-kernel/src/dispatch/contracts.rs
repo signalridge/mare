@@ -238,6 +238,8 @@ pub const PROTOCOL_ROOTS: &[&str] = &[
     "flags",
     "follow_up",
     "initialize",
+    "keymap",
+    "markdown",
     "models",
     "options",
     "peer",

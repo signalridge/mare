@@ -109,6 +109,16 @@ const PROTOCOL_LAYER: &[&str] = &[
     "state.compare_exchange",
     "workspace.get",
     "workspace.set_trust",
+    "ui.attach",
+    "ui.detach",
+    "ui.invalidate",
+    "keymap.snapshot",
+    "keymap.set",
+    "keymap.del",
+    "keymap.invoke",
+    "ui.editor_input",
+    "ui.editor_submit",
+    "ui.external_editor",
 ];
 
 /// Domain methods that still have their own RPC code. Each leaves this list when its domain

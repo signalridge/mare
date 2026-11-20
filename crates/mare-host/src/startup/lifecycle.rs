@@ -318,6 +318,7 @@ impl Host {
             answerer: crate::AnswererSlot::new(),
             inbound_held: crate::InboundHeld::default(),
             prompt_receipts: crate::SessionPromptReceipts::new(),
+            shell: crate::UiShellState::new(),
             reload,
             reload_gate,
             reload_active: std::cell::Cell::new(false),

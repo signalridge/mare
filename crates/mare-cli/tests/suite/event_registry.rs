@@ -864,6 +864,7 @@ fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
             StatusChanged(_) => "status/changed",
             InteractionRequested(_) => "interaction/requested",
             InteractionResolved(_) => "interaction/resolved",
+            KeymapChanged(_) => "keymap/changed",
         }
     }
 

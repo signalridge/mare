@@ -26,6 +26,7 @@ mod plugins;
 pub mod reload;
 pub mod session_state;
 mod startup;
+pub mod ui_shell;
 mod ui_wait;
 pub mod workspace;
 
@@ -39,6 +40,7 @@ pub use session_state::{
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;
+pub use ui_shell::{UiAttachment, UiShellState};
 pub use workspace::{WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState};
 
 /// What the interactive frontend gets when startup is about to install packages
@@ -77,6 +79,8 @@ pub struct Host {
     pub inbound_held: InboundHeld,
     /// Per-host prompt idempotency receipt cache & in-flight map (BD-0c).
     pub prompt_receipts: SessionPromptReceipts,
+    /// Per-host UI shell cache, attachments, takeover registry, and editor buffer (`C9-4..6b`).
+    pub shell: UiShellState,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
     /// Only one config/full reload may mutate the live Lua state at a time.
@@ -186,9 +190,14 @@ impl Host {
         startup::session_info_for_kernel(&self.kernel)
     }
 
-    /// Project secrets and asynchronously emit a `ui/print` observation event.
+    /// Project secrets and asynchronously emit a `ui/print` observation event (optionally carrying a wire node).
     pub fn spawn_ui_print(&self, text: &str) {
-        let payload = ui_wait::ui_print_payload(&self.kernel, text);
+        self.spawn_ui_print_node(text, None);
+    }
+
+    /// Project secrets and asynchronously emit a `ui/print` observation event with an optional wire `Node`.
+    pub fn spawn_ui_print_node(&self, text: &str, node: Option<serde_json::Value>) {
+        let payload = ui_wait::ui_print_payload_with_node(&self.kernel, text, node);
         let kernel = self.kernel.clone();
         tokio::task::spawn_local(async move {
             kernel.emit_json("ui/print", payload).await;

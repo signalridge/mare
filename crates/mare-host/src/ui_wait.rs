@@ -40,8 +40,19 @@ fn active_session_id(kernel: &mare_kernel::Kernel) -> Option<String> {
 }
 
 pub(crate) fn ui_print_payload(kernel: &mare_kernel::Kernel, text: &str) -> serde_json::Value {
+    ui_print_payload_with_node(kernel, text, None)
+}
+
+pub(crate) fn ui_print_payload_with_node(
+    kernel: &mare_kernel::Kernel,
+    text: &str,
+    node: Option<serde_json::Value>,
+) -> serde_json::Value {
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let mut payload = serde_json::json!({ "text": text, "lines": lines });
+    let mut payload = match node {
+        Some(n) => serde_json::json!({ "text": text, "lines": lines, "node": n }),
+        None => serde_json::json!({ "text": text, "lines": lines }),
+    };
     if let Ok(projector) = mare_binding::projection::JsonProjector::from_lua(kernel.lua()) {
         projector.project_json(&mut payload);
     }

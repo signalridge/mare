@@ -185,6 +185,33 @@ fn copy(lua: &Lua, value: Value, mode: Mode, depth: usize, budget: &mut Budget) 
 fn convert(lua: &Lua, value: Value, mode: Mode) -> mlua::Result<Value> {
     copy(lua, value, mode, 0, &mut Budget { entries: 0, bytes: 0, seen: HashSet::new() })
 }
+
+/// Encode a Lua UI node description (`Node`, `Line`, string, etc.) into a validated JSON wire value
+/// (images encoded as bounded base64 `data`; local paths, closures, cycles, and >32 MiB payloads rejected).
+pub fn encode_node_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::Value> {
+    let wire = convert(lua, value, Mode::Encode)?;
+    mare_shared::lua::strict_lua_to_json(lua, wire)
+}
+
+/// Encode an optional Lua UI node or string into wire JSON (`Nil` -> `None`).
+pub fn encode_node_or_string_json(lua: &Lua, value: Value) -> mlua::Result<Option<serde_json::Value>> {
+    match value {
+        Value::Nil => Ok(None),
+        other => encode_node_json(lua, other).map(Some),
+    }
+}
+
+/// Return `true` when any encoded wire node contains an artifact image `resource`.
+pub fn wire_contains_resource(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            object.contains_key("resource") || object.values().any(wire_contains_resource)
+        }
+        serde_json::Value::Array(values) => values.iter().any(wire_contains_resource),
+        _ => false,
+    }
+}
+
 pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     for (name, mode) in
         [("snapshot_node", Mode::Snapshot), ("node_to_wire", Mode::Encode), ("node_from_wire", Mode::Decode)]
