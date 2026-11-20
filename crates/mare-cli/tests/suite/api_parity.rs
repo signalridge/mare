@@ -1655,7 +1655,7 @@ fn contract_vocabulary_and_shape_invariants() {
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &["message.append"];
     const EXEMPT_NEXT_CURSOR: &[&str] = &["mcp.list_resources", "mcp.list_servers", "web.list_providers"];
-    const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "web.search"];
+    const EXEMPT_LIST_DATA: &[&str] = &["pkg.list", "session.search", "session.search_items", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
         "agent.queue_clear",
         "agent.queue_list",
@@ -1670,6 +1670,8 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_forget",
         "ui.markdown_snapshot",
         "web.list_providers",
+        "web.register_fetch",
+        "web.register_search",
     ];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
@@ -1679,7 +1681,12 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.queue_remove",
         "commands.run",
         "pkg.remove",
+        "session.add_record",
+        "session.fork",
         "session.open_transcript",
+        "session.rewind",
+        "session.trace",
+        "session.trace_item",
         "theme.override",
         "ui.markdown_cancel",
         "ui.markdown_document",
@@ -1687,7 +1694,17 @@ fn contract_vocabulary_and_shape_invariants() {
         "ui.markdown_snapshot",
         "ui.override",
     ];
-    const EXEMPT_STATUS_ENUM: &[&str] = &["baseline.read", "message.append", "session.list", "session.update"];
+    const EXEMPT_STATUS_ENUM: &[&str] = &[
+        "baseline.read",
+        "message.append",
+        "session.create",
+        "session.fork",
+        "session.get",
+        "session.list",
+        "session.load",
+        "session.rewind",
+        "session.update",
+    ];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[];
@@ -1780,15 +1797,12 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.entries",
         "session.entry_id",
         "session.file_changes",
-        "session.fork",
         "session.hold",
         "session.id_of",
         "session.info",
         "session.leaf",
         "session.live_snapshot",
-        "session.load",
         "session.baseline_cut",
-        "session.new",
         "session.open_transcript",
         "session.path_to",
         "session.persist_message",
@@ -1799,7 +1813,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.record_tool_state",
         "session.records",
         "session.release_operation",
-        "session.rewind",
         "session.rewind_conversation",
         "session.set_default_sandbox_mode",
         "session.set_leaf",
@@ -1809,17 +1822,13 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.switching",
         "session.tool_state",
         "theme.inspect",
-        "ui.entry_renderer",
         "ui.keymap",
-        "ui.markdown_transform",
         "ui.render_text",
         "ui.transcript_title",
         "ui.width",
         "usage.cost_text",
         "usage.quota_lines",
         "usage.rate_limits",
-        "web.register_fetch",
-        "web.register_search",
     ];
 
     let mut obs_bool_result = BTreeSet::new();

@@ -31,7 +31,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_clear`
 

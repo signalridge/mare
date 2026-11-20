@@ -31,7 +31,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `data` | `object[]` | はい |  |
-| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_clear`
 

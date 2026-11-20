@@ -6,7 +6,7 @@
 local M = {}
 
 --- List messages currently in the agent model context for the open session.
----@return {data: table<string, any>[], next_cursor?: string}
+---@return {data: table<string, any>[]}
 function M:list_messages() end
 
 --- Clear both steer and follow-up queues without cancelling the running turn.
