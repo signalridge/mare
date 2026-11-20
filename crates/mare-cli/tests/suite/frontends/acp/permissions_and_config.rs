@@ -15,11 +15,8 @@ fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
     cmd.args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
     let cwd = dunce::canonicalize(ws.path()).unwrap();
@@ -36,9 +33,7 @@ fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
     let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 
     let mut session_contents = String::new();
     let mut stack = vec![home.path().to_path_buf()];
@@ -105,11 +100,8 @@ fn acp_prompt_resets_jobs_max_wakeups() {
     cmd.args(["--yolo", "--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
     let cwd = dunce::canonicalize(ws.path()).unwrap();
@@ -172,9 +164,7 @@ fn acp_prompt_resets_jobs_max_wakeups() {
     let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -196,16 +186,12 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     ]);
     std::fs::write(&script_path, script.to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -237,9 +223,7 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
         "allow-once in ACP must restore protected argument and write file"
     );
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// Answers every `session/request_permission` with `answer(index, offered option ids)` and
@@ -292,16 +276,12 @@ fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing(
         json!([{ "tool_calls": [write] }, { "tool_calls": [write] }, { "text": "done" }]).to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -313,9 +293,7 @@ fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing(
     assert_eq!(offered.len(), 2, "the forged answer granted nothing, so the same call is asked again: {offered:?}");
     assert!(!cwd.join("forged.txt").exists(), "a forged option must not run the tool");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -343,16 +321,12 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
     ]);
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, script.to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
@@ -391,9 +365,7 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
         "the session grant from the earlier turn still applies"
     );
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -404,14 +376,8 @@ fn acp_set_config_option_is_session_scoped_and_resumable() {
 
     // Start without `--model` so new sessions read the global default from state.json.
     let mut cmd = mare_cmd();
-    cmd.arg("acp")
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    cmd.arg("acp").env("MARE_HOME", home.path()).env("MARE_FAUX_SCRIPT", &script_path).stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
@@ -483,9 +449,7 @@ fn acp_set_config_option_is_session_scoped_and_resumable() {
         rpc.call_raw("session/resume", json!({ "sessionId": sid_a2, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     assert_eq!(option_val(&res_a2["result"]["configOptions"], "model"), "faux/echo2", "{res_a2}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -493,16 +457,6 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
-
-    struct ChildGuard(Option<std::process::Child>);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
 
     fn accept_and_read_with_deadline(listener: &TcpListener, timeout: Duration) -> TcpStream {
         let deadline = Instant::now() + timeout;
@@ -578,21 +532,12 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
     std::fs::write(cwd_a.join(".slow-switch"), "1").unwrap();
 
-    let mut child = ChildGuard(Some(
-        mare_cmd()
-            .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
-            .env("MARE_HOME", home.path())
-            .env("MARE_FAUX_SCRIPT", &faux_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    ));
-
-    let stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
-    let stdin = child.0.as_mut().unwrap().stdin.take().unwrap();
-    let mut rpc = RpcClient::timed(BufReader::new(stdout), stdin);
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s_a =
@@ -660,8 +605,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
     let set_a2_resp = rpc.wait_timeout(set_a2_id, Duration::from_secs(5), |_| json!(null)).unwrap();
     assert!(set_a2_resp["result"]["configOptions"].is_array(), "{set_a2_resp}");
 
-    drop(rpc);
-    drop(child);
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -715,16 +659,12 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     )
     .unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "auto", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "auto", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -762,7 +702,5 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     assert!(!prompt_err.contains(ERR_SEC), "ACP prompt error leaked plaintext: {prompt_err}");
     assert!(prompt_err.contains("[[mare-value:"), "expected projected ACP prompt error: {prompt_err}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

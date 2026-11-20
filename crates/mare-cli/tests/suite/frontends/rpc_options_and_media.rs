@@ -40,16 +40,12 @@ mare.options["plugins.probe.hidden"] = { type = "string", sensitive = true }
 mare.config_sensitive("plugins.probe.private_value")
 "#;
     std::fs::write(cfg_dir.join("init.lua"), init_lua).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| panic!("unexpected callback"));
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -195,15 +191,14 @@ mare.config_sensitive("plugins.probe.private_value")
     let warnings = cfg_desc["result"]["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").contains("modle")), "{cfg_desc}");
 
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }
 
 #[test]
 fn rpc_initialize_reports_no_media_capabilities() {
     let home = tempfile::tempdir().unwrap();
 
-    let schema_out = mare_cmd().args(["rpc", "schema"]).env("MARE_HOME", home.path()).output().unwrap();
+    let schema_out = mare_cmd().args(["rpc", "schema"]).env("MARE_HOME", home.path()).run_output();
     assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
     let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
@@ -215,17 +210,13 @@ fn rpc_initialize_reports_no_media_capabilities() {
         assert!(server_caps.get(field).is_none(), "ServerCapabilities must not include {field}");
     }
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", home.path().join("unused.json"))
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     let caps = &init["result"]["capabilities"];
@@ -247,8 +238,7 @@ fn rpc_initialize_reports_no_media_capabilities() {
         assert_eq!(res["error"]["data"]["code"], "method_not_found", "{method}: {res}");
     }
 
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    rpc.shutdown_and_wait();
 }
 
 #[test]
@@ -257,17 +247,13 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "still alive" }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
@@ -411,6 +397,5 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
     let ok = rpc.call_raw("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
     assert!(ok.get("error").is_none(), "{ok}");
     assert_eq!(ok["result"]["result"]["text"], "still alive", "{ok}");
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    rpc.shutdown_and_wait();
 }

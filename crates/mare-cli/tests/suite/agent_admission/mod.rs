@@ -48,36 +48,6 @@ impl Source for std::collections::VecDeque<serde_json::Value> {
     }
 }
 
-/// Kills the child if the test ends early (panics included); `exit_ok` checks a clean exit.
-pub(super) struct KillOnDrop(pub(super) Option<std::process::Child>);
-
-impl KillOnDrop {
-    /// After `shutdown`: the child must exit on its own, successfully, within `limit`.
-    pub(super) fn exit_ok(&mut self, limit: std::time::Duration) {
-        let child = self.0.as_mut().expect("child already reaped");
-        let deadline = std::time::Instant::now() + limit;
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success(), "mare exited with {status}");
-                self.0 = None;
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "mare did not exit within {limit:?} after shutdown");
-            // sleep-ok: poll interval on the child's exit; bounded by `deadline`
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 /// Messages read off an RPC connection and not yet asked for (replies by id, events by type).
 /// Every wait has one deadline (`limit` from its start), however many other messages arrive.
 pub(super) struct Inbox {

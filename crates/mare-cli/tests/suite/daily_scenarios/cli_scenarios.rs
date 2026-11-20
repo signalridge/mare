@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::common::*;
@@ -65,8 +65,7 @@ mare.plugin("compact", {{
             "Remember this project codename for later turns: PROJECT_CODENAME=AZURE-FALCON-742. Read corpus.txt using the read tool and briefly confirm both the last record number in corpus.txt and that you stored the codename.",
         ])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let s1_out = redact(&String::from_utf8_lossy(&out1.stdout), &key);
     let s1_err = redact(&String::from_utf8_lossy(&out1.stderr), &key);
     assert!(out1.status.success(), "turn 1 failed:\nstderr:\n{s1_err}\nstdout:\n{s1_out}");
@@ -98,8 +97,7 @@ mare.plugin("compact", {{
             "Write a file named answer.txt containing only the exact PROJECT_CODENAME from earlier, then reply with DONE and that codename.",
         ])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let s2_out = redact(&String::from_utf8_lossy(&out2.stdout), &key);
     let s2_err = redact(&String::from_utf8_lossy(&out2.stderr), &key);
     assert!(out2.status.success(), "turn 2 failed:\nstderr:\n{s2_err}\nstdout:\n{s2_out}");
@@ -233,7 +231,8 @@ async fn daily_scenario_3_sigkill_mid_tool_and_continue_session() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child_cmd = mare_cmd();
+    child_cmd
         .env("MARE_TEST_ALLOW_LIVE", "1")
         .env("MARE_HOME", home.path())
         .env("OPENCODE_API_KEY", &key)
@@ -251,13 +250,12 @@ async fn daily_scenario_3_sigkill_mid_tool_and_continue_session() {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut child_cmd).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(60);
     while !work.path().join("crash.started").exists() {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             panic!("mare exited prematurely ({status}) before starting side-effect bash command");
         }
         assert!(Instant::now() < deadline, "timed out waiting for crash.started");
@@ -266,8 +264,7 @@ async fn daily_scenario_3_sigkill_mid_tool_and_continue_session() {
 
     // Wait briefly so the initial tool_call entry is flushed to disk before SIGKILL.
     std::thread::sleep(Duration::from_millis(250)); // sleep-ok: ensure tool_call record reaches disk pre-SIGKILL
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
 
     let sessions = find_session_files(home.path());
     assert!(!sessions.is_empty(), "expected persisted session file prior to SIGKILL");
@@ -299,8 +296,7 @@ async fn daily_scenario_3_sigkill_mid_tool_and_continue_session() {
             "The previous run crashed mid-tool. Inspect the workspace (read side_effect.txt if present) before making any assumptions, then write check_report.txt containing FOUND:<exact contents of side_effect.txt>.",
         ])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let c_out = redact(&String::from_utf8_lossy(&cont.stdout), &key);
     let c_err = redact(&String::from_utf8_lossy(&cont.stderr), &key);
     assert!(cont.status.success(), "mare -c failed:\nstderr:\n{c_err}\nstdout:\n{c_out}");

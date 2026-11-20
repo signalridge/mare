@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confirmed() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let cfg_dir = home.path().join("config");
     let plugin_dir = cfg_dir.join("plugins");
@@ -25,16 +25,9 @@ fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confi
     let dir = tempfile::tempdir().unwrap();
     let cwd = dunce::canonicalize(dir.path()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "acp"])
-        .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "acp"]).env("MARE_HOME", home.path()).stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let sid =
@@ -72,9 +65,7 @@ fn acp_close_session_propagates_stop_unconfirmed_and_releases_once_stop_is_confi
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// A user plugin that parks `session/new` for a workspace whose path contains `acpblock` in
@@ -119,7 +110,6 @@ fn release_barrier(mut barrier: std::net::TcpStream) {
 /// dsh has none for a full transport queue.
 #[test]
 fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full() {
-    use std::io::BufReader;
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -142,16 +132,12 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
     let cwd_c = dunce::canonicalize(dir_c.path()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let s_b =
         rpc.call_raw("session/new", json!({ "cwd": cwd_b, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
@@ -206,9 +192,7 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
     let c = rpc.wait_raw(new_c, |_| json!(null));
     assert!(c["result"]["sessionId"].is_string(), "{c}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// b7b M8-CG #3: a `session/prompt` followed by `session/cancel`, both received while the
@@ -218,7 +202,6 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
 /// claim is dropped and never reaches the model); Codex core/tests/suite/wake_reservation.rs:147.
 #[test]
 fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
-    use std::io::BufReader;
     use std::net::TcpListener;
     use std::process::Stdio;
 
@@ -232,16 +215,12 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     let dir_c = tempfile::Builder::new().prefix("acpblock").tempdir().unwrap();
     let cwd = dunce::canonicalize(dir.path()).unwrap();
     let cwd_c = dunce::canonicalize(dir_c.path()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let sid =
         rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
@@ -286,17 +265,14 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
     assert!(text.contains("FIRST MODEL CALL"), "the next prompt must reach the model: {text}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 /// Ported from dsh `packages/acp/acp/tests/bridge.spec.ts:407,856,1009` and
 /// `packages/acp/acp/tests/turns.spec.ts:72`.
 #[test]
 fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_reports_max_tokens() {
-    let (mut child, home) = acp(json!([{ "text": "cut off", "stop": "length" }]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (mut rpc, home) = acp(json!([{ "text": "cut off", "stop": "length" }]));
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
 
@@ -351,7 +327,5 @@ fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_repor
     assert_eq!(max_tok_resp["result"]["stopReason"], "max_tokens", "{max_tok_resp}");
     assert!(text.contains("cut off"), "max_tokens turn must keep committed text: {text}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

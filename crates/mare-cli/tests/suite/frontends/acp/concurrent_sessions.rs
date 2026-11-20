@@ -7,7 +7,7 @@ fn acp_concurrent_sessions_keep_snapshot_journals_isolated() {
     let w1_canon = dunce::canonicalize(w1.path()).unwrap();
     let w2_canon = dunce::canonicalize(w2.path()).unwrap();
 
-    let (mut child, home) = acp_with_args(
+    let (mut rpc, home) = acp_with_args(
         json!([
             { "tool_calls": [{ "name": "write", "arguments": { "path": "first.txt", "content": "one" } }], "delay_ms": 20 },
             { "text": "done 1", "delay_ms": 20 },
@@ -17,7 +17,6 @@ fn acp_concurrent_sessions_keep_snapshot_journals_isolated() {
         &["--permission", "auto"],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s1 = rpc.call_raw("session/new", json!({ "cwd": w1_canon, "mcpServers": [] }), |_| json!(null));
@@ -73,19 +72,16 @@ fn acp_concurrent_sessions_keep_snapshot_journals_isolated() {
     assert_eq!(has_s1_only, 1, "journals: {journals:?}");
     assert_eq!(has_s2_only, 1, "journals: {journals:?}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_concurrent_sessions_real_ids_and_close_isolation() {
-    let (mut child, home) = acp(json!([
+    let (mut rpc, home) = acp(json!([
         { "text": "s1-turn1" },
         { "text": "s2-turn1" },
         { "text": "s2-turn2" }
     ]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
 
@@ -134,9 +130,7 @@ fn acp_concurrent_sessions_real_ids_and_close_isolation() {
     );
     assert_eq!(p2_after["result"]["stopReason"], "end_turn", "{p2_after}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 
     // Verify persisted session headers match the ACP sessionIds
     let mut header_ids = std::collections::HashSet::new();
@@ -170,7 +164,7 @@ fn acp_concurrent_sessions_route_permissions_without_crosstalk() {
     let cwd1 = dunce::canonicalize(dir1.path()).unwrap();
     let cwd2 = dunce::canonicalize(dir2.path()).unwrap();
 
-    let (mut child, _home) = acp_with_args(
+    let (mut rpc, _home) = acp_with_args(
         json!([
             { "tool_calls": [{ "name": "write", "arguments": { "path": "out.txt", "content": "written" } }] },
             { "text": "done" }
@@ -178,7 +172,6 @@ fn acp_concurrent_sessions_route_permissions_without_crosstalk() {
         &["--permission", "read-only", "--approval-policy", "ask"],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s1 =
@@ -247,9 +240,7 @@ fn acp_concurrent_sessions_route_permissions_without_crosstalk() {
     assert!(!cwd1.join("out.txt").exists(), "s1 was rejected and must not write out.txt");
     assert_eq!(std::fs::read_to_string(cwd2.join("out.txt")).unwrap(), "written");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -259,7 +250,7 @@ fn acp_client_mcp_declarations_are_isolated_and_cleaned_up_per_session() {
     let cwd1 = dunce::canonicalize(dir1.path()).unwrap();
     let cwd2 = dunce::canonicalize(dir2.path()).unwrap();
 
-    let (mut child, home) = acp_with_args(
+    let (mut rpc, home) = acp_with_args(
         json!([
             { "tool_calls": [{ "name": "mcp__srv_echo__echo", "arguments": { "text": "call-1" } }] },
             { "text": "ok-1" },
@@ -269,7 +260,6 @@ fn acp_client_mcp_declarations_are_isolated_and_cleaned_up_per_session() {
         &["--permission", "auto"],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let log1 = home.path().join("mcp1.log");
@@ -349,9 +339,7 @@ fn acp_client_mcp_declarations_are_isolated_and_cleaned_up_per_session() {
     assert_eq!(log2_text.matches("tools/call").count(), 2, "s2 MCP server must handle both s2 calls: {log2_text}");
     assert!(extra_text.contains("tools/list"), "normalized srv.extra server must initialize: {extra_text}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -403,17 +391,12 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
     std::fs::write(cwd_a.join(".slow-close"), "1").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     let s_a =
@@ -493,7 +476,5 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
         rpc.call_raw("session/resume", json!({ "sessionId": s_a, "cwd": cwd_a, "mcpServers": [] }), |_| json!(null));
     assert!(resume_after.get("result").is_some(), "closed session should resume cleanly: {resume_after}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

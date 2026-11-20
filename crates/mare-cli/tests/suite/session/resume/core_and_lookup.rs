@@ -329,8 +329,7 @@ fn headless_resume_of_nothing_exits_1() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
         assert!(err.contains("session"), "{args:?}: {err}");

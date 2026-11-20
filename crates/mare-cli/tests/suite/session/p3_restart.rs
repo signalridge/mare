@@ -1,7 +1,7 @@
 //! P3 restart durability: queued edits with attachments during failed switch prep survive process restart.
 
 use super::*;
-use std::{io::BufReader, process::Stdio};
+use std::process::Stdio;
 
 const TINY_PNG_BASE64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
@@ -63,18 +63,14 @@ return {{
 
     // Process 1: create target session, switch to a new old session, enqueue a follow-up,
     // then edit that queued item (with text, image attachment, and marker) during switch prep so the switch fails.
-    let mut child1 = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd1 = mare_cmd();
+    cmd1.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &s1)
         .env("MARE_SWITCH_PREP_EDIT", "1")
         .current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc1 = RpcClient::new(BufReader::new(child1.stdout.take().unwrap()), child1.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc1 = RpcClient::spawn_cmd(&mut cmd1);
     rpc1.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     let target_prompt = rpc1.call_raw("prompt", json!({ "text": "TARGET-PROMPT", "wait": true }), |_| json!(null));
@@ -123,22 +119,16 @@ return {{
     assert!(!std::path::Path::new(&target_attachments).exists(), "target attachments dir must not be created");
 
     // End Process 1 via RPC EOF (closing stdin) so queued inputs are not discarded by `shutdown`'s `abort`.
-    drop(rpc1);
-    let st1 = child1.wait().unwrap();
-    assert!(st1.success(), "process 1 exited with {st1}");
+    rpc1.wait_exit();
 
     // Process 2: restart `mare --rpc` against the same MARE_HOME and resume the old session.
-    let mut child2 = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--resume", &old_path])
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["--rpc", "--yolo", "--model", "faux/echo", "--resume", &old_path])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &s2)
         .current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc2 = RpcClient::new(BufReader::new(child2.stdout.take().unwrap()), child2.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc2 = RpcClient::spawn_cmd(&mut cmd2);
     rpc2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     let state2 = rpc2.call_raw("state.get", json!({}), |_| json!(null));
@@ -211,8 +201,5 @@ return {{
         "{target_user_messages:?}"
     );
 
-    rpc2.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(rpc2);
-    let st2 = child2.wait().unwrap();
-    assert!(st2.success(), "process 2 exited with {st2}");
+    rpc2.shutdown_and_wait();
 }

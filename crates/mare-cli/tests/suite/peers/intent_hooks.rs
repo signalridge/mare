@@ -41,7 +41,7 @@ fn the_primary_votes_on_write_and_edit_intents_and_a_peer_may_not() {
         write, { "text": "done" },
     ]);
     let mut s = session(script, "allow = { 'hooks.subscribe' }");
-    let _wd = watchdog(s.child.id(), 90);
+    let _wd = watchdog(s.pid(), 90);
     let work = s._home.path().join("work");
     std::fs::write(work.join("e.txt"), "a\n").unwrap();
     let mut peer = s.peer_with(json!({ "callbacks": true }));

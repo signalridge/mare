@@ -144,7 +144,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
         )
         .await;
         assert_eq!(states, "prepared,started,completed");
-        assert!(all_probe_ids, "agent/message.entry_id must propagate SPI-returned provider id");
+        assert!(all_probe_ids, "item/completed.entry_id must propagate SPI-returned provider id");
         // The probe intentionally acknowledges in memory: the host cannot verify that an
         // arbitrary third-party provider actually made its acknowledgement durable.
         h.shutdown().await;

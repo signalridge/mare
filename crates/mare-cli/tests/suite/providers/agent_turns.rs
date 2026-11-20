@@ -286,8 +286,7 @@ fn scripted_model_refuses_the_live_override() {
         .args(["--exact", "suite::providers::agent_turns::scripted_start_under_the_live_override", "--ignored"])
         .env(LIVE_CHILD, "1")
         .env("MARE_TEST_ALLOW_LIVE", "1")
-        .output()
-        .unwrap();
+        .run_output();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(!out.status.success(), "ScriptedModel started under MARE_TEST_ALLOW_LIVE=1:\n{text}");
     assert!(text.contains("never run with MARE_TEST_ALLOW_LIVE=1"), "failed for another reason:\n{text}");

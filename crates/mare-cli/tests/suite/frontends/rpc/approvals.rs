@@ -10,18 +10,17 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -102,7 +101,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         ended = m["method"] == "event" && m["params"]["type"] == "turn/completed";
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":4, "method":"shutdown", "params":{}}));
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
     assert!(!home.path().join("should-not-run").exists(), "late approval must not execute the command");
 }
 
@@ -116,18 +115,17 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -171,7 +169,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         }
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
     assert!(!home.path().join("should-not-run").exists());
 }
 
@@ -191,26 +189,22 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args([
-            "--rpc",
-            "--permission",
-            "read-only",
-            "--approval-policy",
-            "never",
-            "--model",
-            "faux/echo",
-            "--no-session",
-        ])
-        .env("MARE_HOME", home.path())
-        .env("MARE_FAUX_SCRIPT", &script)
-        .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--permission",
+        "read-only",
+        "--approval-policy",
+        "never",
+        "--model",
+        "faux/echo",
+        "--no-session",
+    ])
+    .env("MARE_HOME", home.path())
+    .env("MARE_FAUX_SCRIPT", &script)
+    .current_dir(home.path())
+    .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init =
         rpc.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
@@ -251,9 +245,7 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     assert!(second.get("error").is_none(), "{second}");
     assert_eq!(approvals, 1);
     assert_eq!(std::fs::read_to_string(home.path().join("allowed.txt")).unwrap(), "allowed");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -269,17 +261,13 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({"capabilities": {"approvals": true, "callbacks": true}}), |_| {
         panic!("unexpected callback")
     });
@@ -359,8 +347,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     assert_ne!(call_id, "call-3");
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
-    drop(rpc);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    rpc.wait_exit();
 }
 
 /// Reference: Codex app-server `serverRequest/resolved` correlation (`turn_start.rs:3191-3206`).
@@ -382,18 +369,17 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--approval-policy", "ask", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--approval-policy", "ask", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -451,7 +437,7 @@ fn approval_requested_precedes_the_wait_and_resolved_carries_the_same_id() {
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
     while next("shutdown response", Duration::from_secs(10))["id"] != 3 {}
-    let _ = child.wait();
+    let _ = child.wait_timeout(Duration::from_secs(10));
 
     assert_eq!(order, vec!["requested", "callback", "resolved"]);
     let req = requested_data.expect("approval/requested event");

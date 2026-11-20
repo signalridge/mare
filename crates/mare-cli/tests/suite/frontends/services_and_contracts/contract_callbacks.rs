@@ -820,7 +820,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     let init1 = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
 
     // Old mode/batch methods and hook.call reverse method are gone from schema.
-    let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    let schema_out = mare_cmd().args(["rpc", "schema"]).run_output();
     assert!(schema_out.status.success());
     let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     for removed in ["hooks.unsubscribe", "hooks.next"] {

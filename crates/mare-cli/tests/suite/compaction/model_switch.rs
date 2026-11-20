@@ -294,7 +294,7 @@ fn traced_models(home: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_request() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     for succeeds in [true, false] {
         let home = tempfile::tempdir().unwrap();
         process_config(home.path());
@@ -306,17 +306,13 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
         };
         std::fs::write(&script, json!([{ "text": "seed answer" }, summary, { "text": "next reply" }]).to_string())
             .unwrap();
-        let mut child = mare_cmd()
-            .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
         rpc.call_raw("initialize", json!({}), |_| json!(null));
         let seed = rpc.call_raw("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
         assert!(seed["error"].is_null(), "{seed}");
@@ -353,8 +349,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
             traced_models(home.path()),
             ["faux/echo", "faux/echo", if succeeds { "faux/echo2" } else { "faux/echo" }]
         );
-        rpc.call_raw("shutdown", json!({}), |_| json!(null));
-        assert!(child.wait().unwrap().success());
+        rpc.shutdown_and_wait();
     }
 }
 
@@ -366,18 +361,18 @@ fn headless_resume_model_override_uses_the_same_admission_gate() {
         process_config(home.path());
         let script = home.path().join("faux.json");
         std::fs::write(&script, json!([{ "text": "seed answer" }]).to_string()).unwrap();
-        let mut seed_process = mare_cmd()
+        let mut seed_cmd = mare_cmd();
+        seed_cmd
             .args(["--json", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        seed_process.stdin.take().unwrap().write_all("HISTORY ".repeat(35000).as_bytes()).unwrap();
-        let seed = seed_process.wait_with_output().unwrap();
+            .stderr(Stdio::piped());
+        let mut seed_process = ChildGroup::spawn(&mut seed_cmd).unwrap();
+        seed_process.0.stdin.take().unwrap().write_all("HISTORY ".repeat(35000).as_bytes()).unwrap();
+        let seed = wait_output_timeout(seed_process, DEFAULT_CMD_TIMEOUT);
         assert!(seed.status.success(), "{}", String::from_utf8_lossy(&seed.stderr));
         let summary = if succeeds {
             json!({ "text": "HEADLESS-SWITCH-SUMMARY" })
@@ -391,8 +386,7 @@ fn headless_resume_model_override_uses_the_same_admission_gate() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(
             resumed.status.success(),
             succeeds,
@@ -877,7 +871,7 @@ async fn compaction_observers_can_yield_after_context_and_model_are_published() 
 /// reported failure is the expected refusal llm.model_unavailable (the test above).
 #[test]
 fn rpc_model_switch_hides_a_compaction_stage_exception() {
-    use std::{io::BufReader, process::Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     process_config(home.path());
     std::fs::write(
@@ -891,17 +885,13 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     .unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "seed answer" }, { "text": "unused" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     let seed = rpc.call_raw("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
     assert!(seed["error"].is_null(), "{seed}");
@@ -910,6 +900,5 @@ fn rpc_model_switch_hides_a_compaction_stage_exception() {
     assert!(!switched.to_string().contains("s3cret"), "{switched}");
     let current = rpc.call_raw("options.get", json!({}), |_| json!(null));
     assert_eq!(current["result"]["model"], "faux/echo", "{current}");
-    rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }

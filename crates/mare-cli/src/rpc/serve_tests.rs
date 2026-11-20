@@ -1283,7 +1283,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let ctx = host.kernel.host_ctx().unwrap();
         let owner = host.kernel.host_owner().unwrap();
 
-        // Hold a real running turn (`A.busy == true`) at `agent/start` once.
+        // Hold a real running turn (`A.busy == true`) at `turn/started` once.
         let te = turn_entered.clone();
         let tr = turn_release.clone();
         let gated = Arc::new(AtomicBool::new(false));
@@ -1379,7 +1379,7 @@ async fn start_busy_turn(g: &GatedHost) -> tokio::task::JoinHandle<anyhow::Resul
     let task = tokio::task::spawn_local(async move { h.prompt("initial-turn", json!({})).await });
     tokio::time::timeout(Duration::from_secs(5), g.turn_entered.notified())
         .await
-        .expect("initial turn did not reach agent/start");
+        .expect("initial turn did not reach turn/started");
     assert!(g.host.is_busy().await, "real turn must set A.busy = true");
     task
 }

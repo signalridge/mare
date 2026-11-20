@@ -201,7 +201,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
             );
             // Barrier: every reply waits until the events queued before it are delivered
             // (`flush_events`), and a failed stream sends `stream.failed` and never this reply.
-            // So everything the finished request queued (agent/end included) is read up to here.
+            // So everything the finished request queued (turn/completed included) is read up to here.
             stream_intact_through_reply(&mut cr, &mut cw).await;
             finish(host, server).await;
         })

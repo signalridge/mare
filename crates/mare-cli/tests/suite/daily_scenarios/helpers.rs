@@ -267,7 +267,7 @@ impl IsolatedHerdr {
     }
 
     pub(super) fn run_ok(&self, args: &[&str]) -> Result<String, String> {
-        let out = self.cmd().args(args).output().map_err(|e| e.to_string())?;
+        let out = self.cmd().args(args).run_output_timeout(DEFAULT_CMD_TIMEOUT);
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {

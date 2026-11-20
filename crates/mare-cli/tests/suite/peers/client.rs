@@ -5,18 +5,18 @@ use super::*;
 fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits() {
     let mut receiver = session_ui(json!([{ "text": "received" }]), r#"name = "receiver""#, true);
     let mut sender = session(json!([]), r#"name = "sender""#);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
-    let _sender_watch = watchdog(sender.child.id(), 60);
+    let _receiver_watch = watchdog(receiver.pid(), 60);
+    let _sender_watch = watchdog(sender.pid(), 60);
     std::fs::copy(
         &receiver.json_path,
         sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),
     )
     .unwrap();
     let listed = sender.primary.call_raw("peer.client_list", json!({}), |_| json!(null));
-    assert!(listed["result"]["value"].as_array().unwrap().iter().any(|entry| entry["pid"] == receiver.child.id()));
+    assert!(listed["result"]["value"].as_array().unwrap().iter().any(|entry| entry["pid"] == receiver.pid()));
     let opened = sender.primary.call_raw("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
     let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.child.id());
+    assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.pid());
     let switched = sender.primary.call_raw("session.new", json!({}), |_| json!(null));
     assert!(switched["result"]["id"].is_string(), "{switched}");
     let still_open = sender.primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
@@ -75,7 +75,7 @@ async fn public_lua_clients_reject_without_ui_and_survive_session_replacement() 
         let env = TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "lua-receiver""#);
-        let _watch = watchdog(receiver.child.id(), 60);
+        let _watch = watchdog(receiver.pid(), 60);
         let directory = mare_binding::peers::dir();
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
@@ -170,7 +170,7 @@ const TRANSPORT_PROBE: &str = r#"return {
 #[test]
 fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let mut receiver = session_ui(json!([{"text":"receiver finished"}]), r#"name = "print-receiver""#, true);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
+    let _receiver_watch = watchdog(receiver.pid(), 60);
     let home = tempfile::tempdir().unwrap();
     disable_peer_bytecode_cache(home.path());
     let config = home.path().join("config");
@@ -186,8 +186,8 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let report = home.path().join("result.json");
     let stdout_path = home.path().join("peers-print-stdout.log");
     let stderr_path = home.path().join("peers-print-stderr.log");
-    let child = mare_cmd()
-        .args(["--print", "--yolo", "--model", "faux/echo", "send the reference"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--print", "--yolo", "--model", "faux/echo", "send the reference"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .env("TEST_TARGET", "print-receiver")
@@ -195,9 +195,8 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::fs::File::create(&stdout_path).unwrap()))
-        .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()));
+    let child = ChildGroup::spawn(&mut cmd).unwrap();
     let _sender_watch = watchdog(child.id(), 60);
     let ask = loop {
         let message = receiver.primary.read();
@@ -206,10 +205,10 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
         }
     };
     receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-    let output = child.wait_with_output().unwrap();
+    let status = child.wait_timeout(Duration::from_secs(30));
     let stdout = std::fs::read_to_string(stdout_path).unwrap();
     let stderr = std::fs::read_to_string(stderr_path).unwrap();
-    assert!(output.status.success(), "{stderr}");
+    assert!(status.success(), "{stderr}");
     assert!(stdout.contains("print sender completed"), "{stdout}; {stderr}");
     let terminal: Value = serde_json::from_slice(&std::fs::read(report).expect("actual model tool result")).unwrap();
     assert_eq!(terminal["status"], "delivered");
@@ -224,7 +223,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
         let mut env=TestEnv::new().await;
         disable_peer_bytecode_cache(env.home.path());
         let mut receiver=session_ui(json!([{"text":"receiver finished"}]),r#"name = "child-receiver""#,true);
-        let _receiver_watch=watchdog(receiver.child.id(),60);
+        let _receiver_watch=watchdog(receiver.pid(),60);
         let plugin=env.config_dir().join("plugins/transport-check");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("init.lua"),TRANSPORT_PROBE).unwrap();
@@ -259,8 +258,8 @@ fn queue_only_enqueues_without_waking_idle_receiver() {
     let mut receiver =
         session_ui(json!([{ "text": "first" }, { "text": "second" }]), r#"name = "queue-receiver""#, true);
     let mut sender = session(json!([]), r#"name = "queue-sender""#);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
-    let _sender_watch = watchdog(sender.child.id(), 60);
+    let _receiver_watch = watchdog(receiver.pid(), 60);
+    let _sender_watch = watchdog(sender.pid(), 60);
     std::fs::copy(
         &receiver.json_path,
         sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),

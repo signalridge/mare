@@ -465,16 +465,12 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
 end }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
         .env("MARE_TEST_RELOAD_GATE", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     // a saved session, as the e2e has: `/reload` re-establishes it and the client resumes it
     let owner = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
@@ -523,9 +519,7 @@ end }"#,
     let resumed = rpc.wait_timeout(resume_id, std::time::Duration::from_secs(20), |_| json!(null)).unwrap();
     assert!(resumed["error"].is_null(), "{resumed}");
     let after = rpc.call_raw("web.fetch", json!({ "url": url }), |_| json!(null));
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
     let msg = after["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("HTTP 302"), "the reloaded `redirect = manual` did not reach the backend: {after}");
 }

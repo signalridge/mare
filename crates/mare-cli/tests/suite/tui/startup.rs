@@ -283,7 +283,7 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
 }
 
 /// A startup refusal can remain in scrollback while a retry Enter is already completing a
-/// different, config-blocked request. A channel holds that request's real agent/end boundary.
+/// different, config-blocked request. A channel holds that request's real `turn/completed` boundary.
 #[tokio::test]
 async fn a_startup_refusal_is_not_the_retried_config_refusal() {
     local(async {
@@ -327,7 +327,7 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
         assert!(
             tokio::time::timeout(WAIT, eval::<bool>(&vt.host, "return END_ENTERED_RX:recv()"))
                 .await
-                .expect("the retried request did not reach agent/end")
+                .expect("the retried request did not reach turn/completed")
         );
         vt.frame().await;
         parser.process(&vt.output());

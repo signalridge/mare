@@ -8,16 +8,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::common::{RpcClient, mare_cmd};
+use crate::common::{ChildGroup, RpcClient, mare_cmd};
 
-struct ChildGuard(Option<Child>);
+struct ChildGuard(Option<ChildGroup>);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(self.0.take());
     }
 }
 
@@ -78,8 +75,8 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
         cmd.env("MARE_FAUX_SCRIPT", &script_path);
     }
 
-    let mut child = ChildGuard(Some(cmd.spawn().unwrap()));
-    let inner = child.0.as_mut().unwrap();
+    let mut child = ChildGuard(Some(ChildGroup::spawn(&mut cmd).unwrap()));
+    let inner = &mut child.0.as_mut().unwrap().0;
     let stderr_rx = spawn_drain(inner.stderr.take().unwrap());
     let mut rpc = RpcClient::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
 
@@ -92,7 +89,7 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let stdout_reader = rpc.into_reader().unwrap();
     let _stdout_rx = spawn_drain(stdout_reader);
 
-    let status = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_secs(15));
+    let status = wait_child_with_timeout(&mut child.0.as_mut().unwrap().0, Duration::from_secs(15));
     let stderr = stderr_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     let status = match status {
         Ok(status) => {
@@ -115,25 +112,17 @@ fn wait_child_timeout_kills_and_reaps_hanging_process() {
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    let mut child = ChildGuard(Some(
-        Command::new(exe)
-            .args([
-                "--exact",
-                "suite::lua_regressions::wait_child_timeout_kills_and_reaps_hanging_process",
-                "--nocapture",
-            ])
-            .env("MARE_TEST_SLEEP_CHILD", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    ));
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", "suite::lua_regressions::wait_child_timeout_kills_and_reaps_hanging_process", "--nocapture"])
+        .env("MARE_TEST_SLEEP_CHILD", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     let start = Instant::now();
-    let err = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_millis(100)).unwrap_err();
+    let err = wait_child_with_timeout(&mut child.0, Duration::from_millis(100)).unwrap_err();
     assert!(err.contains("did not exit within"), "unexpected error: {err}");
     assert!(start.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", start.elapsed());
-    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "child should be reaped after timeout");
-    child.0.take();
+    assert!(child.0.try_wait().unwrap().is_some(), "child should be reaped after timeout");
 }
 
 #[test]

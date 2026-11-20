@@ -766,34 +766,38 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        let (seen, final_queued): (String, i64) = eval(
-            &h,
-            r#"
-            local entered_tx, entered_rx = mare.task.channel()
-            local release_tx, release_rx = mare.task.channel()
-            local gate = true
-            local order = {}
-            C.cordis:on('queue/changed', function(ev)
-                if gate and #(ev.follow or {}) == 1 then
-                    gate = false
-                    entered_tx:send(true)
-                    release_rx:recv()
-                end
-            end)
-            C.cordis:on('queue/changed', function(ev)
-                order[#order + 1] = tostring(#(ev.follow or {}))
-            end)
+        let (seen, final_queued): (String, i64) = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            eval(
+                &h,
+                r#"
+                local entered_tx, entered_rx = mare.task.channel()
+                local release_tx, release_rx = mare.task.channel()
+                local gate = true
+                local order = {}
+                C.cordis:on('queue/changed', function(ev)
+                    if gate and #(ev.follow or {}) == 1 then
+                        gate = false
+                        entered_tx:send(true)
+                        release_rx:recv()
+                    end
+                end)
+                C.cordis:on('queue/changed', function(ev)
+                    order[#order + 1] = tostring(#(ev.follow or {}))
+                end)
 
-            local t1 = mare.task.spawn(function() assert(A:follow_up('first')) end)
-            entered_rx:recv()
-            local t2 = mare.task.spawn(function() assert(A:follow_up('second')) end)
-            t2:wait()
-            release_tx:send(true)
-            t1:wait()
-            return table.concat(order, ','), #A:queued().follow
-            "#,
+                local t1 = mare.task.spawn(function() assert(A:follow_up('first')) end)
+                entered_rx:recv()
+                local t2 = mare.task.spawn(function() assert(A:follow_up('second')) end)
+                t2:wait()
+                release_tx:send(true)
+                t1:wait()
+                return table.concat(order, ','), #A:queued().follow
+                "#,
+            ),
         )
-        .await;
+        .await
+        .expect("timed out waiting for queue observer notifications");
         assert_eq!(seen, "1,2", "observers must receive queue snapshots in commit order");
         assert_eq!(final_queued, 2);
         h.shutdown().await;

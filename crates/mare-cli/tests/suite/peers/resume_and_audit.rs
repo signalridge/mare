@@ -163,7 +163,7 @@ fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
         }
     "#;
     let mut s = session_env(json!([]), "", true, &[], &[("poison_on_ready.lua", poison)]);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
@@ -214,7 +214,7 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
         &[],
         true,
     );
-    let _wd = watchdog(session.child.id(), 45);
+    let _wd = watchdog(session.pid(), 45);
     let mut peer = session.peer();
     peer.call_raw("events.subscribe",json!({"include":["tool/before","tool/approval","approval/requested","approval/resolved","item/started","item/completed"]}),|_|json!(null));
     let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
@@ -299,7 +299,7 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
         ctx.policy:voter("session/commit-ready", function() return { decision = "deny", reason = "refused by test" } end)
     end }"#;
     let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);
-    let _wd = watchdog(s.child.id(), 60);
+    let _wd = watchdog(s.pid(), 60);
     let status = deliver_confirmed(&mut s, "queue this", true);
     assert_eq!(status["status"], "rejected", "{status}");
     // the refusal's own text stays in the log: an internal delivery failure reaches the sender
@@ -311,7 +311,7 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
 #[test]
 fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
     let mut s = session_ui(json!([{ "text": "ok" }, { "text": "ok" }]), "", true);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
@@ -368,7 +368,7 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
 #[test]
 fn events_list_peer_requires_grant_and_matches_primary() {
     let denied_session = session(json!([]), "");
-    let _wd = watchdog(denied_session.child.id(), 45);
+    let _wd = watchdog(denied_session.pid(), 45);
     let mut ungranted_peer = denied_session.peer();
     let denied = ungranted_peer.request("events.list", json!({}));
     let denied_msg = loop {
@@ -382,7 +382,7 @@ fn events_list_peer_requires_grant_and_matches_primary() {
     denied_session.shutdown();
 
     let mut allowed_session = session(json!([]), "allow = { 'events.list' }");
-    let _wd2 = watchdog(allowed_session.child.id(), 45);
+    let _wd2 = watchdog(allowed_session.pid(), 45);
     let primary_list = allowed_session.primary.call_raw("events.list", json!({}), |_| json!(null));
     assert!(primary_list.get("error").is_none(), "{primary_list}");
     let mut peer = allowed_session.peer();

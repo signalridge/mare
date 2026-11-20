@@ -2,11 +2,10 @@ use super::*;
 
 #[test]
 fn acp_prompt_ends_turn_cancel_cancels_and_unknown_session_errors() {
-    let (mut child, home) = acp(json!([
+    let (mut rpc, home) = acp(json!([
         { "text": "hello from mare" },
         { "text": "x".repeat(4000), "delay_ms": 20 }
     ]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
     let cwd = dunce::canonicalize(home.path()).unwrap();
@@ -47,15 +46,12 @@ fn acp_prompt_ends_turn_cancel_cancels_and_unknown_session_errors() {
         |_| json!(null),
     );
     assert!(res.get("error").is_some(), "{res}");
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_capabilities_authenticate_and_config_options() {
-    let (mut child, home) = acp(json!([{ "text": "ok" }]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (mut rpc, home) = acp(json!([{ "text": "ok" }]));
     let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let caps = &init["result"]["agentCapabilities"];
     assert_eq!(caps["mcpCapabilities"]["http"], true, "{init}");
@@ -98,16 +94,13 @@ fn acp_capabilities_authenticate_and_config_options() {
     );
     assert!(ok_set["result"]["configOptions"].is_array(), "{ok_set}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_session_list_resume_and_close() {
-    let (mut child, home) =
+    let (mut rpc, home) =
         acp_with_args(json!([{ "text": "first turn" }, { "text": "resumed turn" }]), &["--name", "named-acp"], &[]);
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -160,27 +153,24 @@ fn acp_session_list_resume_and_close() {
     );
     assert_eq!(p2["result"]["stopReason"], "end_turn", "{p2}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_mcp_validation_and_df5_cli_flags() {
     // --strict-config with unparseable MARE_* env var fails startup with exit code 2
-    let (mut bad_child, _) = acp_with_args(json!([]), &["--strict-config"], &[("MARE_EFFORT", "[bad")]);
-    let status = bad_child.wait().unwrap();
+    let (mut bad_rpc, _) = acp_with_args(json!([]), &["--strict-config"], &[("MARE_EFFORT", "[bad")]);
+    let status = bad_rpc.wait_exit_status().unwrap();
     assert_eq!(status.code(), Some(2));
 
     // -C, --approve, --approve-mcps work and session/new validates mcpServers & cwd
     let workdir = tempfile::tempdir().unwrap();
     let workdir_canon = dunce::canonicalize(workdir.path()).unwrap();
-    let (mut child, _) = acp_with_args(
+    let (mut rpc, _) = acp_with_args(
         json!([{ "text": "ok" }]),
         &["--approve", "--approve-mcps", "-C", workdir_canon.to_str().unwrap()],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
 
     // Relative stdio command is rejected
@@ -198,14 +188,12 @@ fn acp_mcp_validation_and_df5_cli_flags() {
     let ok = rpc.call_raw("session/new", json!({ "cwd": "", "mcpServers": [] }), |_| json!(null));
     assert!(ok["result"]["sessionId"].is_string(), "{ok}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_permission_request_forwards_and_resolves_tool_approval() {
-    let (mut child, home) = acp_with_args(
+    let (mut rpc, home) = acp_with_args(
         json!([
             { "tool_calls": [{ "name": "write", "arguments": { "path": "acp-test.txt", "content": "ok" } }] },
             { "text": "ran tool" }
@@ -213,7 +201,6 @@ fn acp_permission_request_forwards_and_resolves_tool_approval() {
         &["--permission", "read-only", "--approval-policy", "ask"],
         &[],
     );
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -233,15 +220,12 @@ fn acp_permission_request_forwards_and_resolves_tool_approval() {
     assert!(saw_permission_req, "expected session/request_permission call");
     assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_prompt_preserves_interleaved_text_and_image_order() {
-    let (mut child, home) = acp(json!([{ "text": "ok" }]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (mut rpc, home) = acp(json!([{ "text": "ok" }]));
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -264,9 +248,7 @@ fn acp_prompt_preserves_interleaved_text_and_image_order() {
     let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("result").is_some(), "{closed}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 
     // Verify the persisted user message kept [text("before"), image, text("after")] in order.
     let mut session_files = Vec::new();
@@ -328,17 +310,12 @@ return {
     .unwrap();
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, json!([{ "text": "seed response" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -401,15 +378,12 @@ return {
     );
     assert_eq!(text_only["result"]["stopReason"], "end_turn", "{text_only}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
 fn acp_audio_prompt_content_is_refused() {
-    let (mut child, home) = acp(json!([{ "text": "ok" }]));
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (mut rpc, home) = acp(json!([{ "text": "ok" }]));
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -422,9 +396,7 @@ fn acp_audio_prompt_content_is_refused() {
     assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
     assert_eq!(rejected["error"]["data"], "audio prompt content is not supported", "{rejected}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }
 
 #[test]
@@ -483,17 +455,12 @@ fn acp_image_prompt_returns_internal_when_get_model_fails() {
     .unwrap();
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, json!([{ "text": "ok" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "acp"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
@@ -509,7 +476,5 @@ fn acp_image_prompt_returns_internal_when_get_model_fails() {
     );
     assert_eq!(rejected["error"]["code"], -32603, "get_model lookup failure must be InternalError: {rejected}");
 
-    drop(rpc);
-    let _ = child.kill();
-    let _ = child.wait();
+    rpc.kill_and_wait();
 }

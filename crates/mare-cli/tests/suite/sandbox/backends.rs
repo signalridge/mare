@@ -303,8 +303,7 @@ fn doctor_warns_about_missing_writable_directories() {
         .env("MARE_HOME", &ws)
         .current_dir(&ws)
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let checks = doc["checks"].as_array().unwrap();
     let line = checks.iter().find(|c| c["name"] == "sandbox writable").unwrap_or_else(|| panic!("{doc:#}"));

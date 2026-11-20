@@ -555,7 +555,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
                changed_rx:recv()
                notify_checked_rx:recv()
                assert(not job.notified, "notify fired while job_output was still inside with_reader")
-               assert(wake_ctx_tool == "not-called", "agent/start fired while still inside with_reader: " .. wake_ctx_tool)
+               assert(wake_ctx_tool == "not-called", "turn/started fired while still inside with_reader: " .. wake_ctx_tool)
                tool_tx:send(true)
                local out = reader_task:wait()
                woken_rx:recv()

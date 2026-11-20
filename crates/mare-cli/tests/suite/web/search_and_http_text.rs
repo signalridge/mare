@@ -243,15 +243,11 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/init.lua"), r#"mare.plugin("web-fetch-http", { enabled = false })"#)
         .unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
@@ -335,8 +331,7 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     );
 
     assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -471,15 +466,11 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
 
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
     let _init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
@@ -497,8 +488,7 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     assert!(err_msg.contains("WEB_BLOCKED_URL"), "{blocked}");
 
     assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
@@ -508,15 +498,9 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--yolo", "--no-session", "--rpc"])
-        .env("MARE_HOME", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut cmd = mare_cmd();
+    cmd.args(["--yolo", "--no-session", "--rpc"]).env("MARE_HOME", &home).stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["web.list_providers", "web.search", "web.fetch"] {
@@ -552,8 +536,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let missing_search = c.call_raw("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
     assert_eq!(missing_search["error"]["data"]["code"], json!("unavailable"), "{missing_search}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 
     // Case 1: without peer.allow granting `web.*`, a real PeerClient on the UNIX socket is refused.
     {

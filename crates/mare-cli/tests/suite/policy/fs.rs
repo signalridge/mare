@@ -235,8 +235,7 @@ async fn native_lua_file_apis_check_the_process_cwd() {
             .args(["--exact", "suite::policy::fs::native_lua_file_apis_check_the_process_cwd", "--nocapture"])
             .env(CHILD_CWD, &cwd_path)
             .current_dir(&cwd_path)
-            .output()
-            .unwrap();
+            .run_output();
         assert!(output.status.success(), "isolated cwd test failed: {output:?}");
         return;
     }

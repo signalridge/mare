@@ -24,8 +24,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let events: Vec<Value> = String::from_utf8(out.stdout)
         .unwrap()
@@ -68,7 +67,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
 
 #[test]
 fn headless_usage_error_starts_with_protocol_version() {
-    let out = mare_cmd().args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
+    let out = mare_cmd().args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).run_output();
     assert_eq!(out.status.code(), Some(2));
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -91,8 +90,7 @@ fn headless_json_streams_deltas_only_when_asked() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout)
             .unwrap()
@@ -119,8 +117,7 @@ fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let first = String::from_utf8(out.stdout).unwrap().lines().next().unwrap().to_string();
         serde_json::from_str::<Value>(&first).unwrap()
@@ -158,8 +155,7 @@ fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i
         .env("MARE_FAUX_SCRIPT", &path)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {stderr}"));
@@ -310,8 +306,7 @@ fn headless_invalid_builtin_event_reports_failure() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(!out.status.success());
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -367,8 +362,7 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert_eq!(lines[0]["type"], "session", "{name}: {lines:?}");
@@ -400,8 +394,7 @@ fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert_eq!(out.status.code(), Some(4));
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -433,8 +426,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -453,8 +445,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script_resume)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
     assert_eq!(String::from_utf8_lossy(&resumed.stdout).trim(), "resumed ok");
 
@@ -465,8 +456,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(no_sess.status.success(), "{}", String::from_utf8_lossy(&no_sess.stderr));
     let no_sess_err = String::from_utf8_lossy(&no_sess.stderr);
     assert!(!no_sess_err.contains("Resume this session with:"), "unexpected hint under --no-session:\n{no_sess_err}");
@@ -478,8 +468,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(json_out.status.success(), "{}", String::from_utf8_lossy(&json_out.stderr));
     let events: Vec<Value> = String::from_utf8(json_out.stdout)
         .unwrap()
@@ -500,8 +489,7 @@ fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(json_no_sess.status.success(), "{}", String::from_utf8_lossy(&json_no_sess.stderr));
     let json_no_sess_err = String::from_utf8_lossy(&json_no_sess.stderr);
     assert!(

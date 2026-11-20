@@ -8,17 +8,13 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
@@ -66,8 +62,7 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let by_prefix = c.call_raw("session.resume", json!({ "session": unique_prefix }), |_| json!(null));
     assert_eq!(by_prefix["result"]["id"], id2, "{by_prefix}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// Exact id match takes precedence over a colliding session name, and ambiguous id prefixes
@@ -173,16 +168,12 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
 }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Exact id match wins even though entry #1 has title == entry #2's id.
@@ -199,8 +190,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
     let path_sub = c.call_raw("session.resume", json!({ "session": "first" }), |_| json!(null));
     assert!(path_sub.get("error").is_some(), "path substring should not match: {path_sub}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// Name matching uses the same whitespace normalization and 160-char truncation as the TUI
@@ -214,17 +204,13 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
         json!([{ "text": "one" }, { "text": "two" }, { "text": "three" }, { "text": "four" }]).to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Two sessions whose names differ only by whitespace ("release  plan" vs "release plan").
@@ -287,8 +273,7 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let arch4_msg = by_prefix4["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(arch4_msg.contains("archived"), "{by_prefix4}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// Incomplete trailing JSONL lines and truncated UTF-8 bytes at EOF are ignored by the index
@@ -300,17 +285,13 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
@@ -350,8 +331,7 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     let res = c.call_raw("session.resume", json!({ "session": "beta" }), |_| json!(null));
     assert_eq!(res["result"]["id"], id1, "{res}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// Resolving a session with a large session file on disk runs index reconciliation on a blocking
@@ -374,17 +354,16 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     f.flush().unwrap();
     drop(f);
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
 
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -425,7 +404,7 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
 
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{{}}}}"#).unwrap();
     stdin.flush().unwrap();
-    let _ = child.wait();
+    let _ = child.wait_timeout(std::time::Duration::from_secs(10));
     let _ = reader.join();
 }
 
@@ -461,18 +440,15 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     let missing_file = home.path().join("missing.txt");
     let missing_jsonl = home.path().join("missing.jsonl");
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--peer", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut primary = RpcClient::spawn_cmd(&mut cmd);
 
-    let pid = child.id();
+    let pid = primary.pid();
     let sock = home.path().join(format!("state/peers/{pid}.sock"));
     let t0 = Instant::now();
     while !sock.exists() {
@@ -481,7 +457,6 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    let mut primary = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     primary.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Create two sessions so both peer name/id resume and primary path resume can be verified.
@@ -498,7 +473,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
 
     let stream = UnixStream::connect(&sock).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    let mut peer = RpcClient::new(BufReader::new(stream.try_clone().unwrap()), stream);
+    let mut peer = RpcClient::timed(BufReader::new(stream.try_clone().unwrap()), stream);
     let init = peer.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
@@ -531,6 +506,5 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     assert_eq!(primary_by_path["result"]["id"], id1, "{primary_by_path}");
 
     drop(peer);
-    primary.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    primary.shutdown_and_wait();
 }

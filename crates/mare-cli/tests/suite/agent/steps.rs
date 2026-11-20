@@ -241,7 +241,7 @@ async fn disclosure_and_step_state_project_registered_secrets() {
         let r: Value = serde_json::from_str(&result_json).unwrap();
         assert!(r["err"].is_null(), "{r}");
         let emitted_str = r["emitted"].to_string();
-        assert!(!emitted_str.contains(raw_secret), "secret leaked in agent/message: {emitted_str}");
+        assert!(!emitted_str.contains(raw_secret), "secret leaked in item/completed: {emitted_str}");
         let msgs_str = r["msgs"].to_string();
         assert!(!msgs_str.contains(raw_secret), "secret leaked in A.messages: {msgs_str}");
         let state_str = r["state"].to_string();
