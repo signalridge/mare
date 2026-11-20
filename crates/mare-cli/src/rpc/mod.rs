@@ -659,13 +659,7 @@ impl Conn {
         let (tx, rx) = oneshot::channel();
         self.pending.borrow_mut().insert(
             id.clone(),
-            PendingRequest {
-                method: method.into(),
-                tool_call_id,
-                params: params.clone(),
-                update_tx,
-                reply: tx,
-            },
+            PendingRequest { method: method.into(), tool_call_id, params: params.clone(), update_tx, reply: tx },
         );
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
@@ -915,7 +909,10 @@ async fn validate_registration_scope(
         }
         Some(proto::RegistrationScopeKind::Session) => {
             let sid = session_id.ok_or_else(|| {
-                proto::RpcError::core(proto::ErrorCode::InvalidArguments, "session_id is required when scope is `session`")
+                proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    "session_id is required when scope is `session`",
+                )
             })?;
             require_session_target(conn, sid, None).await?;
             Ok(ResolvedRegistrationScope::Session(sid.to_owned()))

@@ -149,7 +149,7 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
             TRANSITION_EVENT = nil
             FAILED_TRANSITION_EVENT = nil
             CLEAN_SETTLED = false
-            C.cordis:on('session/transition-finished', function(ev)
+            C.cordis:on('session/transition-completed', function(ev)
                 TRANSITION_EVENT = ev
                 CLEAN_SETTLED = true
                 SIGNAL_SETTLED()
@@ -255,7 +255,7 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
             r#"
             FAILED_EV = nil
             FINISHED_EV = nil
-            C.cordis:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C.cordis:on('session/transition-completed', function(ev) FINISHED_EV = ev end)
             C.cordis:on('session/transition-failed', function(ev)
                 FAILED_EV = ev
                 SIGNAL_FAILED()
@@ -318,7 +318,7 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
             FAILED_EV = nil
             COMMITTED_EV = nil
             C.cordis:on('session/transition-committed', function(ev) COMMITTED_EV = ev end)
-            C.cordis:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C.cordis:on('session/transition-completed', function(ev) FINISHED_EV = ev end)
             C.cordis:on('session/transition-failed', function(ev) FAILED_EV = ev end)
 
             -- the seam: a method replaced on the published agent service is what every caller,
@@ -414,7 +414,7 @@ fn rpc_session_metadata_and_transition_parity() {
                 "mode": "new",
                 "records": [{"kind": "handoff/rpc", "data": {"n": 42}, "scope": "session"}]
             },
-            "expected": { "session_id": cur["id"], "generation": cur["generation"] }
+            "expected": { "session_id": cur["id"], "session_epoch": cur["session_epoch"] }
         }),
         |_| json!(null),
     );
@@ -525,7 +525,7 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
                 "records": [{"kind": "handoff/rpc", "data": {"n": 7}, "scope": "session"}],
                 "initial": { "kind": "input", "content": "follow-up", "source": "handoff" }
             },
-            "expected": { "session_id": cur["id"], "generation": cur["generation"] }
+            "expected": { "session_id": cur["id"], "session_epoch": cur["session_epoch"] }
         }),
         |_| json!(null),
     );

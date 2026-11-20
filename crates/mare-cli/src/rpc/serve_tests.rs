@@ -217,11 +217,9 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
                 }
             }
             let lua = host.lua();
-            let call = mare_shared::lua::json_to_lua(
-                lua,
-                &json!({"id":"c1","name":"bash","arguments":{"command":"true"}}),
-            )
-            .unwrap();
+            let call =
+                mare_shared::lua::json_to_lua(lua, &json!({"id":"c1","name":"bash","arguments":{"command":"true"}}))
+                    .unwrap();
             let info = mare_shared::lua::json_to_lua(lua, &json!({"side_effect":"write"})).unwrap();
             let verdict = mare_shared::lua::json_to_lua(lua, &json!({"reason":"must be refused"})).unwrap();
             let vote =
@@ -520,11 +518,8 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                     assert!(host.service_table("session").is_some());
                 }
             }
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
-            )
-            .await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}))
+                .await;
             loop {
                 tokio::select! {
                     _ = entered_pre_start.notified() => break,
@@ -618,8 +613,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
             let mut line = String::new();
             loop {
                 line.clear();
-                let n =
-                    tokio::time::timeout(Duration::from_secs(5), cr.read_line(&mut line)).await.unwrap().unwrap();
+                let n = tokio::time::timeout(Duration::from_secs(5), cr.read_line(&mut line)).await.unwrap().unwrap();
                 if n == 0 {
                     break;
                 }
@@ -1012,8 +1006,7 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
 
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
-            let mut server_task =
-                tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let mut server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
@@ -1094,11 +1087,8 @@ async fn rpc_session_scoped_request_observes_session_cancellation() {
                 session_tbl.set("info", info_fn).unwrap();
             }
 
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
-            )
-            .await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}))
+                .await;
             entered.notified().await;
 
             // Rotate session cancel (as on session switch/close).
@@ -1438,7 +1428,8 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
                 // Requests on this connection are read in order, so this reply proves the
                 // preceding cancellation notification was processed before the gate opens.
                 let barrier_id = req_id + 100;
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":barrier_id,"method":methods::PEER_INFO,"params":{}})).await;
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":barrier_id,"method":methods::PEER_INFO,"params":{}}))
+                    .await;
                 let mut early_reply = None;
                 loop {
                     let msg = rpc_read_framed(&mut cr).await;
@@ -1454,18 +1445,10 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
                     Some(reply) => reply,
                     None => rpc_read_framed_reply(&mut cr, req_id).await,
                 };
-                assert_eq!(
-                    reply["error"]["code"],
-                    codes::CANCELLED,
-                    "expected cancel error for {method}: {reply}"
-                );
+                assert_eq!(reply["error"]["code"], codes::CANCELLED, "expected cancel error for {method}: {reply}");
 
                 let state = g.host.state().await;
-                assert_eq!(
-                    state["queued"].as_u64(),
-                    Some(0),
-                    "queue must stay empty after {method} cancel: {state}"
-                );
+                assert_eq!(state["queued"].as_u64(), Some(0), "queue must stay empty after {method} cancel: {state}");
             }
             assert!(!g.pub_called.load(Ordering::SeqCst), "pre-commit cancel must never emit agent/queue");
 
@@ -1581,11 +1564,7 @@ async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_complet
                 );
 
                 g.turn_release.notify_one();
-                let turn_res = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
+                let turn_res = tokio::time::timeout(RPC_TURN_TIMEOUT, turn_task).await.unwrap().unwrap().unwrap();
                 assert_eq!(
                     turn_res["text"].as_str(),
                     Some(format!("echo: {expected_text}").as_str()),

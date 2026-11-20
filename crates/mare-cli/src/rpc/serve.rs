@@ -795,11 +795,11 @@ mod resource_limit_tests;
 mod custom_messages_tests;
 
 #[cfg(test)]
-#[path = "baseline_tests.rs"]
-mod baseline_tests;
-#[cfg(test)]
 #[path = "admission_race_tests.rs"]
 mod admission_race_tests;
+#[cfg(test)]
+#[path = "baseline_tests.rs"]
+mod baseline_tests;
 
 #[cfg(test)]
 #[path = "approval_capability_tests.rs"]

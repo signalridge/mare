@@ -120,14 +120,34 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
         log.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
     let mut ord = log.open_cursor(Arc::new(|_| Some(true)));
 
-        log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s1", "status": "completed", "n": 1})).await.unwrap();
-        log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s2", "status": "completed", "n": 2})).await.unwrap();
-        log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s3", "status": "completed", "n": 3})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s1", "status": "completed", "n": 1}),
+    )
+    .await
+    .unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s2", "status": "completed", "n": 2}),
+    )
+    .await
+    .unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s3", "status": "completed", "n": 3}),
+    )
+    .await
+    .unwrap();
 
-        assert!(handle.failed().is_some());
-        assert!(hcursor.try_recv().is_none());
+    assert!(handle.failed().is_some());
+    assert!(hcursor.try_recv().is_none());
 
-        log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s4", "status": "completed", "n": 4})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s4", "status": "completed", "n": 4}),
+    )
+    .await
+    .unwrap();
     assert!(ord.failure().borrow().is_none());
     let lag = ord.try_recv().unwrap().unwrap();
     assert!(matches!(lag, CursorRecord::Lagged { from_seq: 1, to_seq: 2 }), "got {lag:?}");
@@ -139,7 +159,12 @@ async fn stalled_fixed_cursor_fails_only_itself_while_ordinary_cursor_lags_and_p
     // Rotating away and flushing entries prunes unreachable evicted epochs cleanly.
     log.switch_session(Some("s2".into()));
     log.admit_json("agent/turn-end", serde_json::json!({"n": 5})).await.unwrap();
-    log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6}),
+    )
+    .await
+    .unwrap();
     while let Ok(Some(_)) = ord.try_recv() {}
     assert!(log.lock().last_evicted_seq_by_epoch.len() <= 2);
 }
@@ -155,7 +180,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     log.switch_session(Some("s1".into()));
     let (_, epoch) = log.session_identity();
     for n in 1..=5 {
-        log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": format!("s{n}"), "status": "completed", "n": n})).await.unwrap();
+        log.admit_json(
+            "step/completed",
+            serde_json::json!({"turn_id": "t1", "step_id": format!("s{n}"), "status": "completed", "n": n}),
+        )
+        .await
+        .unwrap();
     }
     // Ring holds seq 3..=5 (1 and 2 evicted): last_seq = 2 -> replay from 3; last_seq = 1 -> baseline + lagged.
     let mut at_boundary = log.subscribe_cursor(
@@ -189,7 +219,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
     // Even after switching to s2 (only s2#3 fits with capacity 3 after one event), reading at_boundary gets 4,5
     // and does not get s2 events.
     log.switch_session(Some("s2".into()));
-    log.admit_json("step/completed", serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6})).await.unwrap();
+    log.admit_json(
+        "step/completed",
+        serde_json::json!({"turn_id": "t1", "step_id": "s6", "status": "completed", "n": 6}),
+    )
+    .await
+    .unwrap();
     while let Ok(Some(rec)) = at_boundary.cursor.try_recv() {
         if let CursorRecord::Event { event, .. } = rec {
             assert_eq!(event.session_id.as_deref(), Some("s1"));
@@ -234,13 +269,23 @@ async fn wire_projector_skips_when_inactive_and_redacts_tap_payload_when_active(
     let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
 
     // Inactive: zero projector invocations.
-    log.admit_json("item/started", serde_json::json!({ "item_id": "i1", "item": { "type": "user_message" }, "text": "plain" })).await.unwrap();
+    log.admit_json(
+        "item/started",
+        serde_json::json!({ "item_id": "i1", "item": { "type": "user_message" }, "text": "plain" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive registry must not invoke projector");
     let _ = cursor.try_recv().unwrap().unwrap();
 
     // Active: both `wire_json` and ACP-consumed `TapEvent.payload` carry the projected value.
     has_entries.store(true, Ordering::Release);
-    log.admit_json("item/started", serde_json::json!({ "item_id": "i2", "item": { "type": "user_message" }, "text": "leak RAW_SECRET_99 here" })).await.unwrap();
+    log.admit_json(
+        "item/started",
+        serde_json::json!({ "item_id": "i2", "item": { "type": "user_message" }, "text": "leak RAW_SECRET_99 here" }),
+    )
+    .await
+    .unwrap();
     assert!(calls.load(Ordering::SeqCst) >= 1);
     let Some(CursorRecord::Event { event, .. }) = cursor.try_recv().unwrap() else {
         panic!("expected event");
@@ -317,11 +362,7 @@ async fn turn_scoped_event_requires_non_empty_turn_id_and_preserves_contiguous_s
     let mut cursor = log.open_cursor(Arc::new(|_| Some(true)));
 
     let missing = log
-        .admit_json_scoped(
-            "probe/turn-ev",
-            serde_json::json!({"ok_flag": true}),
-            Some(mare_protocol::EventScope::Turn),
-        )
+        .admit_json_scoped("probe/turn-ev", serde_json::json!({"ok_flag": true}), Some(mare_protocol::EventScope::Turn))
         .await;
     assert!(missing.is_err(), "turn-scoped event without turn_id must fail");
     assert!(matches!(cursor.try_recv().unwrap(), Some(CursorRecord::Dropped { count: 1 })));

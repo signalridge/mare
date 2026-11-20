@@ -14,6 +14,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
 
 Result: `AbortResult`
@@ -218,6 +219,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
 Result: `OkResult`
@@ -241,6 +243,8 @@ Result: `ConfigDescribeResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `string` | yes |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `OkResult`
 
@@ -261,6 +265,7 @@ Result: `EventsListResult`
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -288,6 +293,7 @@ Result: `FlagsListResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -588,6 +594,8 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `MarkdownRegisterTransformResult`
 
@@ -757,6 +765,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -766,6 +775,7 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | yes | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
 Result: `OkResult`
@@ -957,6 +967,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -974,7 +985,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 |---|---|---|---|
 | `text` | `string` | yes |  |
 | `sessionId` | `string` | yes |  |
-| `generation` | `string` | yes |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `options` | `TryPromptOptions` |  | (default `{}`) |
 
@@ -990,6 +1001,8 @@ Result: `TryPromptResult`
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | yes |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `ProviderRegistration`
 
@@ -1066,6 +1079,8 @@ Result: `Array_of_ServiceInfo`
 | `name` | `string` | yes |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | yes |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `Registration`
 
@@ -1097,7 +1112,11 @@ Result: `object`
 
 #### `session.entries`
 
-No parameters.
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `SessionEntriesResult`
 
@@ -1105,6 +1124,7 @@ Result: `SessionEntriesResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
 | `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
 
@@ -1145,7 +1165,11 @@ Result:
 
 #### `session.messages`
 
-No parameters.
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `SessionMessagesResult`
 
@@ -1178,7 +1202,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `kind` | `string` | yes |  |
 | `data` | `RecordData` | yes |  |
 | `sessionId` | `string` | yes |  |
-| `generation` | `string` | yes |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `sync` | `boolean` |  | (default `false`) |
 | `persist` | `boolean` |  | (default `false`) |
 
@@ -1192,7 +1216,7 @@ Read custom records of `kind` for the expected session owner.
 |---|---|---|---|
 | `kind` | `string` | yes |  |
 | `sessionId` | `string` | yes |  |
-| `generation` | `string` | yes |  |
+| `expected_epoch` | `string \| null` |  |  |
 
 Result: `Array_of_RecordData`
 
@@ -1209,6 +1233,7 @@ Result: `SessionInfo`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  |  |
 | `text` | `string \| null` |  |  |
 | `summarize` | `boolean` |  | (default `false`) |
@@ -1376,7 +1401,11 @@ Result: `StateCompareExchangeResult`
 
 #### `state.get`
 
-No parameters.
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `object`
 
@@ -1403,6 +1432,7 @@ Result: `mare.Status`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -1719,6 +1749,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | yes |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `ToolsRegisterResult`
 
@@ -1789,6 +1821,7 @@ Result: `mare.MarkdownSnapshot`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | yes |  |
 | `index` | `integer ≥ 0` | yes | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -1859,6 +1892,8 @@ Result:
 |---|---|---|---|
 | `kind` | `WebKind` | yes |  |
 | `id` | `string` | yes |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `OkResult`
 
@@ -1877,8 +1912,34 @@ Result: `mare.WebSearchResult`
 |---|---|---|---|
 | `kind` | `WebKind` | yes |  |
 | `id` | `string` | yes |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 Result: `OkResult`
+
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cwd` | `string` | yes |  |
+
+Result: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cwd` | `string` | yes |  |
+| `trusted` | `boolean` | yes |  |
+| `save` | `boolean \| null` |  |  |
+
+Result: `object`
 
 ## Notifications (mare → client)
 
@@ -1997,14 +2058,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | yes |  |
 | `enhanced` | `boolean` | yes |  |
-| `supports_artifact_images` | `boolean` | yes |  |
+| `supportsArtifactImages` | `boolean` | yes |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | yes | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | yes | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

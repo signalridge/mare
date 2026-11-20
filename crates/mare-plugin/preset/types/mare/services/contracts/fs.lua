@@ -2,6 +2,7 @@
 -- The `fs` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
 local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
+local open_object = { type = "object", additionalProperties = true }
 local list_entry = object({
 	file_name = string,
 	is_file = boolean,
@@ -22,6 +23,30 @@ return {
 		errors = {
 			io_failed = {
 				doc = "the filesystem operation could not be completed (missing, denied by policy, size limit or I/O error)",
+			},
+		},
+		events = {
+			["changes-inexact"] = {
+				doc = "A file edit tool could not establish exact diff line bounds.",
+				mode = "emit",
+				expose = "lua",
+				data = object({ tool = string, paths = { type = "array", items = string } }, { "tool", "paths" }),
+			},
+			["edit-intent"] = {
+				doc = "Policy gate evaluated before editing an existing workspace file.",
+				mode = "policy",
+				expose = "lua",
+			},
+			["observed"] = {
+				doc = "A file path was observed (read or stat recorded).",
+				mode = "emit",
+				expose = "lua",
+				data = object({ path = string, observation = open_object }, { "path", "observation" }),
+			},
+			["write-intent"] = {
+				doc = "Policy gate evaluated before writing a workspace file.",
+				mode = "policy",
+				expose = "lua",
 			},
 		},
 		methods = {

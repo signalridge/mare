@@ -14,6 +14,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
 
 結果: `AbortResult`
@@ -218,6 +219,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
 結果: `OkResult`
@@ -241,6 +243,8 @@ Return redacted config metadata, provenance, and redacted warnings.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `kind` | `string` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `OkResult`
 
@@ -261,6 +265,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -288,6 +293,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -588,6 +594,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `MarkdownRegisterTransformResult`
 
@@ -757,6 +765,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -766,6 +775,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | はい | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
 結果: `OkResult`
@@ -957,6 +967,7 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -974,7 +985,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 |---|---|---|---|
 | `text` | `string` | はい |  |
 | `sessionId` | `string` | はい |  |
-| `generation` | `string` | はい |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `options` | `TryPromptOptions` |  | (default `{}`) |
 
@@ -990,6 +1001,8 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | はい |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `ProviderRegistration`
 
@@ -1066,6 +1079,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `name` | `string` | はい |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | はい |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `Registration`
 
@@ -1097,7 +1112,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `session.entries`
 
-パラメーターなし。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `SessionEntriesResult`
 
@@ -1105,6 +1124,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
 | `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
 
@@ -1145,7 +1165,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `session.messages`
 
-パラメーターなし。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `SessionMessagesResult`
 
@@ -1178,7 +1202,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `kind` | `string` | はい |  |
 | `data` | `RecordData` | はい |  |
 | `sessionId` | `string` | はい |  |
-| `generation` | `string` | はい |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `sync` | `boolean` |  | (default `false`) |
 | `persist` | `boolean` |  | (default `false`) |
 
@@ -1192,7 +1216,7 @@ Read custom records of `kind` for the expected session owner.
 |---|---|---|---|
 | `kind` | `string` | はい |  |
 | `sessionId` | `string` | はい |  |
-| `generation` | `string` | はい |  |
+| `expected_epoch` | `string \| null` |  |  |
 
 結果: `Array_of_RecordData`
 
@@ -1209,6 +1233,7 @@ Read custom records of `kind` for the expected session owner.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  |  |
 | `text` | `string \| null` |  |  |
 | `summarize` | `boolean` |  | (default `false`) |
@@ -1376,7 +1401,11 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.get`
 
-パラメーターなし。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `object`
 
@@ -1403,6 +1432,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | はい |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -1719,6 +1749,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `ToolsRegisterResult`
 
@@ -1789,6 +1821,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | はい |  |
 | `index` | `integer ≥ 0` | はい | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -1859,6 +1892,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `WebKind` | はい |  |
 | `id` | `string` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `OkResult`
 
@@ -1877,8 +1912,34 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `WebKind` | はい |  |
 | `id` | `string` | はい |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 結果: `OkResult`
+
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cwd` | `string` | はい |  |
+
+結果: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `cwd` | `string` | はい |  |
+| `trusted` | `boolean` | はい |  |
+| `save` | `boolean \| null` |  |  |
+
+結果: `object`
 
 ## 通知（mare → クライアント）
 
@@ -1997,14 +2058,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | はい |  |
 | `revision` | `integer ≥ 0` | はい |  |
 | `generation` | `integer ≥ 0` | はい |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | はい |  |
 | `enhanced` | `boolean` | はい |  |
-| `supports_artifact_images` | `boolean` | はい |  |
+| `supportsArtifactImages` | `boolean` | はい |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | はい | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | はい | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

@@ -729,13 +729,26 @@ return function(D)
 					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
 				end
 				if emitted then
-					ctx.bus:emit("llm/retry", {
-						attempt = 1,
-						delay_ms = 0,
-						error = tostring(res.error or ""),
-						kind = why,
-						reset = true,
-					})
+					if req.turn_id and req.step_id then
+						ctx.bus:emit("step/completed", {
+							turn_id = req.turn_id,
+							step_id = req.step_id,
+							status = "failed",
+							error = tostring(res.error or ""),
+							kind = why,
+							will_retry = true,
+							attempt = 1,
+							delay_ms = 0,
+							reset = true,
+						})
+						ctx.bus:emit("step/started", {
+							turn_id = req.turn_id,
+							step_id = req.step_id,
+							turn = req.turn,
+							model = r2.model,
+							attempt = 1,
+						})
+					end
 					emitted = false
 				end
 				local res2 = stream_one(self, caller, r2, tracked_sink)

@@ -161,34 +161,6 @@ return {
 			},
 		},
 	},
-	["fs"] = {
-		owner = "tools",
-		doc = "Filesystem edit/write intent policy points and observation events.",
-		events = {
-			["changes-inexact"] = {
-				doc = "A file edit tool could not establish exact diff line bounds.",
-				mode = "emit",
-				expose = "lua",
-				data = object({ tool = string, paths = { type = "array", items = string } }, { "tool", "paths" }),
-			},
-			["edit-intent"] = {
-				doc = "Policy gate evaluated before editing an existing workspace file.",
-				mode = "policy",
-				expose = "lua",
-			},
-			["observed"] = {
-				doc = "A file path was observed (read or stat recorded).",
-				mode = "emit",
-				expose = "lua",
-				data = object({ path = string, observation = open_object }, { "path", "observation" }),
-			},
-			["write-intent"] = {
-				doc = "Policy gate evaluated before writing a workspace file.",
-				mode = "policy",
-				expose = "lua",
-			},
-		},
-	},
 	["request"] = {
 		owner = "agent",
 		doc = "Model request build, preflight, and readiness events.",

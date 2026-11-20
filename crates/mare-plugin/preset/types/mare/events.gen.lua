@@ -103,13 +103,13 @@
 ---@field approval_id string
 ---@field category string
 ---@field call_id? string|nil
----@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: any, outcome?: any, child_approval_id?: integer|nil, scope?: any}
+---@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: ("user"|"policy"|"reviewer"|"rule"|"approval-policy"|"cancelled"|"error"|"none"|"hook"|"host")|nil, outcome?: ("timeout"|"cancelled")|nil, child_approval_id?: integer|nil, scope?: ("turn"|"session")|nil}
 
 --- Automated approval reviewer outcome.
 --- `approval/review-result` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.approval__review_result
 ---@field category string
----@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: any, outcome?: any, child_approval_id?: integer|nil, scope?: any}
+---@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: ("user"|"policy"|"reviewer"|"rule"|"approval-policy"|"cancelled"|"error"|"none"|"hook"|"host")|nil, outcome?: ("timeout"|"cancelled")|nil, child_approval_id?: integer|nil, scope?: ("turn"|"session")|nil}
 
 --- Workspace file changes were rewound to an earlier turn.
 --- `changes/rewound` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -292,7 +292,7 @@
 ---@field turn_id? string|nil
 ---@field item_id string
 ---@field status "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed"
----@field item? any
+---@field item? (({type: string, id: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, [string]: any})|({type: string, id: string, entry_id?: string|nil, message?: table<string, any>|nil, [string]: any})|({type: string, id: string, call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: any, call?: {id: string, name: string, [string]: any}|nil, message?: {role: "tool_result", tool_call_id: string, content: any[], [string]: any}|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist-failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, [string]: any})|({type: string, id: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, [string]: any})|({type: string, id: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: string|nil, cancelled?: boolean|nil, [string]: any}))|nil
 ---@field item_omitted? boolean|nil
 
 --- Append-only incremental delta for an in-flight item.
@@ -313,7 +313,7 @@
 ---@field turn_id? string|nil
 ---@field item_id string
 ---@field step_id? string|nil
----@field item any
+---@field item ({type: string, id: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, [string]: any})|({type: string, id: string, entry_id?: string|nil, message?: table<string, any>|nil, [string]: any})|({type: string, id: string, call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: any, call?: {id: string, name: string, [string]: any}|nil, message?: {role: "tool_result", tool_call_id: string, content: any[], [string]: any}|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist-failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, [string]: any})|({type: string, id: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, [string]: any})|({type: string, id: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: string|nil, cancelled?: boolean|nil, [string]: any})
 
 --- Background job state changed.
 --- `jobs/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -455,12 +455,6 @@
 ---@field level string
 ---@field text string
 ---@field message? string|nil
-
---- Registered output storage backends changed.
---- `output/backends-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.output__backends_changed
----@field kind string
----@field name string
 
 --- Inbound peer message was held for review.
 --- `peer/held` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -708,6 +702,12 @@
 ---@field status string
 ---@field target? table<string, any>
 
+--- Registered spill storage backends changed.
+--- `spill/backends-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.spill__backends_changed
+---@field kind string
+---@field name string
+
 --- Unified agent status changed.
 --- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.status__changed
@@ -884,7 +884,7 @@
 ---@class mare.event.turn__completed
 ---@field turn_id string
 ---@field status "completed"|"cancelled"|"failed"
----@field termination_reason? any
+---@field termination_reason? ("completed"|"usage_limit"|"interrupted"|"turn_limit"|"error")|nil
 ---@field text? string|nil
 ---@field structured? any
 ---@field usage? table<string, any>|nil
@@ -1106,7 +1106,6 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "mcp/ready", listener: (fun(data: mare.event.mcp__ready, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "model/changed", listener: (fun(data: mare.event.model__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "notice", listener: (fun(data: mare.event.notice, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "output/backends-changed", listener: (fun(data: mare.event.output__backends_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "peer/held", listener: (fun(data: mare.event.peer__held, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "peer/inbound", listener: (fun(data: mare.event.peer__inbound, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "peer/message", listener: (fun(data: mare.event.peer__message, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1142,6 +1141,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "session/transition-committed", listener: (fun(data: mare.event.session__transition_committed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/transition-completed", listener: (fun(data: mare.event.session__transition_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/transition-failed", listener: (fun(data: mare.event.session__transition_failed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "spill/backends-changed", listener: (fun(data: mare.event.spill__backends_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/changed", listener: (fun(data: mare.event.status__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/exit", listener: (fun(data: mare.event.status__exit, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/session", listener: (fun(data: mare.event.status__session, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

@@ -110,7 +110,14 @@ impl EventLog {
         self.admit_required(event, &payload, wire_json, encoded_epoch, encoded_seq, ignorable).await
     }
 
-    fn admit_lossy(&self, event: &str, payload: Value, wire_json: Arc<str>, retain: bool, ignorable: bool) -> Option<u64> {
+    fn admit_lossy(
+        &self,
+        event: &str,
+        payload: Value,
+        wire_json: Arc<str>,
+        retain: bool,
+        ignorable: bool,
+    ) -> Option<u64> {
         let mut st = self.lock();
         let encoded_bytes = wire_json.len();
         let limit_cap = st.limits.capacity;

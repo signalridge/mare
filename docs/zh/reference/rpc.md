@@ -14,6 +14,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
 
 结果: `AbortResult`
@@ -218,6 +219,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
 结果: `OkResult`
@@ -241,6 +243,8 @@ Return redacted config metadata, provenance, and redacted warnings.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `kind` | `string` | 是 |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `OkResult`
 
@@ -261,6 +265,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_id` | `string \| null` |  | session id to subscribe to (when omitted, updates the filter on the connection's current session) |
 | `session_epoch` | `string \| null` |  | last observed `session_epoch`; mismatches fall back to `mode = "baseline"` |
 | `last_seq` | `integer \| null` |  | last delivered `seq` within `session_epoch` for resumptive replay |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
 | `include` | `string[] \| null` |  |  |
 | `exclude` | `string[] \| null` |  |  |
 
@@ -288,6 +293,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -588,6 +594,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `MarkdownRegisterTransformResult`
 
@@ -757,6 +765,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 | `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
 
@@ -766,6 +775,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `values` | `object` | 是 | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
 结果: `OkResult`
@@ -957,6 +967,7 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -974,7 +985,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 |---|---|---|---|
 | `text` | `string` | 是 |  |
 | `sessionId` | `string` | 是 |  |
-| `generation` | `string` | 是 |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `options` | `TryPromptOptions` |  | (default `{}`) |
 
@@ -990,6 +1001,8 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | `defaultModel` | `string \| null` |  |  |
 | `models` | `ProviderModelSpec[]` | 是 |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `ProviderRegistration`
 
@@ -1066,6 +1079,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `name` | `string` | 是 |  |
 | `methods` | `map&lt;string, MethodSpec&gt;` | 是 |  |
 | `replace` | `boolean` |  | (default `false`) |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `Registration`
 
@@ -1097,7 +1112,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `session.entries`
 
-无参数。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `SessionEntriesResult`
 
@@ -1105,6 +1124,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
 | `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
 
@@ -1145,7 +1165,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `session.messages`
 
-无参数。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `SessionMessagesResult`
 
@@ -1178,7 +1202,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `kind` | `string` | 是 |  |
 | `data` | `RecordData` | 是 |  |
 | `sessionId` | `string` | 是 |  |
-| `generation` | `string` | 是 |  |
+| `expected_epoch` | `string \| null` |  |  |
 | `sync` | `boolean` |  | (default `false`) |
 | `persist` | `boolean` |  | (default `false`) |
 
@@ -1192,7 +1216,7 @@ Read custom records of `kind` for the expected session owner.
 |---|---|---|---|
 | `kind` | `string` | 是 |  |
 | `sessionId` | `string` | 是 |  |
-| `generation` | `string` | 是 |  |
+| `expected_epoch` | `string \| null` |  |  |
 
 结果: `Array_of_RecordData`
 
@@ -1209,6 +1233,7 @@ Read custom records of `kind` for the expected session owner.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `beforeEntry` | `string \| null` |  |  |
 | `text` | `string \| null` |  |  |
 | `summarize` | `boolean` |  | (default `false`) |
@@ -1376,7 +1401,11 @@ Strict JSON preserves null and empty containers; deletion requires `null` and re
 
 #### `state.get`
 
-无参数。
+Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `object`
 
@@ -1403,6 +1432,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `text` | `string` | 是 |  |
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
@@ -1719,6 +1749,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `tools` | `ToolSpec[]` | 是 |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `ToolsRegisterResult`
 
@@ -1789,6 +1821,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 | `selectId` | `string` | 是 |  |
 | `index` | `integer ≥ 0` | 是 | 0-based item index |
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
@@ -1859,6 +1892,8 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `WebKind` | 是 |  |
 | `id` | `string` | 是 |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `OkResult`
 
@@ -1877,8 +1912,34 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `kind` | `WebKind` | 是 |  |
 | `id` | `string` | 是 |  |
+| `scope` | `RegistrationScopeKind \| null` |  |  |
+| `session_id` | `string \| null` |  |  |
 
 结果: `OkResult`
+
+### workspace
+
+#### `workspace.get`
+
+`workspace.get` params (`SPEC §5.8.1`).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cwd` | `string` | 是 |  |
+
+结果: `WorkspaceGetResult`
+
+#### `workspace.set_trust`
+
+`workspace.set_trust` params (`SPEC §5.8.1`).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cwd` | `string` | 是 |  |
+| `trusted` | `boolean` | 是 |  |
+| `save` | `boolean \| null` |  |  |
+
+结果: `object`
 
 ## 通知（mare → 客户端）
 
@@ -1997,14 +2058,14 @@ An event stream is incomplete and this connection will close.
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |
-| `session_id` | `string \| null` |  |  |
-| `session_generation` | `string \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `session_epoch` | `string \| null` |  |  |
 | `pending` | `integer ≥ 0` | 是 |  |
 | `enhanced` | `boolean` | 是 |  |
-| `supports_artifact_images` | `boolean` | 是 |  |
+| `supportsArtifactImages` | `boolean` | 是 |  |
 | `diagnostic` | `string \| null` |  |  |
 | `node` | `any` | 是 | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
-| `expanded_node` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
+| `expandedNode` | `any` | 是 | Same Markdown document with each enhanced fence followed by its complete source. |
 
 ### `ui.notify`
 

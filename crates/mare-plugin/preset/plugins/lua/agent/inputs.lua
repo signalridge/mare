@@ -132,6 +132,12 @@ return function(D)
 		end
 		return out
 	end
+	local function project_lane(items, kind)
+		if D.inputs and D.inputs.queue_view_items then
+			return D.inputs.queue_view_items(items, kind)
+		end
+		return array_copy(items or {})
+	end
 	local function enqueue_pub(queue_snapshot, messages, ids, action)
 		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages, ids = ids, action = action }
 	end
@@ -151,8 +157,8 @@ return function(D)
 				local q = batch.queue
 				local payload = mare.projection.project({
 					items = build_queue_items(q),
-					steer = array_copy(q.steer or {}),
-					follow = array_copy(q.follow or {}),
+					steer = project_lane(q.steer, "steer"),
+					follow = project_lane(q.follow, "follow"),
 					action = batch.action,
 				})
 				ctx.bus:emit("queue/changed", payload)
