@@ -142,7 +142,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     if !valid_provider_name(&def.name) || def.models.is_empty() || def.models.len() > 128 {
         return Err(mlua::Error::runtime("invalid provider name or model list"));
     }
-    if !conn.allowed(&format!("provider-register:{}", def.name)) {
+    if !conn.granted(&format!("provider-register:{}", def.name)) {
         return Err(mlua::Error::runtime("provider registration is not allowed on this connection"));
     }
     if conn.host.kernel.owner_registrations_matching(conn.ctx_id, "provider:").len() >= 64 {

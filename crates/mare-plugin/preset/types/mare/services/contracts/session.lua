@@ -3,9 +3,14 @@
 local S = ...
 local object, string, integer, boolean, list_of = S.object, S.string, S.integer, S.boolean, S.list_of
 local open_object = { type = "object", additionalProperties = true }
+local function array_of(items)
+	return { type = "array", items = items }
+end
+local any_object = open_object
 local session_snapshot = object({
 	session_id = { type = "string", description = "Unique session id." },
 	name = { type = "string", description = "Optional user-assigned or generated session name." },
+	name_revision = { type = "integer", description = "Monotonic revision of the session name when loaded." },
 	cwd = { type = "string", description = "Working directory of the session." },
 	path = { type = "string", description = "On-disk JSONL file path when saved." },
 	parent_session_id = { type = "string", description = "Parent or fork-origin session id, if any." },
@@ -23,6 +28,137 @@ local failed_child = object({
 	path = string,
 	error = string,
 }, { "error" })
+local history_filters = object({
+	exclude_id = string,
+	exclude_ids = array_of(string),
+	archived = boolean,
+	session_ids = array_of(string),
+	created_at_from = string,
+	created_at_to = string,
+	parent_session_ids = array_of(string),
+	include_root_sessions = boolean,
+	availability = array_of({ type = "string", enum = { "live", "persisted" } }),
+})
+local history_event_filters = object({
+	seq_from = integer,
+	seq_to = integer,
+	time_from = string,
+	time_to = string,
+	event_types = array_of(string),
+	surfaces = array_of({ type = "string", enum = { "current", "shadowed", "log-only" } }),
+})
+local function search_params(require_session_id)
+	local props = {
+		query = string,
+		title_query = string,
+		sort_key = { type = "string", enum = { "relevance", "created_at", "updated_at" } },
+		sort_direction = { type = "string", enum = { "asc", "desc" } },
+		filters = history_filters,
+		event_filters = history_event_filters,
+		cursor = string,
+		step_bound = boolean,
+	}
+	if require_session_id then
+		props.session_id = string
+		return object(props, { "session_id" })
+	end
+	return object(props)
+end
+local history_hit = object({
+	session_id = string,
+	event_id = string,
+	title = string,
+	snippet = string,
+	position = object({ seq = integer, text_offset = integer }, { "seq", "text_offset" }),
+	surface = string,
+	type = string,
+	timestamp = {},
+	created_at = integer,
+	updated_at = integer,
+	archived = boolean,
+	availability = string,
+	rank = object({ match_count = integer, document_length = integer }, { "match_count", "document_length" }),
+}, { "session_id", "event_id", "title", "snippet", "position" })
+local history_page = object({
+	hits = array_of(history_hit),
+	cursor = string,
+	generation = string,
+	incomplete = boolean,
+}, { "hits", "generation", "incomplete" })
+local history_neighbor = object({
+	event_id = string,
+	seq = integer,
+	type = string,
+	summary = string,
+}, { "event_id", "seq", "type", "summary" })
+local read_event_result = object({
+	session_id = string,
+	generation = string,
+	seq = integer,
+	event = {},
+	chunk = string,
+	chunk_offset = integer,
+	next_offset = integer,
+	total_bytes = integer,
+	truncated = boolean,
+	neighbors = array_of(history_neighbor),
+}, { "session_id", "generation", "seq", "neighbors" })
+local lineage_header = object({
+	session_id = string,
+	created = {},
+	title_available = boolean,
+}, { "session_id", "title_available" })
+local trace_session_result = object({
+	target = lineage_header,
+	ancestors = array_of(lineage_header),
+	descendants = array_of({ type = "object", additionalProperties = true }),
+	complete = boolean,
+	root = lineage_header,
+	parent_boundary = boolean,
+	metadata_only = boolean,
+	scope = string,
+	incomplete = boolean,
+}, {
+	"target",
+	"ancestors",
+	"descendants",
+	"complete",
+	"parent_boundary",
+	"metadata_only",
+	"scope",
+	"incomplete",
+})
+local trace_event_result = object({
+	session_id = string,
+	event_id = string,
+	seq = integer,
+	entry_id = string,
+	type = string,
+	role = string,
+	timestamp = {},
+	surface = string,
+	replaced_by = integer,
+	replacement_chain = array_of(integer),
+	replaced_event_seqs = array_of(integer),
+	source_event_seqs = array_of(integer),
+	derived_event_seqs = array_of(integer),
+	summary = string,
+	availability = string,
+	incomplete = boolean,
+}, {
+	"session_id",
+	"event_id",
+	"seq",
+	"type",
+	"surface",
+	"replacement_chain",
+	"replaced_event_seqs",
+	"source_event_seqs",
+	"derived_event_seqs",
+	"summary",
+	"availability",
+	"incomplete",
+})
 return {
 	["session"] = {
 		essential = true,
@@ -169,6 +305,7 @@ return {
 		errors = {
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_entry = { doc = "no session entry with that id in the active session" },
+			no_history = { doc = "the source session has no persisted history to snapshot" },
 			active_session = { doc = "the target session is currently active; switch away or close it first" },
 			partial_failure = {
 				doc = "the parent session changed, but one or more child agent sessions failed",
@@ -192,6 +329,133 @@ return {
 				order = { "..." },
 				result = list_of(session_snapshot),
 				errors = {},
+			},
+			get = {
+				doc = "Fetch one session snapshot by id, unique prefix, or path.",
+				expose = "both",
+				access = "peer",
+				poisoned = "allow",
+				params = object({ session_id = string }, { "session_id" }),
+				order = { "session_id" },
+				result = session_snapshot,
+			},
+			create = {
+				doc = "Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).",
+				expose = "both",
+				access = "peer",
+				params = object({
+					cwd = string,
+					name = string,
+					request_id = string,
+					subscribe = boolean,
+				}),
+				order = { "..." },
+				result = session_snapshot,
+			},
+			load = {
+				doc = "Load an existing session by session_id, unique prefix, name, or (for primary) path.",
+				expose = "both",
+				access = "peer",
+				params = object({
+					session_id = string,
+					path = string,
+					subscribe = boolean,
+				}),
+				order = { "..." },
+				result = session_snapshot,
+			},
+			fork = {
+				doc = "Create a new session forked from an active or saved session (optionally before an item).",
+				expose = "both",
+				params = object({
+					session_id = string,
+					before_item_id = string,
+					name = string,
+					model = string,
+					effort = string,
+					switch = boolean,
+					request_id = string,
+					subscribe = boolean,
+				}, { "session_id" }),
+				order = { "..." },
+				result = session_snapshot,
+				errors = { "unknown_entry", "no_history" },
+			},
+			snapshot = {
+				doc = "Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.",
+				expose = "both",
+				params = object({
+					session_id = string,
+					before_item_id = string,
+					name = string,
+					model = string,
+					effort = string,
+					request_id = string,
+				}, { "session_id" }),
+				order = { "..." },
+				result = session_snapshot,
+				errors = { "unknown_entry", "no_history" },
+			},
+			close = {
+				doc = "Unload the active session runtime and release its lock without exiting the host.",
+				expose = "both",
+				params = object({ session_id = string }, { "session_id" }),
+				order = { "session_id" },
+				result = object({}),
+			},
+			rewind = {
+				doc = "Move the active session leaf back before an item (optionally summarizing or restoring files).",
+				expose = "both",
+				params = object({
+					session_id = string,
+					before_item_id = string,
+					summarize = boolean,
+					restore_files = boolean,
+				}),
+				order = { "..." },
+				result = session_snapshot,
+				errors = { "unknown_entry" },
+			},
+			list_items = {
+				doc = "List journal items of the open session, optionally filtered by branch, entry types, order, or limit.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				poisoned = "allow",
+				params = object({
+					branch = { type = "string", enum = { "current", "all" } },
+					types = array_of(string),
+					direction = { type = "string", enum = { "asc", "desc" } },
+					limit = integer,
+				}),
+				order = { "..." },
+				result = object({ data = array_of(any_object), leaf_id = string }, { "data" }),
+			},
+			add_record = {
+				doc = "Append a custom plugin record outside the model message tree.",
+				expose = "both",
+				scope = "session",
+				params = object({
+					kind = string,
+					data = {},
+					sync = boolean,
+					persist = boolean,
+				}, { "kind" }),
+				order = { "kind", "data", "..." },
+				result = object({ item_id = string, durable = boolean }, { "item_id", "durable" }),
+			},
+			list_records = {
+				doc = "List custom plugin records of the given kind in the open session.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				poisoned = "allow",
+				params = object({
+					kind = string,
+					branch = { type = "string", enum = { "current", "all" } },
+				}, { "kind" }),
+				order = { "kind", "..." },
+				result = object({ data = { type = "array", items = {} } }, { "data" }),
 			},
 			update = {
 				doc = "Rename the open session (optionally guarded by expected_revision) and return its Session snapshot.",
@@ -244,6 +508,51 @@ return {
 				result = object({}),
 				errors = { "active_session" },
 			},
+			search = {
+				doc = "Full-text and metadata search across persisted and live sessions in the active workspace.",
+				expose = "both",
+				params = search_params(false),
+				order = { "..." },
+				result = history_page,
+			},
+			search_items = {
+				doc = "Search matching entries inside one session under workspace policy.",
+				expose = "both",
+				params = search_params(true),
+				order = { "..." },
+				result = history_page,
+			},
+			get_item = {
+				doc = "Read one session entry by opaque item_id (inline or UTF-8 chunked) with optional neighbors.",
+				expose = "both",
+				params = object({
+					item_id = string,
+					before = integer,
+					after = integer,
+					offset = integer,
+					max_bytes = integer,
+				}, { "item_id" }),
+				order = { "..." },
+				result = read_event_result,
+			},
+			trace = {
+				doc = "Trace ancestor and descendant session lineage under workspace policy.",
+				expose = "both",
+				params = object({ session_id = string }, { "session_id" }),
+				order = { "session_id" },
+				result = trace_session_result,
+			},
+			trace_item = {
+				doc = "Trace compaction surface and replacement links for one session entry.",
+				expose = "both",
+				params = object({
+					session_id = string,
+					event_id = string,
+					seq = integer,
+				}),
+				order = { "..." },
+				result = trace_event_result,
+			},
 			-- M5-R3 persistence SPI (internal provider plumbing, expose = "spi")
 			persist_message = {
 				doc = "Persist one conversation message synchronously to the session journal.",
@@ -285,10 +594,15 @@ return {
 				baseline = true,
 				poisoned = "allow",
 			},
-			-- Remaining Lua methods (migrating to typed RPC in B18b-B18d).
+			snapshot_context = {
+				doc = "Build a normalized SES-FORK context snapshot without switching or modifying the source session.",
+				expose = "spi",
+				access = "peer",
+			},
+			-- Internal Lua-only methods (not exposed over RPC):
 			-- `record` and `transition` stay primary-only (SPEC §5.8.1); read-only queries and
 			-- protocol-gated switch/commit helpers are marked `access = "peer"` so peer-allowed
-			-- protocol operations (e.g. `session.new`, `sandbox.reset`) are not rejected inside Lua.
+			-- operations (e.g. `session.create`, `sandbox.reset`) are not rejected inside Lua.
 			record = {},
 			records = { access = "peer", poisoned = "allow" },
 			set_sandbox_mode = { access = "peer" },
@@ -306,13 +620,9 @@ return {
 			entry_id = { optional = true, access = "peer", poisoned = "allow" },
 			id_of = { optional = true, access = "peer", poisoned = "allow" },
 			file_changes = { optional = true, access = "peer", poisoned = "allow" },
-			load = { access = "peer" },
-			new = { access = "peer" },
 			set_leaf = { access = "peer" },
 			set_name = { access = "peer" },
-			rewind = { access = "peer" },
 			rewind_conversation = { access = "peer" },
-			fork = { access = "peer" },
 			commit = { access = "peer" },
 			append_compaction = { access = "peer" },
 			append_prune = { access = "peer" },
@@ -320,7 +630,7 @@ return {
 			live_snapshot = { optional = true, access = "peer", poisoned = "allow" },
 			claim_operation = { optional = true, access = "peer" },
 			release_operation = { optional = true, access = "peer", poisoned = "allow" },
-			hold = { optional = true, access = "peer" },
+			hold = { optional = true, access = "peer", poisoned = "allow" },
 			commit_step = { optional = true, access = "peer" },
 		},
 	},

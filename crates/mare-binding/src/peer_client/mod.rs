@@ -63,14 +63,16 @@ struct State {
     receipts: HashMap<String, String>,
     receipt_details: HashMap<String, Value>,
     issued: HashSet<String>,
-    idle_epoch: u64,
-    last_idle: Option<Value>,
+    status_subscribed: bool,
+    idle_gen: u64,
+    latest_idle: Option<(Option<u64>, u64, Value)>,
     error: Option<ClientError>,
 }
 struct Inner {
     conn: UnixConn,
     path: String,
     state: Mutex<State>,
+    subscribe_gate: tokio::sync::Mutex<()>,
     changed: watch::Sender<u64>,
     finished: watch::Sender<bool>,
     closed: CancellationToken,
@@ -183,10 +185,12 @@ impl PeerClient {
                 receipts: HashMap::new(),
                 receipt_details: HashMap::new(),
                 issued: HashSet::new(),
-                idle_epoch: 0,
-                last_idle: None,
+                status_subscribed: false,
+                idle_gen: 0,
+                latest_idle: None,
                 error: None,
             }),
+            subscribe_gate: tokio::sync::Mutex::new(()),
             reader: tokio::sync::Mutex::new(None),
         });
         let reader = inner.clone();
@@ -230,13 +234,7 @@ impl PeerClient {
         self.request("status.get", json!({}), &opts).await
     }
 
-    pub async fn send(
-        &self,
-        text: String,
-        notify_when_idle: bool,
-        queue_only: bool,
-        opts: WaitOptions,
-    ) -> Result<Value> {
+    pub async fn send(&self, text: String, queue_only: bool, opts: WaitOptions) -> Result<Value> {
         if text.trim().is_empty() {
             return Err(ClientError::new("invalid_params", "Message text must not be empty"));
         }
@@ -249,7 +247,7 @@ impl PeerClient {
             return Err(ClientError::new("capacity", "Close this client and rediscover before sending more messages"));
         }
         let me = crate::peers::self_entry().unwrap_or(json!({}));
-        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": self.session.get(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}, "notifyWhenIdle": notify_when_idle});
+        let mut params = json!({"text": text, "from": {"name": me.get("name"), "pid": std::process::id(), "sessionId": self.session.get(), "cwd": std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string())}});
         if queue_only {
             params["queueOnly"] = json!(true);
         }
@@ -303,35 +301,50 @@ impl PeerClient {
         .await?
     }
 
-    /// Wait for the next idle/exited transition (or current idle snapshot when `current_or_next`).
+    async fn ensure_status_subscribed(&self, opts: &WaitOptions) -> Result<()> {
+        if self.inner.state.lock().unwrap().status_subscribed {
+            return Ok(());
+        }
+        let _guard = wait(opts, self.inner.subscribe_gate.lock()).await?;
+        if self.inner.state.lock().unwrap().status_subscribed {
+            return Ok(());
+        }
+        self.request("events.subscribe", json!({ "include": ["status/changed"] }), opts).await?;
+        self.inner.state.lock().unwrap().status_subscribed = true;
+        Ok(())
+    }
+
+    /// Wait for the peer to report `idle` or `exited` via `events.subscribe` (`status/changed`)
+    /// and `status.get`, ordered by monotonic `seq`.
     pub async fn wait_idle(&self, current_or_next: bool, opts: WaitOptions) -> Result<Value> {
-        let supported =
-            self.info["allowed"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.notify_when_idle"));
-        if !supported {
-            return Err(ClientError::new("unsupported", "Peer does not advertise peer.notify_when_idle"));
+        if let Some(methods) = self.info["allowed"].as_array()
+            && !methods.iter().any(|m| m == "events.subscribe")
+        {
+            return Err(ClientError::new("unsupported", "Peer does not advertise events.subscribe"));
         }
         if opts.cancel.is_cancelled() {
-            return Err(ClientError::new("cancelled", "Cancelled before subscribing"));
+            return Err(ClientError::new("cancelled", "Cancelled before waiting for idle"));
         }
-        let start_epoch = self.inner.state.lock().unwrap().idle_epoch;
+        let start_gen = self.inner.state.lock().unwrap().idle_gen;
         let mut changed = self.inner.changed.subscribe();
         let operation = async {
-            self.request("peer.notify_when_idle", json!({}), &opts).await?;
-            if current_or_next {
-                let status = self.status(opts.clone()).await?;
-                if matches!(status["state"].as_str(), Some("idle" | "exited")) {
-                    return Ok(json!({
-                        "pid": self.info["pid"],
-                        "name": self.info["name"],
-                        "state": status["state"],
-                    }));
-                }
+            self.ensure_status_subscribed(&opts).await?;
+            let snap = self.status(opts.clone()).await?;
+            if current_or_next && matches!(snap["state"].as_str(), Some("idle" | "exited")) {
+                return Ok(snap);
             }
+            let snap_seq = snap.get("seq").and_then(Value::as_u64);
             loop {
                 {
                     let state = self.inner.state.lock().unwrap();
-                    if state.idle_epoch > start_epoch {
-                        return Ok(state.last_idle.clone().unwrap_or_else(|| json!({ "state": "idle" })));
+                    if let Some((notif_seq, idle_gen, payload)) = &state.latest_idle {
+                        let newer = match (snap_seq, notif_seq) {
+                            (Some(s), Some(n)) => n > &s,
+                            _ => *idle_gen > start_gen,
+                        };
+                        if newer {
+                            return Ok(payload.clone());
+                        }
                     }
                     if let Some(error) = &state.error {
                         return Err(error.clone());
@@ -493,12 +506,11 @@ impl Inner {
                 state.receipt_details.entry(id.to_string()).or_insert(details);
                 state.receipts.insert(id.into(), status.into());
             }
-            Some("peer.idle") => {
-                if !matches!(value["params"]["state"].as_str(), Some("idle" | "exited")) {
-                    return Err(ClientError::new("protocol_error", "Invalid idle state"));
-                }
-                state.idle_epoch += 1;
-                state.last_idle = Some(value["params"].clone());
+            Some("status/changed") => {
+                record_status_payload(&mut state, &value["params"]);
+            }
+            Some("event") if value["params"]["type"].as_str() == Some("status/changed") => {
+                record_status_payload(&mut state, &value["params"]["data"]);
             }
             Some(_) if value.get("id").is_none() => return Ok(()),
             _ => return Err(ClientError::new("protocol_error", "Unexpected peer envelope")),
@@ -506,6 +518,20 @@ impl Inner {
         self.changed.send_modify(|n| *n += 1);
         Ok(())
     }
+}
+
+fn record_status_payload(state: &mut State, payload: &Value) -> bool {
+    if !matches!(payload.get("state").and_then(Value::as_str), Some("idle" | "exited")) {
+        return false;
+    }
+    let seq = payload.get("seq").and_then(Value::as_u64);
+    let duplicate = matches!((&state.latest_idle, seq), (Some((Some(prev), _, _)), Some(cur)) if cur <= *prev);
+    if duplicate {
+        return false;
+    }
+    state.idle_gen += 1;
+    state.latest_idle = Some((seq, state.idle_gen, payload.clone()));
+    true
 }
 
 async fn wait<T>(opts: &WaitOptions, operation: impl std::future::Future<Output = T>) -> Result<T> {

@@ -10,7 +10,7 @@ async fn pair()
         tokio::join!(crate::net_unix::connect(socket.to_str().unwrap(), Duration::from_secs(1)), listener.accept());
     let (read, write) = tokio::io::split(accepted.unwrap().0);
     let mut client = PeerClient::from_connection(conn.unwrap(), socket.to_string_lossy().into(), Default::default());
-    client.info = json!({"pid": 1, "name": "peer", "allowed": ["peer.notify_when_idle", "status.get"]});
+    client.info = json!({"allowed":["events.subscribe"]});
     (client, BufReader::new(read), write)
 }
 async fn read(read: &mut BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>) -> Value {
@@ -30,7 +30,7 @@ async fn mux_handles_reversed_responses_and_early_receipt_without_consuming_it()
             let calls = async {
                 tokio::join!(
                     client.status(WaitOptions::default()),
-                    client.send("hello".into(), false, false, WaitOptions::default())
+                    client.send("hello".into(), false, WaitOptions::default())
                 )
             };
             let server = async {
@@ -61,7 +61,7 @@ async fn cancelled_wait_preserves_receipt_and_late_send_is_unknown_without_retry
     tokio::task::LocalSet::new()
         .run_until(async {
             let (client, mut r, mut w) = pair().await;
-            let send = client.send("hello".into(), false, false, WaitOptions::default());
+            let send = client.send("hello".into(), false, WaitOptions::default());
             let server = async {
                 let call = read(&mut r).await;
                 write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{"id":"m","status":"held"}})).await;
@@ -89,7 +89,7 @@ async fn cancelled_wait_preserves_receipt_and_late_send_is_unknown_without_retry
             )
             .await;
             assert_eq!(client.wait_message("m", WaitOptions::default()).await.unwrap()["status"], "rejected");
-            let send = client.send("second".into(), false, false, opts);
+            let send = client.send("second".into(), false, opts);
             let server = async {
                 let call = read(&mut r).await;
                 assert_eq!(call["params"]["text"], "second");
@@ -103,19 +103,25 @@ async fn cancelled_wait_preserves_receipt_and_late_send_is_unknown_without_retry
 }
 
 #[tokio::test]
-async fn idle_notification_before_ack_is_observed_and_close_wakes_waiters() {
+async fn status_changed_notification_satisfies_wait_idle_and_close_wakes_waiters() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (client, mut r, mut w) = pair().await;
             let idle = client.wait_idle(false, WaitOptions::default());
             let server = async {
-                let call = read(&mut r).await;
-                assert_eq!(call["method"], "peer.notify_when_idle");
-                write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"exited","pid":42}})).await;
-                write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{}})).await;
+                let sub = read(&mut r).await;
+                assert_eq!(sub["method"], "events.subscribe");
+                assert_eq!(sub["params"]["include"], json!(["status/changed"]));
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}})).await;
+                let status = read(&mut r).await;
+                assert_eq!(status["method"], "status.get");
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","method":"event","params":{"type":"status/changed","data":{"state":"exited","seq":2},"seq":2}})).await;
             };
             let (idle, ()) = tokio::join!(idle, server);
-            assert_eq!(idle.unwrap()["state"], "exited");
+            let idle = idle.unwrap();
+            assert_eq!(idle["state"], "exited");
+            assert_eq!(idle["seq"], 2);
             let pending = client.status(WaitOptions { timeout: None, ..Default::default() });
             let shutdown = async {
                 let _ = read(&mut r).await;
@@ -187,7 +193,7 @@ async fn reused_message_ids_are_unknown_instead_of_reusing_an_old_receipt() {
         .run_until(async {
             let (client, mut r, mut w) = pair().await;
             for round in 0..2 {
-                let send = client.send("message".into(), false, false, WaitOptions::default());
+                let send = client.send("message".into(), false, WaitOptions::default());
                 let server = async {
                     let call = read(&mut r).await;
                     write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{"id":"reused","status":"held"}}))
@@ -206,7 +212,7 @@ async fn reused_message_ids_are_unknown_instead_of_reusing_an_old_receipt() {
 }
 
 #[tokio::test]
-async fn idle_cancel_and_prior_notification_cannot_satisfy_next_wait() {
+async fn idle_cancel_and_stale_seq_cannot_satisfy_next_wait() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (client, mut r, mut w) = pair().await;
@@ -214,30 +220,44 @@ async fn idle_cancel_and_prior_notification_cannot_satisfy_next_wait() {
             let first = client.wait_idle(false, WaitOptions { timeout: None, cancel: cancel.clone() });
             let server = async {
                 let sub = read(&mut r).await;
-                assert_eq!(sub["method"], "peer.notify_when_idle");
-                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
+                assert_eq!(sub["method"], "events.subscribe");
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}})).await;
+                let status = read(&mut r).await;
+                assert_eq!(status["method"], "status.get");
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
                 cancel.cancel();
             };
             let (cancelled, ()) = tokio::join!(first, server);
             assert_eq!(cancelled.unwrap_err().code, "cancelled");
-            write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"idle","pid":1}})).await;
-            tokio::task::yield_now().await;
+
+            // Stale `seq: 2` idle arrives while idle, then a new turn begins at `seq: 3`.
+            write(&mut w, json!({"jsonrpc":"2.0","method":"status/changed","params":{"state":"idle","seq":2}})).await;
             let next = client.wait_idle(false, WaitOptions::default());
             let server = async {
-                let sub = read(&mut r).await;
-                assert_eq!(sub["method"], "peer.notify_when_idle");
-                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
-                write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"idle","pid":2}})).await;
+                let status = read(&mut r).await;
+                assert_eq!(status["method"], "status.get");
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":3}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","method":"event","params":{"type":"status/changed","data":{"state":"idle","seq":4},"seq":4}})).await;
             };
             let (next, ()) = tokio::join!(next, server);
-            assert_eq!(next.unwrap()["pid"], 2);
+            assert_eq!(next.unwrap()["seq"], 4);
+
+            // `current_or_next = true` returns the idle snapshot immediately without waiting for another event.
+            let immediate = client.wait_idle(true, WaitOptions::default());
+            let server = async {
+                let status = read(&mut r).await;
+                assert_eq!(status["method"], "status.get");
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"idle","seq":4}})).await;
+            };
+            let (immediate, ()) = tokio::join!(immediate, server);
+            assert_eq!(immediate.unwrap()["seq"], 4);
             client.close().await;
         })
         .await;
 }
 
 #[tokio::test]
-async fn dropped_idle_future_and_disconnect_closes_client() {
+async fn dropped_idle_future_and_remote_disconnect_wake_and_close_client() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (client, mut r, mut w) = pair().await;
@@ -247,12 +267,26 @@ async fn dropped_idle_future_and_disconnect_closes_client() {
             );
             let server = async {
                 let sub = read(&mut r).await;
-                assert_eq!(sub["method"], "peer.notify_when_idle");
-                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
-                drop(w);
+                write(
+                    &mut w,
+                    json!({"jsonrpc":"2.0","id":sub["id"],"result":{"mode":"live","sessionEpoch":"e1","seq":1}}),
+                )
+                .await;
+                let status = read(&mut r).await;
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":1}})).await;
             };
             let (dropped, ()) = tokio::join!(dropped, server);
             assert!(dropped.is_err());
+
+            // Dropping the server write half during a wait terminates `wait_idle` cleanly.
+            let waiting = client.wait_idle(false, WaitOptions::default());
+            let disconnect = async {
+                let status = read(&mut r).await;
+                write(&mut w, json!({"jsonrpc":"2.0","id":status["id"],"result":{"state":"working","seq":2}})).await;
+                drop(w);
+            };
+            let (res, ()) = tokio::join!(waiting, disconnect);
+            assert!(res.is_err());
             client.close().await;
             assert!(client.is_closed());
         })
@@ -264,12 +298,13 @@ async fn queue_only_requires_advertised_delivery_capability() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (mut client, mut r, mut w) = pair().await;
-            let err = client.send("queued".into(), false, true, WaitOptions::default()).await.unwrap_err();
+            let err = client.send("queued".into(), true, WaitOptions::default()).await.unwrap_err();
             assert_eq!(err.code, "unsupported");
             client.info["deliveryModes"] = json!(["trigger_turn", "queue_only"]);
-            let send = client.send("queued".into(), false, true, WaitOptions::default());
+            let send = client.send("queued".into(), true, WaitOptions::default());
             let server = async {
                 let call = read(&mut r).await;
+                assert!(call["params"].get("notifyWhenIdle").is_none(), "notifyWhenIdle must not be sent: {call}");
                 assert_eq!(call["params"]["queueOnly"], true);
                 write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{"id":"q1","status":"held"}})).await;
             };

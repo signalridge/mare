@@ -39,20 +39,16 @@ use mare_protocol::{self as proto, Message, RequestId, methods};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
-mod custom_messages;
 mod dispatch;
 mod envelope;
 mod forward_approvals;
 mod forward_ui;
-mod history;
 mod host_tools;
 mod inbound;
 mod mcp;
 mod options;
 mod packages;
-mod peer_client;
 mod providers;
-mod records;
 #[cfg(test)]
 #[path = "rpc_harness_tests.rs"]
 pub(in crate::rpc) mod rpc_harness;
@@ -61,7 +57,6 @@ mod services;
 mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
-mod web;
 
 pub use serve::{run, serve, serve_peer};
 
@@ -206,10 +201,7 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
-    idle_waiters: Cell<u32>,
-    peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
-    /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
+    /// current session id tracked by request handlers (`initialize`, `session.create`, `session.load`)
     session_id: RefCell<Option<String>>,
 }
 
@@ -248,7 +240,7 @@ fn event_selected_for_config(
     name: &str,
 ) -> bool {
     let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-    let allowed = access::events_stream_allowed_in(primary, &cfg);
+    let allowed = access::event_allowed_in(primary, &cfg, name);
     drop(cfg);
     // A peer's `include` narrows, never widens: it only ever selects external (protocol or
     // `expose = "both"`) events.
@@ -574,10 +566,6 @@ impl Conn {
             }
             let _ = p.reply.send(Err(error.clone()));
         }
-    }
-
-    async fn call(&self, method: &str, params: J) -> Option<J> {
-        self.call_with_timeout(method, params, Some(self.timeout.get())).await
     }
 
     /// Human approval has no default timeout; disconnect and cancellation still end the wait.
@@ -907,28 +895,6 @@ pub(crate) async fn call_service_scoped(
         Ok(res) => res.map_err(failure),
         Err(_) => Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled"))),
     }
-}
-
-/// A session operation that commits (switch, fork, archive, delete, transition). The request
-/// may cancel it only before it starts: once started it runs in the session's own writer and
-/// finishes regardless, so the reply reports what actually happened instead of `cancelled`
-/// (M8-CG #1). A request cancelled before the start is refused as before.
-pub(crate) async fn call_service_committing(
-    host: &Host,
-    service: &str,
-    method: &str,
-    args: Vec<J>,
-) -> Result<J, proto::RpcError> {
-    if request_cancel().is_cancelled() {
-        return Err(proto::RpcError::core(proto::ErrorCode::Cancelled, format!("`{service}.{method}` cancelled")));
-    }
-    call_service(host, service, method, args).await.map_err(failure)
-}
-
-/// After a committed switch: the session that is now active, read without a cancellation race.
-pub(crate) async fn committed_session_info(host: &Host) -> Result<J, proto::RpcError> {
-    let info = call_service(host, "session", "info", vec![]).await.map_err(failure)?;
-    Ok(wire_session_json(host, info))
 }
 
 fn ok() -> J {

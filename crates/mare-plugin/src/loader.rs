@@ -25,6 +25,7 @@ macro_rules! builtins {
             "provider-google",
             "provider-opencode-go",
             "session",
+            "conversations",
             "query",
             "query-disk",
             "context",

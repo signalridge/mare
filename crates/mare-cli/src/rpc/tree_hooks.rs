@@ -37,7 +37,7 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         if conn.is_owner() {
             return None;
         }
-        if !conn.allowed("hooks.subscribe") {
+        if !super::services::permits(&conn, "hooks", "subscribe") {
             return Some("hooks.subscribe is no longer granted to this peer".into());
         }
         if !conn.host.kernel.is_public_declared_event(event) {

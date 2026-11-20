@@ -220,7 +220,8 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     assert_eq!(state["result"]["queued"], 1, "disconnect must retain the accepted durable input: {state}");
     let delivered = rpc.call_raw("prompt", json!({"text":"deliver pending","wait":true}), |_| json!(null));
     assert!(delivered["error"].is_null(), "{delivered}");
-    let messages = rpc.call_raw("session.messages", json!({}), |_| json!(null));
+    let sid = state["result"]["session_id"].as_str().unwrap().to_string();
+    let messages = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
     let body = messages.to_string();
     assert!(body.contains("queued disconnect bytes") && body.contains("AQIDBA=="), "{messages}");
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));

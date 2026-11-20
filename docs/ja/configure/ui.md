@@ -142,7 +142,7 @@ mare.plugin("statusline", {
 })
 ```
 
-`layout` は別の配置を選びます。`classic` (既定)、`codex`、`kimi`、`combined` です。`layout_opts` はその個々の要素を上書きし、`looks` は独自の配置を定義します。
+`layout` は別の配置を選びます。`combined` (既定)、`classic`、`codex`、`kimi` です。`layout_opts` はその個々の要素を上書きし、`looks` は独自の配置を定義します。
 
 ```lua
 mare.plugin("statusline", {
@@ -168,7 +168,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 | `border` | `rounded` (既定)、`single`、`double`、`thick`、`hidden` | パネルとポップアップの枠線。 |
 | `icons` | `nerd`、`unicode`、`ascii` | アイコンセット。未設定の場合はターミナルから検出されます。 |
 | `prompt` | 文字列、既定は `❯` | 入力プロンプトの記号。 |
-| `ambiwidth` | `single`、`double` | 東アジアの曖昧幅文字の幅。Vim と同様。 |
+| `terminal.ambiwidth` | `single`、`double` | 東アジアの曖昧幅文字の幅。Vim と同様。 |
 | `spinner` | グリフのリスト、または `{ frames = {...}, still = "•" }` | スピナーのグリフ。 |
 | `working_indicator` | `spinner`、`codex`、`cc`、`kimi`、`combined`、`shimmer`、`pulse`、`dots`、またはテーブル | 作業中の行。 |
 | `markdown` | `{ glyphs = {...}, code_line_numbers = false }` | Markdown の描画。 |

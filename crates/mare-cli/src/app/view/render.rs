@@ -43,7 +43,8 @@ impl App {
             return None;
         }
         let chain = self.current_editor_chain();
-        let key = *self.keymap.hint("background", &chain).first()?;
+        let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
+        let key = *self.keymap.hint("background", &chain_refs).first()?;
         Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
         } else {
@@ -340,104 +341,145 @@ impl App {
         stream_end
     }
 
-    /// Working indicator: "esc to interrupt"; once interrupted and until it has stopped, how to
-    /// force the stop instead (SPEC §6.8.1). Returns its row so notification cards never cover it.
+    /// Working indicator: rendered through the single Lua component path `mare.ui.Working:render`
+    /// (covering both active work and the `stopping` state, SPEC §6.8.1 / M9-U9), falling back to
+    /// the generic U3 `Fallback::Lines` text structure if Lua returns `nil` or errors.
+    /// Returns its row so notification cards never cover it.
     fn append_working_indicator(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, frame: usize) -> Option<usize> {
-        let working_row = (self.stopping() || self.working.is_some()).then_some(live.len());
-        if self.stopping() {
-            live.push(Line::new(vec![
-                Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
-                Span::styled(STOP_HINT, theme.fg("dim")),
-            ]));
-        } else if let Some((label, detail, started, background)) = &self.working {
-            let secs = started.elapsed().as_secs();
-            let bg = self.background_hint(*background);
-            // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
-            // the built-in line
-            let still = frame == STATIC_FRAME;
-            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), still, theme) {
-                live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
+        let stopping = self.stopping();
+        if !stopping && self.working.is_none() {
+            return None;
+        }
+        let working_row = live.len();
+        let (label, detail, secs, bg) = match &self.working {
+            Some((l, d, started, background)) => {
+                (l.as_str(), d.as_deref(), started.elapsed().as_secs(), self.background_hint(*background))
+            }
+            None => ("Stopping", None, 0, None),
+        };
+        let still = frame == STATIC_FRAME;
+        if let Some(n) = self.working_node(label, detail, secs, bg.as_slice(), still, stopping, theme) {
+            live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
+        } else {
+            let text = if stopping {
+                STOP_HINT.to_string()
             } else {
-                let mut l = Line::new(vec![
-                    Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
-                    Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
-                ]);
                 let mut extra = vec![format!("{secs}s")];
                 if let Some(d) = detail {
-                    extra.push(d.clone());
+                    extra.push(d.to_string());
                 }
                 extra.push("esc to interrupt".into());
                 if let Some(h) = bg {
                     extra.push(h);
                 }
-                l.push(Span::styled(format!(" ({})", extra.join(" · ")), theme.fg("dim")));
-                live.push(l);
-            }
+                format!("{label}… ({})", extra.join(" · "))
+            };
+            let fb = mare_tui::fallback::Fallback::lines(vec![Line::raw(text)]);
+            live.extend(mare_tui::fallback::render(&fb, w, theme).into_iter().take(1));
         }
-        working_row
+        Some(working_row)
     }
 
-    /// Completion popup: a rounded list with icons, file-type colors (Yazi cmp).
+    /// Completion popup: Lua `mare.ui.CompletionPopup:render(p)` with generic `Fallback::Frame` + `Fallback::Lines`.
     fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, max_height: Option<usize>) {
         let Some(c) = &self.completion.popup else {
+            *self.component_caches.completion_popup.borrow_mut() = None;
             return;
         };
         if c.items.is_empty() {
             return;
         }
         let cw = w.min(72);
-        let rows: Vec<Line> = c
+        let cap = max_height.map(|mh| mh.saturating_sub(2).max(1)).unwrap_or(10);
+        let height = c.items.len().min(10).min(cap);
+        let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
+        let files = c.items.first().is_some_and(|i| i.insert.starts_with('@') || i.label.contains('/'));
+        let title = if commands {
+            "Commands"
+        } else if files {
+            "Files"
+        } else {
+            "Completions"
+        };
+        let items_json: Vec<serde_json::Value> = c
             .items
             .iter()
             .map(|it| {
-                let mut l = Line::new(vec![]);
-                if let Some(ic) = &it.icon {
-                    l.push(Span::styled(
-                        format!("{ic} "),
-                        it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default(),
-                    ));
-                }
-                let st = it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default();
-                l.push(Span::styled(it.label.clone(), st));
-                if let Some(h) = &it.hint {
-                    l.push(Span::styled(format!(" {h}"), theme.fg("MareHint")));
-                }
+                serde_json::json!({
+                    "label": it.label,
+                    "detail": it.detail,
+                    "hint": it.hint,
+                    "icon": it.icon,
+                    "style": it.style,
+                })
+            })
+            .collect();
+        if let Some(boxed) = self.completion_popup_lines(
+            title,
+            commands,
+            &items_json,
+            c.selected,
+            cw,
+            height,
+            max_height,
+            theme,
+            STATIC_FRAME,
+        ) {
+            live.extend(boxed);
+            return;
+        }
+        let fb_lines: Vec<Line> = c
+            .items
+            .iter()
+            .enumerate()
+            .skip(c.selected.saturating_sub(height.saturating_sub(1)))
+            .take(height)
+            .map(|(i, it)| {
+                let marker = if i == c.selected {
+                    mare_tui::fallback::Fallback::CHOICE_MARKER
+                } else {
+                    mare_tui::fallback::Fallback::CHOICE_PAD
+                };
+                let style = if i == c.selected { theme.style("MareSelection").bold().reverse() } else { Style::new() };
+                let mut l = Line::new(vec![Span::styled(format!("{marker}{}", it.label), style)]);
                 if let Some(d) = &it.detail {
-                    // item descriptions are muted (dim is for hints, placeholders, versions)
                     l.push(Span::styled(format!("  {d}"), theme.fg("muted")));
                 }
                 l
             })
             .collect();
-        let cap = max_height.map(|mh| mh.saturating_sub(2).max(1)).unwrap_or(10);
-        let height = rows.len().min(10).min(cap);
-        let (list, scroll) = frame::list_rows(&rows, Some(c.selected), true, height, cw - 4, theme);
-        let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareBorder"));
-        let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
-        o.title = vec![Span::styled(if commands { "Commands" } else { "Files" }, theme.style("MareTitle"))];
-        o.footer = Some(format!("{} of {}", c.selected + 1, c.items.len()));
-        o.scroll = Some(scroll);
-        o.scrollbar_style = theme.style("MareScrollbar");
-        let mut boxed = frame::boxed(&list, cw, &o);
+        let fb = mare_tui::fallback::Fallback::frame(
+            vec![Span::styled(title, theme.style("MareTitle"))],
+            "MareBorder",
+            vec![mare_tui::fallback::Fallback::lines(fb_lines)],
+        );
+        let mut boxed = mare_tui::fallback::render(&fb, cw, theme);
         if let Some(mh) = max_height {
             boxed.truncate(mh);
         }
         live.extend(boxed);
     }
 
-    /// Which-key popup: continuations of the pending prefix (Yazi `which`).
+    /// Which-key popup: Lua `mare.ui.WhichKey:render(p)` with `Fallback::Frame` + `Fallback::Lines`.
     pub(in crate::app) fn which_key_box(
         &self,
         w: usize,
         theme: &Theme,
-        set: frame::BorderSet,
+        _set: frame::BorderSet,
     ) -> Option<(Vec<Line>, usize)> {
         if self.modal.is_some() {
             return None;
         }
-        let (p, focus) = self.pending_prefix.as_ref()?;
+        let Some((p, focus)) = self.pending_prefix.as_ref() else {
+            *self.component_caches.which_key.borrow_mut() = None;
+            return None;
+        };
+        let ed_chain;
         let chain: Vec<&str> = match focus {
-            KeyFocus::Editor => self.current_editor_chain(),
+            KeyFocus::Editor => {
+                ed_chain = self.current_editor_chain();
+                ed_chain.iter().map(String::as_str).collect()
+            }
             KeyFocus::Transcript => self.transcript_chain(),
             KeyFocus::Select => vec!["select"],
         };
@@ -448,6 +490,10 @@ impl App {
             .into_iter()
             .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a)))
             .collect();
+        let pop_w = w.saturating_sub(4).clamp(20, 48);
+        if let Some(res) = self.which_key_lines(p, &next, pop_w, theme, STATIC_FRAME) {
+            return Some(res);
+        }
         let rows: Vec<Line> = next
             .iter()
             .map(|(k, a)| {
@@ -460,10 +506,12 @@ impl App {
                 ])
             })
             .collect();
-        let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-        o.title = vec![Span::styled(p.clone(), theme.style("MareTitle"))];
-        let pop_w = w.saturating_sub(4).clamp(20, 48);
-        Some((frame::boxed(&rows, pop_w, &o), pop_w))
+        let fb = mare_tui::fallback::Fallback::frame(
+            vec![Span::styled(p.clone(), theme.style("MareTitle"))],
+            "MareBorderActive",
+            vec![mare_tui::fallback::Fallback::lines(rows)],
+        );
+        Some((mare_tui::fallback::render(&fb, pop_w, theme), pop_w))
     }
 
     fn append_editor(&self, w: usize, theme: &Theme, max_height: Option<usize>) -> (Vec<Line>, (usize, usize)) {
@@ -476,32 +524,45 @@ impl App {
         };
         // shell mode (SPEC §6.8, Claude Code bash mode; the look comes from the plugin that owns
         // it): `!` on an empty input enters it; the marks become the prompt (`! ` / `!! `)
-        let shell = self.editor.shell_level();
+        let shell = self.ed().shell_level();
         let style = self.shell_style.as_ref().filter(|_| shell > 0);
         let placeholder = match style {
             None => placeholder,
             Some(s) if shell == 1 => s.placeholder.clone(),
             Some(s) => s.private_placeholder.clone(),
         };
+        let prompt =
+            if style.is_some() { format!("{} ", "!".repeat(shell as usize)) } else { self.editor_prompt.clone() };
+        let border_color = match style {
+            Some(s) => s.border.clone(),
+            None => self.editor_border.clone(),
+        };
+        let chrome = self.editor_chrome_opts(
+            &prompt,
+            &placeholder,
+            border_color.as_deref(),
+            shell,
+            self.working.is_some(),
+            self.ed().is_empty(),
+        );
         let content_max = match max_height {
             Some(mh) if mh >= 3 => mh - 2,
             Some(_) => 1,
             None => (self.height / 3).max(3),
         };
+        let (prompt, placeholder, border_color, prompt_style, placeholder_style) = match chrome {
+            Some(c) => (c.prompt, c.placeholder, c.border, c.prompt_style, c.placeholder_style),
+            None => (prompt, placeholder, border_color, None, None),
+        };
         let opts = EditorRenderOpts {
-            prompt: if style.is_some() {
-                format!("{} ", "!".repeat(shell as usize))
-            } else {
-                self.editor_prompt.clone()
-            },
+            prompt,
             placeholder,
             max_height: content_max,
-            border_color: match style {
-                Some(s) => s.border.clone(),
-                None => self.editor_border.clone(),
-            },
+            border_color,
+            prompt_style,
+            placeholder_style,
         };
-        let mut r = self.editor.render(w, theme, &opts);
+        let mut r = self.ed().render(w, theme, &opts);
         let mut cr = r.cursor.0 as usize;
         let cc = r.cursor.1 as usize;
         if let Some(mh) = max_height
@@ -549,7 +610,16 @@ impl App {
         let mut cards: Vec<(usize, Line)> = vec![];
         for (text, level, _) in self.notices.iter().rev() {
             let is_first = self.notices.is_first_card(text);
-            let (x, card) = build_notice_card(text, level, is_first, w, cw, theme, set);
+            let (style, name, icon_key) = alert_style_keys(level);
+            let icon = icon_for(theme, icon_key);
+            let (card_w, max_rows) = box_fit_metrics(text, is_first, w, cw);
+            let (x, card) = if let Some(lines) =
+                self.notice_card_lines(text, level, icon, name, style, is_first, card_w, max_rows, theme, STATIC_FRAME)
+            {
+                (w.saturating_sub(card_w), lines)
+            } else {
+                build_notice_card(text, level, is_first, w, cw, theme, set)
+            };
             let covers = x < w / 2;
             if budget.is_some_and(|b| cards.len() + card.len() > b)
                 || covers && covering_budget.is_some_and(|b| cards.len() + card.len() > b)
@@ -620,7 +690,7 @@ impl App {
         let mut right: Vec<Span> = vec![];
         // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
-        for ((align, _, _), seg) in &self.status {
+        for ((align, _, _, _), seg) in &self.status {
             let (n, keep) = (&seg.node, seg.keep);
             if drop_non_keep && !keep {
                 continue;
@@ -729,21 +799,19 @@ fn overlay_popup(
     Some(top)
 }
 
-pub(super) fn build_notice_card(
-    text: &str,
-    level: &str,
-    is_first: bool,
-    w: usize,
-    cw: usize,
-    theme: &Theme,
-    set: frame::BorderSet,
-) -> (usize, Vec<Line>) {
-    let (style, name, icon) = match level {
-        "error" => ("MareNotifyError", "Error", icon_for(theme, "error")),
-        "warning" | "warn" => ("MareNotifyWarn", "Warning", icon_for(theme, "warn")),
-        _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, icon_for(theme, "info")),
-    };
+fn alert_style_keys(level: &str) -> (&'static str, &'static str, &'static str) {
+    match level {
+        "error" => ("MareNotifyError", "Error", "error"),
+        "warning" | "warn" => ("MareNotifyWarn", "Warning", "warn"),
+        _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, "info"),
+    }
+}
+
+fn box_fit_metrics(text: &str, is_first: bool, w: usize, cw: usize) -> (usize, usize) {
     let cw = cw.max(6);
+    if !(is_first && text.contains('\n')) {
+        return (cw, 5);
+    }
     let body_at = |cw: usize| {
         let inner = cw.saturating_sub(4).max(1);
         let mut body = vec![];
@@ -752,23 +820,41 @@ pub(super) fn build_notice_card(
         }
         body
     };
+    let first = text.lines().next().unwrap_or_default();
+    let max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().clamp(1, 5);
     let mut card_w = cw;
     let mut body = body_at(cw);
-    let mut max_rows = 5;
-    if is_first && text.contains('\n') {
-        // the first-run card with extra lines (the Windows network caveat and terminal hint) is
-        // never taller than its first line alone: it widens instead, so a first launch doesn't
-        // push the conversation into the scrollback
-        let first = text.lines().next().unwrap_or_default();
-        max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().clamp(1, 5);
-        while body.len() > max_rows && card_w < w {
-            card_w = (card_w + 4).min(w);
-            body = body_at(card_w);
-        }
+    while body.len() > max_rows && card_w < w {
+        card_w = (card_w + 4).min(w);
+        body = body_at(card_w);
+    }
+    (card_w, max_rows)
+}
+
+pub(super) fn build_notice_card(
+    text: &str,
+    level: &str,
+    is_first: bool,
+    w: usize,
+    cw: usize,
+    theme: &Theme,
+    _set: frame::BorderSet,
+) -> (usize, Vec<Line>) {
+    let (style, name, icon_key) = alert_style_keys(level);
+    let icon = icon_for(theme, icon_key);
+    let cw = cw.max(6);
+    let (card_w, max_rows) = box_fit_metrics(text, is_first, w, cw);
+    let inner = card_w.saturating_sub(4).max(1);
+    let mut body = vec![];
+    for part in text.lines().take(4) {
+        body.extend(wrap_line(&Line::raw(expand_tabs(part)), inner));
     }
     body.truncate(max_rows);
-    let mut o = frame::BoxOpts::new(set, theme.style(style));
-    o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
+    let fb = mare_tui::fallback::Fallback::frame(
+        vec![Span::styled(format!("{icon} {name}"), theme.style(style))],
+        style,
+        vec![mare_tui::fallback::Fallback::lines(body)],
+    );
     let x = w.saturating_sub(card_w);
-    (x, frame::boxed(&body, card_w, &o))
+    (x, mare_tui::fallback::render(&fb, card_w, theme))
 }

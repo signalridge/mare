@@ -40,6 +40,10 @@ local markdown_snapshot = {
 	},
 	additionalProperties = false,
 }
+local markdown_surface = {
+	type = "string",
+	enum = { "user", "assistant", "assistant-thinking", "custom", "summary", "changelog" },
+}
 local markdown_presenter = object({
 	language = string,
 	preview = boolean,
@@ -217,10 +221,7 @@ return {
 				access = "peer",
 				params = object({
 					text = string,
-					message_type = {
-						type = "string",
-						enum = { "user", "assistant", "assistant-thinking", "custom", "summary", "changelog" },
-					},
+					message_type = markdown_surface,
 					is_streaming = boolean,
 					available_width = integer,
 					message_id = string,
@@ -229,6 +230,57 @@ return {
 				order = { "text", "..." },
 				result = object({ text = string }, { "text" }),
 			},
+			register_entry_renderer = {
+				doc = "Register a display-only custom entry renderer owned by the caller.",
+				expose = "both",
+				access = "peer",
+				registration = true,
+				params = object({
+					kind = { type = "string", minLength = 1 },
+				}, { "kind" }),
+				order = { "kind", "..." },
+				callbacks = {
+					render = {
+						type = "fun(entry: table, opts?: { expanded?: boolean }): mare.Node",
+						params = object({
+							kind = string,
+							entry = { type = "object", additionalProperties = true },
+							expanded = boolean,
+						}, { "kind", "entry", "expanded" }),
+						order = { "kind", "entry", "expanded" },
+						result = { type = "object", properties = { node = {} }, additionalProperties = false },
+					},
+					compact = "fun(entry: table, opts?: { expanded?: boolean }): mare.Node",
+					expanded = "fun(entry: table, opts?: { expanded?: boolean }): mare.Node",
+				},
+			},
+			register_markdown_transform = {
+				doc = "Register a Markdown transformer for selected message surfaces, owned by the caller.",
+				expose = "both",
+				access = "peer",
+				registration = true,
+				params = object({
+					message_types = { type = "array", items = markdown_surface },
+				}),
+				order = { "..." },
+				callbacks = {
+					transform = {
+						type = "fun(text: string, ctx?: mare.MarkdownTransformContext): string|{ text: string }",
+						params = object({
+							text = string,
+							context = object({
+								message_type = markdown_surface,
+								is_streaming = boolean,
+								available_width = integer,
+								message_id = string,
+								timestamp = integer,
+							}),
+						}, { "text" }),
+						order = { "text", "context" },
+						result = object({ text = string }, { "text" }),
+					},
+				},
+			},
 			-- Lua-only UI service methods (until later API6 batches).
 			widget = {},
 			status = {},
@@ -236,8 +288,6 @@ return {
 			key = {},
 			action = {},
 			context = {},
-			entry_renderer = { access = "peer" },
-			markdown_transform = { access = "peer" },
 			handler = {},
 			card = { optional = true },
 			renderer = { optional = true },
@@ -247,8 +297,17 @@ return {
 			markdown_presenter = { optional = true },
 			editor = { optional = true },
 			set_editor = { optional = true },
+			get_editor = { optional = true },
+			editor_state = { optional = true },
+			editor_cursor = { optional = true },
+			set_editor_cursor = { optional = true },
+			editor_selection = { optional = true },
+			set_editor_selection = { optional = true },
+			editor_insert = { optional = true },
+			editor_replace = { optional = true },
 			editor_hint = { optional = true },
 			editor_config = { optional = true },
+			completion_register = { optional = true },
 			questions = { optional = true },
 			notify = { optional = true },
 			select = { optional = true },

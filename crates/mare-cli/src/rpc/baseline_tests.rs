@@ -397,7 +397,7 @@ async fn baseline_supersede_disconnect_release_and_wire_projection() {
                 config: json!({
                     "model": "faux/echo",
                     "plugins": { "permissions": { "enabled": false } },
-                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.new"] }
+                    "peer": { "allow": ["events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.create"] }
                 }),
                 load_init: false,
                 project_trusted: false,
@@ -493,8 +493,8 @@ async fn baseline_supersede_disconnect_release_and_wire_projection() {
             let rel_after_close: i64 = host.kernel.lua().load("return _G.__baseline_release_calls").eval().unwrap();
             assert_eq!(rel_after_close, 2, "disconnecting peer must release unread baseline parts");
 
-            // session.new works cleanly for peer after switch.
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            // session.create works cleanly for peer after switch.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
             assert!(sn.get("error").is_none(), "{sn}");
 
@@ -640,7 +640,7 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 .admit_json("notice", json!({"level":"info","text":"s1-unread"}))
                 .await
                 .unwrap();
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let (sn, _) = read_reply_and_pre(&mut cr1, 2).await;
             assert!(sn.get("error").is_none(), "{sn}");
             {
@@ -666,15 +666,15 @@ async fn reanchor_with_baseline_does_not_leak_new_session_into_lagged_old_sessio
                 assert_ne!(msg["method"], "lagged", "inactive Exact(s1) cursor must not emit orphan lagged: {msg}");
             }
 
-            // Switch host back to `s1` via `session.resume { subscribe: false }`: the kept `Exact(s1)`
+            // Switch host back to `s1` via `session.load { subscribe: false }`: the kept `Exact(s1)`
             // cursor (moved to tail on inactive lag) must still receive newly emitted `s1` events!
             rpc_send(
                 &mut cw1,
-                json!({"jsonrpc":"2.0","id":3,"method":"session.resume","params":{"session":s1_id,"subscribe":false}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"session.load","params":{"session_id":s1_id,"subscribe":false}}),
             )
             .await;
             let (res_s1, _) = read_reply_and_pre(&mut cr1, 3).await;
-            assert!(res_s1.get("error").is_none(), "session.resume back to s1 failed: {res_s1}");
+            assert!(res_s1.get("error").is_none(), "session.load back to s1 failed: {res_s1}");
             host.kernel
                 .event_log()
                 .admit_json("notice", json!({"level":"info","text":"s1-resumed-after-lag"}))

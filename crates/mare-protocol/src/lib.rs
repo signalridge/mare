@@ -49,7 +49,9 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-pub use schema::{protocol_components, schema, schema_text, validate_schema_at};
+pub use schema::{
+    MethodAccess, method_access, protocol_components, protocol_methods, schema, schema_text, validate_schema_at,
+};
 mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
@@ -67,18 +69,7 @@ pub use options::*;
 pub mod content;
 
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
-/// History search, event reading, and lineage tracing wire contracts.
-pub mod history;
-/// Custom message / session entry / Markdown transform wire types (C10).
-pub mod message;
-/// Outbound peer-client resources and idle subscriptions.
-pub mod peer_client;
 pub mod services;
-pub use message::*;
-
-pub use peer_client::*;
-
-pub use history::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
@@ -86,17 +77,10 @@ pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
 pub mod outcome;
-/// Session-owned custom records.
-pub mod records;
 /// Message components shared by session records and public payloads (M5 R1).
 pub mod session_records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
-pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};
-pub mod web;
-pub use web::*;
-/// Session transition wire types.
-pub mod mutation;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "3.0";
@@ -362,16 +346,6 @@ pub mod methods {
     /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
     pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
-    pub const SESSION_NEW: &str = "session.new";
-    pub const SESSION_RESUME: &str = "session.resume";
-    pub const SESSION_FORK: &str = "session.fork";
-    pub const SESSION_SEARCH_SESSIONS: &str = "session.search_sessions";
-    pub const SESSION_SEARCH_EVENTS: &str = "session.search_events";
-    pub const SESSION_READ_EVENT: &str = "session.read_event";
-    pub const SESSION_TRACE_SESSION: &str = "session.trace_session";
-    pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
-    pub const SESSION_TRANSITION: &str = "session.transition";
-    pub const SESSION_REWIND: &str = "session.rewind";
     pub const WORKSPACE_GET: &str = "workspace.get";
     pub const WORKSPACE_SET_TRUST: &str = "workspace.set_trust";
     pub const PROMPT: &str = "prompt";
@@ -390,39 +364,16 @@ pub mod methods {
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
-    /// read the conversation of the current session (pi `get_messages`)
-    pub const SESSION_MESSAGES: &str = "session.messages";
-    /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
-    pub const SESSION_ENTRIES: &str = "session.entries";
-    /// write a session-owned custom record (optionally with durable sync)
-    pub const SESSION_RECORD: &str = "session.record";
-    /// read custom records of a given kind for the expected session owner
-    pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
     /// list registered extension CLI flags and their resolved values
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
-    pub const WEB_REGISTER: &str = "web.register";
-    /// register a host renderer for a display-only custom entry kind
-    pub const ENTRY_RENDERER: &str = "entry.renderer";
-    /// register a host Markdown transformer for selected UI surfaces
-    pub const MARKDOWN_REGISTER_TRANSFORM: &str = "markdown.register_transform";
     /// peer socket (SPEC §5.11): who this session is
-    pub const PEER_CLIENT_LIST: &str = "peer.client_list";
-    pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
-    pub const PEER_CLIENT_INFO: &str = "peer.client_info";
-    pub const PEER_CLIENT_STATUS: &str = "peer.client_status";
-    pub const PEER_CLIENT_SEND: &str = "peer.client_send";
-    pub const PEER_CLIENT_WAIT_MESSAGE: &str = "peer.client_wait_message";
-    pub const PEER_CLIENT_WAIT_IDLE: &str = "peer.client_wait_idle";
-    pub const PEER_CLIENT_CLOSE: &str = "peer.client_close";
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
-    /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
-    pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
@@ -442,8 +393,8 @@ pub mod methods {
     pub const UI_EDITOR_CONFIG: &str = "ui.editor_config";
     pub const UI_WIDGET: &str = "ui.widget";
     pub const UI_STATUS: &str = "ui.status";
-    /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
-    pub const PEER_IDLE: &str = "peer.idle";
+    /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
+    pub const STATUS_CHANGED: &str = "status/changed";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
@@ -543,27 +494,6 @@ pub struct ServerCapabilities {
 }
 
 // ---------------------------------------------------------------------------
-// sessions
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionNewParams {
-    /// subscribe this RPC connection to the created session's events (default: true; pass false to opt out)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscribe: Option<bool>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionResumeParams {
-    /// session file path, or a session id (prefix)
-    pub session: String,
-    /// subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscribe: Option<bool>,
-}
-
 /// Connection registration / subscription scope (`SPEC §5.13.1` #3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -817,9 +747,6 @@ pub struct PeerMessageParams {
     #[serde(default)]
     pub from: PeerRef,
     pub text: String,
-    /// also send one `peer.idle` notification on this connection the next time the receiver goes idle
-    #[serde(default)]
-    pub notify_when_idle: bool,
     /// enqueue the message without waking an idle receiver
     #[serde(default)]
     pub queue_only: bool,
@@ -849,17 +776,6 @@ pub struct PeerMessageStatus {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-}
-
-/// `peer.idle` notification (mare → peer).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerIdleParams {
-    pub pid: u32,
-    #[serde(default)]
-    pub name: Option<String>,
-    /// "idle" | "exited"
-    pub state: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -1293,6 +1209,40 @@ pub struct UiQuestionsResult {
     pub note: Option<String>,
 }
 
+/// `status/changed` (mare → host): the unified agent state of SPEC §5.10.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusParams {
+    /// idle | working | blocked
+    pub state: String,
+    /// what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?")
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub session: StatusSession,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// strictly increasing; drop updates with a lower seq than the last one seen
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSession {
+    #[serde(default)]
+    pub id: Option<String>,
+    /// the session JSONL file
+    #[serde(default)]
+    pub path: Option<String>,
+    /// argv that resumes this session, e.g. ["mare", "-r", "<id>"]
+    #[serde(default)]
+    pub resume: Option<Vec<String>>,
+}
+
 // ---------------------------------------------------------------------------
 // schema
 // ---------------------------------------------------------------------------
@@ -1454,22 +1404,6 @@ pub struct ApprovalRequestResult {
     /// shown to the model when denied
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionMessagesResult {
-    /// the model-visible conversation (messages after the latest compaction)
-    pub messages: Vec<Value>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionEntriesResult {
-    /// every entry of the session file in order (tree: `id` / `parent`)
-    pub entries: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leaf: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

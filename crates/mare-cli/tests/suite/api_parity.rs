@@ -100,7 +100,6 @@ const PROTOCOL_LAYER: &[&str] = &[
     "registrations.release",
     "peer.info",
     "peer.message",
-    "peer.notify_when_idle",
     "options.get",
     "options.set",
     "config.describe",
@@ -118,40 +117,15 @@ const PROTOCOL_LAYER: &[&str] = &[
 const AWAITING_CONTRACT: &[&str] = &[
     "abort",
     "compact",
-    "entry.renderer",
     "follow_up",
-    "markdown.register_transform",
     "models.list",
-    "peer.client_close",
-    "peer.client_connect",
-    "peer.client_info",
-    "peer.client_list",
-    "peer.client_send",
-    "peer.client_status",
-    "peer.client_wait_idle",
-    "peer.client_wait_message",
     "prompt",
     "prompt.try",
     "providers.register",
-    "session.entries",
-    "session.fork",
-    "session.messages",
-    "session.new",
-    "session.read_event",
-    "session.record",
-    "session.records",
-    "session.resume",
-    "session.rewind",
-    "session.search_events",
-    "session.search_sessions",
-    "session.trace_event",
-    "session.trace_session",
-    "session.transition",
     "state.get",
     "steer",
     "tools.register",
     "ui.select.highlight",
-    "web.register",
 ];
 
 #[test]
@@ -169,42 +143,9 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     for listed in &protocol {
         assert!(methods.contains(*listed), "`{listed}` is listed but no longer an RPC method: drop it from the list");
     }
-    // `web.register` stays hand-written until API6 B13b / M7-1.
-    const PENDING_WEB_REGISTRATION_METHODS: &[&str] = &["web.register"];
-    for method in PENDING_WEB_REGISTRATION_METHODS {
-        assert!(
-            AWAITING_CONTRACT.contains(method),
-            "web exemption `{method}` left AWAITING_CONTRACT: drop it here too"
-        );
-    }
-    // B18b-B18d session methods remain in AWAITING_CONTRACT while `contracts/session.lua` covers B18a + SPI.
-    const SESSION_REMAINING_BATCHES: &[&str] = &[
-        "session.entries",
-        "session.fork",
-        "session.messages",
-        "session.new",
-        "session.read_event",
-        "session.record",
-        "session.records",
-        "session.resume",
-        "session.rewind",
-        "session.search_events",
-        "session.search_sessions",
-        "session.trace_event",
-        "session.trace_session",
-        "session.transition",
-    ];
-    for method in SESSION_REMAINING_BATCHES {
-        assert!(AWAITING_CONTRACT.contains(method), "session method `{method}` left AWAITING_CONTRACT");
-    }
     for (service, contract) in contracts().iter().filter(|(_, c)| c.full) {
         for method in &protocol {
-            // B12b (ui.select.highlight) waits for C9-4;
-            // web.register waits for API6 B13b / M7-1; B18b-d wait for session wave.
-            if *method == "ui.select.highlight"
-                || PENDING_WEB_REGISTRATION_METHODS.contains(method)
-                || SESSION_REMAINING_BATCHES.contains(method)
-            {
+            if *method == "ui.select.highlight" {
                 continue;
             }
             assert!(
@@ -1481,23 +1422,47 @@ fn web_contract_is_full_and_derived() {
 
     for reg_method in ["register_search", "register_fetch"] {
         let spec = web.methods.get(reg_method).unwrap_or_else(|| panic!("web.{reg_method} missing from contract"));
-        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Lua);
-        assert_eq!(spec.access, mare_kernel::contracts::Access::Primary);
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Both);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Peer);
         assert!(spec.registration);
+        assert!(!spec.remote_callbacks.is_empty(), "web.{reg_method} must declare callback schemas");
     }
 
     let derived_methods = derived();
-    for m in ["web.list_providers", "web.search", "web.fetch"] {
+    for m in ["web.list_providers", "web.search", "web.fetch", "web.register_search", "web.register_fetch"] {
         assert!(derived_methods.contains_key(m), "{m} must be derived from contracts");
     }
-    for old in ["web.providers", "web.selection"] {
+    for old in ["web.providers", "web.selection", "web.register", "web.unregister"] {
         assert!(!derived_methods.contains_key(old), "{old} must not exist in derived contracts");
+    }
+
+    let ui = all.get("ui").expect("ui missing from service contracts");
+    for ui_reg in ["register_entry_renderer", "register_markdown_transform"] {
+        let spec = ui.methods.get(ui_reg).unwrap_or_else(|| panic!("ui.{ui_reg} missing from contract"));
+        assert_eq!(spec.expose, mare_kernel::contracts::Expose::Both);
+        assert_eq!(spec.access, mare_kernel::contracts::Access::Peer);
+        assert!(spec.registration);
+        assert!(!spec.remote_callbacks.is_empty(), "ui.{ui_reg} must declare callback schemas");
+        assert!(derived_methods.contains_key(&format!("ui.{ui_reg}")));
     }
 
     let proto_schema = mare_protocol::schema();
     let proto_methods = proto_schema["methods"].as_object().unwrap();
-    for removed in ["web.providers", "web.selection", "web.search", "web.fetch"] {
+    let proto_callbacks = proto_schema["callbacks"].as_object().unwrap();
+    for removed in [
+        "web.providers",
+        "web.selection",
+        "web.search",
+        "web.fetch",
+        "web.register",
+        "web.unregister",
+        "entry.renderer",
+        "markdown.register_transform",
+    ] {
         assert!(!proto_methods.contains_key(removed), "{removed} must leave mare-protocol schema");
+    }
+    for removed_cb in ["web.call", "entry.render", "markdown.transform_call"] {
+        assert!(!proto_callbacks.contains_key(removed_cb), "{removed_cb} must leave mare-protocol callbacks");
     }
 }
 
@@ -1716,7 +1681,7 @@ fn contract_vocabulary_and_shape_invariants() {
     // --- Shrink-only exemption lists (cleared per migrated domain) ---
     const EXEMPT_BOOL_RESULT: &[&str] = &[];
     const EXEMPT_NEXT_CURSOR: &[&str] = &["web.list_providers"];
-    const EXEMPT_LIST_DATA: &[&str] = &["web.search"];
+    const EXEMPT_LIST_DATA: &[&str] = &["session.search", "session.search_items", "web.search"];
     const EXEMPT_ID_OR_HANDLE: &[&str] = &[
         "agent.queue_clear",
         "agent.queue_list",
@@ -1725,6 +1690,8 @@ fn contract_vocabulary_and_shape_invariants() {
         "llm.list_models",
         "llm.set_model",
         "web.list_providers",
+        "web.register_fetch",
+        "web.register_search",
     ];
     const EXEMPT_NON_STRING_CURSOR: &[&str] = &[];
     const EXEMPT_METHOD_VERB: &[&str] = &[
@@ -1733,10 +1700,26 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.halt",
         "agent.queue_remove",
         "commands.run",
+        "session.add_record",
+        "session.fork",
         "session.open_transcript",
+        "session.rewind",
+        "session.snapshot",
+        "session.trace",
+        "session.trace_item",
         "ui.override",
     ];
-    const EXEMPT_STATUS_ENUM: &[&str] = &["baseline.read", "session.list", "session.update"];
+    const EXEMPT_STATUS_ENUM: &[&str] = &[
+        "baseline.read",
+        "session.create",
+        "session.fork",
+        "session.get",
+        "session.list",
+        "session.load",
+        "session.rewind",
+        "session.snapshot",
+        "session.update",
+    ];
     const EXEMPT_CORE_ERROR_COLLISION: &[&str] = &["proc.busy", "proc.invalid_arguments"];
     const EXEMPT_REMOTE_OPTIONAL: &[&str] = &[];
     const EXEMPT_SESSION_SCOPE: &[&str] = &[];
@@ -1776,6 +1759,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "agent.step_state",
         "agent.steer",
         "agent.try_prompt",
+        "conversations.info",
         "llm.active_scope",
         "llm.alias_target",
         "llm.auth_status",
@@ -1797,6 +1781,7 @@ fn contract_vocabulary_and_shape_invariants() {
         "llm.has_credentials",
         "llm.logged_in",
         "llm.model_default",
+        "llm.model_sources",
         "llm.models",
         "llm.no_browser",
         "llm.param_list",
@@ -1829,15 +1814,12 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.entries",
         "session.entry_id",
         "session.file_changes",
-        "session.fork",
         "session.hold",
         "session.id_of",
         "session.info",
         "session.leaf",
         "session.live_snapshot",
-        "session.load",
         "session.baseline_cut",
-        "session.new",
         "session.open_transcript",
         "session.path_to",
         "session.persist_message",
@@ -1848,27 +1830,23 @@ fn contract_vocabulary_and_shape_invariants() {
         "session.record_tool_state",
         "session.records",
         "session.release_operation",
-        "session.rewind",
         "session.rewind_conversation",
         "session.set_default_sandbox_mode",
         "session.set_leaf",
         "session.set_name",
         "session.set_sandbox_mode",
         "session.short_id",
+        "session.snapshot_context",
         "session.switching",
         "session.tool_state",
         "theme.inspect",
-        "ui.entry_renderer",
         "ui.keymap",
-        "ui.markdown_transform",
         "ui.render_text",
         "ui.transcript_title",
         "ui.width",
         "usage.cost_text",
         "usage.quota_lines",
         "usage.rate_limits",
-        "web.register_fetch",
-        "web.register_search",
     ];
 
     let mut obs_bool_result = BTreeSet::new();

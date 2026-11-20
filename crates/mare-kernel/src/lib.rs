@@ -152,7 +152,7 @@ pub struct KernelInner {
     reload_generation: AtomicU64,
     policy_epoch: AtomicU64,
     reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
-    disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<bool>>>,
+    disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<Option<Vec<tokio_util::sync::CancellationToken>>>>>,
 }
 
 #[derive(Clone)]

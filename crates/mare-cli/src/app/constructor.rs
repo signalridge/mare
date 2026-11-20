@@ -15,6 +15,12 @@ impl App {
         let keymap = ui.keymap.read().unwrap().clone();
         let startup_hint = crate::terminal::first_launch_hint(&mare_shared::paths::state_dir());
         let layout = ui.layout.read().unwrap().clone();
+        let editor = SharedEditor::default();
+        ui.install_editor_bridge(Arc::new(editor.clone()));
+        let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+        let mut renderer = Renderer::new(w as usize);
+        renderer.color =
+            mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
         let mut app = Self {
             host,
             ui,
@@ -22,10 +28,14 @@ impl App {
             committed: 0,
             widgets: BTreeMap::new(),
             status: BTreeMap::new(),
+            status_seq: 0,
+            status_known_seq: std::collections::HashMap::new(),
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
             notices: Notices::new(startup_hint),
-            editor: Editor::new(),
+            editor,
+            last_editor_revision: 0,
+            last_editor_text: String::new(),
             startup: StartupGate::new(),
             hint: None,
             modal: None,
@@ -34,7 +44,7 @@ impl App {
             completion: CompletionState::default(),
             keymap,
             history: PromptHistory::load(),
-            renderer: Renderer::new(w as usize),
+            renderer,
             frame: 0,
             width: w as usize,
             height: h as usize,
@@ -74,8 +84,7 @@ impl App {
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
             confirm_has_anim: std::cell::Cell::new(false),
-            failed_components: Default::default(),
-            component_notices: Default::default(),
+            component_caches: Default::default(),
             select: SelectMode::new(),
             layout,
         };

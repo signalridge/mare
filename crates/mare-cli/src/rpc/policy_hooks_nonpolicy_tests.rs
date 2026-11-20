@@ -428,6 +428,146 @@ async fn revoked_hooks_capability_fails_real_tool_result_path() {
         .await;
 }
 
+/// Subscribing to `tool/result` over RPC must project away runtime-only `Token` userdata fields
+/// (such as `retention.run_cancel` and `cancel`) by type rather than a name allowlist, so a
+/// deferred tool call reaches the remote hook and succeeds without `tool_result_failed`.
+#[tokio::test]
+async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let lua = host.lua();
+            let tools = host.service_table("tools").unwrap();
+            let llm = host.service_table("llm").unwrap();
+            lua.globals().set("defer_tools", tools).unwrap();
+            lua.globals().set("defer_llm", llm).unwrap();
+            lua.load(
+                r#"
+                defer_tools:register("defer_probe", {
+                    description = "deferred tool probe",
+                    parameters = { type = "object", properties = {} },
+                    side_effect = "read",
+                    idempotent = true,
+                    defer = true,
+                    execute = function(_, tctx)
+                        assert(tctx.run_cancel ~= nil, "missing run_cancel on defer tool")
+                        return { content = "defer-probe-ok" }
+                    end,
+                })
+                local call_n = 0
+                defer_llm:register_provider({
+                    name = "defer-prov",
+                    is_configured = function() return true end,
+                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    stream = function()
+                        call_n = call_n + 1
+                        if call_n == 1 then
+                            return {
+                                role = "assistant",
+                                stop_reason = "tool_use",
+                                content = { { type = "tool_call", id = "c-defer-1", name = "defer_probe", arguments = {} } },
+                            }
+                        end
+                        return {
+                            role = "assistant",
+                            stop_reason = "stop",
+                            content = { { type = "text", text = "defer-done" } },
+                        }
+                    end,
+                })
+                defer_llm:set_model("defer-prov/m", { save = false })
+                "#,
+            )
+            .exec_async()
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"event":"tool/result","priority":10000,"callbacks":["handle"]}
+                }),
+            )
+            .await;
+            let sub_reply = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 2 {
+                    break m;
+                }
+            };
+            assert!(sub_reply["error"].is_null(), "{sub_reply}");
+
+            let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+            let responder = tokio::task::spawn_local(async move {
+                let mut saw_tool_result = false;
+                loop {
+                    tokio::select! {
+                        _ = &mut done_rx => break,
+                        msg = rpc_read(&mut cr) => {
+                            if msg.is_null() {
+                                break;
+                            }
+                            if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/result" {
+                                saw_tool_result = true;
+                                let args = msg["params"]["arguments"]["args"].as_array().unwrap();
+                                let retention = &args[2];
+                                assert!(retention.get("cancel").is_none(), "cancel leaked: {retention}");
+                                assert!(retention.get("run_cancel").is_none(), "run_cancel leaked: {retention}");
+                                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":args[0]}})).await;
+                                break;
+                            }
+                        }
+                    }
+                }
+                (saw_tool_result, cr, cw)
+            });
+
+            let result = host.prompt("run defer", json!({})).await.unwrap();
+            let _ = done_tx.send(());
+            let (saw_tool_result, _cr, _cw) = responder.await.unwrap();
+            assert!(saw_tool_result, "remote tool/result hook never received callback.call: {result}");
+            assert!(result["error"].is_null(), "{result}");
+            let dump = result.to_string();
+            assert!(!dump.contains("tool_result_failed"), "unexpected tool_result_failed: {result}");
+            assert!(dump.contains("defer-probe-ok"), "missing defer tool output: {result}");
+
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
 /// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token and
 /// `_rebuild_tool_declarations` function). Both RPC `request/build` hooks (including return-value
 /// restoration of runtime fields and `model` identity) and ordinary `tap` must succeed end-to-end.

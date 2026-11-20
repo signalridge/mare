@@ -67,9 +67,9 @@ async fn invoke_export_on(
     method: &str,
     arguments: J,
     confined: bool,
+    cancel: tokio_util::sync::CancellationToken,
 ) -> Result<J, mare_kernel::ServiceCallError> {
     let reader = super::tree_hooks::connection_ctx(conn);
-    let cancel = request_cancel();
     if !confined {
         return target.kernel.call_service_export(conn.ctx_id, reader, service, method, arguments, cancel).await;
     }
@@ -109,8 +109,9 @@ async fn invoke_export(
     method: &str,
     arguments: J,
     confined: bool,
+    cancel: tokio_util::sync::CancellationToken,
 ) -> Result<J, mare_kernel::ServiceCallError> {
-    invoke_export_on(&conn.host, conn, service, method, arguments, confined).await
+    invoke_export_on(&conn.host, conn, service, method, arguments, confined, cancel).await
 }
 
 /// Call one contract method for a JSON caller.
@@ -147,13 +148,25 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     match spec.scope {
         mare_kernel::contracts::Scope::Host => {
-            invoke_export(conn, service, method, arguments, spec.confined).await.map_err(error)
+            let cancel = if service == "session" && matches!(method, "create" | "load" | "fork" | "close" | "rewind") {
+                let req = request_cancel();
+                if req.is_cancelled() {
+                    return Err(error(mare_kernel::ServiceCallError::Cancelled));
+                }
+                // Committed session switches cannot roll back once started; report the committed outcome (M8-CG #1).
+                tokio_util::sync::CancellationToken::new()
+            } else {
+                request_cancel()
+            };
+            invoke_export(conn, service, method, arguments, spec.confined, cancel).await.map_err(error)
         }
         mare_kernel::contracts::Scope::Workspace => {
             let cwd =
                 object.remove("cwd").as_ref().and_then(J::as_str).ok_or_else(|| invalid("cwd is required"))?.to_owned();
             let target = resolve_workspace_host(conn, &cwd)?;
-            invoke_export_on(target, conn, service, method, arguments, spec.confined).await.map_err(error)
+            invoke_export_on(target, conn, service, method, arguments, spec.confined, request_cancel())
+                .await
+                .map_err(error)
         }
         mare_kernel::contracts::Scope::Session => {
             // There is no current session on the wire: the caller names it. The call is bound to
@@ -167,7 +180,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             let instance = require_session_target(conn, &named, None).await?;
             let before = (instance.id, instance.session_epoch);
             let session_cancel = conn.host.session_cancel_token();
-            let call = invoke_export(conn, service, method, arguments, spec.confined);
+            let call = invoke_export(conn, service, method, arguments, spec.confined, request_cancel());
             let value = match mare_shared::cancel::OrCancelExt::or_cancel(
                 CALL_SESSION.scope(named.clone(), call),
                 &session_cancel,
@@ -460,7 +473,7 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     {
         return Err(invalid("invalid service name or method count"));
     }
-    if !conn.allowed(&format!("service-register:{}", definition.name)) {
+    if !conn.granted(&format!("service-register:{}", definition.name)) {
         return Err(invalid("service registration is not allowed on this connection"));
     }
     let existing = conn.host.kernel.owner_registrations_matching(conn.ctx_id, "service:");

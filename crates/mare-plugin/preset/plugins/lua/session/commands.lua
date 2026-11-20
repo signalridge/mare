@@ -1,5 +1,5 @@
 -- session.commands: the session slash commands (/new /resume /retry /name /undo /tree
--- /fork /clone /label /archive /delete /continue /btw /session);
+-- /fork /clone /label /archive /delete /continue /session);
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
@@ -56,7 +56,7 @@ return function(D)
 						if not drained then
 							return why
 						end
-						session.new(session, ctx)
+						D.lifecycle.new_session()
 						ui.clear()
 					end)
 					new_pending = false
@@ -68,7 +68,7 @@ return function(D)
 				end)
 				return
 			end
-			session.new(session, ctx)
+			D.lifecycle.new_session()
 			ui.clear()
 		end,
 	})
@@ -258,7 +258,7 @@ return function(D)
 	--- fork at `e` (a message of yours): a new session holding what came before it, the message
 	--- back in the input to send again or edit (pi's /fork)
 	local function fork_at(e)
-		session.fork(session, ctx, e.id)
+		D.fork.fork_at(e.id)
 		ui.set_editor(user_text(e.message), { keep_draft = true })
 		ui.notify("Forked to new session")
 	end
@@ -342,7 +342,7 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			session.fork(session, ctx, nil, true)
+			D.fork.fork_at(nil, true)
 			ui.notify("Cloned session")
 		end,
 	})
@@ -455,7 +455,7 @@ return function(D)
 				end
 				-- Explicitly switch first: `session.delete` never switches implicitly and cannot remove
 				-- an open session journal while this process holds its lock.
-				local switched, serr = pcall(session.new, session, ctx)
+				local switched, serr = pcall(D.lifecycle.new_session)
 				if not switched then
 					ui.notify("Session not deleted: " .. tostring(serr), "warning")
 					return
@@ -488,74 +488,6 @@ return function(D)
 				if res and res.error == "nothing to continue" then
 					ui.notify("Nothing to continue: the last turn completed", "info")
 				end
-			end)
-		end,
-	})
-	-- /btw <question>: a side question about the conversation, answered in a popup and
-	-- never added to the session (Claude Code / Cursor /btw)
-	reg("btw", {
-		description = "Ask a side question (/btw <question>; the answer isn't added to the conversation)",
-		args = "<question>",
-		run = function(args)
-			if args == "" then
-				ui.notify("Usage: /btw <question>", "warning")
-				return
-			end
-			if not D.follow.llm() then
-				ui.notify("No model available", "warning")
-				return
-			end
-			local owner = S.id
-			ctx:spawn(function()
-				if S.id ~= owner then
-					return
-				end
-				-- the conversation as plain text (newest kept when long): no tool
-				-- declarations, so any provider accepts it
-				local parts = {}
-				for _, m in ipairs(ctx.agent:messages() or {}) do
-					local t = user_text(m)
-					if t ~= "" then
-						parts[#parts + 1] = ("[%s]: %s"):format(m.role, t)
-					end
-					for _, name in ipairs(tool_names(m)) do
-						parts[#parts + 1] = ("[%s tool call]: %s"):format(m.role, name)
-					end
-				end
-				local convo = table.concat(parts, "\n\n")
-				if #convo > 60000 then
-					convo = "…" .. mare.text.cut(convo, 60000, { keep = "tail" })
-				end
-				mare.ui.working("Answering the side question", "not added to the conversation")
-				local ok, res = pcall(D.follow.llm().complete, D.follow.llm(), {
-					purpose = "btw",
-					system = "Answer the user's side question briefly, using the conversation for context.",
-					messages = {
-						{
-							role = "user",
-							content = {
-								{
-									type = "text",
-									text = "<conversation>\n"
-										.. convo
-										.. "\n</conversation>\n\nSide question: "
-										.. args,
-								},
-							},
-						},
-					},
-					tools = {},
-					cache = false,
-				})
-				mare.ui.working(nil)
-				if S.id ~= owner or (ok and res.stop_reason == "aborted") then
-					return
-				end
-				if not ok or res.stop_reason == "error" then
-					ui.notify("Side question failed: " .. tostring(ok and res.error or res), "warning")
-					return
-				end
-				ui.overlay("btw: " .. mare.text.trunc_width(args, 50), ui.Markdown(D.follow.llm():text_of(res)))
 			end)
 		end,
 	})

@@ -172,7 +172,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "services.register": {
       "params": {
@@ -296,7 +297,8 @@
           "id",
           "name"
         ]
-      }
+      },
+      "access": "peer"
     },
     "registrations.release": {
       "params": {
@@ -319,7 +321,8 @@
         "title": "ReleaseResult",
         "type": "object",
         "additionalProperties": false
-      }
+      },
+      "access": "peer"
     },
     "providers.register": {
       "params": {
@@ -503,7 +506,8 @@
           "id",
           "name"
         ]
-      }
+      },
+      "access": "peer"
     },
     "initialize": {
       "params": {
@@ -746,1582 +750,8 @@
             }
           }
         }
-      }
-    },
-    "session.new": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionNewParams",
-        "type": "object",
-        "properties": {
-          "subscribe": {
-            "description": "subscribe this RPC connection to the created session's events (default: true; pass false to opt out)",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        }
       },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results).",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "session_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      }
-    },
-    "session.resume": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionResumeParams",
-        "type": "object",
-        "properties": {
-          "session": {
-            "description": "session file path, or a session id (prefix)",
-            "type": "string"
-          },
-          "subscribe": {
-            "description": "subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out)",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "session"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results).",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "session_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      }
-    },
-    "session.fork": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionForkParams",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "beforeEntry": {
-            "description": "fork the path before this entry id (default: copy the whole current path)",
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "subscribe": {
-            "description": "subscribe this RPC connection to the forked session's events (default: true; pass false to opt out)",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results).",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "session_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      }
-    },
-    "session.search_sessions": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistorySearchParams",
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "default": ""
-          },
-          "titleQuery": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sortKey": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_sessions/params/$defs/HistorySortKey"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sortDirection": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_sessions/params/$defs/HistorySortDirection"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "filters": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_sessions/params/$defs/HistoryFilters"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "eventFilters": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_sessions/params/$defs/HistoryEventFilters"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sessionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "stepBound": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "$defs": {
-          "HistorySortKey": {
-            "description": "Session ordering; the wire uses camelCase, `as_lua` gives the `mare.store` spelling.",
-            "type": "string",
-            "enum": [
-              "relevance",
-              "createdAt",
-              "updatedAt"
-            ]
-          },
-          "HistorySortDirection": {
-            "type": "string",
-            "enum": [
-              "asc",
-              "desc"
-            ]
-          },
-          "HistoryFilters": {
-            "type": "object",
-            "properties": {
-              "excludeId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "excludeIds": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "default": []
-              },
-              "archived": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "sessionIds": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "createdAtFrom": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "createdAtTo": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "parentSessionIds": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "includeRootSessions": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "availability": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "additionalProperties": false
-          },
-          "HistoryEventFilters": {
-            "type": "object",
-            "properties": {
-              "seqFrom": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint",
-                "minimum": 0
-              },
-              "seqTo": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint",
-                "minimum": 0
-              },
-              "timeFrom": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "timeTo": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "eventTypes": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "surfaces": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "additionalProperties": false
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryPage",
-        "type": "object",
-        "properties": {
-          "hits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/session.search_sessions/result/$defs/HistoryHit"
-            }
-          },
-          "cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "incomplete": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "hits",
-          "incomplete"
-        ],
-        "$defs": {
-          "HistoryHit": {
-            "type": "object",
-            "properties": {
-              "sessionId": {
-                "type": "string"
-              },
-              "eventId": {
-                "type": "string"
-              },
-              "title": {
-                "type": "string"
-              },
-              "snippet": {
-                "type": "string"
-              },
-              "position": {
-                "$ref": "#/methods/session.search_sessions/result/$defs/HistoryPosition"
-              },
-              "surface": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "timestamp": true,
-              "createdAt": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "updatedAt": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "archived": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "availability": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "rank": {
-                "anyOf": [
-                  {
-                    "$ref": "#/methods/session.search_sessions/result/$defs/HistoryRank"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "sessionId",
-              "eventId",
-              "title",
-              "snippet",
-              "position"
-            ]
-          },
-          "HistoryPosition": {
-            "type": "object",
-            "properties": {
-              "seq": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "textOffset": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "seq",
-              "textOffset"
-            ]
-          },
-          "HistoryRank": {
-            "type": "object",
-            "properties": {
-              "matchCount": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "documentLength": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "matchCount",
-              "documentLength"
-            ]
-          }
-        }
-      }
-    },
-    "session.search_events": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistorySearchParams",
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "default": ""
-          },
-          "titleQuery": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sortKey": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_events/params/$defs/HistorySortKey"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sortDirection": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_events/params/$defs/HistorySortDirection"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "filters": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_events/params/$defs/HistoryFilters"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "eventFilters": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.search_events/params/$defs/HistoryEventFilters"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sessionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "stepBound": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "$defs": {
-          "HistorySortKey": {
-            "description": "Session ordering; the wire uses camelCase, `as_lua` gives the `mare.store` spelling.",
-            "type": "string",
-            "enum": [
-              "relevance",
-              "createdAt",
-              "updatedAt"
-            ]
-          },
-          "HistorySortDirection": {
-            "type": "string",
-            "enum": [
-              "asc",
-              "desc"
-            ]
-          },
-          "HistoryFilters": {
-            "type": "object",
-            "properties": {
-              "excludeId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "excludeIds": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "default": []
-              },
-              "archived": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "sessionIds": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "createdAtFrom": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "createdAtTo": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "parentSessionIds": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "includeRootSessions": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "availability": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "additionalProperties": false
-          },
-          "HistoryEventFilters": {
-            "type": "object",
-            "properties": {
-              "seqFrom": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint",
-                "minimum": 0
-              },
-              "seqTo": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint",
-                "minimum": 0
-              },
-              "timeFrom": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "timeTo": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "eventTypes": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              },
-              "surfaces": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "additionalProperties": false
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryPage",
-        "type": "object",
-        "properties": {
-          "hits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/session.search_events/result/$defs/HistoryHit"
-            }
-          },
-          "cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "incomplete": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "hits",
-          "incomplete"
-        ],
-        "$defs": {
-          "HistoryHit": {
-            "type": "object",
-            "properties": {
-              "sessionId": {
-                "type": "string"
-              },
-              "eventId": {
-                "type": "string"
-              },
-              "title": {
-                "type": "string"
-              },
-              "snippet": {
-                "type": "string"
-              },
-              "position": {
-                "$ref": "#/methods/session.search_events/result/$defs/HistoryPosition"
-              },
-              "surface": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "timestamp": true,
-              "createdAt": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "updatedAt": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "format": "double"
-              },
-              "archived": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "availability": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "rank": {
-                "anyOf": [
-                  {
-                    "$ref": "#/methods/session.search_events/result/$defs/HistoryRank"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "sessionId",
-              "eventId",
-              "title",
-              "snippet",
-              "position"
-            ]
-          },
-          "HistoryPosition": {
-            "type": "object",
-            "properties": {
-              "seq": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "textOffset": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "seq",
-              "textOffset"
-            ]
-          },
-          "HistoryRank": {
-            "type": "object",
-            "properties": {
-              "matchCount": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "documentLength": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "matchCount",
-              "documentLength"
-            ]
-          }
-        }
-      }
-    },
-    "session.read_event": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryReadParams",
-        "type": "object",
-        "properties": {
-          "eventId": {
-            "type": "string"
-          },
-          "before": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "after": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "offset": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "maxBytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "eventId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryEvent",
-        "type": "object",
-        "properties": {
-          "sessionId": {
-            "type": "string"
-          },
-          "seq": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          },
-          "event": true,
-          "chunk": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "chunkOffset": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "nextOffset": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "totalBytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "truncated": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "neighbors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/session.read_event/result/$defs/HistoryNeighbor"
-            }
-          }
-        },
-        "required": [
-          "sessionId",
-          "seq",
-          "neighbors"
-        ],
-        "$defs": {
-          "HistoryNeighbor": {
-            "type": "object",
-            "properties": {
-              "eventId": {
-                "type": "string"
-              },
-              "seq": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
-              },
-              "type": {
-                "type": "string"
-              },
-              "summary": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "eventId",
-              "seq",
-              "type",
-              "summary"
-            ]
-          }
-        }
-      }
-    },
-    "session.trace_session": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryTraceSessionParams",
-        "type": "object",
-        "properties": {
-          "sessionId": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "sessionId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistorySessionTrace",
-        "type": "object",
-        "properties": {
-          "target": {
-            "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
-          },
-          "ancestors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
-            }
-          },
-          "descendants": {
-            "type": "array",
-            "items": {
-              "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageNode"
-            }
-          },
-          "complete": {
-            "type": "boolean"
-          },
-          "root": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "parentBoundary": {
-            "type": "boolean"
-          },
-          "metadataOnly": {
-            "type": "boolean"
-          },
-          "scope": {
-            "type": "string"
-          },
-          "incomplete": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "target",
-          "ancestors",
-          "descendants",
-          "complete",
-          "parentBoundary",
-          "metadataOnly",
-          "scope",
-          "incomplete"
-        ],
-        "$defs": {
-          "HistoryLineageHeader": {
-            "type": "object",
-            "properties": {
-              "sessionId": {
-                "type": "string"
-              },
-              "created": true,
-              "titleAvailable": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "sessionId",
-              "titleAvailable"
-            ]
-          },
-          "HistoryLineageNode": {
-            "type": "object",
-            "properties": {
-              "session": {
-                "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
-              },
-              "descendants": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageNode"
-                }
-              }
-            },
-            "required": [
-              "session",
-              "descendants"
-            ]
-          }
-        }
-      }
-    },
-    "session.trace_event": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryTraceEventParams",
-        "type": "object",
-        "properties": {
-          "sessionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "eventId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "seq": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          }
-        },
-        "additionalProperties": false
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "HistoryEventTrace",
-        "type": "object",
-        "properties": {
-          "sessionId": {
-            "type": "string"
-          },
-          "eventId": {
-            "type": "string"
-          },
-          "seq": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          },
-          "entryId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "type": {
-            "type": "string"
-          },
-          "role": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "timestamp": true,
-          "surface": {
-            "type": "string"
-          },
-          "replacedBy": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint",
-            "minimum": 0
-          },
-          "replacementChain": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "replacedEventSeqs": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "sourceEventSeqs": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "derivedEventSeqs": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "summary": {
-            "type": "string"
-          },
-          "availability": {
-            "type": "string"
-          },
-          "incomplete": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "sessionId",
-          "eventId",
-          "seq",
-          "type",
-          "surface",
-          "replacementChain",
-          "replacedEventSeqs",
-          "sourceEventSeqs",
-          "derivedEventSeqs",
-          "summary",
-          "availability",
-          "incomplete"
-        ]
-      }
-    },
-    "session.transition": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "TransitionParams",
-        "type": "object",
-        "properties": {
-          "spec": true,
-          "expected": {
-            "$ref": "#/methods/session.transition/params/$defs/TransitionSource"
-          },
-          "defer": {
-            "type": "boolean",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "spec",
-          "expected"
-        ],
-        "$defs": {
-          "TransitionSource": {
-            "type": "object",
-            "properties": {
-              "session_id": {
-                "type": "string"
-              },
-              "session_epoch": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "session_id"
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "TransitionReceipt",
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "applied"
-              },
-              "id": {
-                "type": "string"
-              },
-              "mode": {
-                "type": "string"
-              },
-              "source": {
-                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
-              },
-              "target": {
-                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
-              },
-              "initial_status": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "turn_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "status",
-              "id",
-              "mode",
-              "source",
-              "target"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "deferred"
-              },
-              "id": {
-                "type": "string"
-              },
-              "mode": {
-                "type": "string"
-              },
-              "source": {
-                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
-              }
-            },
-            "required": [
-              "status",
-              "id",
-              "mode",
-              "source"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "queued"
-              },
-              "id": {
-                "type": "string"
-              },
-              "mode": {
-                "type": "string"
-              },
-              "source": {
-                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
-              }
-            },
-            "required": [
-              "status",
-              "id",
-              "mode",
-              "source"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "stale"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "rejected"
-              },
-              "error": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "status",
-              "error"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "type": "string",
-                "const": "indeterminate"
-              },
-              "id": {
-                "type": "string"
-              },
-              "mode": {
-                "type": "string"
-              },
-              "source": {
-                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
-              },
-              "error": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "status",
-              "id",
-              "mode",
-              "source",
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "TransitionSource": {
-            "type": "object",
-            "properties": {
-              "session_id": {
-                "type": "string"
-              },
-              "session_epoch": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "session_id"
-            ]
-          }
-        }
-      }
-    },
-    "session.rewind": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionRewindParams",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "beforeEntry": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "text": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "summarize": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionInfo",
-        "description": "Session description (`session.new` / `resume` / `fork` results).",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "session_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      }
+      "access": "peer_default"
     },
     "workspace.get": {
       "params": {
@@ -2363,7 +793,8 @@
           "trusted",
           "dirs"
         ]
-      }
+      },
+      "access": "peer"
     },
     "workspace.set_trust": {
       "params": {
@@ -2393,7 +824,8 @@
       },
       "result": {
         "type": "object"
-      }
+      },
+      "access": "primary"
     },
     "prompt": {
       "params": {
@@ -2766,7 +1198,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "prompt.try": {
       "params": {
@@ -2959,7 +1392,8 @@
             ]
           }
         ]
-      }
+      },
+      "access": "peer"
     },
     "steer": {
       "params": {
@@ -3233,7 +1667,8 @@
         "title": "EmptyResult",
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "follow_up": {
       "params": {
@@ -3507,7 +1942,8 @@
         "title": "EmptyResult",
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "abort": {
       "params": {
@@ -3583,7 +2019,8 @@
             "additionalProperties": true
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "options.get": {
       "params": {
@@ -3618,7 +2055,8 @@
       },
       "result": {
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "options.set": {
       "params": {
@@ -3647,7 +2085,8 @@
         "title": "EmptyResult",
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "config.describe": {
       "params": {
@@ -3754,7 +2193,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "state.get": {
       "params": {
@@ -3774,7 +2214,8 @@
       },
       "result": {
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "state.snapshot": {
       "params": {
@@ -3890,7 +2331,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "state.compare_exchange": {
       "params": {
@@ -4035,7 +2477,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "compact": {
       "params": {
@@ -4063,7 +2506,8 @@
         "title": "EmptyResult",
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
-      }
+      },
+      "access": "peer"
     },
     "shutdown": {
       "params": {
@@ -4076,7 +2520,8 @@
         "title": "EmptyResult",
         "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
         "type": "object"
-      }
+      },
+      "access": "peer_default"
     },
     "events.list": {
       "params": {
@@ -4189,7 +2634,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "events.subscribe": {
       "params": {
@@ -4304,7 +2750,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer_default"
     },
     "tools.register": {
       "params": {
@@ -4406,206 +2853,8 @@
         "required": [
           "ids"
         ]
-      }
-    },
-    "session.messages": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionTargetParams",
-        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
       },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionMessagesResult",
-        "type": "object",
-        "properties": {
-          "messages": {
-            "description": "the model-visible conversation (messages after the latest compaction)",
-            "type": "array",
-            "items": true
-          }
-        },
-        "required": [
-          "messages"
-        ]
-      }
-    },
-    "session.entries": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionTargetParams",
-        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionEntriesResult",
-        "type": "object",
-        "properties": {
-          "entries": {
-            "description": "every entry of the session file in order (tree: `id` / `parent`)",
-            "type": "array",
-            "items": true
-          },
-          "leaf": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "entries"
-        ]
-      }
-    },
-    "session.record": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionRecordParams",
-        "description": "Session-owned custom record write. Sync acknowledges fsync, not merely file creation.",
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "data": {
-            "$ref": "#/methods/session.record/params/$defs/RecordData"
-          },
-          "sessionId": {
-            "type": "string"
-          },
-          "expected_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sync": {
-            "type": "boolean",
-            "default": false
-          },
-          "persist": {
-            "type": "boolean",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "kind",
-          "data",
-          "sessionId"
-        ],
-        "$defs": {
-          "RecordData": {
-            "anyOf": [
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": true
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionRecordResult",
-        "type": "object",
-        "properties": {
-          "written": {
-            "type": "boolean"
-          },
-          "durable": {
-            "type": "boolean"
-          },
-          "sessionId": {
-            "type": "string"
-          },
-          "session_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "written",
-          "durable",
-          "sessionId"
-        ]
-      }
-    },
-    "session.records": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "SessionRecordsParams",
-        "description": "Read custom records of `kind` for the expected session owner.",
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "sessionId": {
-            "type": "string"
-          },
-          "expected_epoch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "kind",
-          "sessionId"
-        ]
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Array_of_RecordData",
-        "type": "array",
-        "items": {
-          "$ref": "#/methods/session.records/result/$defs/RecordData"
-        },
-        "$defs": {
-          "RecordData": {
-            "anyOf": [
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": true
-              }
-            ]
-          }
-        }
-      }
+      "access": "peer"
     },
     "models.list": {
       "params": {
@@ -4633,7 +2882,8 @@
         "required": [
           "models"
         ]
-      }
+      },
+      "access": "peer"
     },
     "flags.list": {
       "params": {
@@ -4689,7 +2939,8 @@
             ]
           }
         }
-      }
+      },
+      "access": "peer"
     },
     "flags.get": {
       "params": {
@@ -4724,7 +2975,8 @@
           "name",
           "registered"
         ]
-      }
+      },
+      "access": "peer"
     },
     "peer.info": {
       "params": {
@@ -4775,7 +3027,8 @@
           "version",
           "allowed"
         ]
-      }
+      },
+      "access": "peer_default"
     },
     "peer.message": {
       "params": {
@@ -4795,11 +3048,6 @@
           },
           "text": {
             "type": "string"
-          },
-          "notifyWhenIdle": {
-            "description": "also send one `peer.idle` notification on this connection the next time the receiver goes idle",
-            "type": "boolean",
-            "default": false
           },
           "queueOnly": {
             "description": "enqueue the message without waking an idle receiver",
@@ -4871,20 +3119,8 @@
           "id",
           "status"
         ]
-      }
-    },
-    "peer.notify_when_idle": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
       },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyResult",
-        "description": "Empty object result for side-effect methods with no resource payload (`{}`).",
-        "type": "object"
-      }
+      "access": "peer_default"
     },
     "ui.select.highlight": {
       "params": {
@@ -4932,913 +3168,8 @@
             ]
           }
         }
-      }
-    },
-    "entry.renderer": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EntryRendererParams",
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/entry.renderer/params/$defs/RegistrationScopeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "kind"
-        ],
-        "$defs": {
-          "RegistrationScopeKind": {
-            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
-            "oneOf": [
-              {
-                "description": "Scoped to a single open session (`session_id` required).",
-                "type": "string",
-                "const": "session"
-              },
-              {
-                "description": "Host-wide across sessions (primary connection only).",
-                "type": "string",
-                "const": "all"
-              }
-            ]
-          }
-        }
       },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "RegistrationResult",
-        "description": "Uniform registration result (`{ registration_id }`) for `registrations.release`.",
-        "type": "object",
-        "properties": {
-          "registration_id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "registration_id"
-        ]
-      }
-    },
-    "markdown.register_transform": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "MarkdownRegisterTransformParams",
-        "type": "object",
-        "properties": {
-          "messageTypes": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "$ref": "#/methods/markdown.register_transform/params/$defs/MarkdownMessageType"
-            }
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/markdown.register_transform/params/$defs/RegistrationScopeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "$defs": {
-          "MarkdownMessageType": {
-            "description": "UI Markdown surface being rendered.",
-            "type": "string",
-            "enum": [
-              "user",
-              "assistant",
-              "assistant-thinking",
-              "custom",
-              "summary",
-              "changelog"
-            ]
-          },
-          "RegistrationScopeKind": {
-            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
-            "oneOf": [
-              {
-                "description": "Scoped to a single open session (`session_id` required).",
-                "type": "string",
-                "const": "session"
-              },
-              {
-                "description": "Host-wide across sessions (primary connection only).",
-                "type": "string",
-                "const": "all"
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "RegistrationResult",
-        "description": "Uniform registration result (`{ registration_id }`) for `registrations.release`.",
-        "type": "object",
-        "properties": {
-          "registration_id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "registration_id"
-        ]
-      }
-    },
-    "peer.client_list": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_list/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_connect": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerConnectParams",
-        "type": "object",
-        "properties": {
-          "target": {
-            "$ref": "#/methods/peer.client_connect/params/$defs/PeerTarget"
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_connect/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "target"
-        ],
-        "$defs": {
-          "PeerTarget": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "$ref": "#/methods/peer.client_connect/params/$defs/PeerInstance"
-              }
-            ]
-          },
-          "PeerInstance": {
-            "type": "object",
-            "properties": {
-              "pid": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              },
-              "started": {
-                "type": "integer",
-                "format": "uint64",
-                "minimum": 0
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "pid",
-              "started"
-            ]
-          },
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_connect/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_info": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerHandleParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_info/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_info/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_status": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerHandleParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_status/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_status/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_send": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerSendParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "notifyWhenIdle": {
-            "type": "boolean",
-            "default": false
-          },
-          "queueOnly": {
-            "type": "boolean",
-            "default": false
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_send/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle",
-          "text"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_send/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_wait_message": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerWaitMessageParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_wait_message/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle",
-          "id"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_wait_message/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_wait_idle": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerWaitIdleParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "currentOrNext": {
-            "type": "boolean",
-            "default": false
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_wait_idle/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_wait_idle/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "peer.client_close": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerHandleParams",
-        "type": "object",
-        "properties": {
-          "handle": {
-            "type": "string"
-          },
-          "timeoutMs": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/peer.client_close/params/$defs/PeerTimeout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "handle"
-        ],
-        "$defs": {
-          "PeerTimeout": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3600000
-              },
-              {
-                "const": false
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "PeerClientOutcome",
-        "description": "Domain failures are data, identically to Lua's nil + structured error.",
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "value": true
-            },
-            "required": [
-              "value"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "error": {
-                "$ref": "#/methods/peer.client_close/result/$defs/PeerClientError"
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "$defs": {
-          "PeerClientError": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        }
-      }
-    },
-    "web.register": {
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "WebBackendParams",
-        "type": "object",
-        "properties": {
-          "kind": {
-            "$ref": "#/methods/web.register/params/$defs/WebKind"
-          },
-          "id": {
-            "type": "string"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "$ref": "#/methods/web.register/params/$defs/RegistrationScopeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "kind",
-          "id"
-        ],
-        "$defs": {
-          "WebKind": {
-            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
-            "type": "string",
-            "enum": [
-              "search",
-              "fetch"
-            ]
-          },
-          "RegistrationScopeKind": {
-            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
-            "oneOf": [
-              {
-                "description": "Scoped to a single open session (`session_id` required).",
-                "type": "string",
-                "const": "session"
-              },
-              {
-                "description": "Host-wide across sessions (primary connection only).",
-                "type": "string",
-                "const": "all"
-              }
-            ]
-          }
-        }
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "RegistrationResult",
-        "description": "Uniform registration result (`{ registration_id }`) for `registrations.release`.",
-        "type": "object",
-        "properties": {
-          "registration_id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "registration_id"
-        ]
-      }
+      "access": "peer"
     }
   },
   "clientNotifications": {
@@ -7929,33 +5260,96 @@
         "expandedNode"
       ]
     },
-    "peer.idle": {
+    "status/changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "PeerIdleParams",
-      "description": "`peer.idle` notification (mare → peer).",
+      "title": "StatusParams",
+      "description": "`status/changed` (mare → host): the unified agent state of SPEC §5.10.",
       "type": "object",
       "properties": {
-        "pid": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
+        "state": {
+          "description": "idle | working | blocked",
+          "type": "string"
         },
-        "name": {
+        "message": {
+          "description": "what it is doing or waiting for (\"bash: cargo test\", \"waiting: Allow git push?\")",
+          "type": "string",
+          "default": ""
+        },
+        "session": {
+          "$ref": "#/notifications/status~1changed/$defs/StatusSession",
+          "default": {
+            "id": null,
+            "path": null,
+            "resume": null
+          }
+        },
+        "cwd": {
           "type": [
             "string",
             "null"
           ],
           "default": null
         },
-        "state": {
-          "description": "\"idle\" | \"exited\"",
-          "type": "string"
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "seq": {
+          "description": "strictly increasing; drop updates with a lower seq than the last one seen",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
-        "pid",
-        "state"
-      ]
+        "state",
+        "seq"
+      ],
+      "$defs": {
+        "StatusSession": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "path": {
+              "description": "the session JSONL file",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "resume": {
+              "description": "argv that resumes this session, e.g. [\"mare\", \"-r\", \"<id>\"]",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "default": null
+            }
+          }
+        }
+      }
     },
     "peer.message_status": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

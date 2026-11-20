@@ -88,17 +88,15 @@ struct SessionCandidate {
     archived: bool,
 }
 
-/// A session selector the caller must fix (no match, ambiguous, archived, empty). `detail` may
-/// name other sessions (titles, short ids); `plain` names nothing but the caller's own input.
+/// A session selector the caller must fix (no match, ambiguous, archived, empty).
 #[derive(Debug)]
 pub(crate) struct SelectorError {
     pub(crate) detail: String,
-    pub(crate) plain: String,
 }
 
 impl SelectorError {
     fn same(message: String) -> Self {
-        Self { plain: message.clone(), detail: message }
+        Self { detail: message }
     }
 }
 
@@ -120,11 +118,7 @@ struct SessionHit {
 fn check_archived(id: &str, archived: bool, include_archived: bool) -> Result<()> {
     if archived && !include_archived {
         let short: String = id.chars().take(8).collect();
-        return Err(SelectorError {
-            detail: format!("session `{short}` is archived — unarchive it first"),
-            plain: "that session is archived — unarchive it first".to_string(),
-        }
-        .into());
+        return Err(SelectorError::same(format!("session `{short}` is archived — unarchive it first")).into());
     }
     Ok(())
 }
@@ -179,10 +173,10 @@ where
                 })
                 .collect();
             let suffix = if n > 5 { ", …" } else { "" };
-            Err(SelectorError {
-                detail: format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", ")),
-                plain: format!("`{s}` matches more than one session — give more of the id"),
-            }
+            Err(SelectorError::same(format!(
+                "`{s}` matches {n} sessions: {}{suffix} — give more of the id",
+                desc.join(", ")
+            ))
             .into())
         }
     }

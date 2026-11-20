@@ -230,6 +230,42 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
             assert_eq!(event.session_id.as_deref(), Some("s1"));
         }
     }
+
+    // Evict all remaining s1 entries while `evicted` still anchors `epoch` as an alive cursor.
+    for n in 7..=9 {
+        log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+    }
+    assert!(log.lock().entries.iter().all(|e| e.session_id.as_deref() == Some("s2")));
+
+    // Reconnecting with opaque `epoch` after all s1 entries left the ring must resolve to `(epoch, 5)`
+    // instead of falling back to `<sid>#0`.
+    let mut resumed_lag = log.subscribe_cursor(
+        SessionTarget::Exact("s1".into()),
+        Some(&epoch),
+        Some(1),
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+    );
+    assert_eq!(resumed_lag.mode, mare_protocol::SubscribeMode::Baseline);
+    assert_eq!(resumed_lag.session_epoch, epoch);
+    assert_eq!(resumed_lag.seq, 6);
+    assert!(
+        resumed_lag.cursor.try_recv().unwrap().is_none(),
+        "baseline mode starts cleanly at tail without interim lagged"
+    );
+
+    let resumed_live = log.subscribe_cursor(
+        SessionTarget::Exact("s1".into()),
+        Some(&epoch),
+        Some(5),
+        false,
+        Arc::new(|_| Some(true)),
+        None,
+    );
+    assert_eq!(resumed_live.mode, mare_protocol::SubscribeMode::Live);
+    assert_eq!(resumed_live.session_epoch, epoch);
+    assert_eq!(resumed_live.seq, 6);
 }
 
 #[tokio::test]

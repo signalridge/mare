@@ -766,3 +766,87 @@ fn acp_fallback_projects_permission_requests_and_error_responses() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_command_tool_emits_execute_kind_in_tool_call_and_permission_request() {
+    use std::io::BufReader;
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        r#"mare.plugin("permissions", { rules = { { tool = "deploy_echo", decision = "prompt" } } })
+        mare.tool.command({
+            name = "deploy_echo",
+            description = "custom command tool",
+            command = { "echo", "{msg}" },
+            params = { msg = { type = "string", required = true } },
+        })
+        "#,
+    )
+    .unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(
+        &faux_path,
+        serde_json::to_string(&json!([
+            { "tool_calls": [{ "name": "deploy_echo", "arguments": { "msg": "hi" } }] },
+            { "text": "done" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(workspace.path()).unwrap();
+
+    let mut child = mare_cmd()
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let prompt_id =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run" }] }));
+    let mut seen: Vec<Value> = Vec::new();
+    let mut start_kind: Option<String> = None;
+    let mut perm_tc: Option<Value> = None;
+    let resp = loop {
+        let m = rpc.read();
+        seen.push(m.clone());
+        match m.get("method").and_then(|v| v.as_str()) {
+            Some("session/update") if m["params"]["update"]["sessionUpdate"] == "tool_call" => {
+                start_kind = m["params"]["update"]["kind"].as_str().map(str::to_string);
+            }
+            Some("session/request_permission") => {
+                perm_tc = Some(m["params"]["toolCall"].clone());
+                rpc.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": m["id"],
+                    "result": { "outcome": { "outcome": "selected", "optionId": "allow-once" } }
+                }));
+            }
+            _ if m.get("method").is_none() && m["id"] == prompt_id => break m,
+            _ => {}
+        }
+    };
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+    assert_eq!(start_kind.as_deref(), Some("execute"), "session/update tool_call kind must be execute; seen={seen:?}");
+    let perm_tc =
+        perm_tc.unwrap_or_else(|| panic!("expected session/request_permission for command tool; seen={seen:?}"));
+    let perm_kind =
+        perm_tc.get("kind").or_else(|| perm_tc.get("fields").and_then(|f| f.get("kind"))).and_then(|v| v.as_str());
+    assert_eq!(perm_kind, Some("execute"), "session/request_permission toolCall kind must be execute: {perm_tc}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

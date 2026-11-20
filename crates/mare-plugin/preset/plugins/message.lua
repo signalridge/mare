@@ -20,37 +20,16 @@ return {
 			end
 		end
 
-		local function wrap_render(fn)
+		local function wrap_render(fn, wire)
 			if fn == nil then
 				return nil
 			end
 			return function(msg, opts)
-				local res = fn(msg, opts)
-				if res == nil or res == mare.json.null then
-					return nil
-				end
-				if type(res) == "table" then
-					if res.node ~= nil then
-						if res.node == mare.json.null then
-							return nil
-						end
-						res = res.node
-					elseif next(res) == nil then
-						return nil
-					end
-				end
-				res = mare.projection.project(res, { preserve_invalid = true })
-				if mare.ui and mare.ui.validate_node then
-					local ok, info = mare.ui.validate_node(res)
-					if not ok then
-						error(tostring(info or "invalid render node"), 0)
-					end
-				end
-				return res
+				return lib.normalize_render_result(fn(msg, opts), { wire = wire })
 			end
 		end
 
-		local function normalize_spec(spec)
+		local function normalize_spec(spec, wire)
 			if spec == nil then
 				spec = {}
 			end
@@ -69,9 +48,9 @@ return {
 			end
 			return {
 				validate = validate,
-				render = wrap_render(render or compact),
-				compact = wrap_render(compact),
-				expanded = wrap_render(expanded),
+				render = wrap_render(render or compact, wire),
+				compact = wrap_render(compact, wire),
+				expanded = wrap_render(expanded, wire),
 			}
 		end
 
@@ -147,7 +126,7 @@ return {
 			if type(custom_type) ~= "string" or not custom_type:match("%S") then
 				lib.fail("invalid_arguments", "custom message type must be a non-empty string")
 			end
-			local entry = normalize_spec(spec)
+			local entry = normalize_spec(spec, lib.rpc_caller_id(caller) ~= nil)
 			local st = stacks[custom_type] or {}
 			stacks[custom_type] = st
 			table.insert(st, entry)

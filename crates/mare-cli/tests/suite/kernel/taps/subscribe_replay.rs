@@ -112,7 +112,7 @@ pub(super) fn spawn_peer_rpc_fixture(
 ) -> (tempfile::TempDir, crate::common::rpc::RpcClient, String, std::path::PathBuf) {
     spawn_peer_rpc_fixture_with_allow(
         turns,
-        r#"{ "events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.new" }"#,
+        r#"{ "events*", "events.subscribe", "events.list", "baseline.read", "prompt", "session.create" }"#,
     )
 }
 
@@ -323,9 +323,9 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     let mut rpc = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
     let _ = rpc.call("initialize", json!({}));
 
-    // 1. Default `session.new {}` subscribes the connection.
-    let s1 = rpc.call("session.new", json!({}));
-    let s1_id = s1["id"].as_str().unwrap().to_string();
+    // 1. Default `session.create {}` subscribes the connection.
+    let s1 = rpc.call("session.create", json!({}));
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
     rpc.events.clear();
     let p1 = rpc.call("prompt", json!({ "text": "go 1", "wait": true }));
     assert!(p1.get("error").is_none(), "{p1}");
@@ -335,13 +335,13 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     }
     assert!(
         rpc.events.iter().any(|e| e["type"] == "turn/completed" && e["session_id"] == s1_id),
-        "default session.new must subscribe caller: {:?}",
+        "default session.create must subscribe caller: {:?}",
         rpc.events
     );
 
-    // 2. `session.new { subscribe: false }` opts out of events for the new session.
-    let s2 = rpc.call("session.new", json!({ "subscribe": false }));
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    // 2. `session.create { subscribe: false }` opts out of events for the new session.
+    let s2 = rpc.call("session.create", json!({ "subscribe": false }));
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
     rpc.events.clear();
     let p2 = rpc.call("prompt", json!({ "text": "go 2", "wait": true }));
@@ -354,12 +354,12 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
         rpc.events
     );
 
-    // 3. `session.resume { session, subscribe: false }` and `session.fork { subscribe: false }` opt out
-    // across actual prompts, whereas default `session.fork {}` subscribes.
-    let r_res = rpc.call("session.resume", json!({ "session": s1_id, "subscribe": false }));
-    assert_eq!(r_res["id"].as_str(), Some(s1_id.as_str()));
-    let f_opt_out = rpc.call("session.fork", json!({ "subscribe": false }));
-    let f_opt_id = f_opt_out["id"].as_str().unwrap().to_string();
+    // 3. `session.load { session_id, subscribe: false }` and `session.fork { session_id, subscribe: false }` opt out
+    // across actual prompts, whereas default `session.fork { session_id }` subscribes.
+    let r_res = rpc.call("session.load", json!({ "session_id": s1_id, "subscribe": false }));
+    assert_eq!(r_res["session_id"].as_str(), Some(s1_id.as_str()));
+    let f_opt_out = rpc.call("session.fork", json!({ "session_id": s1_id, "subscribe": false }));
+    let f_opt_id = f_opt_out["session_id"].as_str().unwrap().to_string();
     rpc.events.clear();
     let p_opt = rpc.call("prompt", json!({ "text": "go 3", "wait": true }));
     assert!(p_opt.get("error").is_none(), "{p_opt}");
@@ -369,15 +369,15 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
         "session.fork subscribe: false must opt out: {:?}",
         rpc.events
     );
-    let r_res_again = rpc.call("session.resume", json!({ "session": s1_id, "subscribe": false }));
-    assert_eq!(r_res_again["id"].as_str(), Some(s1_id.as_str()));
+    let r_res_again = rpc.call("session.load", json!({ "session_id": s1_id, "subscribe": false }));
+    assert_eq!(r_res_again["session_id"].as_str(), Some(s1_id.as_str()));
     let p_res_opt = rpc.call("prompt", json!({ "text": "go 3b", "wait": true }));
     assert!(p_res_opt.get("error").is_none(), "{p_res_opt}");
     let _ = rpc.call("options.get", json!({}));
-    // `s1` already had a subscription from step 1 (`session.new`); switching away & back with
+    // `s1` already had a subscription from step 1 (`session.create`); switching away & back with
     // `subscribe: false` still requires a prompt when we check a fresh connection without prior s1 sub.
-    let f_res = rpc.call("session.fork", json!({}));
-    let f_id = f_res["id"].as_str().unwrap().to_string();
+    let f_res = rpc.call("session.fork", json!({ "session_id": s1_id }));
+    let f_id = f_res["session_id"].as_str().unwrap().to_string();
     rpc.events.clear();
     let p3 = rpc.call("prompt", json!({ "text": "go 4", "wait": true }));
     assert!(p3.get("error").is_none(), "{p3}");
@@ -391,7 +391,7 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
         rpc.events
     );
 
-    // Deleting a session cleans up its subscription slot; `session.resume { subscribe: false }`
+    // Deleting a session cleans up its subscription slot; `session.load { subscribe: false }`
     // on a fresh connection opts out across an actual prompt.
     let del_s1 = rpc.call("session.delete", json!({ "session_id": s1_id }));
     assert_eq!(del_s1, json!({}), "{del_s1}");
@@ -401,8 +401,8 @@ fn session_create_subscribes_by_default_and_subscribe_false_opts_out() {
     std::fs::write(&script, json!([{ "text": "resumed opt out" }]).to_string()).unwrap();
     let mut rpc2 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env, home.path());
     let _ = rpc2.call("initialize", json!({}));
-    let res_opt = rpc2.call("session.resume", json!({ "session": f_id, "subscribe": false }));
-    assert_eq!(res_opt["id"].as_str(), Some(f_id.as_str()), "{res_opt}");
+    let res_opt = rpc2.call("session.load", json!({ "session_id": f_id, "subscribe": false }));
+    assert_eq!(res_opt["session_id"].as_str(), Some(f_id.as_str()), "{res_opt}");
     rpc2.events.clear();
     let p_res2 = rpc2.call("prompt", json!({ "text": "resumed opt out", "wait": true }));
     assert!(p_res2.get("error").is_none(), "{p_res2}");
@@ -441,8 +441,8 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
     );
     assert!(sub_s1_narrow.get("error").is_none(), "{sub_s1_narrow}");
 
-    let s2 = rpc.call("session.new", json!({}));
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let s2 = rpc.call("session.create", json!({}));
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
     let (sub_s2, _) = peer_raw_call(
         &mut pr,
@@ -465,7 +465,7 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
 
     // Switch back to s1 with `subscribe: false`: s1's own narrow `["turn/completed"]` cursor must remain intact
     // (unaffected by subscribing to s2) and emit only `agent/end` for turn 3.
-    let res_s1 = rpc.call("session.resume", json!({ "session": s1_id, "subscribe": false }));
+    let res_s1 = rpc.call("session.load", json!({ "session_id": s1_id, "subscribe": false }));
     assert!(res_s1.get("error").is_none(), "{res_s1}");
     assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
     let t3 = read_raw_until_agent_end(&mut pr);
@@ -490,8 +490,8 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     assert!(peer_raw_call(&mut pr, &mut pw, 1, "initialize", json!({})).0.get("error").is_none());
 
     assert!(rpc.call("prompt", json!({ "text": "one", "wait": true })).get("error").is_none());
-    let s2 = rpc.call("session.new", json!({}));
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let s2 = rpc.call("session.create", json!({}));
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert_ne!(s2_id, s1_id);
 
     let (cross_err, _) =
@@ -538,7 +538,7 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     rpc3.wait_exit();
 
     // 4. First `filter_only` subscription on a connection without an existing cursor still updates
-    //    `default_filter` for subsequent `session.new {}` switches (SF2).
+    //    `default_filter` for subsequent `session.create {}` switches (SF2).
     let home4 = tempfile::tempdir().unwrap();
     let script4 = home4.path().join("faux.json");
     std::fs::write(&script4, json!([{ "text": "after-filter" }]).to_string()).unwrap();
@@ -547,10 +547,10 @@ fn peer_cross_session_and_unauthorized_events_subscribe_are_refused() {
     env4.insert("MARE_FAUX_SCRIPT".into(), script4.display().to_string());
     let mut rpc4 = crate::common::rpc::RpcClient::spawn(&["--rpc", "--model", "faux/echo"], &env4, home4.path());
     let _ = rpc4.call("initialize", json!({}));
-    let _ = rpc4.call("session.new", json!({ "subscribe": false }));
+    let _ = rpc4.call("session.create", json!({ "subscribe": false }));
     let _ = rpc4.call("events.subscribe", json!({ "include": ["turn/completed"] }));
-    let s_next = rpc4.call("session.new", json!({}));
-    let s_next_id = s_next["id"].as_str().unwrap().to_string();
+    let s_next = rpc4.call("session.create", json!({}));
+    let s_next_id = s_next["session_id"].as_str().unwrap().to_string();
     rpc4.events.clear();
     assert!(rpc4.call("prompt", json!({ "text": "after-filter", "wait": true })).get("error").is_none());
     while !rpc4.events.iter().any(|e| e["type"] == "turn/completed") {
@@ -870,9 +870,9 @@ fn baseline_is_stale_after_an_epoch_change_or_idle_expiry() {
     let bid1 = snap1["params"]["baseline_id"].as_str().unwrap().to_string();
 
     // Rotate session epoch while reading -> existing baseline becomes stale!
-    let s2 = rpc.call("session.new", json!({}));
+    let s2 = rpc.call("session.create", json!({}));
     assert!(s2.get("error").is_none(), "{s2}");
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     let (stale_epoch, _) =
         peer_raw_call(&mut c1_r, &mut c1_w, 3, "baseline.read", json!({ "baseline_id": bid1, "part": "entries" }));
     assert_eq!(stale_epoch["result"]["status"], "stale", "{stale_epoch}");

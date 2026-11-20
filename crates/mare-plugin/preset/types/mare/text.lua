@@ -181,7 +181,7 @@ function mare.text.shell_split(cmd) end
 --- `bash -c '…'` level, syntax errors, unknown syntax or an exhausted budget. `script` is the
 --- inner script of a `bash -lc '…'` / `pwsh -Command '…'` wrapper. PowerShell uses a
 --- conservative lexer (plain words, `|`, `;` only).
----@param cmd string
+---@param cmd string|string[]
 --- `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr").
 ---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
 --- Each segment's `unwrapped` is for conservative denial/prompt matching, never allow rules.
@@ -193,7 +193,7 @@ function mare.text.shell_parse(cmd, opts) end
 --- with a syntax error falls back to a plain word scan, so it fails closed;
 --- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
 --- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
----@param cmd string
+---@param cmd string|string[]
 ---@param opts? {shell?: "bash"|"powershell"}
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end

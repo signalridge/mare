@@ -93,8 +93,16 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         // the system prompt lists them; the `/` menu shows argument-hint dim after the name
         let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(prompt.contains("FOLDED-PARA") && !prompt.contains("empty-description"), "{prompt}");
-        let menu = h.bail_json("input/complete", json!({ "token": "/skill:full", "start": 0, "line_index": 0 })).await;
-        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        let menu: Value = mare_shared::lua::lua_to_json(
+            h.lua(),
+            eval(
+                &h,
+                r#"return mare.ui.completion.collect({ token = "/skill:full", start = 0, line_index = 0, force = true })"#,
+            )
+            .await,
+        )
+        .unwrap();
+        let item = menu.as_array().and_then(|a| a.first().cloned()).expect("a menu item");
         assert_eq!((&item["label"], &item["hint"]), (&json!("/skill:full-spec"), &json!("[pr-number] [--draft]")));
         // /skill:<name> sends the body without the frontmatter
         exec(&h, r#"CMD:run("/skill:full-spec 42")"#).await;
@@ -243,8 +251,16 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
         let (desc, args): (String, String) =
             eval(&h, r#"local c = CMD:get("explain") return c.description, c.args"#).await;
         assert_eq!((desc.as_str(), args.as_str()), ("Review a file carefully", "<file> [focus]"));
-        let menu = h.bail_json("input/complete", json!({ "token": "/expl", "start": 0, "line_index": 0 })).await;
-        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        let menu: Value = mare_shared::lua::lua_to_json(
+            h.lua(),
+            eval(
+                &h,
+                r#"return mare.ui.completion.collect({ token = "/expl", start = 0, line_index = 0, force = true })"#,
+            )
+            .await,
+        )
+        .unwrap();
+        let item = menu.as_array().and_then(|a| a.first().cloned()).expect("a menu item");
         assert_eq!(item["hint"], "<file> [focus]");
         exec(&h, r#"CMD:run("/explain src/a.rs")"#).await;
         wait_until(WAIT_SECS, "the template prompt", || {
@@ -351,9 +367,12 @@ async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
         let cfg = json!({ "plugins": { "file-ref": { "max_bytes": 200, "max_total_bytes": 200 } } });
         let h = env.host().faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
         expose(&h);
-        let items =
-            h.bail_json("input/complete", json!({ "token": "@my", "start": 0, "line_index": 0 })).await.unwrap();
-        assert!(items.to_string().contains(r#"@\"my notes.txt\" "#), "{items}");
+        let items: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "@my", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        assert!(items.contains(r#"@\"my notes.txt\" "#), "{items}");
         h.prompt(r#"see @"my notes.txt", @missing.txt @bin.dat @huge.txt @second.txt"#, json!({})).await.unwrap();
         let text: String = eval(&h, "return mare.json.encode(A:messages()[1].content)").await;
         assert!(text.contains(r#"<file path=\"my notes.txt\">\nNOTES-CONTENT"#), "{text}");
@@ -382,10 +401,11 @@ async fn at_completion_follows_new_and_deleted_files() {
         let complete = |q: &'static str| {
             let h = h.clone();
             async move {
-                h.bail_json("input/complete", json!({ "token": q, "start": 0, "line_index": 0 }))
-                    .await
-                    .unwrap_or_default()
-                    .to_string()
+                let code = format!(
+                    r#"return mare.json.encode(mare.ui.completion.collect({{ token = {:?}, start = 0, line_index = 0, force = true }}))"#,
+                    q
+                );
+                eval::<String>(&h, &code).await
             }
         };
         assert!(complete("@old_mod").await.contains("src/old_module.rs"));

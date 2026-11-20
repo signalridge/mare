@@ -74,6 +74,14 @@ impl Kernel {
     }
 
     pub async fn dispose_ctx(&self, id: u64) {
+        for token in self.dispose_ctx_defer_callbacks(id).await {
+            token.cancel();
+        }
+    }
+
+    /// Dispose a context and run its registration disposers, returning callback lifetime tokens so
+    /// a disconnecting transport can cancel its own pending frames (`"disconnected"`) first.
+    pub async fn dispose_ctx_defer_callbacks(&self, id: u64) -> Vec<tokio_util::sync::CancellationToken> {
         // A reload caller can be cancelled while a Lua disposal hook yields. Run cleanup in a
         // detached local task and let a retry join it instead of treating a half-disposed context
         // as active or ready. The reload failure marker remains set until the retry completes.
@@ -82,51 +90,59 @@ impl Kernel {
             if let Some(done) = disposals.get(&id) {
                 done.clone()
             } else {
-                let (send, recv) = tokio::sync::watch::channel(false);
+                let (send, recv) = tokio::sync::watch::channel(None);
                 disposals.insert(id, recv.clone());
                 let kernel = self.clone();
                 mare_shared::authority::spawn_local(async move {
                     struct Finished {
                         kernel: Kernel,
                         id: u64,
-                        send: tokio::sync::watch::Sender<bool>,
+                        send: tokio::sync::watch::Sender<Option<Vec<tokio_util::sync::CancellationToken>>>,
                     }
                     impl Drop for Finished {
                         fn drop(&mut self) {
-                            self.send.send_replace(true);
+                            let _ = self.send.send_if_modified(|value| {
+                                if value.is_none() {
+                                    *value = Some(Vec::new());
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
                             self.kernel.0.disposals.lock().unwrap().remove(&self.id);
                         }
                     }
-                    let _finished = Finished { kernel: kernel.clone(), id, send };
-                    kernel.dispose_ctx_inner(id).await;
+                    let finished = Finished { kernel: kernel.clone(), id, send };
+                    let tokens = kernel.dispose_ctx_inner(id).await;
+                    finished.send.send_replace(Some(tokens));
                 });
                 recv
             }
         };
-        let _ = done.wait_for(|finished| *finished).await;
+        let _ = done.wait_for(|finished| finished.is_some()).await;
+        done.borrow().clone().unwrap_or_default()
     }
 
-    async fn dispose_ctx_inner(&self, id: u64) {
-        let (registrations, plugin) = {
+    async fn dispose_ctx_inner(&self, id: u64) -> Vec<tokio_util::sync::CancellationToken> {
+        let (registrations, lifetime_tokens, plugin) = {
             let mut st = self.st();
-            let Some(c) = st.ctxs.get_mut(&id) else { return };
+            let Some(c) = st.ctxs.get_mut(&id) else {
+                return Vec::new();
+            };
             if c.disposed {
-                return;
+                return Vec::new();
             }
             c.disposed = true;
             c.cancel.cancel();
             let held = std::mem::take(&mut c.registrations);
             let plugin = c.plugin.clone();
-            // their callbacks were children of this ctx's token, cancelled above; cancel any
-            // explicit registration token stored in callback_lifetimes too
-            for reg_id in held.keys() {
-                if let Some(token) = st.callback_lifetimes.remove(reg_id) {
-                    token.cancel();
-                }
-            }
+            // Cancel callback lifetimes only after `release_all` finishes running registration
+            // disposers, so waiters awakened by callback cancellation never race ahead of Lua cleanup.
+            let lifetime_tokens: Vec<_> =
+                held.keys().filter_map(|reg_id| st.callback_lifetimes.remove(reg_id)).collect();
             st.callback_channels.remove(&id);
             let r: Vec<_> = held.into_values().collect();
-            (r, plugin)
+            (r, lifetime_tokens, plugin)
         };
         for entry in self.st().services.values().filter(|entry| entry.ctx == id) {
             entry.lifetime.cancel();
@@ -139,6 +155,7 @@ impl Kernel {
         let mut st = self.st();
         st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
+        lifetime_tokens
     }
 
     /// Close the plugin tree for good (cordis-lua X2 `root:close()`: every fiber unloads, their

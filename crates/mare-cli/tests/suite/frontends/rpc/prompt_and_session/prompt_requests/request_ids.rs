@@ -54,8 +54,8 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let info_a = c.call_raw("session.new", json!({}), |_| json!(null));
-    let sid_a = info_a["result"]["id"].as_str().unwrap().to_string();
+    let info_a = c.call_raw("session.create", json!({}), |_| json!(null));
+    let sid_a = info_a["result"]["session_id"].as_str().unwrap().to_string();
 
     let first_a =
         c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
@@ -64,8 +64,8 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
     assert_ne!(first_a["result"]["duplicate"], true, "{first_a}");
 
     // Switch to session B and use the same requestId (scoped per session, so B runs a new turn).
-    let info_b = c.call_raw("session.new", json!({}), |_| json!(null));
-    let sid_b = info_b["result"]["id"].as_str().unwrap().to_string();
+    let info_b = c.call_raw("session.create", json!({}), |_| json!(null));
+    let sid_b = info_b["result"]["session_id"].as_str().unwrap().to_string();
     assert_ne!(sid_b, sid_a);
 
     let first_b =
@@ -76,8 +76,8 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
     assert_ne!(first_b["result"]["duplicate"], true, "{first_b}");
 
     // Switch back to session A: retrying r-aba must return turn_a as a duplicate without running a 3rd turn.
-    let resumed_a = c.call_raw("session.resume", json!({ "session": sid_a }), |_| json!(null));
-    assert_eq!(resumed_a["result"]["id"], sid_a, "{resumed_a}");
+    let resumed_a = c.call_raw("session.load", json!({ "session_id": sid_a }), |_| json!(null));
+    assert_eq!(resumed_a["result"]["session_id"], sid_a, "{resumed_a}");
 
     let replay_a =
         c.call_raw("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
@@ -181,8 +181,8 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
         .unwrap();
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let info = c.call_raw("session.new", json!({}), |_| json!(null));
-    let sid = info["result"]["id"].as_str().unwrap_or_else(|| panic!("{info}")).to_string();
+    let info = c.call_raw("session.create", json!({}), |_| json!(null));
+    let sid = info["result"]["session_id"].as_str().unwrap_or_else(|| panic!("{info}")).to_string();
     let first = c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-del" }), |_| json!(null));
     let turn = first["result"]["turnId"].clone();
     assert!(turn.is_string(), "{first}");
@@ -231,8 +231,8 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
         .unwrap();
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let s1_id = s1["result"]["id"].as_str().unwrap().to_string();
+    let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let s1_id = s1["result"]["session_id"].as_str().unwrap().to_string();
     assert!(
         c.call_raw("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-s1" }), |_| json!(null))
             .get("error")
@@ -241,8 +241,8 @@ fn session_delete_by_path_resolves_header_id_when_unindexed() {
     let listed = c.call_raw("session.list", json!({}), |_| json!(null));
     assert!(!listed["result"]["data"].as_array().unwrap().is_empty(), "{listed}");
 
-    let s2 = c.call_raw("session.new", json!({}), |_| json!(null));
-    assert_ne!(s2["result"]["id"].as_str().unwrap(), s1_id);
+    let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
+    assert_ne!(s2["result"]["session_id"].as_str().unwrap(), s1_id);
 
     // Write a valid session file outside the sessions root after indexing so `resolve_any(path)`
     // misses `index_read` and must fall back to the unindexed file-header resolution path.

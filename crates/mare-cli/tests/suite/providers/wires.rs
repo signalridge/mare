@@ -10,14 +10,56 @@ use super::*;
 const ECHO_WIRE: &str = r#"return {
   name = "echo-wire", inject = { "llm" }, wires = { "echo-chat" },
   apply = function(ctx)
-    ctx.llm:register_wire("echo-chat", function(e, req, sink)
-      local w = { body = {}, headers = {} }
-      ctx.llm:apply_params(req, w)
-      local text = e.url .. " " .. tostring(e.auth) .. " " .. tostring(w.body.level)
-      sink({ type = "text_delta", delta = text })
-      return { role = "assistant", content = { { type = "text", text = text } }, stop_reason = "stop",
-        usage = { input = 1, output = 1, cache_read = 0, cache_write = 0 } }
-    end, { route = "echo", path = "/echo/send", auth = { "bearer" } })
+    local function echo_spec(name, route, path, auth)
+      return {
+        name = name,
+        route = route,
+        path = path,
+        auth = auth,
+        encode = function(req, e)
+          return { url = e.url, headers = {}, body = {} }, {}
+        end,
+        finalize = function(_req, e, w)
+          w.echo_text = e.url .. " " .. tostring(e.auth) .. " " .. tostring(w.body.level)
+        end,
+        decoder = function(sink)
+          local text = ""
+          return {
+            event = function(ev)
+              text = tostring(ev.data or "")
+              sink({ type = "text_delta", delta = text })
+              return true
+            end,
+            finish = function()
+              return {
+                role = "assistant",
+                content = { { type = "text", text = text } },
+                stop_reason = "stop",
+                usage = { input = 1, output = 1, cache_read = 0, cache_write = 0 },
+              }
+            end,
+          }
+        end,
+      }
+    end
+    _G.__KEEP_UNUSED_SPEC = echo_spec
+    ctx:on("provider/transport", function(ev)
+      if type(ev.request) == "table" and ev.request.echo_text ~= nil then
+        local sent = false
+        return {
+          ok = true,
+          status = 200,
+          headers = {},
+          close = function() end,
+          next_event = function()
+            if sent then return nil end
+            sent = true
+            return { data = ev.request.echo_text }
+          end,
+        }
+      end
+    end)
+    ctx.llm:register_wire(echo_spec("echo-chat", "echo", "/echo/send", { "bearer" }))
   end,
 }"#;
 
@@ -206,9 +248,21 @@ async fn gateway_defaults_to_the_selected_wires_first_auth_style() {
         let text: String = eval(
             &h,
             r#"
-          local stream = LLM:wire("echo-chat")
-          LLM:register_wire("echo-alt", stream,
-            { route = "echo", path = "/echo/send", auth = { "x-api-key", "bearer" } })
+          LLM:register_wire({
+            name = "echo-alt",
+            route = "echo",
+            path = "/echo/send",
+            auth = { "x-api-key", "bearer" },
+            encode = function(_req, e) return { url = e.url, headers = {}, body = {} }, {} end,
+            finalize = function(_req, e, w) w.echo_text = e.url .. " " .. tostring(e.auth) .. " " .. tostring(w.body.level) end,
+            decoder = function(sink)
+              local t = ""
+              return {
+                event = function(ev) t = tostring(ev.data or ""); sink({ type = "text_delta", delta = t }); return true end,
+                finish = function() return { role = "assistant", content = { { type = "text", text = t } }, stop_reason = "stop" } end,
+              }
+            end,
+          })
           LLM:provider("opencode-go").routes.echo.wire = "echo-alt"
           local m = LLM:resolve("opencode-go/crouton-alpha-free")
           local msg = LLM:stream({ model = m, messages = {}, no_fallback = true }, function() end)
@@ -230,9 +284,21 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
         let h = wire_host(&mut env, &server, json!({})).await;
         let text: String = eval(&h, r#"
           mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }
-          LLM:register_wire("echo-alt", function()
-            return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "wrong wire" } } }
-          end, { route = "other", path = "/other", auth = { "bearer" } })
+          LLM:register_wire({
+            name = "echo-alt",
+            route = "other",
+            path = "/other",
+            auth = { "bearer" },
+            encode = function(req, e) return { url = e.url, headers = {}, body = {} }, {} end,
+            finalize = function(_req, _e, w) w.echo_text = "wrong wire" end,
+            decoder = function(sink)
+              local t = ""
+              return {
+                event = function(ev) t = tostring(ev.data or ""); sink({ type = "text_delta", delta = t }); return true end,
+                finish = function() return { role = "assistant", content = { { type = "text", text = t } }, stop_reason = "stop" } end,
+              }
+            end,
+          })
           local p = LLM:provider("opencode-go")
           local original = p.stream
           p.stream = function(req, sink)
@@ -582,9 +648,9 @@ async fn google_wire_generates_model_url_decodes_plain_json_and_matches_sse_even
     .await
 }
 
-/// The Responses wire still registers using the old three-argument SPI and sends via a gateway.
+/// The Responses wire registers as a spec and sends via a gateway.
 #[tokio::test]
-async fn old_three_arg_wires_still_work_through_the_adapter() {
+async fn responses_wire_registers_spec_and_sends_via_gateway() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -757,4 +823,227 @@ return true
         assert!(result);
         h.shutdown().await;
     }).await
+}
+
+/// M10-S8: `openai-responses` registers via S5 spec (`encode`, `decoder`, `errors`, `finalize`),
+/// supports `on_unauthorized` HTTP 401 credential refresh + re-encode + single retry.
+#[tokio::test]
+async fn s8_responses_wire_uses_s5_spec_and_on_unauthorized_refresh() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai/responses",
+            vec![
+                Resp::status(401, r#"{"error":{"message":"expired token","code":"invalid_api_key"}}"#),
+                Resp::sse(responses_text("refreshed ok")),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": { "base_url": format!("{}/openai", server.base), "transport": "http" }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        let (has_spec_fields, text, req_hook_count): (bool, String, i64) = eval(
+            &h,
+            r#"
+local _, owner = LLM:wire("openai-responses")
+local desc = assert(LLM:describe_wire("openai-responses"))
+local has_spec = (owner == "provider-openai") and desc.route == "responses" and desc.path == "/responses"
+
+local hook_count = 0
+C.cordis:on("provider/request", function(w, next)
+  hook_count = hook_count + 1
+  return next(w)
+end)
+
+local key_val = "stale-key"
+local p = assert(LLM:provider("openai"))
+local orig_stream = p.stream
+local ep_calls = 0
+local refreshed = false
+LLM:register_provider({
+  name = "unauth-resp",
+  replace = true,
+  route = "responses",
+  is_configured = function() return true end,
+  models = { { id = "gpt-test", name = "Test" } },
+  on_unauthorized = function()
+    if refreshed then return false end
+    refreshed = true
+    key_val = "fresh-key"
+    return true
+  end,
+  stream = function(req, sink)
+    return LLM:wire("openai-responses")(function()
+      ep_calls = ep_calls + 1
+      return {
+        provider = "unauth-resp",
+        label = "UnauthResp",
+        url = p.endpoint and nil or (mare.config.plugins["provider-openai"].base_url .. "/responses"),
+        key = key_val,
+        auth = "bearer",
+        transport = "http",
+        on_unauthorized = function()
+          if refreshed then return false end
+          refreshed = true
+          key_val = "fresh-key"
+          return true
+        end,
+      }
+    end, req, sink)
+  end,
+})
+local msg = LLM:stream({ model = LLM:resolve("unauth-resp/gpt-test"), messages = {
+  { role = "user", content = { { type = "text", text = "hi" } } }
+}, no_fallback = true }, function() end)
+return has_spec, (msg.content[1] and msg.content[1].text or tostring(msg.error)), hook_count
+"#,
+        )
+        .await;
+        assert!(has_spec_fields, "openai-responses must register as S5 spec");
+        assert_eq!(text, "refreshed ok");
+        assert_eq!(req_hook_count, 2, "401 + on_unauthorized retry must re-encode and fire provider/request twice");
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].header("authorization"), Some("Bearer stale-key"));
+        assert_eq!(reqs[1].header("authorization"), Some("Bearer fresh-key"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M10-S9: The temporary 3-arg `register_wire(name, fn, describe)` adapter is removed, and
+/// `provider-openai-compat` registers `openai-chat` as an S5 wire spec usable over gateways.
+#[tokio::test]
+async fn s9_rejects_three_arg_register_wire_and_registers_openai_chat_spec() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/gw/openai/v1/chat/completions",
+            vec![Resp::sse(compat_events(&[compat_text("gateway chat ok"), compat_stop()]))],
+        );
+        let h = wire_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-opencode-go": {
+                        "routes": { "chat": { "path": "/openai/v1", "wire": "openai-chat" } }
+                    }
+                }
+            }),
+        )
+        .await;
+        let (rejected_three_arg, chat_owner, gw_text): (bool, String, String) = eval(
+            &h,
+            r#"
+local ok3 = pcall(LLM.register_wire, LLM, "legacy-three", function() end, { route = "chat" })
+local _, owner = LLM:wire("openai-chat")
+local p = LLM:provider("opencode-go")
+p.model_routes = { ["*"] = "chat" }
+local msg = LLM:stream({ model = LLM:resolve("opencode-go/crouton-alpha-free"),
+  messages = { { role = "user", content = { { type = "text", text = "hi" } } } }, no_fallback = true }, function() end)
+return (not ok3), tostring(owner), (msg.content[1] and msg.content[1].text or tostring(msg.error))
+"#,
+        )
+        .await;
+        assert!(rejected_three_arg, "3-argument register_wire must be rejected once S9 lands");
+        assert_eq!(chat_owner, "provider-openai-compat");
+        assert_eq!(gw_text, "gateway chat ok");
+        assert_eq!(server.count("/gw/openai/v1/chat/completions"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// V8 (fable-v2): Across all 4 built-in wires (`openai-responses`, `openai-chat`, `anthropic-messages`,
+/// `google-generate`), `provider/request` fire count equals actual mock HTTP requests (normal + retry + 401 refresh).
+#[tokio::test]
+async fn v8_provider_request_count_matches_mock_requests_across_all_four_wires() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let cmd_key_file = env.cwd.join("v8-cmd-key.txt");
+        std::fs::write(&cmd_key_file, "cmd-key-1").unwrap();
+        let cmd_script = format!("printf 'cmd-key-2' > '{}'; cat '{}'", cmd_key_file.display(), cmd_key_file.display());
+
+        server.route(
+            "/openai/responses",
+            vec![
+                Resp::status(500, r#"{"error":{"message":"transient"}}"#),
+                Resp::sse(responses_text("resp-ok")),
+            ],
+        );
+        server.route(
+            "/compat/chat/completions",
+            vec![
+                Resp::status(401, r#"{"error":{"message":"rotated"}}"#),
+                Resp::sse(compat_events(&[compat_text("chat-ok"), compat_stop()])),
+            ],
+        );
+        server.route(
+            "/anthropic/v1/messages",
+            vec![
+                Resp::status(500, r#"{"error":{"type":"api_error","message":"boom"}}"#),
+                Resp::sse(fixture("anthropic-text.sse")),
+            ],
+        );
+        server.route(
+            "/google",
+            vec![Resp::sse(fixture("google.sse"))],
+        );
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "deepseek": { "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 } }
+                },
+                "plugins": {
+                    "llm": { "retries": 2, "retry_base_ms": 1, "retry_max_ms": 5 },
+                    "provider-openai": { "base_url": format!("{}/openai", server.base), "transport": "http" },
+                    "provider-openai-compat": { "endpoints": { "deepseek": { "base_url": format!("{}/compat", server.base) } } },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) },
+                    "provider-google": { "base_url": format!("{}/google", server.base) }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        let counts: String = eval(
+            &h,
+            r#"
+local counts = {}
+C.cordis:on("provider/request", function(w, next)
+  counts[w.provider] = (counts[w.provider] or 0) + 1
+  return next(w)
+end)
+local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+local r1 = LLM:stream({ model = LLM:resolve("openai/gpt-6.1-terra"), messages = msgs, no_fallback = true }, function() end)
+local r2 = LLM:stream({ model = LLM:resolve("deepseek/deepseek-chat"), messages = msgs, no_fallback = true }, function() end)
+local r3 = LLM:stream({ model = LLM:resolve("anthropic/claude-opus-5-5"), messages = msgs, no_fallback = true }, function() end)
+local r4 = LLM:stream({ model = LLM:resolve("google/gemini-2.5-pro"), messages = msgs, no_fallback = true }, function() end)
+assert(r1.stop_reason ~= "error" and r2.stop_reason ~= "error" and r3.stop_reason ~= "error" and r4.stop_reason ~= "error")
+return string.format("%d,%d,%d,%d", counts.openai or 0, counts.deepseek or 0, counts.anthropic or 0, counts.google or 0)
+"#,
+        )
+        .await;
+        assert_eq!(counts, "2,2,2,1", "provider/request count must equal mock requests on every wire");
+        assert_eq!(server.count("/openai/responses"), 2);
+        assert_eq!(server.count("/compat/chat/completions"), 2);
+        assert_eq!(server.count("/anthropic/v1/messages"), 2);
+        assert_eq!(server.count("/google"), 1);
+        h.shutdown().await;
+    })
+    .await
 }

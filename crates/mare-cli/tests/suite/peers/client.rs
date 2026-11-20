@@ -1,72 +1,153 @@
-//! Public outbound peer clients across Lua, RPC, child and Print callers.
+//! Public outbound peer clients across Lua, child and Print callers, plus peer RPC parity.
 use super::*;
 
-#[test]
-fn outbound_rpc_clients_send_real_messages_track_receipts_and_cancel_local_waits() {
-    let mut receiver = session_ui(json!([{ "text": "received" }]), r#"name = "receiver""#, true);
-    let mut sender = session(json!([]), r#"name = "sender""#);
-    let _receiver_watch = watchdog(receiver.child.id(), 60);
-    let _sender_watch = watchdog(sender.child.id(), 60);
-    std::fs::copy(
-        &receiver.json_path,
-        sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),
-    )
-    .unwrap();
-    let listed = sender.primary.call_raw("peer.client_list", json!({}), |_| json!(null));
-    assert!(listed["result"]["value"].as_array().unwrap().iter().any(|entry| entry["pid"] == receiver.child.id()));
-    let opened = sender.primary.call_raw("peer.client_connect", json!({"target":"receiver"}), |_| json!(null));
-    let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    assert_eq!(opened["result"]["value"]["info"]["pid"], receiver.child.id());
-    let switched = sender.primary.call_raw("session.new", json!({}), |_| json!(null));
-    assert!(switched["result"]["id"].is_string(), "{switched}");
-    let still_open = sender.primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
-    assert!(still_open["result"]["value"].is_object(), "client must survive session switch: {still_open}");
-    let mut unprivileged = sender.peer();
-    assert_eq!(
-        err_code(&unprivileged.call_raw("peer.client_connect", json!({"target":"receiver"}), |_| json!(null))),
-        METHOD_NOT_FOUND
-    );
-    for (index, expected) in [(0, "delivered"), (1, "rejected")] {
-        let sent = sender.primary.call_raw(
-            "peer.client_send",
-            json!({"handle":handle,"text":"please keep this as data /quit"}),
+fn register_peer_entry(json_path: &std::path::Path) {
+    let directory = mare_binding::peers::dir();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::copy(json_path, directory.join(json_path.file_name().unwrap())).unwrap();
+}
+
+const HOLD_TURN_PLUGIN: &str = r#"return { name = 'hold-turn', apply = function(ctx)
+  local stop = false
+  ctx:on('app/shutdown', function() stop = true end)
+  ctx:on('request/build', function()
+    for _ = 1, 2000 do
+      if stop then break end
+      mare.task.sleep(10)
+    end
+  end)
+end }"#;
+
+#[tokio::test]
+async fn outbound_lua_clients_send_real_messages_track_receipts_and_status_changed_idle() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let mut receiver = session_ui(json!([{ "text": "received" }]), r#"name = "receiver""#, true);
+        let _receiver_watch = watchdog(receiver.child.id(), 60);
+        register_peer_entry(&receiver.json_path);
+
+        let host = env.host().build().await;
+        expose(&host);
+        global(&host, "RECV_PID", receiver.child.id());
+
+        let listed_ok: bool = eval(
+            &host,
+            r#"
+            for _, entry in ipairs(mare.peers.list()) do
+                if entry.pid == RECV_PID then
+                    return true
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(listed_ok, "receiver must appear in mare.peers.list()");
+
+        exec(&host, r#"CLIENT = assert(mare.peers.connect("receiver"))"#).await;
+        let pid_matches: bool = eval(&host, "return CLIENT:info().pid == RECV_PID").await;
+        assert!(pid_matches);
+
+        // Client survives a host session replacement.
+        exec(&host, "C.cordis:get('session'):create()").await;
+        let still_open: String = eval(&host, "return assert(CLIENT:status()).state").await;
+        assert_eq!(still_open, "idle");
+
+        // Primary receiver subscribes to `status/changed` plus turn boundary events.
+        let sub = receiver.primary.call_raw(
+            "events.subscribe",
+            json!({ "include": ["status/changed", "turn/started", "turn/completed"] }),
             |_| json!(null),
         );
-        assert_eq!(sent["result"]["value"]["status"], "held", "{sent}");
-        let id = sent["result"]["value"]["id"].as_str().unwrap().to_string();
-        let ask = loop {
-            let message = receiver.primary.read();
-            if message["method"] == "ui.select" {
-                break message;
+        assert!(sub["error"].is_null(), "events.subscribe failed: {sub}");
+
+        for (index, expected) in [(0usize, "delivered"), (1usize, "rejected")] {
+            let (recv_tx, recv_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let ask = loop {
+                    let message = receiver.primary.read();
+                    if message["method"] == "ui.select" {
+                        break message;
+                    }
+                };
+                receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":index}}));
+                let mut saw_working = false;
+                let mut saw_idle = false;
+                let mut saw_boundary = false;
+                let mut saw_agent_end = false;
+                if index == 0 {
+                    while !(saw_working && saw_idle && saw_boundary && saw_agent_end) {
+                        let msg = receiver.primary.read();
+                        if msg["method"] != "event" {
+                            continue;
+                        }
+                        match msg["params"]["type"].as_str() {
+                            Some("status/changed") => match msg["params"]["data"]["state"].as_str() {
+                                Some("working") => saw_working = true,
+                                Some("idle") if saw_working => saw_idle = true,
+                                _ => {}
+                            },
+                            Some("turn/started")
+                                if msg["params"]["data"].to_string().contains("please keep this as data") =>
+                            {
+                                assert!(
+                                    msg["params"]["data"].to_string().contains("cannot approve any action"),
+                                    "missing data boundary warning: {msg}"
+                                );
+                                saw_boundary = true;
+                            }
+                            Some("turn/completed") => saw_agent_end = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let _ = recv_tx.send((receiver, saw_working, saw_idle, saw_boundary, saw_agent_end));
+            });
+
+            let (initial, first_term, second_term): (String, String, String) = eval(
+                &host,
+                r#"
+                local sent, send_err = CLIENT:send({ text = "please keep this as data /quit" })
+                assert(sent, send_err and (tostring(send_err.code) .. ":" .. tostring(send_err.message)) or "send failed")
+                local t1, w1_err = CLIENT:wait_message(sent.id)
+                assert(t1, w1_err and (tostring(w1_err.code) .. ":" .. tostring(w1_err.message)) or "wait_message 1 failed")
+                local t2, w2_err = CLIENT:wait_message(sent.id)
+                assert(t2, w2_err and (tostring(w2_err.code) .. ":" .. tostring(w2_err.message)) or "wait_message 2 failed")
+                return sent.status, t1.status, t2.status
+                "#,
+            )
+            .await;
+            assert_eq!(initial, "held");
+            assert_eq!(first_term, expected);
+            assert_eq!(second_term, expected);
+
+            let (r, saw_working, saw_idle, saw_boundary, saw_agent_end) =
+                recv_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            receiver = r;
+            if index == 0 {
+                assert!(saw_working && saw_idle, "status/changed did not transition working -> idle");
+                assert!(saw_boundary && saw_agent_end, "did not observe data boundary turn/started and turn/completed");
             }
-        };
-        receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":index}}));
-        for _ in 0..2 {
-            let received =
-                sender.primary.call_raw("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
-            assert_eq!(received["result"]["value"]["status"], expected, "{received}");
         }
-        if index == 0 {
-            let start = wait_event(&mut receiver.primary, "turn/started", "please keep this as data");
-            assert!(start.to_string().contains("cannot approve any action"));
-            wait_event(&mut receiver.primary, "turn/completed", "");
-        }
-    }
-    let waiting = sender.primary.request("peer.client_wait_idle", json!({"handle":handle,"timeoutMs":false}));
-    sender.primary.send(json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":waiting}}));
-    let cancelled = loop {
-        let response = sender.primary.read();
-        if response["id"] == waiting {
-            break response;
-        }
-    };
-    assert_eq!(cancelled["result"]["error"]["code"], "cancelled", "{cancelled}");
-    let closed = sender.primary.call_raw("peer.client_close", json!({"handle":handle}), |_| json!(null));
-    assert_eq!(closed["result"]["value"]["closed"], true);
-    let stale = sender.primary.call_raw("peer.client_status", json!({"handle":handle}), |_| json!(null));
-    assert_eq!(stale["result"]["error"]["code"], "invalid_handle");
-    sender.shutdown();
-    receiver.shutdown();
+
+        let closed_err: String = eval(
+            &host,
+            r#"
+            CLIENT:close()
+            CLIENT:close()
+            local v, err = CLIENT:status()
+            assert(v == nil)
+            return err.code
+            "#,
+        )
+        .await;
+        assert_eq!(closed_err, "closed");
+
+        host.shutdown().await;
+        receiver.shutdown();
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -76,9 +157,7 @@ async fn public_lua_clients_reject_without_ui_and_survive_session_replacement() 
         disable_peer_bytecode_cache(env.home.path());
         let receiver = session(json!([]), r#"name = "lua-receiver""#);
         let _watch = watchdog(receiver.child.id(), 60);
-        let directory = mare_binding::peers::dir();
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::copy(&receiver.json_path, directory.join(receiver.json_path.file_name().unwrap())).unwrap();
+        register_peer_entry(&receiver.json_path);
         // The plugin explicitly closes its client when its effect is disposed.
         let plugins = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
@@ -120,7 +199,7 @@ end }"#,
         )
         .await;
         assert_eq!(denied, "permission_denied");
-        exec(&host, "C.cordis:get('session'):new()").await;
+        exec(&host, "C.cordis:get('session'):create()").await;
         let state: String = eval(&host, "return assert(CLIENT:status()).state").await;
         assert_eq!(state, "idle");
         exec(&host, "CLIENT:close(); CLIENT:close()").await;
@@ -146,7 +225,6 @@ fn legacy_idle_subscribe_methods_are_removed() {
     }
     s.shutdown();
 }
-
 const TRANSPORT_PROBE: &str = r#"return {
         name='transport-check', inject={'tools'}, apply=function(ctx)
             ctx.tools:register('send_reference', {
@@ -228,9 +306,7 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
         let plugin=env.config_dir().join("plugins/transport-check");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("init.lua"),TRANSPORT_PROBE).unwrap();
-        let registry=mare_binding::peers::dir();
-        std::fs::create_dir_all(&registry).unwrap();
-        std::fs::copy(&receiver.json_path,registry.join(receiver.json_path.file_name().unwrap())).unwrap();
+        register_peer_entry(&receiver.json_path);
         let report=env.home.path().join("child-result.json");
         env.set_var("TEST_TARGET","child-receiver");
         env.set_var("TEST_REPORT",&report);
@@ -254,44 +330,308 @@ async fn real_child_model_tool_consumes_the_same_public_peer_client_contract() {
     }).await;
 }
 
+#[tokio::test]
+async fn queue_only_enqueues_without_waking_idle_receiver() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+        let mut receiver =
+            session_ui(json!([{ "text": "first" }, { "text": "second" }]), r#"name = "queue-receiver""#, true);
+        let _receiver_watch = watchdog(receiver.child.id(), 60);
+        register_peer_entry(&receiver.json_path);
+
+        let (recv_tx, recv_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ask = loop {
+                let message = receiver.primary.read();
+                if message["method"] == "ui.select" {
+                    break message;
+                }
+            };
+            receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
+            let _ = recv_tx.send(receiver);
+        });
+
+        let host = env.host().build().await;
+        let (has_mode, sent_status, wait_status): (bool, String, String) = eval(
+            &host,
+            r#"
+            local client = assert(mare.peers.connect("queue-receiver"))
+            local has_mode = false
+            for _, m in ipairs(client:info().deliveryModes or {}) do
+                if m == "queue_only" then has_mode = true end
+            end
+            local sent = assert(client:send({ text = "stay queued until next turn", queue_only = true }))
+            local receipt = assert(client:wait_message(sent.id))
+            client:close()
+            return has_mode, sent.status, receipt.status
+            "#,
+        )
+        .await;
+        assert!(has_mode);
+        assert_eq!(sent_status, "held");
+        assert_eq!(wait_status, "delivered");
+
+        let mut receiver = recv_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let status = receiver.primary.call("status.get", json!({}));
+        assert_eq!(status["result"]["state"], "idle", "{status}");
+        let prompted = receiver.primary.call("prompt", json!({"text":"next turn","wait":true}));
+        assert!(prompted.get("error").is_none(), "{prompted}");
+        let sid = receiver.primary.call("state.get", json!({}))["result"]["session_id"].as_str().unwrap().to_string();
+        let messages = receiver.primary.call("agent.list_messages", json!({ "session_id": sid }));
+        assert!(messages["result"]["data"].to_string().contains("stay queued until next turn"), "{messages}");
+        host.shutdown().await;
+        receiver.shutdown();
+    })
+    .await;
+}
+
+/// API6 B20 & SPEC §5.8.1: all 8 `peer.client_*` RPC methods and `peer.idle_{subscribe,unsubscribe}`
+/// leave core RPC and schema; default peers may subscribe explicitly to `status/changed` only.
 #[test]
-fn queue_only_enqueues_without_waking_idle_receiver() {
-    let mut receiver =
-        session_ui(json!([{ "text": "first" }, { "text": "second" }]), r#"name = "queue-receiver""#, true);
-    let mut sender = session(json!([]), r#"name = "queue-sender""#);
+fn b20_peer_client_rpc_methods_are_removed_and_idle_uses_status_changed() {
+    let mut receiver = session(json!([{ "text": "done" }]), r#"name = "b20-receiver""#);
+    let mut sender = session(json!([]), r#"name = "b20-sender""#);
     let _receiver_watch = watchdog(receiver.child.id(), 60);
     let _sender_watch = watchdog(sender.child.id(), 60);
-    std::fs::copy(
-        &receiver.json_path,
-        sender.json_path.parent().unwrap().join(receiver.json_path.file_name().unwrap()),
-    )
-    .unwrap();
-    let opened = sender.primary.call_raw("peer.client_connect", json!({"target":"queue-receiver"}), |_| json!(null));
-    let handle = opened["result"]["value"]["handle"].as_str().expect("client handle").to_string();
-    assert!(opened["result"]["value"]["info"]["deliveryModes"].as_array().unwrap().iter().any(|m| m == "queue_only"));
-    let sent = sender.primary.call_raw(
+    let removed_methods = [
+        "peer.client_list",
+        "peer.client_connect",
+        "peer.client_info",
+        "peer.client_status",
         "peer.client_send",
-        json!({"handle":handle,"text":"stay queued until next turn","queueOnly":true}),
-        |_| json!(null),
-    );
-    assert_eq!(sent["result"]["value"]["status"], "held", "{sent}");
-    let id = sent["result"]["value"]["id"].as_str().unwrap().to_string();
-    let ask = loop {
-        let message = receiver.primary.read();
-        if message["method"] == "ui.select" {
-            break message;
+        "peer.client_wait_message",
+        "peer.client_wait_idle",
+        "peer.client_close",
+        "peer.idle_subscribe",
+        "peer.idle_unsubscribe",
+        "peer.notify_when_idle",
+    ];
+    let schema = mare_protocol::schema();
+    let schema_methods = schema["methods"].as_object().unwrap();
+    let schema_notifications = schema["notifications"].as_object().unwrap();
+    assert!(!schema_notifications.contains_key("peer.idle"), "peer.idle notification must be removed from schema");
+    let msg_props = schema_methods["peer.message"]["params"]["properties"].as_object().unwrap();
+    assert!(!msg_props.contains_key("notifyWhenIdle"), "notifyWhenIdle must be removed from peer.message schema");
+    let mut peer = receiver.peer();
+    let info = peer.call_raw("peer.info", json!({}), |_| json!(null));
+    let allowed = info["result"]["allowed"].as_array().expect("peer.info allowed list");
+    assert!(allowed.iter().any(|m| m == "events.subscribe"), "default peer must advertise events.subscribe: {info}");
+
+    for m in removed_methods {
+        assert!(!schema_methods.contains_key(m), "{m} must leave protocol schema");
+        assert!(!allowed.iter().any(|entry| entry == m), "{m} must leave peer.info.allowed: {info}");
+        let err = sender.primary.call_raw(m, json!({}), |_| json!(null));
+        assert_eq!(err_code(&err), METHOD_NOT_FOUND, "primary {m}: {err}");
+        let peer_err = peer.call_raw(m, json!({}), |_| json!(null));
+        assert_eq!(err_code(&peer_err), METHOD_NOT_FOUND, "peer {m}: {peer_err}");
+    }
+
+    // Default peer may subscribe ONLY explicitly to `status/changed` (not unfiltered, wildcard, or other events).
+    for rejected in [
+        json!({}),
+        json!({ "include": ["*"] }),
+        json!({ "include": ["status/*"] }),
+        json!({ "include": ["turn/completed"] }),
+        json!({ "include": ["status/changed", "turn/completed"] }),
+        json!({ "include": ["status/changed"], "exclude": ["turn/completed"] }),
+        json!({ "include": ["status/changed"], "exclude": ["status/changed"] }),
+    ] {
+        let denied = peer.call_raw("events.subscribe", rejected.clone(), |_| json!(null));
+        assert_eq!(denied["error"]["data"]["code"], "denied", "default peer {rejected}: {denied}");
+    }
+
+    // A peer granted `session.create` without `events`/`events.subscribe` must not receive unsolicited `event` frames after switching sessions.
+    let mut switch_only = session(json!([{ "text": "one" }, { "text": "two" }]), r#"allow = { "session.create" }"#);
+    let _switch_watch = watchdog(switch_only.child.id(), 60);
+    let mut switch_peer = switch_only.peer();
+    let new_res = switch_peer.call_raw("session.create", json!({}), |_| json!(null));
+    assert!(new_res["error"].is_null(), "granted session.create failed: {new_res}");
+    let switch_prompt =
+        switch_only.primary.call_raw("prompt", json!({ "text": "turn", "wait": true }), |_| json!(null));
+    assert!(switch_prompt["error"].is_null(), "switch prompt failed: {switch_prompt}");
+    let probe = switch_peer.request("peer.info", json!({}));
+    loop {
+        let msg = switch_peer.read();
+        if msg["id"] == probe {
+            break;
         }
-    };
-    receiver.primary.send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"index":0}}));
-    let receipt =
-        sender.primary.call_raw("peer.client_wait_message", json!({"handle":handle,"id":id}), |_| json!(null));
-    assert_eq!(receipt["result"]["value"]["status"], "delivered", "{receipt}");
-    let status = receiver.primary.call_raw("status.get", json!({}), |_| json!(null));
-    assert_eq!(status["result"]["state"], "idle", "{status}");
-    let prompted = receiver.primary.call_raw("prompt", json!({"text":"next turn","wait":true}), |_| json!(null));
-    assert!(prompted.get("error").is_none(), "{prompted}");
-    let messages = receiver.primary.call_raw("session.messages", json!({}), |_| json!(null));
-    assert!(messages["result"]["messages"].to_string().contains("stay queued until next turn"), "{messages}");
+        assert_ne!(
+            msg["method"], "event",
+            "peer without events grant must not receive unsolicited `event` after session.create: {msg}"
+        );
+    }
+    drop(switch_peer);
+    switch_only.shutdown();
+
+    // Idle wait via M4-1/M4-2 `events.subscribe` on explicit `status/changed` from the default peer socket.
+    let sub = peer.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
+    assert!(sub["error"].is_null(), "default peer status/changed subscribe failed: {sub}");
+    let prompt_ok = receiver.primary.call_raw("prompt", json!({ "text": "work", "wait": true }), |_| json!(null));
+    assert!(prompt_ok["error"].is_null(), "prompt error: {prompt_ok}");
+
+    let mut saw_working = false;
+    let mut saw_idle = false;
+    while !(saw_working && saw_idle) {
+        let msg = peer.read();
+        if msg["method"] == "event" {
+            assert_eq!(msg["params"]["type"], "status/changed", "unexpected event for default peer: {msg}");
+            match msg["params"]["data"]["state"].as_str() {
+                Some("working") => saw_working = true,
+                Some("idle") if saw_working => saw_idle = true,
+                _ => {}
+            }
+        }
+    }
+
     sender.shutdown();
     receiver.shutdown();
+}
+
+fn start_busy_turn(s: &mut Session) {
+    let sub = s.primary.call_raw("events.subscribe", json!({ "include": ["status/changed"] }), |_| json!(null));
+    assert!(sub["error"].is_null(), "events.subscribe failed: {sub}");
+    let req_id = s.primary.request("prompt", json!({ "text": "hold", "wait": false }));
+    let mut saw_prompt = false;
+    let mut saw_working = false;
+    while !(saw_prompt && saw_working) {
+        let m = s.primary.read();
+        if m["id"] == req_id {
+            assert!(m["error"].is_null(), "prompt failed: {m}");
+            saw_prompt = true;
+        } else if m["method"] == "event"
+            && m["params"]["type"] == "status/changed"
+            && m["params"]["data"]["state"] == "working"
+        {
+            saw_working = true;
+        }
+    }
+}
+
+#[tokio::test]
+async fn peer_client_wait_idle_terminates_on_cancel_disconnect_and_owner_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        disable_peer_bytecode_cache(env.home.path());
+
+        // 1 & 2: busy remote turn + local cancel, then busy remote shutdown/disconnect.
+        let mut recv1 = session_env(
+            json!([{ "text": "done" }]),
+            r#"name = "hold-cancel""#,
+            false,
+            &[],
+            &[("hold_turn.lua", HOLD_TURN_PLUGIN)],
+        );
+        let _w1 = watchdog(recv1.child.id(), 60);
+        register_peer_entry(&recv1.json_path);
+
+        let host = env.host().user_plugins().build().await;
+        expose(&host);
+        exec(&host, r#"CLIENT = assert(mare.peers.connect("hold-cancel"))"#).await;
+
+        start_busy_turn(&mut recv1);
+        let state: String = eval(&host, "return assert(CLIENT:status()).state").await;
+        assert_eq!(state, "working");
+
+        let (cancel_ok, cancel_code, cancel_val): (bool, String, String) = eval(
+            &host,
+            r#"
+            local tok = mare.task.token()
+            local tx, rx = mare.task.channel()
+            mare.task.spawn(function()
+                local val, err = CLIENT:wait_idle({ cancel = tok, timeout_ms = 20000 })
+                tx:send({ ok = val ~= nil, code = err and err.code or "none", val = mare.json.encode(val or mare.json.null) })
+            end)
+            mare.task.sleep(40)
+            tok:cancel()
+            local res = rx:recv()
+            return res.ok, res.code, res.val
+            "#,
+        )
+        .await;
+        if cancel_ok {
+            let msgs =
+                recv1.primary.call_raw("agent.list_messages", json!({ "session_id": recv1.session_id }), |_| json!(null));
+            panic!("wait_idle resolved instead of cancelling: val={cancel_val}, msgs={msgs}");
+        }
+        assert_eq!(cancel_code, "cancelled");
+
+        exec(
+            &host,
+            r#"
+            DISC_TX, DISC_RX = mare.task.channel()
+            mare.task.spawn(function()
+                local val, err = CLIENT:wait_idle({ timeout_ms = 20000 })
+                DISC_TX:send({ ok = val ~= nil, code = err and err.code or "none", val = mare.json.encode(val or mare.json.null) })
+            end)
+            mare.task.sleep(40)
+            "#,
+        )
+        .await;
+        let _ = recv1.child.kill();
+        let _ = recv1.child.wait();
+        let (disc_ok, disc_code, disc_val): (bool, String, String) = eval(
+            &host,
+            r#"
+            local res = DISC_RX:recv()
+            return res.ok, res.code, res.val
+            "#,
+        )
+        .await;
+        if disc_ok {
+            panic!("wait_idle resolved instead of disconnecting: val={disc_val}");
+        }
+        assert_ne!(disc_code, "timeout");
+
+        // 3: owner plugin reload while a plugin task is waiting on `wait_idle`.
+        let mut recv2 = session_env(
+            json!([{ "text": "done" }]),
+            r#"name = "hold-reload""#,
+            false,
+            &[],
+            &[("hold_turn.lua", HOLD_TURN_PLUGIN)],
+        );
+        let _w2 = watchdog(recv2.child.id(), 60);
+        register_peer_entry(&recv2.json_path);
+        start_busy_turn(&mut recv2);
+
+        let plugins = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let reload_plugin = plugins.join("wait_reload.lua");
+        std::fs::write(
+            &reload_plugin,
+            r#"return { name = "wait_reload", apply = function(ctx)
+  ctx:effect(function()
+    local client = assert(mare.peers.connect("hold-reload"))
+    mare._reload_client = client
+    mare._reload_outcome = "pending"
+    mare.task.spawn(function()
+      local val, err = client:wait_idle({ timeout_ms = 20000 })
+      mare._reload_outcome = val and "idle" or (err and err.code or "err")
+    end)
+    return function()
+      client:close()
+    end
+  end)
+end }"#,
+        )
+        .unwrap();
+        host.reload_all().await.unwrap();
+        let owned: mlua::AnyUserData = eval(&host, "return mare._reload_client").await;
+        let owned = owned.borrow::<mare_binding::peer_client::PeerClient>().unwrap().clone();
+        exec(&host, "mare.task.sleep(40)").await;
+        let before: String = eval(&host, "return mare._reload_outcome").await;
+        assert_eq!(before, "pending");
+
+        std::fs::remove_file(&reload_plugin).unwrap();
+        host.reload_all().await.unwrap();
+        exec(&host, "mare.task.sleep(20)").await;
+        assert!(owned.is_closed(), "owner reload must close the wait_idle peer client");
+        let after: String = eval(&host, "return mare._reload_outcome").await;
+        assert!(after != "pending" && after != "timeout", "wait_idle must terminate on owner reload: {after}");
+
+        host.shutdown().await;
+        recv2.shutdown();
+    })
+    .await;
 }

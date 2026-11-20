@@ -47,11 +47,22 @@ pub struct EditorRenderOpts {
     pub max_height: usize,
     /// Theme slot (or color literal) for the border; defaults to "border".
     pub border_color: Option<String>,
+    /// Theme slot for the prompt prefix; defaults to "accent".
+    pub prompt_style: Option<String>,
+    /// Theme slot for the placeholder text; defaults to "dim".
+    pub placeholder_style: Option<String>,
 }
 
 impl Default for EditorRenderOpts {
     fn default() -> Self {
-        Self { prompt: "❯ ".into(), placeholder: String::new(), max_height: 10, border_color: None }
+        Self {
+            prompt: "❯ ".into(),
+            placeholder: String::new(),
+            max_height: 10,
+            border_color: None,
+            prompt_style: None,
+            placeholder_style: None,
+        }
     }
 }
 
@@ -361,6 +372,13 @@ impl Editor {
             return None;
         }
         if anchor <= head { Some((anchor, head)) } else { Some((head, anchor)) }
+    }
+
+    /// Raw `(anchor, head)` selection endpoints when non-empty.
+    pub fn selection_endpoints(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let head = (self.row, self.col);
+        (anchor != head).then_some((anchor, head))
     }
 
     /// Raw buffer text currently selected, joining lines with `\n`.

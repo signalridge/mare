@@ -36,7 +36,7 @@ local function look(t)
 end
 
 M.looks = {
-	-- `spinner` (the default) has no entry: the core draws today's line
+	spinner = look({ glyph = "braille", label = "accent", time = "secs", sep = "dot" }),
 	codex = look({ glyph = "bullet", label = "shimmer", time = "codex", tokens = false, sep = "bullet" }),
 	cc = look({ glyph = "ember", label = "glint", esc = false, tools = "still" }),
 	kimi = look({ glyph = "moon", label = "accent", tail = false }),
@@ -71,7 +71,7 @@ M.frames = {
 	},
 	phase = { ms = 120, frames = { "◐", "◓", "◑", "◒" }, still = "◐", flat = true },
 	-- a swell rolling right to left (▁▂▃▅▃▂ repeated, a 4-cell window)
-	wave = {
+	swell = {
 		ms = 120,
 		frames = { "▁▂▃▅", "▂▃▅▃", "▃▅▃▂", "▅▃▂▁", "▃▂▁▂", "▂▁▂▃" },
 		still = "▂▃▅▃",
@@ -85,6 +85,7 @@ M.frames = {
 		ascii = { ms = 240, frames = { "~A-", "-A~", "~^-", "-^~" }, still = "~A~" },
 	},
 }
+M.frames.wave = M.frames.swell
 
 --- label motions as data: a sweep is a band of `peak` over `base` (`half` cells wide, crossing
 --- in `run` seconds, `pad` cells before and after, then `rest` seconds still); `shape` = "cos"

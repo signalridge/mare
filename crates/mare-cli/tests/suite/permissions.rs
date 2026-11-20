@@ -62,7 +62,21 @@ const SHELL_WRITE: &str = r#"
 
 /// the vote for a call through the real `tool/before` dispatch
 const VOTE: &str = r#"
-    function VOTE(call, info) return C.cordis:get("policy"):decide("tool/before", { call, info or { side_effect = "external" } }) end
+    function VOTE(call, info)
+        local def = T and call and call.name and T:get(call.name) or nil
+        local merged = { side_effect = def and def.side_effect or "external" }
+        if def then
+            merged.idempotent = def.idempotent
+            merged.unconfined = def.unconfined
+            merged.permission_request = def.permission_request == true
+            merged.command_tool = def.command_tool == true
+            merged.command = def.command
+        end
+        for k, v in pairs(info or {}) do
+            merged[k] = v
+        end
+        return C.cordis:get("policy"):decide("tool/before", { call, merged })
+    end
     -- a no-op program that starts inside every sandbox tier: Windows' msys `true.exe` can't
     -- start in the default-tier sandbox (SANDBOX_MSYS_UNSUPPORTED), cmd.exe can
     function TRUE(spec)

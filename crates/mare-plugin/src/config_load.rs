@@ -17,8 +17,9 @@ pub fn install_plugin_config_apis(
     project_trusted: bool,
     config_view: Option<&mlua::Table>,
 ) -> Result<()> {
+    let no_user = mare.get::<bool>("no_user_plugins").unwrap_or(false);
     let t_discover = std::time::Instant::now();
-    let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
+    let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, no_user);
     mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
     let t_definitions = std::time::Instant::now();
     let apis = declare_plugins(lua, mare, sources, config_view)?;
@@ -31,8 +32,53 @@ pub fn install_plugin_config_apis(
     Ok(())
 }
 
+fn slot_entry(lua: &mlua::Lua, origin: &str, tags: &[String]) -> mlua::Result<mlua::Table> {
+    let entry = lua.create_table()?;
+    entry.set("builtin", origin == "builtin")?;
+    entry.set("origin", origin)?;
+    let list = lua.create_table()?;
+    for t in tags {
+        list.push(t.as_str())?;
+    }
+    entry.set("tags", list)?;
+    Ok(entry)
+}
+
+fn loaded_table(lua: &mlua::Lua) -> mlua::Result<Option<mlua::Table>> {
+    let Ok(pkg) = lua.globals().get::<mlua::Table>("package") else { return Ok(None) };
+    let Ok(loaded) = pkg.get::<mlua::Table>("loaded") else { return Ok(None) };
+    Ok(Some(loaded))
+}
+
+fn ensure_slots_table(lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
+    if let Some(loaded) = loaded_table(lua)? {
+        if let Ok(mlua::Value::Table(t)) = loaded.get::<mlua::Value>("mare.plugin_slots") {
+            return Ok(t);
+        }
+        let t = lua.create_table()?;
+        loaded.set("mare.plugin_slots", t.clone())?;
+        return Ok(t);
+    }
+    lua.create_table()
+}
+
+/// Build/refresh `package.loaded["mare.plugin_slots"]` from effective §3.2 slot definitions.
+/// Every discovered slot gets `{ builtin, origin, tags }` so introspection registers
+/// `plugins.<name>.enabled` and `plugins.preset = "minimal"` expansion (SPEC §5.8.2).
+pub fn sync_plugin_slots(lua: &mlua::Lua, declared: &[mare_kernel::Declared]) -> mlua::Result<()> {
+    let slots = lua.create_table()?;
+    for d in declared.iter().filter(|d| d.effective) {
+        slots.set(d.name.as_str(), slot_entry(lua, &d.origin, &d.tags)?)?;
+    }
+    if let Some(loaded) = loaded_table(lua)? {
+        loaded.set("mare.plugin_slots", slots)?;
+    }
+    Ok(())
+}
+
 /// Evaluate plugin definitions and record what config_api.lua checks a plugin's values against:
-/// their declared defaults and `config_schema`. Returns the `config_api` tables they declare.
+/// their declared defaults and `config_schema`, plus `mare._plugin_slots` per SPEC §3.2.
+/// Returns the `config_api` tables they declare.
 fn declare_plugins(
     lua: &mlua::Lua,
     mare: &mlua::Table,
@@ -40,24 +86,34 @@ fn declare_plugins(
     config_view: Option<&mlua::Table>,
 ) -> Result<mlua::Table> {
     let apis = lua.create_table()?;
+    let ensure_table = |key: &str| -> mlua::Result<mlua::Table> {
+        match mare.get::<mlua::Value>(key)? {
+            mlua::Value::Table(t) => Ok(t),
+            _ => {
+                let t = lua.create_table()?;
+                mare.set(key, t.clone())?;
+                Ok(t)
+            }
+        }
+    };
     // plugin default opts, for typo / type warnings in mare.plugin(name, opts) (SPEC §9.1)
-    let defaults: mlua::Table = match mare.get::<mlua::Value>("_plugin_defaults")? {
-        mlua::Value::Table(t) => t,
-        _ => {
-            let t = lua.create_table()?;
-            mare.set("_plugin_defaults", t.clone())?;
-            t
-        }
-    };
+    let defaults = ensure_table("_plugin_defaults")?;
     // declarations (`config_schema`): what config_api.lua checks a plugin's values against
-    let schemas: mlua::Table = match mare.get::<mlua::Value>("_plugin_schemas")? {
-        mlua::Value::Table(t) => t,
-        _ => {
-            let t = lua.create_table()?;
-            mare.set("_plugin_schemas", t.clone())?;
-            t
-        }
-    };
+    let schemas = ensure_table("_plugin_schemas")?;
+    // slot metadata (`{ builtin, origin, tags }`) for `plugins.<name>.enabled` & `plugins.preset`
+    let slots = ensure_slots_table(lua)?;
+
+    struct Parsed {
+        origin: mare_kernel::Origin,
+        name: String,
+        overrides: bool,
+        tags: Vec<String>,
+        schema: Option<mlua::Table>,
+        opts: mlua::Table,
+        api: Option<mlua::Table>,
+    }
+
+    let mut parsed = Vec::new();
     for src in sources {
         let Ok(code) = src.bytes(lua) else { continue };
         let mode =
@@ -70,6 +126,15 @@ fn declare_plugins(
             lua.load(&code[..]).set_mode(mode).set_name(src.chunk_name()).set_environment(env).eval();
         let Ok(def) = def else { continue };
         let name: String = def.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| src.name_hint.clone());
+        // `preset` is a reserved field of the `plugins` table, never a plugin slot
+        if name == "preset" {
+            continue;
+        }
+        let overrides = def.get::<Option<bool>>("override").ok().flatten().unwrap_or(false);
+        let tags: Vec<String> = match def.get::<mlua::Value>("tags") {
+            Ok(mlua::Value::Table(t)) => t.sequence_values::<String>().filter_map(|v| v.ok()).collect(),
+            _ => vec![],
+        };
         let schema = match def.get::<mlua::Value>("config_schema") {
             Ok(mlua::Value::Table(t)) => Some(t),
             _ => None,
@@ -78,10 +143,45 @@ fn declare_plugins(
             Some(schema) => mare_shared::config_schema::defaults(lua, schema)?,
             None => lua.create_table()?,
         };
-        // a same-name plugin replaces the declarations, a stale schema of the plugin it replaces included
-        schemas.set(name.clone(), schema)?;
-        defaults.set(name, opts)?;
-        if let Ok(mlua::Value::Table(api)) = def.get::<mlua::Value>("config_api") {
+        let api = match def.get::<mlua::Value>("config_api") {
+            Ok(mlua::Value::Table(api)) => Some(api),
+            _ => None,
+        };
+        parsed.push(Parsed { origin: src.origin, name, overrides, tags, schema, opts, api });
+    }
+
+    // §3.2: same-name definitions from one source are twins and neither participates.
+    let mut counts: std::collections::HashMap<(&'static str, String), usize> = std::collections::HashMap::new();
+    for p in &parsed {
+        *counts.entry((p.origin.as_str(), p.name.clone())).or_insert(0) += 1;
+    }
+    let mut picks: Vec<Parsed> = Vec::new();
+    for p in parsed {
+        if counts.get(&(p.origin.as_str(), p.name.clone())).copied().unwrap_or(0) > 1 {
+            continue;
+        }
+        match picks.iter_mut().find(|cur| cur.name == p.name) {
+            Some(cur) if p.origin > cur.origin && p.overrides => *cur = p,
+            Some(_) => {}
+            None => picks.push(p),
+        }
+    }
+
+    for p in picks {
+        // When `merge_package_opts` passes package sources after initial discovery, do not let
+        // a lower-origin or non-overriding source replace an existing effective slot.
+        if let Ok(mlua::Value::Table(existing)) = slots.get::<mlua::Value>(p.name.as_str()) {
+            let cur_origin: String = existing.get("origin").unwrap_or_default();
+            if let Some(cur) = mare_kernel::Origin::parse(&cur_origin)
+                && !(p.origin > cur && p.overrides)
+            {
+                continue;
+            }
+        }
+        schemas.set(p.name.clone(), p.schema)?;
+        defaults.set(p.name.clone(), p.opts)?;
+        slots.set(p.name, slot_entry(lua, p.origin.as_str(), &p.tags)?)?;
+        if let Some(api) = p.api {
             apis.push(api)?;
         }
     }
@@ -336,4 +436,26 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     warnings.extend(mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default());
     cfg.warnings = warnings;
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preset_choices_match_loader_presets() {
+        let lua = crate::new_lua().unwrap();
+        let env = crate::Env {
+            cwd: std::env::temp_dir(),
+            mode: crate::Mode::Child,
+            ui: mare_shared::ui::UiShared::new(),
+            config: serde_json::json!({}),
+            args: serde_json::Value::Null,
+        };
+        crate::install(&lua, &env).unwrap();
+        let pkg: mlua::Table = lua.globals().get("package").unwrap();
+        let loaded: mlua::Table = pkg.get("loaded").unwrap();
+        let entry: mlua::Table = loaded.get("mare.plugin_preset_entry").unwrap();
+        let choices: Vec<String> = entry.get("choices").unwrap();
+        let expected: Vec<&str> = crate::loader::PLUGIN_PRESETS.to_vec();
+        assert_eq!(choices.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+    }
 }

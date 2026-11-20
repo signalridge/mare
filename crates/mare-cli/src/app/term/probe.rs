@@ -51,15 +51,20 @@ pub(in crate::app) fn start_probe(
     // keyboard flags query, the cursor position; fenced by DA1. The query goes out
     // through the write exit; replies are read on a blocking thread, and the key
     // reader starts when it's done (keys typed meanwhile are replayed)
-    let flavor = app.host.kernel.config().get("flavor").and_then(|v| v.as_str()).map(str::to_string);
-    let osc11 = flavor.as_deref().unwrap_or("auto") == "auto";
+    let cfg = app.host.kernel.config();
+    let probe_enabled = std::env::var_os("MARE_NO_TERM_PROBE").is_none()
+        && cfg.pointer("/terminal/probe/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let osc11_cfg = cfg.pointer("/terminal/probe/background").and_then(|v| v.as_bool()).unwrap_or(true);
+    let flavor = cfg.get("flavor").and_then(|v| v.as_str()).map(str::to_string);
+    let osc11 =
+        osc11_cfg && std::env::var_os("MARE_NO_OSC11").is_none() && flavor.as_deref().unwrap_or("auto") == "auto";
     // (Unix: written through the write exit and read from stdin; Windows: the same
     // query written and read through the console handles — see below)
     if events.is_some() {
         app.publish_caps(&Default::default());
         return None;
     }
-    if std::env::var_os("MARE_NO_TERM_PROBE").is_none() && std::env::var_os("MARE_NO_OSC11").is_none() {
+    if probe_enabled {
         if cfg!(unix) {
             let wl = mare_tui::term_input::query_whitelisted(&|k| std::env::var(k).ok());
             mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl));
@@ -103,9 +108,9 @@ pub(in crate::app) fn apply_probe_reply(
     if probe.sync == Some(false) {
         app.renderer.caps.sync = false;
     }
-    if probe.truecolor == Some(true) && app.renderer.color != ColorMode::NoColor {
-        app.renderer.color = ColorMode::TrueColor;
-    }
+    let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+    app.renderer.color =
+        mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), probe.truecolor);
     if probe.kitty.is_some() {
         guard.enable_kitty();
     }

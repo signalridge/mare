@@ -1,8 +1,9 @@
 //! Peer socket + registry (SPEC §5.11): `mare --rpc --peer` serves a least-privilege protocol on
 //! `<state>/peers/<pid>.sock` (0600, in a 0700 dir) and registers `<pid>.json` (0600, status).
 //! The socket admits only the same OS user (uid check); a peer may call only `peer.info`,
-//! `status.get`, `peer.message` and `peer.notify_when_idle` unless the session allows more
-//! (`peer = { allow = {...} }`), never takes over the UI, and the registry disappears on shutdown.
+//! `status.get`, `peer.message`, and `events.subscribe` (`status/changed`) unless the session
+//! allows more (`peer = { allow = {...} }`), never takes over the UI, and the registry disappears on
+//! shutdown.
 //! What a sender says about itself (name, policy) is display-only; every inbound message is held
 //! until the receiving user confirms (or a plugin takes it over) and reaches the agent inside a
 //! data boundary.
@@ -58,6 +59,7 @@ impl Drop for KillOnDropChild {
 struct Session {
     child: KillOnDropChild,
     primary: Primary,
+    session_id: String,
     json_path: PathBuf,
     sock: PathBuf,
     /// keeps MARE_HOME alive for the session
@@ -118,7 +120,7 @@ fn disable_peer_bytecode_cache(home: &Path) {
 
 /// `plugins`: (file name, source) pairs installed as user plugins before the host starts.
 fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugins: &[(&str, &str)]) -> Session {
-    session_env_fixture(script, peer, ui, env, plugins, false)
+    session_env_args(script, peer, ui, env, plugins, false, true)
 }
 fn session_env_fixture(
     script: Value,
@@ -127,6 +129,20 @@ fn session_env_fixture(
     env: &[(&str, &str)],
     plugins: &[(&str, &str)],
     privacy: bool,
+) -> Session {
+    session_env_args(script, peer, ui, env, plugins, privacy, true)
+}
+fn session_persisted(script: Value, peer: &str) -> Session {
+    session_env_args(script, peer, false, &[], &[], false, false)
+}
+fn session_env_args(
+    script: Value,
+    peer: &str,
+    ui: bool,
+    env: &[(&str, &str)],
+    plugins: &[(&str, &str)],
+    privacy: bool,
+    ephemeral: bool,
 ) -> Session {
     let home = tempfile::tempdir().unwrap();
     disable_peer_bytecode_cache(home.path());
@@ -147,8 +163,12 @@ fn session_env_fixture(
     if privacy {
         approval_privacy_fixture(home.path());
     }
+    let mut args = vec!["--rpc", "--peer", "--yolo", "--model", "faux/echo"];
+    if ephemeral {
+        args.push("--no-session");
+    }
     let mut child = mare_cmd()
-        .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
+        .args(&args)
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .envs(env.iter().copied())
@@ -168,8 +188,10 @@ fn session_env_fixture(
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut primary = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    primary.call_raw("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
-    Session { child: KillOnDropChild(child), primary, json_path, sock, _home: home }
+    let init =
+        primary.call_raw("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
+    let session_id = init["result"]["session_id"].as_str().unwrap_or_default().to_owned();
+    Session { child: KillOnDropChild(child), primary, session_id, json_path, sock, _home: home }
 }
 
 /// Connect to the session's peer endpoint.
@@ -227,21 +249,6 @@ impl Session {
 
 fn err_code(r: &Value) -> i64 {
     r["error"]["code"].as_i64().unwrap_or_else(|| panic!("expected an error: {r}"))
-}
-
-/// Read until a `peer.idle` notification (or the response to `until_id`, returning None).
-fn next_idle(c: &mut Sock, until_id: Option<u64>) -> Option<Value> {
-    loop {
-        let m = c.read();
-        if m["method"] == "peer.idle" {
-            return Some(m["params"].clone());
-        }
-        if let Some(id) = until_id
-            && m["id"] == id
-        {
-            return None;
-        }
-    }
 }
 
 /// Read primary messages until an `event` whose data mentions `needle` (or panic after 20 s);

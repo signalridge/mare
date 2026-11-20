@@ -78,17 +78,30 @@ pub fn parse_with(command: &str, shell: Shell, budget: Budget, sinks: &[String])
     }
 }
 
+/// Analyze a literal argument vector constructed from a `mare.tool.command` template using the
+/// same nested-shell and wrapper rules as `parse_with`, without shell word-splitting.
+pub fn parse_argv(argv: Vec<String>, shell: Shell, budget: Budget, sinks: &[String]) -> Parsed {
+    if argv.is_empty() {
+        return Parsed::no("no command");
+    }
+    let segments = vec![Segment { argv, op: None }];
+    match shell {
+        Shell::Bash => finalize_bash_segments(segments, budget, 0, sinks),
+        Shell::PowerShell => finalize_powershell_segments(segments, 0),
+    }
+}
+
 // ---- bash ---------------------------------------------------------------------------------------
 
 const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "ash"];
 
+fn is_shell_binary(name: &str) -> bool {
+    BASH_NAMES.contains(&name) || PWSH_NAMES.contains(&name) || name == "cmd"
+}
+
 fn is_wrapped_shell(argv: &[String]) -> bool {
-    let unwrapped = crate::danger::unwrap_argv(argv);
-    let inner = match unwrapped.as_slice() {
-        [bb, rest @ ..] if shell_name(bb) == "busybox" && !rest.is_empty() => rest,
-        other => other,
-    };
-    inner.len() > 1 && inner.len() < argv.len() && BASH_NAMES.contains(&shell_name(&inner[0]).as_str())
+    let inner = crate::danger::unwrap_argv(argv);
+    inner.len() > 1 && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
 }
 
 fn shell_name(argv0: &str) -> String {
@@ -208,6 +221,10 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
     if let Some(reason) = reject_reason {
         return Parsed::no_with(reason, segments);
     }
+    finalize_bash_segments(segments, budget, depth, sinks)
+}
+
+fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sinks: &[String]) -> Parsed {
     if segments.is_empty() {
         return Parsed::no("no command");
     }
@@ -226,8 +243,8 @@ fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed 
         inner.script = Some(script);
         return inner;
     }
-    if segments.iter().any(|s| BASH_NAMES.contains(&shell_name(&s.argv[0]).as_str()) && s.argv.len() > 1) {
-        // a shell with arguments we don't understand (scripts, other flags)
+    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0])) && s.argv.len() > 1) {
+        // a shell with arguments we don't understand (scripts, other flags, nested pwsh/cmd)
         return Parsed::no_with("nested shell", segments);
     }
     // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`,
@@ -446,6 +463,31 @@ fn parse_powershell(src: &str, depth: u8) -> Parsed {
     } else if pending_op.is_some() {
         return Parsed::no("syntax error");
     }
+    finalize_powershell_segments(segments, depth)
+}
+
+const POWERSHELL_PRE_FLAGS: &[&str] = &["-nologo", "-noprofile", "-noninteractive", "-mta", "-sta"];
+
+fn extract_pwsh_command(argv: &[String]) -> Option<&str> {
+    if argv.len() < 3 || !PWSH_NAMES.contains(&shell_name(&argv[0]).as_str()) {
+        return None;
+    }
+    let mut i = 1;
+    while i + 1 < argv.len() {
+        let lower = argv[i].to_ascii_lowercase();
+        if matches!(lower.as_str(), "-command" | "-c") {
+            let script = &argv[i + 1];
+            return (i + 2 == argv.len() && script != "-").then_some(script.as_str());
+        }
+        if !POWERSHELL_PRE_FLAGS.contains(&lower.as_str()) {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
     if segments.is_empty() {
         return Parsed::no("no command");
     }
@@ -455,23 +497,21 @@ fn parse_powershell(src: &str, depth: u8) -> Parsed {
             return Parsed::no(format!("`{name}` runs arbitrary code"));
         }
     }
-    // `pwsh -NoProfile -Command '<script>'`: parse the script once
-    if let Some(s) = segments.first().filter(|_| segments.len() == 1)
-        && PWSH_NAMES.contains(&shell_name(&s.argv[0]).as_str())
+    // `pwsh -NoProfile -Command '<script>'`: parse once when only parameterless flags precede `-Command`
+    if segments.len() == 1
+        && depth == 0
+        && let Some(script) = extract_pwsh_command(&segments[0].argv)
     {
-        let pos = s.argv.iter().position(|a| matches!(a.to_ascii_lowercase().as_str(), "-command" | "-c"));
-        return match pos {
-            Some(i) if i + 2 == s.argv.len() && depth == 0 => {
-                let script = s.argv[i + 1].clone();
-                let mut inner = parse_powershell(&script, 1);
-                inner.script = Some(script);
-                inner
-            }
-            _ => Parsed::no("nested shell"),
-        };
+        let script = script.to_string();
+        let mut inner = parse_powershell(&script, 1);
+        inner.script = Some(script);
+        return inner;
     }
-    if segments.iter().any(|s| PWSH_NAMES.contains(&shell_name(&s.argv[0]).as_str())) {
-        return Parsed::no("nested shell");
+    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0]))) {
+        return if depth == 0 { Parsed::no_with("nested shell", segments) } else { Parsed::no("nested shell") };
+    }
+    if segments.iter().any(|s| is_wrapped_shell(&s.argv)) {
+        return Parsed::no_with("shell behind a command wrapper", segments);
     }
     Parsed::yes(segments)
 }
@@ -655,6 +695,61 @@ mod tests {
         assert_eq!(argvs(&w), vec![vec!["git", "log", "-1"]]);
         for cmd in ["echo $env:PATH", "ls > out.txt", "& foo", "iex 'x'", "(Get-Date)"] {
             assert!(!parse(cmd, Shell::PowerShell, Budget::default()).analyzable, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn parse_argv_wrapper_and_nested_shell_edges() {
+        let pa = |args: &[&str], shell: Shell| {
+            parse_argv(args.iter().map(ToString::to_string).collect(), shell, Budget::default(), &[])
+        };
+        // Cross-shell & wrapper parity across Bash / PowerShell modes
+        for args in [
+            &["env", "pwsh", "-Command", "Remove-Item x -Force"][..],
+            &["env", "sh", "-c", "git status"][..],
+            &["nohup", "env", "VAR=1", "sh", "-c", "git status"][..],
+            &["busybox", "sh", "-c", "git status"][..],
+        ] {
+            for sh in [Shell::Bash, Shell::PowerShell] {
+                let p = pa(args, sh);
+                assert!(!p.analyzable, "{args:?} under {sh:?}: {p:?}");
+                assert_eq!(p.reason.as_deref(), Some("shell behind a command wrapper"), "{args:?}: {p:?}");
+            }
+        }
+        // POSIX shell in Bash mode unwraps `-c`; in PowerShell mode must NOT pose as a plain segment.
+        let sh_bash = pa(&["sh", "-c", "git push"], Shell::Bash);
+        assert!(sh_bash.analyzable, "{sh_bash:?}");
+        assert_eq!(argvs(&sh_bash), vec![vec!["git", "push"]]);
+        let sh_in_ps = pa(&["sh", "-c", "git push"], Shell::PowerShell);
+        assert!(!sh_in_ps.analyzable, "sh -c in PowerShell must be nested shell: {sh_in_ps:?}");
+
+        // Reject unknown / value-taking flags, `--`, extra trailing args, and stdin `-` in pwsh.
+        for bad_pwsh in [
+            &["pwsh", "-File", "evil.ps1", "-Command", "git status"][..],
+            &["pwsh", "--", "-Command", "git status"][..],
+            &["pwsh", "-EncodedCommand", "ZQBjAGgAbwA=", "-Command", "git status"][..],
+            &["pwsh", "-Command", "-"][..],
+            &["pwsh", "-Command", "git status", "extra"][..],
+        ] {
+            let p = pa(bad_pwsh, Shell::PowerShell);
+            assert!(!p.analyzable, "{bad_pwsh:?}: {p:?}");
+        }
+        let ok_pwsh = pa(
+            &["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-MTA", "-Command", "git status"],
+            Shell::PowerShell,
+        );
+        assert!(ok_pwsh.analyzable, "{ok_pwsh:?}");
+        assert_eq!(argvs(&ok_pwsh), vec![vec!["git", "status"]]);
+
+        // Bash edge cases: empty / whitespace scripts, extra args, `--` separator
+        for bad_bash in [
+            &["bash", "-lc", ""][..],
+            &["bash", "-lc", "   "][..],
+            &["bash", "-c", "git status", "extra"][..],
+            &["bash", "-c", "--", "git status"][..],
+        ] {
+            let p = pa(bad_bash, Shell::Bash);
+            assert!(!p.analyzable, "{bad_bash:?}: {p:?}");
         }
     }
 }

@@ -2,7 +2,6 @@
 //! select loop.
 
 use super::dispatch::handle_with_activations;
-use super::inbound::fire_idle;
 use super::*;
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
@@ -178,10 +177,8 @@ pub(super) async fn serve_inner<R, W>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
-        session_id: RefCell::new(None),
         peer_pid,
-        idle_waiters: Cell::new(0),
-        peer_clients: RefCell::new(HashMap::new()),
+        session_id: RefCell::new(None),
     });
     // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
     super::tree_hooks::connect(&conn).await;
@@ -268,11 +265,11 @@ pub(super) async fn serve_inner<R, W>(
         }
     }
 
-    // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
-    // sessions (never emits `event` lines on its own).
+    // Dedicated tracking cursor for `status/changed` notifications across all sessions
+    // (never emits `event` lines on its own).
     let mut tracking_cursor = host.kernel.open_scoped_cursor(
         mare_kernel::SessionTarget::Any,
-        Arc::new(|name| matches!(name, "status/changed" | "app/shutdown").then_some(false)),
+        Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
         Some(conn.sub_wake.clone()),
     );
     *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
@@ -311,13 +308,8 @@ pub(super) async fn serve_inner<R, W>(
                     ev_conn.fail_stream();
                     return false;
                 }
-                if ev.name == proto::event_registry::EVENT_STATUS_CHANGED
-                    && ev.payload.get("state").and_then(J::as_str) == Some("idle")
-                {
-                    fire_idle(ev_conn, "idle");
-                }
-                if ev.name == "app/shutdown" && !selected {
-                    fire_idle(ev_conn, "exited");
+                if ev.name == methods::STATUS_CHANGED && !selected {
+                    ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
                 }
                 if selected {
                     ev_conn.send_raw_event(&ev.wire_json);
@@ -677,8 +669,6 @@ pub(super) async fn serve_inner<R, W>(
         conn.closed.set(true);
     }
     conn.conn_cancel.cancel();
-    conn.cancel_pending(None, "disconnected");
-    host.answerer.release(host.lua(), conn.id, "disconnected");
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
@@ -689,6 +679,16 @@ pub(super) async fn serve_inner<R, W>(
     #[cfg(test)]
     if input_closed {
         tests::notify_test_input_eof();
+    }
+    // Withdraw registrations/hooks and dispose the connection's kernel ctx before waking any
+    // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
+    // race ahead of registration cleanup.
+    super::tree_hooks::disconnect(&conn).await;
+    let deferred_callback_tokens = host.kernel.dispose_ctx_defer_callbacks(conn.ctx_id).await;
+    conn.cancel_pending(None, "disconnected");
+    host.answerer.release(host.lua(), conn.id, "disconnected");
+    for token in deferred_callback_tokens {
+        token.cancel();
     }
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
@@ -745,8 +745,6 @@ pub(super) async fn serve_inner<R, W>(
     conn.cancel_pending(None, "disconnected");
     host.kernel.release_baselines_for_owner(conn.ctx_id);
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
-    super::tree_hooks::disconnect(&conn).await;
-    host.kernel.dispose_ctx(conn.ctx_id).await;
     conn.subscriptions.borrow_mut().clear();
     events.abort();
     let _ = events.await;

@@ -33,15 +33,15 @@ async fn before_switch_before_fork_and_before_tree_policy_hooks_can_cancel() {
             assert(not ok_tree and tostring(err_tree):find('tree blocked', 1, true), tostring(err_tree))
             assert(C.cordis:get("session"):leaf() == leaf_before)
 
-            local ok_fork, err_fork = pcall(function() C.cordis:get("session"):fork(nil, true) end)
+            local ok_fork, err_fork = pcall(function() C.cordis:get("session"):fork({ session_id = info.id }) end)
             assert(not ok_fork and tostring(err_fork):find('fork blocked', 1, true), tostring(err_fork))
             assert(C.cordis:get("session"):info().id == info.id)
 
-            local ok_new, err_new = pcall(function() C.cordis:get("session"):new() end)
+            local ok_new, err_new = pcall(function() C.cordis:get("session"):create() end)
             assert(not ok_new and tostring(err_new):find('switch blocked', 1, true), tostring(err_new))
             assert(C.cordis:get("session"):info().id == info.id)
 
-            local ok_load, err_load = pcall(function() C.cordis:get("session"):load(info.path) end)
+            local ok_load, err_load = pcall(function() C.cordis:get("session"):load({ path = info.path }) end)
             assert(not ok_load and tostring(err_load):find('switch blocked', 1, true), tostring(err_load))
             assert(C.cordis:get("session"):info().id == info.id)
 
@@ -49,10 +49,10 @@ async fn before_switch_before_fork_and_before_tree_policy_hooks_can_cancel() {
             assert(C.cordis:get("session"):set_leaf(first_entry))
             assert(C.cordis:get("session"):leaf() == first_entry)
             assert(C.cordis:get("session"):set_leaf(leaf_before))
-            C.cordis:get("session"):fork(nil, true)
+            C.cordis:get("session"):fork({ session_id = info.id })
             assert(C.cordis:get("session"):info().id ~= info.id)
             local forked_id = C.cordis:get("session"):info().id
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             assert(C.cordis:get("session"):info().id ~= forked_id)
         "#,
         )
@@ -90,10 +90,10 @@ async fn session_metadata_public_apis_return_version_leaf_and_errors() {
             end)
             assert(not ok_bad and tostring(bad_lbl):find('no such session entry', 1, true), tostring(bad_lbl))
 
-            local rew, rwerr = C.cordis:get("session"):rewind(first_user_id)
-            assert(rew and rew.id == info.id and rew.generation == info.generation and rew.leaf == first_user_id, rwerr)
+            local rew = C.cordis:get("session"):rewind({ before_item_id = first_user_id })
+            assert(rew and rew.session_id == info.id and rew.leaf_id == nil, mare.json.encode(rew))
 
-            C.cordis:get("session"):new()
+            C.cordis:get("session"):create()
             local arch = C.cordis:get("session"):archive(info.id)
             assert(type(arch) == 'table' and next(arch) == nil)
             local archived_id = info.id
@@ -374,13 +374,13 @@ fn rpc_session_metadata_and_transition_parity() {
         "session.unarchive",
         "session.delete",
         "session.rewind",
-        "session.transition",
     ] {
         assert!(methods.iter().any(|v| v == m), "missing {m} in capabilities");
     }
+    assert!(!methods.iter().any(|v| v == "session.transition"), "session.transition must not be exposed on RPC");
 
-    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
-    let s1_id = s1["id"].as_str().unwrap().to_string();
+    let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
     let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
@@ -392,11 +392,11 @@ fn rpc_session_metadata_and_transition_parity() {
     assert_eq!(lbl["result"]["label"], "tag-1", "{lbl}");
     assert!(lbl["result"]["item_id"].is_string(), "{lbl}");
 
-    let rew = rpc.call_raw("session.rewind", json!({ "beforeEntry": Value::Null }), |_| json!(null));
+    let rew = rpc.call_raw("session.rewind", json!({ "session_id": s1_id }), |_| json!(null));
     assert!(rew.get("error").is_none(), "{rew}");
-    assert!(rew["result"]["leaf"].is_null(), "{rew}");
+    assert!(rew["result"].get("leaf_id").is_none(), "{rew}");
 
-    let _s2 = rpc.call_raw("session.new", json!({}), |_| json!(null));
+    let _s2 = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let arch = rpc.call_raw("session.archive", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
 
@@ -406,20 +406,8 @@ fn rpc_session_metadata_and_transition_parity() {
     let del = rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null));
     assert_eq!(del["result"], json!({}), "{del}");
 
-    let cur = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
-    let tr = rpc.call_raw(
-        "session.transition",
-        json!({
-            "spec": {
-                "mode": "new",
-                "records": [{"kind": "handoff/rpc", "data": {"n": 42}, "scope": "session"}]
-            },
-            "expected": { "session_id": cur["id"], "session_epoch": cur["session_epoch"] }
-        }),
-        |_| json!(null),
-    );
-    assert_eq!(tr["result"]["status"], "applied", "{tr}");
-    assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
+    let tr = rpc.call_raw("session.transition", json!({ "spec": { "mode": "new" } }), |_| json!(null));
+    assert_eq!(tr["error"]["code"], -32601, "session.transition must be Lua-only (-32601 on RPC): {tr}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
@@ -453,20 +441,25 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
-    let _ = rpc.call_raw("session.new", json!({}), |_| json!(null));
+    let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
 
     let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    let entries1 = rpc.call_raw("session.entries", json!({}), |_| json!(null));
-    let target_leaf = entries1["result"]["leaf"]
+    let entries1 = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
+    let target_leaf = entries1["result"]["leaf_id"]
         .as_str()
-        .unwrap_or_else(|| panic!("expected leaf in session.entries: {entries1}"))
+        .unwrap_or_else(|| panic!("expected leaf_id in session.list_items: {entries1}"))
         .to_owned();
 
     let p2 = rpc.call_raw("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
 
-    let rew = rpc.call_raw("session.rewind", json!({ "beforeEntry": target_leaf, "summarize": true }), |_| json!(null));
+    let rew = rpc.call_raw(
+        "session.rewind",
+        json!({ "session_id": s1_id, "before_item_id": target_leaf, "summarize": true }),
+        |_| json!(null),
+    );
     assert!(rew.get("error").is_some(), "expected RPC error when summarize failed, got: {rew}");
     let msg = rew["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("provider down"), "expected summarize failure reason in message: {rew}");
@@ -479,10 +472,10 @@ fn rpc_session_rewind_summarize_failure_reports_error_with_leaf() {
 }
 
 #[test]
-fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
+fn rpc_session_archive_does_not_self_cancel_on_session_changed() {
     use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
-    // Register a yielding session/changed listener in init.lua so session.new yields
+    // Register a yielding session/changed listener in init.lua so session.create yields
     // after rotate_session_cancel() fires on the old session token.
     std::fs::write(
         home.path().join("init.lua"),
@@ -505,37 +498,44 @@ fn rpc_session_transition_and_archive_do_not_self_cancel_on_session_changed() {
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call_raw("initialize", json!({}), |_| json!(null));
 
-    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
+    let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     let p1 = rpc.call_raw("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
 
-    // Switch explicitly and verify archiving an inactive session + transition with records work cleanly.
-    let s2 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
-    let arch = rpc.call_raw("session.archive", json!({ "session_id": s1["id"] }), |_| json!(null));
+    // Switch explicitly and verify archiving an inactive session works cleanly without self-cancelling.
+    let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let arch = rpc.call_raw("session.archive", json!({ "session_id": s1["session_id"] }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "session.archive failed: {arch}");
-
-    // Transitioning with records and initial input switches via session.new, writes records,
-    // and runs the initial turn. It must not cancel itself on session/changed.
-    let cur = s2;
-    let tr = rpc.call_raw(
-        "session.transition",
-        json!({
-            "spec": {
-                "mode": "new",
-                "records": [{"kind": "handoff/rpc", "data": {"n": 7}, "scope": "session"}],
-                "initial": { "kind": "input", "content": "follow-up", "source": "handoff" }
-            },
-            "expected": { "session_id": cur["id"], "session_epoch": cur["session_epoch"] }
-        }),
-        |_| json!(null),
-    );
-    assert!(tr.get("error").is_none(), "session.transition self-cancelled: {tr}");
-    assert_eq!(tr["result"]["status"], "applied", "{tr}");
-    assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
+    assert!(s2["session_id"].is_string(), "{s2}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     drop(rpc);
     assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn lua_session_transition_does_not_self_cancel_on_session_changed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "follow-up ok" }])).build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r#"mare.on("session/changed", function() mare.task.sleep(20) end)
+               local cur = S:info()
+               local tr, err = S:transition({
+                   mode = "new",
+                   records = { { kind = "handoff/lua", data = { n = 7 }, scope = "session" } },
+                   initial = { kind = "input", content = "follow-up", source = "handoff" },
+               }, { session_id = cur.id, generation = cur.generation })
+               assert(err == nil, tostring(err))
+               return tr.status == "applied" and tr.target.session_id ~= cur.id"#,
+        )
+        .await;
+        assert!(ok, "Lua session:transition with records and initial input must not self-cancel on session/changed");
+        h.shutdown().await;
+    })
+    .await;
 }
 
 #[test]
@@ -585,8 +585,8 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
         assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities");
     }
 
-    let s1 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
-    let s1_id = s1["id"].as_str().unwrap().to_string();
+    let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
     assert!(rpc.call_raw("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
 
     // session.update validates session_id, expected_revision, and returns Session.
@@ -628,8 +628,8 @@ fn rpc_b18a_session_management_contract_and_no_implicit_switch() {
     assert_eq!(del_cur["error"]["data"]["code"], "session.active_session", "{del_cur}");
 
     // Switch to a second session explicitly, then list/archive/unarchive/delete s1 via {session_id} -> {}.
-    let s2 = rpc.call_raw("session.new", json!({}), |_| json!(null))["result"].clone();
-    let s2_id = s2["id"].as_str().unwrap().to_string();
+    let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
     assert!(rpc.call_raw("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
 
     let listed = rpc.call_raw("session.list", json!({}), |_| json!(null));
@@ -770,4 +770,161 @@ async fn tui_slash_archive_and_delete_explicitly_switch_without_implicit_service
         h.shutdown().await;
     })
     .await
+}
+
+#[test]
+fn b18d_session_lifecycle_create_get_load_fork_close_rewind_contract() {
+    use std::{io::BufReader, process::Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for present in ["session.create", "session.get", "session.load", "session.fork", "session.close", "session.rewind"]
+    {
+        assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities: {caps:?}");
+    }
+    for removed in ["session.new", "session.resume", "session.transition"] {
+        assert!(!caps.iter().any(|m| m == removed), "removed {removed} still advertised");
+        let err = rpc.call_raw(removed, json!({}), |_| json!(null));
+        assert_eq!(err["error"]["code"], -32601, "removed {removed} must be -32601: {err}");
+    }
+
+    // session.create: returns mare.Session without generation, supports name & idempotent request_id.
+    let s1_resp =
+        rpc.call_raw("session.create", json!({ "name": "alpha-b18d", "request_id": "create-1" }), |_| json!(null));
+    let s1 = s1_resp["result"].clone();
+    let s1_id = s1["session_id"].as_str().expect("session.create must return session_id").to_string();
+    assert!(s1.get("generation").is_none(), "wire Session must omit generation: {s1}");
+    assert_eq!(s1["name"], "alpha-b18d", "{s1}");
+    assert_eq!(s1["name_revision"], 1, "{s1}");
+    assert_eq!(s1["loaded"], true, "{s1}");
+
+    let ren_cas = rpc.call_raw(
+        "session.update",
+        json!({ "session_id": s1_id, "name": "alpha-cas", "expected_revision": s1["name_revision"] }),
+        |_| json!(null),
+    );
+    assert_eq!(ren_cas["result"]["name_revision"], 2, "{ren_cas}");
+    assert_eq!(
+        rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"]["name_revision"],
+        2
+    );
+    let _ = rpc.call_raw(
+        "session.update",
+        json!({ "session_id": s1_id, "name": "alpha-b18d", "expected_revision": 2 }),
+        |_| json!(null),
+    );
+
+    let s1_dup =
+        rpc.call_raw("session.create", json!({ "name": "alpha-b18d", "request_id": "create-1" }), |_| json!(null));
+    assert_eq!(s1_dup["result"]["session_id"], s1_id, "{s1_dup}");
+    let s1_conflict =
+        rpc.call_raw("session.create", json!({ "name": "other", "request_id": "create-1" }), |_| json!(null));
+    assert_eq!(s1_conflict["error"]["data"]["code"], "request_id_conflict", "{s1_conflict}");
+
+    assert!(rpc.call_raw("prompt", json!({ "text": "one", "wait": true }), |_| json!(null)).get("error").is_none());
+    let first_leaf = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"]["leaf_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(rpc.call_raw("prompt", json!({ "text": "two", "wait": true }), |_| json!(null)).get("error").is_none());
+
+    // session.rewind: { session_id, before_item_id } -> mare.Session; `text` parameter dropped.
+    let bad_rew = rpc.call_raw(
+        "session.rewind",
+        json!({ "session_id": s1_id, "before_item_id": first_leaf, "text": "dropped" }),
+        |_| json!(null),
+    );
+    assert_eq!(bad_rew["error"]["data"]["code"], "invalid_arguments", "dropped `text` must be rejected: {bad_rew}");
+    let rew =
+        rpc.call_raw("session.rewind", json!({ "session_id": s1_id, "before_item_id": first_leaf }), |_| json!(null));
+    assert!(rew.get("error").is_none(), "{rew}");
+    assert_eq!(rew["result"]["session_id"], s1_id, "{rew}");
+    assert_eq!(rew["result"]["leaf_id"], first_leaf, "{rew}");
+    assert!(rew["result"].get("generation").is_none(), "{rew}");
+
+    // session.fork: supports inactive session_id, before_item_id boundary, and rejects unknown_entry.
+    let bad_fork =
+        rpc.call_raw("session.fork", json!({ "session_id": s1_id, "before_item_id": "nonexistent-entry" }), |_| {
+            json!(null)
+        });
+    assert_eq!(
+        bad_fork["error"]["data"]["code"], "session.unknown_entry",
+        "invalid before_item_id must fail with session.unknown_entry: {bad_fork}"
+    );
+    assert!(
+        rpc.call_raw("prompt", json!({ "text": "two-again", "wait": true }), |_| json!(null)).get("error").is_none()
+    );
+    let items_after = rpc.call_raw("session.list_items", json!({ "session_id": s1_id }), |_| json!(null));
+    let items_arr = items_after["result"]["data"].as_array().unwrap();
+    let second_user_id = items_arr
+        .iter()
+        .find(|it| it["parent"] == first_leaf)
+        .and_then(|it| it["id"].as_str())
+        .expect("turn 2 root item must point to first_leaf")
+        .to_string();
+    let partial_fork = rpc.call_raw(
+        "session.fork",
+        json!({ "session_id": s1_id, "before_item_id": second_user_id, "name": "forked-before-turn2" }),
+        |_| json!(null),
+    );
+    assert!(partial_fork.get("error").is_none(), "{partial_fork}");
+    assert_eq!(partial_fork["result"]["parent_session_id"], s1_id, "{partial_fork}");
+
+    // Cross-cwd session.create sets live_snapshot cwd to target cwd, not mare.cwd.
+    let other_proj = tempfile::tempdir().unwrap();
+    let created_other =
+        rpc.call_raw("session.create", json!({ "cwd": other_proj.path().to_string_lossy() }), |_| json!(null));
+    assert!(created_other.get("error").is_none(), "{created_other}");
+    let other_live_cwd = created_other["result"]["cwd"].as_str().unwrap().to_string();
+    assert_eq!(
+        dunce::canonicalize(&other_live_cwd).unwrap(),
+        dunce::canonicalize(other_proj.path()).unwrap(),
+        "{created_other}"
+    );
+
+    let s2 = rpc.call_raw("session.create", json!({ "name": "second" }), |_| json!(null))["result"].clone();
+    let s2_id = s2["session_id"].as_str().unwrap().to_string();
+    let got_s1 = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"].clone();
+    assert_eq!(got_s1["session_id"], s1_id);
+    assert_eq!(got_s1["loaded"], false, "unloaded session.get must report loaded=false: {got_s1}");
+
+    let forked = rpc
+        .call_raw("session.fork", json!({ "session_id": s1_id, "name": "forked-from-s1" }), |_| json!(null))["result"]
+        .clone();
+    assert_eq!(forked["parent_session_id"], s1_id, "{forked}");
+    assert_eq!(forked["name"], "forked-from-s1", "{forked}");
+    assert_eq!(forked["loaded"], true, "{forked}");
+
+    // session.load: loads existing session and returns mare.Session.
+    let loaded = rpc.call_raw("session.load", json!({ "session_id": s1_id }), |_| json!(null))["result"].clone();
+    assert_eq!(loaded["session_id"], s1_id, "{loaded}");
+    assert_eq!(loaded["loaded"], true, "{loaded}");
+
+    // session.close: unloads active session so `loaded` becomes false and `session.delete` succeeds.
+    let closed = rpc.call_raw("session.close", json!({ "session_id": s1_id }), |_| json!(null));
+    assert_eq!(closed["result"], json!({}), "{closed}");
+    let after_close = rpc.call_raw("session.get", json!({ "session_id": s1_id }), |_| json!(null))["result"].clone();
+    assert_eq!(after_close["loaded"], false, "session.close must unload runtime: {after_close}");
+    assert_eq!(rpc.call_raw("session.delete", json!({ "session_id": s1_id }), |_| json!(null))["result"], json!({}));
+    assert_eq!(
+        rpc.call_raw("session.close", json!({ "session_id": "nonexistent-b18d" }), |_| json!(null))["error"]["data"]["code"],
+        "unknown_session"
+    );
+    let _ = s2_id;
+
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
 }

@@ -167,7 +167,7 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
         assert_eq!(reply_context, reply_usage, "precondition: the new reply's provider usage is current");
         assert_ne!(reply_usage, eval::<i64>(&h, "return K:measure()").await, "the estimate must be distinguishable");
 
-        let forked: i64 = eval(&h, "S:fork(nil, true); return U:get().context_tokens").await;
+        let forked: i64 = eval(&h, "S:fork({ session_id = S:info().id }); return U:get().context_tokens").await;
         assert_eq!(forked, reply_usage, "fork must keep the post-prune reply's provider usage");
         h.shutdown().await;
 

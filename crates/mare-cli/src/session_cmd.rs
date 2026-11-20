@@ -194,11 +194,18 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
 
 async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result<i32> {
     with_resolved_session(cwd, session, false, |host, path| async move {
-        call_service(&host, "session", "load", vec![J::String(path)]).await?;
-        let opts = name.map(|n| json!({ "name": n })).unwrap_or(J::Null);
-        call_service(&host, "session", "fork", vec![J::Null, J::Bool(true), opts]).await?;
-        let info = call_service(&host, "session", "info", vec![]).await?;
-        let id = info.get("id").and_then(J::as_str).ok_or_else(|| anyhow::anyhow!("forked session has no id"))?;
+        let loaded = call_service(&host, "session", "load", vec![json!({ "path": path })]).await?;
+        let sid = loaded
+            .get("session_id")
+            .and_then(J::as_str)
+            .ok_or_else(|| anyhow::anyhow!("loaded session has no session_id"))?;
+        let mut opts = json!({ "session_id": sid });
+        if let Some(n) = name {
+            opts["name"] = J::String(n);
+        }
+        let forked = call_service(&host, "session", "fork", vec![opts]).await?;
+        let id =
+            forked.get("session_id").and_then(J::as_str).ok_or_else(|| anyhow::anyhow!("forked session has no id"))?;
         println!("{id}");
         Ok(0)
     })

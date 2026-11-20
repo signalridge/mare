@@ -123,10 +123,13 @@ impl Vt {
                 AppMsg::StartupReady => self.app.startup_ready(),
                 AppMsg::StartupFailed(error, kind) => self.app.startup_failed(error, kind),
                 AppMsg::StartupRecovered => self.app.startup_recovered(),
-                AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
+                AppMsg::SetEditor(text) => {
+                    self.app.ed().set_text(&text);
+                    self.app.sync_editor_state();
+                }
                 AppMsg::Caps(caps) => self.app.apply_caps(caps),
                 AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),
-                AppMsg::Completions(seq, items) => self.app.completion.apply(seq, items),
+                AppMsg::Completions(seq, items) => self.app.apply_completions(seq, items),
             }
         }
     }
@@ -172,7 +175,7 @@ impl Vt {
 
     /// The editor's current text.
     pub fn editor_text(&self) -> String {
-        self.app.editor.raw_text().clone()
+        self.app.ed().raw_text().clone()
     }
 
     pub fn quit_requested(&self) -> bool {

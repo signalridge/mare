@@ -27,7 +27,11 @@ impl App {
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
             | UiCmd::SetBindings { .. }
-            | UiCmd::SetContext { .. } => self.handle_editor_cmd(cmd),
+            | UiCmd::SetContext { .. }
+            | UiCmd::SetContextActive { .. }
+            | UiCmd::EditorOp(_)
+            | UiCmd::SyncEditorChanged
+            | UiCmd::CompletionSourceRemoved { .. } => self.handle_editor_cmd(cmd),
             UiCmd::Flag { name, value } => match name.as_str() {
                 "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
                 "expand_all" => self.expand_all = value,
@@ -43,10 +47,15 @@ impl App {
                 }
             }
             UiCmd::Status { id, align, order, node, keep } => {
-                self.status.retain(|k, _| k.2 != id);
+                self.status.retain(|k, _| k.3 != id);
                 if let Some(n) = node {
+                    let seq = *self.status_known_seq.entry(id.clone()).or_insert_with(|| {
+                        let s = self.status_seq;
+                        self.status_seq = self.status_seq.saturating_add(1);
+                        s
+                    });
                     let has_anim = n.has_animation();
-                    self.status.insert((align, order, id), StatusSegment { node: n, keep, has_anim });
+                    self.status.insert((align, order, seq, id), StatusSegment { node: n, keep, has_anim });
                 }
             }
             UiCmd::Working { label, detail, background } => match label {
@@ -58,6 +67,19 @@ impl App {
             },
             UiCmd::Notify { text, level } => self.notices.push((text, level, Instant::now())),
             UiCmd::ThemeChanged => self.reflow.invalidated(Instant::now()),
+            UiCmd::ColorMode(mode) => {
+                self.renderer.color = mode;
+                {
+                    let mut caps = self.ui.caps.write().unwrap();
+                    if let Some(obj) = caps.as_object_mut() {
+                        obj.insert("color_depth".into(), serde_json::json!(mode.as_str()));
+                        obj.insert("truecolor".into(), serde_json::json!(mode == ColorMode::TrueColor));
+                        obj.insert("no_color".into(), serde_json::json!(mode == ColorMode::NoColor));
+                    }
+                }
+                mare_shared::style::theme_changed();
+                self.reflow.invalidated(Instant::now());
+            }
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,
@@ -164,6 +186,14 @@ impl App {
         self.transcript.invalidate_anim();
     }
 
+    fn push_overlay_under_modal(&mut self) {
+        if matches!(self.modal, Some(Modal::Info { .. }))
+            && let Some(m) = self.modal.take()
+        {
+            self.modal_stack.push(m);
+        }
+    }
+
     fn handle_modal_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::Select {
@@ -197,6 +227,7 @@ impl App {
                 selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
                 self.modal_body_scroll_max = usize::MAX;
                 self.modal_preview_scroll_max = usize::MAX;
+                self.push_overlay_under_modal();
                 self.modal = Some(Modal::Select {
                     title,
                     title_right,
@@ -246,6 +277,7 @@ impl App {
                 if !default.is_empty() {
                     editor.set_text(&default);
                 }
+                self.push_overlay_under_modal();
                 self.modal = Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id });
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
@@ -261,9 +293,16 @@ impl App {
                 }
             }
             UiCmd::CancelModal { .. } => {}
-            UiCmd::Overlay { title, node } => {
-                self.info_scroll_max = usize::MAX;
-                self.modal = Some(Modal::Info { title, node, scroll: 0 });
+            UiCmd::Overlay { title, node, context, cursor } => {
+                let info = Modal::Info { title, node, scroll: 0, context, cursor };
+                if self.modal.is_none() || matches!(self.modal, Some(Modal::Info { .. })) {
+                    self.info_scroll_max = usize::MAX;
+                    self.modal = Some(info);
+                } else if let Some(slot) = self.modal_stack.iter_mut().rev().find(|m| matches!(m, Modal::Info { .. })) {
+                    *slot = info;
+                } else {
+                    self.modal_stack.insert(0, info);
+                }
             }
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
@@ -274,19 +313,22 @@ impl App {
     fn handle_editor_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
-                let (text, restored_elements) = if prepend || !keep_draft || self.editor.is_empty() {
+                let empty = self.ed().is_empty();
+                let (text, restored_elements) = if prepend || !keep_draft || empty {
                     self.restore_images(&text, images, image_markers)
                 } else {
                     (text, Vec::new())
                 };
                 if prepend {
-                    crate::not_sent::restore(&mut self.editor, &text);
+                    crate::not_sent::restore(&mut self.ed(), &text);
                     for (range, marker, image) in restored_elements {
-                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                        let registered = self.ed().register_element_in_text(&text, range, &marker);
+                        if let Some(id) = registered {
                             self.attachments.push((id, marker, image));
                         }
                     }
-                } else if keep_draft && !self.editor.is_empty() {
+                    self.sync_editor_state();
+                } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
                         self.notices.push((
@@ -296,14 +338,16 @@ impl App {
                         ));
                     }
                 } else {
-                    self.editor.set_text(&text);
-                    let live = self.editor.referenced_element_ids();
+                    self.ed().set_text(&text);
+                    let live = self.ed().referenced_element_ids();
                     self.attachments.retain(|(id, _, _)| live.contains(id));
                     for (range, marker, image) in restored_elements {
-                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                        let registered = self.ed().register_element_in_text(&text, range, &marker);
+                        if let Some(id) = registered {
                             self.attachments.push((id, marker, image));
                         }
                     }
+                    self.sync_editor_state();
                 }
             }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
@@ -321,21 +365,44 @@ impl App {
                 }
                 match shell {
                     Some(Some(style)) => {
-                        self.editor.enable_shell_mode();
+                        self.ed().enable_shell_mode();
                         self.shell_style = Some(style);
                     }
                     Some(None) => {
-                        self.editor.disable_shell_mode();
+                        self.ed().disable_shell_mode();
                         self.shell_style = None;
                     }
                     None => {}
                 }
+                self.sync_editor_state();
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
             UiCmd::SetBindings { context, key, entries } => {
                 self.keymap.set(&context, key, entries);
             }
-            UiCmd::SetContext { name, parent } => self.keymap.set_context(name, parent),
+            UiCmd::SetContext { name, parent, swallow_printable, active } => {
+                self.keymap.set_context(name, parent, swallow_printable, active);
+            }
+            UiCmd::SetContextActive { name, active } => {
+                let _ = self.keymap.set_context_active(&name, active);
+            }
+            UiCmd::EditorOp(op) => {
+                let _ = self.editor.apply(op);
+                self.sync_editor_state();
+            }
+            UiCmd::SyncEditorChanged => {
+                self.sync_editor_state();
+            }
+            UiCmd::CompletionSourceRemoved { id } => {
+                if let Some(c) = &mut self.completion.popup {
+                    c.items.retain(|it| it.source_id != id);
+                    if c.items.is_empty() {
+                        self.completion.popup = None;
+                    } else {
+                        c.selected = c.selected.min(c.items.len() - 1);
+                    }
+                }
+            }
             _ => unreachable!("non-editor UiCmd routed to handle_editor_cmd"),
         }
     }

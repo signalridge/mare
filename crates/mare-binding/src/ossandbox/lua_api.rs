@@ -7,7 +7,7 @@ use mlua::{Lua, Table, Value};
 
 use super::backend::backend;
 use super::caps::{Cap, caps_override};
-use super::level::{Level, escalate};
+use super::level::Level;
 use super::msys::{STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure};
 use super::report::{capability_summary, temp_isolation_note};
 use super::roots::root_missing;
@@ -16,7 +16,7 @@ use super::spec::PolicyUd;
 use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{dangling_link, expand, resolve};
 
-/// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `escalate`, `marker`,
+/// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `marker`,
 /// `capabilities`. The same rules as the spawned sandbox.
 pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<()> {
     if lua.app_data_ref::<PolicyState>().is_none() {
@@ -156,13 +156,6 @@ where
             Ok(out)
         })?,
     )?;
-    // escalate(current_level?, sandbox_permissions?, justification?) -> {level, needs_approval} | nil, err
-    t.set(
-        "escalate",
-        lua.create_function(|lua, (cur, req, why): (Option<String>, Option<String>, Option<String>)| {
-            handle_escalate(lua, cur, req, why)
-        })?,
-    )?;
     Ok(())
 }
 
@@ -289,27 +282,6 @@ fn handle_restore_snapshot(lua: &Lua, snapshot: &Value) -> mlua::Result<(Value, 
         None => Value::Boolean(false),
     };
     Ok((spec, lua.create_sequence_from(omitted)?, snapshot))
-}
-
-fn handle_escalate(
-    lua: &Lua,
-    cur: Option<String>,
-    req: Option<String>,
-    why: Option<String>,
-) -> mlua::Result<(Option<Table>, Option<String>)> {
-    let cur = match cur {
-        Some(c) => Level::parse(&c)?,
-        None => current(lua).map_or(Level::FullAccess, |p| p.level),
-    };
-    match escalate(cur, req.as_deref(), why.as_deref()) {
-        Ok(e) => {
-            let r = lua.create_table()?;
-            r.set("level", e.level.as_str())?;
-            r.set("needs_approval", e.needs_approval)?;
-            Ok((Some(r), None))
-        }
-        Err(e) => Ok((None, Some(e))),
-    }
 }
 
 fn handle_intersect(lua: &Lua, a: &Value, b: &Value, cwd: &Path) -> mlua::Result<Option<Table>> {

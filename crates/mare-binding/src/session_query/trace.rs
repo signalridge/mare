@@ -39,7 +39,7 @@ pub(super) fn trace_event_in_corpus_projected(
     if let Some(exp) = expected_gen
         && exp != actual_gen
     {
-        return Err(rt_err("stale history event; repeat search"));
+        return Err(super::coded_err("stale_session", "stale history event; repeat search"));
     }
     if target_seq == 0 || target_seq >= entries.len() {
         return Err(super::query_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
@@ -99,8 +99,8 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
             let guard = CancelOnDrop(cancel.clone());
             let prepared: mlua::Result<_> = (|| {
                 let live = parse_live(&lua, &opts)?;
-                let args: TraceEventArgs =
-                    serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                let args: TraceEventArgs = serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?)
+                    .map_err(|e| super::coded_err("invalid_arguments", e.to_string()))?;
                 let (session_id, seq, expected_gen) = if let Some(eid) = &args.event_id {
                     let p: Position = decode(eid)?;
                     if let Some(sid) = &args.session_id

@@ -6,8 +6,20 @@ return function(mare, deps)
 	local merge = deps.merge
 	local deepcopy = deps.deepcopy
 	local validate_ui_config = deps.validate_ui_config
+	local validate_working = deps.validate_working
 	local clear_sources = deps.clear_sources
+	local closest = deps.closest
+	local set_preset_state = deps.set_preset_state
 	local check_options
+	local function run_custom_validate(entry, v, path, say)
+		if type(entry.validate) == "function" then
+			return entry.validate(v, path, say)
+		end
+		if (path == "ui.working" or path == "working_indicator") and type(validate_working) == "function" then
+			return validate_working(v, path, say)
+		end
+		return true
+	end
 
 	local validation_layer
 	-- while set, problems are collected here instead of becoming warnings (mare._validate_options)
@@ -47,6 +59,11 @@ return function(mare, deps)
 		end
 		if name == "ui" then
 			validate_ui_config(value)
+			if type(value) == "table" and value.working ~= nil and o.fields and o.fields.working then
+				if not check_entry(nil, o.fields.working, value.working, "ui.working") then
+					value.working = nil
+				end
+			end
 		-- the same check as a plugin option's (SPEC 5.8.2 第 2 条): an invalid value is dropped
 		elseif value ~= nil and o.type and not check_entry(nil, o, value, name) then
 			return false
@@ -73,22 +90,23 @@ return function(mare, deps)
 	end
 
 	-- `plugins.preset`: a reserved field of the plugins table (SPEC §5.8.2 第 3 条), not a plugin
-	local PLUGIN_PRESETS = { minimal = true }
-	local function check_plugin_preset(v)
-		if type(v) ~= "string" or not PLUGIN_PRESETS[v] then
-			local names = {}
-			for n in pairs(PLUGIN_PRESETS) do
-				names[#names + 1] = n
-			end
-			table.sort(names)
-			-- a configuration error (on_invalid = error): reported, then no preset applies
-			warn(
-				("unknown plugins.preset `%s` (presets: %s); no preset applies"):format(
-					tostring(v),
-					table.concat(names, ", ")
-				)
+	local PLUGIN_PRESET_ENTRY = {
+		type = "enum",
+		choices = { "minimal" },
+		on_invalid = "error",
+		desc = "Plugin-set preset (e.g. minimal).",
+		format_unknown = function(v, labels)
+			return ("unknown plugins.preset `%s` (presets: %s); no preset applies"):format(
+				tostring(v),
+				table.concat(labels, ", ")
 			)
-		end
+		end,
+	}
+	if type(package) == "table" and type(package.loaded) == "table" then
+		package.loaded["mare.plugin_preset_entry"] = PLUGIN_PRESET_ENTRY
+	end
+	local function check_plugin_preset(v)
+		return check_entry(nil, PLUGIN_PRESET_ENTRY, v, "plugins.preset")
 	end
 
 	-- One check for every entry point (init.lua, --set, MARE_*, runtime writes): a value against its
@@ -105,12 +123,18 @@ return function(mare, deps)
 			local sub = type(k) == "string" and fields[k] or nil
 			if not sub then
 				local near = type(k) == "string" and mare._closest(k, fields) or nil
-				local msg = ("plugin `%s` has no option `%s.%s`%s"):format(
-					plugin,
-					path,
-					tostring(k),
-					near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
-				)
+				local msg = plugin
+						and ("plugin `%s` has no option `%s.%s`%s"):format(
+							plugin,
+							path,
+							tostring(k),
+							near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+						)
+					or ("core has no option `%s.%s`%s"):format(
+						path,
+						tostring(k),
+						near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+					)
 				warn((atomic and "error: " or "") .. msg)
 				if atomic then
 					if plugin and not collecting then
@@ -173,7 +197,7 @@ return function(mare, deps)
 			local actual = luatype(v)
 			for _, t in ipairs(want) do
 				if t == actual or (t == "integer" and math.type(v) == "integer") then
-					return true
+					return run_custom_validate(entry, v, path, say)
 				end
 			end
 			return say(("%s expects %s, got %s"):format(label, article(table.concat(want, " or ")), actual))
@@ -208,13 +232,25 @@ return function(mare, deps)
 		end
 		if entry.choices and (want == "enum" or want == "string") then
 			local ok = false
-			local labels = {}
+			local labels, set = {}, {}
 			for _, c in ipairs(entry.choices) do
 				ok = ok or c == v
 				labels[#labels + 1] = tostring(c)
+				set[tostring(c)] = true
 			end
 			if not ok then
-				return say(("%s: `%s` is not one of %s"):format(label, tostring(v), table.concat(labels, ", ")))
+				if entry.format_unknown then
+					return say(entry.format_unknown(v, labels))
+				end
+				local near = type(v) == "string" and closest(v, set) or nil
+				return say(
+					("%s: `%s` is not one of %s%s"):format(
+						label,
+						tostring(v),
+						table.concat(labels, ", "),
+						near and (" — did you mean `" .. near .. "`?") or ""
+					)
+				)
 			end
 		end
 		if want == "list" then
@@ -237,8 +273,10 @@ return function(mare, deps)
 					end
 				end
 			end
-		elseif want == "object" and type(entry.fields) == "table" then
-			return check_object(plugin, entry.fields, v, path, entry)
+		elseif (want == "object" or want == "table") and type(entry.fields) == "table" then
+			if not check_object(plugin, entry.fields, v, path, entry) then
+				return false
+			end
 		elseif want == "map" and entry.values then
 			for k, x in pairs(v) do
 				if not check_entry(plugin, entry.values, x, path .. "." .. tostring(k)) then
@@ -246,18 +284,14 @@ return function(mare, deps)
 				end
 			end
 		end
-		return true
+		return run_custom_validate(entry, v, path, say)
 	end
 
 	-- `plugins.<name>.enabled`: the slot switch (SPEC 3.5.1), not a plugin option, for every known
 	-- plugin whether or not it declares a config_schema. Not a boolean: warned, and false is returned
 	-- so the caller drops this layer's value (an earlier layer's stays).
 	local function check_enabled(name, v)
-		if type(v) ~= "boolean" then
-			warn(("plugin `%s` option `enabled` expects a boolean, got %s"):format(name, luatype(v)))
-			return false
-		end
-		return true
+		return check_entry(name, { type = "boolean", default = true }, v, "enabled")
 	end
 
 	local deferred_plugins = {}
@@ -266,8 +300,7 @@ return function(mare, deps)
 
 	local function check_plugin(name, t)
 		if name == "preset" then
-			check_plugin_preset(t)
-			return true
+			return check_plugin_preset(t)
 		end
 		local schema = mare._plugin_schemas[name]
 		if schema then
@@ -335,6 +368,11 @@ return function(mare, deps)
 				end
 			end
 			return true
+		elseif type(t) == "table" and t.enabled ~= nil then
+			if not check_enabled(name, t.enabled) then
+				t.enabled = nil
+			end
+			return true
 		end
 		return false
 	end
@@ -352,7 +390,18 @@ return function(mare, deps)
 			end
 			if name == "plugins" and type(value) == "table" then
 				for plugin, opts in pairs(value) do
-					check_plugin(plugin, opts)
+					local ok = check_plugin(plugin, opts)
+					if plugin == "preset" then
+						if ok == false then
+							value.preset = nil
+							if not collecting then
+								-- `on_invalid = "error"`: invalid preset clears candidate state only
+								set_preset_state(false)
+							end
+						elseif ok == true and not collecting then
+							set_preset_state(true)
+						end
+					end
 				end
 			end
 		end

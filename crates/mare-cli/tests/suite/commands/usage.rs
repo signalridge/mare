@@ -92,7 +92,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
             S:set_leaf(first_answer)
             local navigated = U:totals().side_requests
             S:set_leaf(info.leaf)
-            S:fork(before_id)
+            S:fork({ session_id = info.id, before_item_id = before_id })
             return info.path, S:info().path, before, navigated, U:totals().side_requests"#,
         )
         .await;
@@ -116,7 +116,7 @@ async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
         expose(&h);
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "FORK_PATH", fork_path);
-        exec(&h, "S:load(FORK_PATH)").await;
+        exec(&h, "S:load({ path = FORK_PATH })").await;
         assert_eq!(eval::<i64>(&h, "return U:totals().side_requests").await, 2);
         h.shutdown().await;
     })
@@ -136,7 +136,7 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
             &h,
             r#"
             local old_id = S:info().id
-            S:new()
+            S:create()
             C.cordis:get("bus"):emit("llm/usage", { session_id = old_id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 123, output = 4 } })"#,
         )
@@ -194,7 +194,7 @@ async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
         assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
         assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
         assert!(!path.exists(), "a failed write must not create a session file");
-        exec(&h, "S:new()").await;
+        exec(&h, "S:create()").await;
         assert_ne!(eval::<String>(&h, "return S:info().id").await, id, "the warning must not block exit");
         drop(lock);
         h.shutdown().await;
@@ -299,7 +299,7 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
         exec(
             &h,
             r#"mare.ui.select = function() return 2 end
-            S:load(PATH)
+            S:load({ path = PATH })
             local info = S:info()
             assert(info.readonly)
             C.cordis:get("bus"):emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",

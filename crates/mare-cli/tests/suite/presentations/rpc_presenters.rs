@@ -290,9 +290,9 @@ fn rpc_markdown_snapshot_changed_and_transform_project_registered_secrets() {
                     return mare.ui.Text('node:' .. r.source .. ':{SECRET}')\n\
                 end\n\
             }})\n\
-            ctx.ui:markdown_transform(function(text)\n\
+            ctx.ui:register_markdown_transform({{ transform = function(text)\n\
                 return text .. '\\ntransformed:{SECRET}'\n\
-            end)\n\
+            end }})\n\
         end }}\n"
     );
     let (_temp, mut client, session_id, notifications) = spawn_rpc_markdown_client("secret-fixture.lua", &lua);

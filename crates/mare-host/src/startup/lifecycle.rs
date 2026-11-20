@@ -128,9 +128,7 @@ impl Host {
                 .await?
         } else {
             // --clean / --no-plugins still use the option registry for invocation overrides.
-            let check: mlua::Function = mare.get("_check_config")?;
-            check.call::<()>((mare_shared::lua::config_to_lua(&lua, &opts.config)?, "cli"))?;
-            opts.config.clone()
+            crate::config::eval::apply_clean_cli(&lua, &mare, &opts.config)?
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
         if let Some(mb) = config.get("lua_memory_mb").and_then(|v| v.as_u64()) {
@@ -225,6 +223,7 @@ impl Host {
         // problem); the earlier one stays, so it only warns
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
         let mare: mlua::Table = kernel.lua().globals().get("mare")?;
+        mare_plugin::config_load::sync_plugin_slots(kernel.lua(), &kernel.effective_declared())?;
         crate::plugins::introspect::install_early(&kernel, &mare)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {

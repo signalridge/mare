@@ -21,50 +21,50 @@ fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+    let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
     let p1 = c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
     let r1 = c.call_raw("session.update", json!({ "session_id": id1, "name": "Alpha-Work" }), |_| json!(null));
     assert_eq!(r1["result"]["name"], "Alpha-Work", "{r1}");
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
-    let s2 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id2 = s2["result"]["id"].as_str().unwrap().to_string();
+    let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
     let p2 = c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
     let r2 = c.call_raw("session.update", json!({ "session_id": id2, "name": "Beta-Work" }), |_| json!(null));
     assert_eq!(r2["result"]["name"], "Beta-Work", "{r2}");
 
     // Path substring must NOT match (e.g., "sessions" or ".jsonl" or parent dir slug).
-    let sub_err = c.call_raw("session.resume", json!({ "session": "sessions" }), |_| json!(null));
+    let sub_err = c.call_raw("session.load", json!({ "session_id": "sessions" }), |_| json!(null));
     assert!(sub_err.get("error").is_some(), "path substring should not match: {sub_err}");
 
     // Existing file path still resolves directly.
-    let by_path = c.call_raw("session.resume", json!({ "session": path1 }), |_| json!(null));
-    assert_eq!(by_path["result"]["id"], id1, "{by_path}");
+    let by_path = c.call_raw("session.load", json!({ "path": path1 }), |_| json!(null));
+    assert_eq!(by_path["result"]["session_id"], id1, "{by_path}");
 
-    // Switch to s2, then resume s1 by case-insensitive session name.
-    let back_to_2 = c.call_raw("session.resume", json!({ "session": id2 }), |_| json!(null));
-    assert_eq!(back_to_2["result"]["id"], id2, "{back_to_2}");
+    // Switch to s2, then load s1 by case-insensitive session name.
+    let back_to_2 = c.call_raw("session.load", json!({ "session_id": id2 }), |_| json!(null));
+    assert_eq!(back_to_2["result"]["session_id"], id2, "{back_to_2}");
 
-    let by_name = c.call_raw("session.resume", json!({ "session": "alpha-work" }), |_| json!(null));
-    assert_eq!(by_name["result"]["id"], id1, "{by_name}");
+    let by_name = c.call_raw("session.load", json!({ "session_id": "alpha-work" }), |_| json!(null));
+    assert_eq!(by_name["result"]["session_id"], id1, "{by_name}");
 
     // Ambiguous name must be rejected with a clear error.
-    let back_for_rename = c.call_raw("session.resume", json!({ "session": id2 }), |_| json!(null));
-    assert_eq!(back_for_rename["result"]["id"], id2, "{back_for_rename}");
+    let back_for_rename = c.call_raw("session.load", json!({ "session_id": id2 }), |_| json!(null));
+    assert_eq!(back_for_rename["result"]["session_id"], id2, "{back_for_rename}");
     let r2_dup = c.call_raw("session.update", json!({ "session_id": id2, "name": "alpha-work" }), |_| json!(null));
     assert!(r2_dup.get("error").is_none(), "{r2_dup}");
-    let amb_name = c.call_raw("session.resume", json!({ "session": "alpha-work" }), |_| json!(null));
+    let amb_name = c.call_raw("session.load", json!({ "session_id": "alpha-work" }), |_| json!(null));
     let amb_msg = amb_name["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(amb_msg.contains("matches 2 sessions") || amb_msg.contains("ambiguous"), "{amb_name}");
 
     // Unique id prefix resolves s2.
     let prefix_len = id1.chars().zip(id2.chars()).take_while(|(a, b)| a == b).count() + 1;
     let unique_prefix: String = id2.chars().take(prefix_len).collect();
-    let by_prefix = c.call_raw("session.resume", json!({ "session": unique_prefix }), |_| json!(null));
-    assert_eq!(by_prefix["result"]["id"], id2, "{by_prefix}");
+    let by_prefix = c.call_raw("session.load", json!({ "session_id": unique_prefix }), |_| json!(null));
+    assert_eq!(by_prefix["result"]["session_id"], id2, "{by_prefix}");
 
     c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
@@ -115,7 +115,18 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       children = function() return {} end,
       short_id = function(_, id) return id end,
       open_transcript = function() end,
-      new = function() return cur end,
+      create = function()
+        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
+      close = function() return {} end,
+      get = function(_, sid)
+        for _, s in ipairs(all) do
+          if s.id == sid then
+            return { session_id = s.id, name = s.title, cwd = mare.cwd, path = s.path, loaded = (s.id == cur.id), created_at = 0, updated_at = 0 }
+          end
+        end
+        require("mare_lib").fail("unknown_session", "no session matches " .. tostring(sid))
+      end,
       list = function()
         local out = {}
         for i, s in ipairs(all) do
@@ -131,9 +142,34 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
         end
         return { data = out }
       end,
-      load = function(_, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
-      fork = function() return cur end,
+      load = function(_, opts)
+        local lib = require("mare_lib")
+        local sel = opts and (opts.session_id or opts.path) or ""
+        local hits = {}
+        for _, s in ipairs(all) do
+          if s.id == sel then
+            cur = s
+            return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+          end
+          if s.id:sub(1, #sel) == sel or (s.title and s.title:lower() == sel:lower()) then
+            hits[#hits + 1] = s
+          end
+        end
+        if #hits == 1 then
+          cur = hits[1]
+          return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+        elseif #hits > 1 then
+          lib.fail("invalid_arguments", ("matches %d sessions"):format(#hits))
+        end
+        lib.fail("invalid_arguments", "no session matches " .. tostring(sel))
+      end,
+      fork = function()
+        return { session_id = cur.id, name = cur.title, cwd = mare.cwd, path = cur.path, loaded = true, created_at = 0, updated_at = 0 }
+      end,
       entries = function() return {} end,
+      list_items = function() return { data = {} } end,
+      add_record = function() return { item_id = "r1", durable = false } end,
+      list_records = function() return { data = {} } end,
       leaf = function() return nil end,
       entry_id = function() return nil end,
       id_of = function() return nil end,
@@ -158,6 +194,13 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       record_request_end = function() return "mock-req-end" end,
       record_request_aborted = function() return "mock-req-abort" end,
       baseline_cut = function() return { parts = {} } end,
+      snapshot = function() return { session_id = cur.id, path = cur.path, leaf = "e1" } end,
+      snapshot_context = function() return { entries = {}, message_count = 0 } end,
+      search = function() return { hits = {}, generation = "g0", incomplete = false } end,
+      search_items = function() return { hits = {}, generation = "g0", incomplete = false } end,
+      get_item = function() return {} end,
+      trace = function() return {} end,
+      trace_item = function() return {} end,
     }
     local Session = require("cordis").class("Session", mare.Service)
     function Session:constructor(c)
@@ -187,16 +230,16 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
 
     // Exact id match wins even though entry #1 has title == entry #2's id.
     let exact =
-        c.call_raw("session.resume", json!({ "session": "22222222-0000-0000-0000-000000000002" }), |_| json!(null));
-    assert_eq!(exact["result"]["id"], "22222222-0000-0000-0000-000000000002", "{exact}");
+        c.call_raw("session.load", json!({ "session_id": "22222222-0000-0000-0000-000000000002" }), |_| json!(null));
+    assert_eq!(exact["result"]["session_id"], "22222222-0000-0000-0000-000000000002", "{exact}");
 
     // Ambiguous id prefix "11111111-" matches two entries -> must be rejected.
-    let amb = c.call_raw("session.resume", json!({ "session": "11111111-" }), |_| json!(null));
+    let amb = c.call_raw("session.load", json!({ "session_id": "11111111-" }), |_| json!(null));
     let amb_msg = amb["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(amb_msg.contains("matches 2 sessions") || amb_msg.contains("ambiguous"), "{amb}");
 
     // Path substring "first" must NOT match "/stub/first.jsonl".
-    let path_sub = c.call_raw("session.resume", json!({ "session": "first" }), |_| json!(null));
+    let path_sub = c.call_raw("session.load", json!({ "session_id": "first" }), |_| json!(null));
     assert!(path_sub.get("error").is_some(), "path substring should not match: {path_sub}");
 
     c.call_raw("shutdown", json!({}), |_| json!(null));
@@ -228,17 +271,17 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Two sessions whose names differ only by whitespace ("release  plan" vs "release plan").
-    let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+    let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
     assert!(c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
     c.call_raw("session.update", json!({ "session_id": id1, "name": "release  plan" }), |_| json!(null));
 
-    let s2 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id2 = s2["result"]["id"].as_str().unwrap().to_string();
+    let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
     assert!(c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
     c.call_raw("session.update", json!({ "session_id": id2, "name": "release plan" }), |_| json!(null));
 
-    let amb_ws = c.call_raw("session.resume", json!({ "session": "release plan" }), |_| json!(null));
+    let amb_ws = c.call_raw("session.load", json!({ "session_id": "release plan" }), |_| json!(null));
     let amb_ws_msg = amb_ws["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(amb_ws_msg.contains("matches 2 sessions"), "{amb_ws}");
 
@@ -246,28 +289,28 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     let prefix_160 = "x".repeat(160);
     let long_a = format!("{prefix_160}-one");
     let long_b = format!("{prefix_160}-two");
-    c.call_raw("session.resume", json!({ "session": id1 }), |_| json!(null));
+    c.call_raw("session.load", json!({ "session_id": id1 }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id1, "name": long_a }), |_| json!(null));
-    c.call_raw("session.resume", json!({ "session": id2 }), |_| json!(null));
+    c.call_raw("session.load", json!({ "session_id": id2 }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id2, "name": long_b }), |_| json!(null));
 
-    let amb_trunc = c.call_raw("session.resume", json!({ "session": long_a }), |_| json!(null));
+    let amb_trunc = c.call_raw("session.load", json!({ "session_id": long_a }), |_| json!(null));
     let amb_trunc_msg = amb_trunc["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(amb_trunc_msg.contains("matches 2 sessions"), "{amb_trunc}");
 
     // Archived session matched by name must be rejected.
-    let s3 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id3 = s3["result"]["id"].as_str().unwrap().to_string();
+    let s3 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id3 = s3["result"]["session_id"].as_str().unwrap().to_string();
     assert!(c.call_raw("prompt", json!({ "text": "hi 3", "wait": true }), |_| json!(null)).get("error").is_none());
     c.call_raw("session.update", json!({ "session_id": id3, "name": "archived-target" }), |_| json!(null));
 
     // Archived session whose name overlaps its own unique id prefix is still rejected.
-    let s4 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id4 = s4["result"]["id"].as_str().unwrap().to_string();
+    let s4 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id4 = s4["result"]["session_id"].as_str().unwrap().to_string();
     let arch = c.call_raw("session.archive", json!({ "session_id": id3 }), |_| json!(null));
     assert_eq!(arch["result"], json!({}), "{arch}");
 
-    let arch_err = c.call_raw("session.resume", json!({ "session": "archived-target" }), |_| json!(null));
+    let arch_err = c.call_raw("session.load", json!({ "session_id": "archived-target" }), |_| json!(null));
     let arch_msg = arch_err["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(arch_msg.contains("archived"), "{arch_err}");
 
@@ -280,10 +323,10 @@ fn rpc_session_resume_normalizes_whitespace_and_truncation_and_rejects_archived_
     assert!(c.call_raw("prompt", json!({ "text": "hi 4", "wait": true }), |_| json!(null)).get("error").is_none());
     let ren4 = c.call_raw("session.update", json!({ "session_id": id4, "name": prefix4 }), |_| json!(null));
     assert_eq!(ren4["result"]["name"], prefix4, "{ren4}");
-    c.call_raw("session.new", json!({}), |_| json!(null));
+    c.call_raw("session.create", json!({}), |_| json!(null));
     let arch4 = c.call_raw("session.archive", json!({ "session_id": id4 }), |_| json!(null));
     assert_eq!(arch4["result"], json!({}), "{arch4}");
-    let by_prefix4 = c.call_raw("session.resume", json!({ "session": prefix4 }), |_| json!(null));
+    let by_prefix4 = c.call_raw("session.load", json!({ "session_id": prefix4 }), |_| json!(null));
     let arch4_msg = by_prefix4["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(arch4_msg.contains("archived"), "{by_prefix4}");
 
@@ -313,42 +356,42 @@ fn rpc_session_resume_ignores_incomplete_trailing_line_and_truncated_utf8() {
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    let s1 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+    let s1 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
     assert!(c.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null)).get("error").is_none());
     let r1 = c.call_raw("session.update", json!({ "session_id": id1, "name": "beta" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
-    let s2 = c.call_raw("session.new", json!({}), |_| json!(null));
-    let id2 = s2["result"]["id"].as_str().unwrap().to_string();
+    let s2 = c.call_raw("session.create", json!({}), |_| json!(null));
+    let id2 = s2["result"]["session_id"].as_str().unwrap().to_string();
     assert!(c.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null)).get("error").is_none());
     c.call_raw("session.update", json!({ "session_id": id2, "name": "beta" }), |_| json!(null));
 
     // Switch away to a fresh session so session 1 is not locked, then append an unterminated
     // trailing line changing its name to "alpha" (without trailing newline).
-    c.call_raw("session.new", json!({}), |_| json!(null));
+    c.call_raw("session.create", json!({}), |_| json!(null));
     let mut f1 = std::fs::OpenOptions::new().append(true).open(&path1).unwrap();
     f1.write_all(br#"{"type":"name","name":"alpha"}"#).unwrap();
     f1.flush().unwrap();
     drop(f1);
 
     // "beta" must STILL see both sessions and reject ambiguity!
-    let amb = c.call_raw("session.resume", json!({ "session": "beta" }), |_| json!(null));
+    let amb = c.call_raw("session.load", json!({ "session_id": "beta" }), |_| json!(null));
     let amb_msg = amb["error"]["message"].as_str().unwrap_or_default().to_string();
     assert!(amb_msg.contains("matches 2 sessions"), "{amb}");
 
     // Rename session 2 away, and append truncated UTF-8 bytes to session 1's incomplete tail.
-    c.call_raw("session.resume", json!({ "session": id2 }), |_| json!(null));
+    c.call_raw("session.load", json!({ "session_id": id2 }), |_| json!(null));
     c.call_raw("session.update", json!({ "session_id": id2, "name": "gamma" }), |_| json!(null));
-    c.call_raw("session.new", json!({}), |_| json!(null));
+    c.call_raw("session.create", json!({}), |_| json!(null));
     let mut f1 = std::fs::OpenOptions::new().append(true).open(&path1).unwrap();
     f1.write_all(b"\xe3\x81").unwrap();
     f1.flush().unwrap();
     drop(f1);
 
     // Session 1's last complete name ("beta") must still resolve cleanly.
-    let res = c.call_raw("session.resume", json!({ "session": "beta" }), |_| json!(null));
-    assert_eq!(res["result"]["id"], id1, "{res}");
+    let res = c.call_raw("session.load", json!({ "session_id": "beta" }), |_| json!(null));
+    assert_eq!(res["result"]["session_id"], id1, "{res}");
 
     c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
@@ -403,9 +446,9 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     let init = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("timeout waiting for initialize");
     assert_eq!(init["id"], 1, "{init}");
 
-    // Pipeline session.resume (which reconciles the ~12 MB file on spawn_blocking) and a
+    // Pipeline session.load (which reconciles the ~12 MB file on spawn_blocking) and a
     // concurrent options.get request; both must complete within bounded time with exact expected results.
-    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"session.resume","params":{{"session":"nonexistent"}}}}"#)
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"session.load","params":{{"session_id":"nonexistent"}}}}"#)
         .unwrap();
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"options.get","params":{{}}}}"#).unwrap();
     stdin.flush().unwrap();
@@ -443,7 +486,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     std::fs::create_dir_all(&work).unwrap();
     let cfg = home.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
-    std::fs::write(cfg.join("init.lua"), "mare.setup { peer = { allow = { \"session.resume\" } } }\n").unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup { peer = { allow = { \"session.load\" } } }\n").unwrap();
 
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
@@ -484,15 +527,15 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     let mut primary = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     primary.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
-    // Create two sessions so both peer name/id resume and primary path resume can be verified.
-    let s1 = primary.call_raw("session.new", json!({}), |_| json!(null));
-    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+    // Create two sessions so both peer name/id load and primary path load can be verified.
+    let s1 = primary.call_raw("session.create", json!({}), |_| json!(null));
+    let id1 = s1["result"]["session_id"].as_str().unwrap().to_string();
     let p1 = primary.call_raw("prompt", json!({ "text": "hi 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
     let r1 = primary.call_raw("session.update", json!({ "session_id": id1, "name": "Peer-Target" }), |_| json!(null));
     let path1 = r1["result"]["path"].as_str().unwrap().to_string();
 
-    let _s2 = primary.call_raw("session.new", json!({}), |_| json!(null));
+    let _s2 = primary.call_raw("session.create", json!({}), |_| json!(null));
     let p2 = primary.call_raw("prompt", json!({ "text": "hi 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
 
@@ -511,10 +554,10 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
         "sub/note.txt",
         "bare.jsonl",
     ] {
-        let resp = peer.call_raw("session.resume", json!({ "session": target }), |_| json!(null));
+        let resp = peer.call_raw("session.load", json!({ "session_id": target }), |_| json!(null));
         assert_eq!(
             resp["error"]["code"], -32602,
-            "peer session.resume({target}) must return uniform -32602 invalid params: {resp}"
+            "peer session.load({target}) must return uniform -32602 invalid params: {resp}"
         );
         let msg = resp["error"]["message"].as_str().unwrap_or_default();
         assert!(
@@ -522,13 +565,15 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
             "unexpected error message for {target}: {resp}"
         );
     }
+    let path_field_err = peer.call_raw("session.load", json!({ "path": existing_file }), |_| json!(null));
+    assert_eq!(path_field_err["error"]["code"], -32602, "{path_field_err}");
 
     assert!(!existing_lock.exists(), "peer must not create lock file beside {}", existing_file.display());
     assert!(!rel_existing_lock.exists(), "peer must not create lock file beside {}", rel_existing_file.display());
 
-    // Primary connection can still resume by file path.
-    let primary_by_path = primary.call_raw("session.resume", json!({ "session": path1 }), |_| json!(null));
-    assert_eq!(primary_by_path["result"]["id"], id1, "{primary_by_path}");
+    // Primary connection can still load by file path.
+    let primary_by_path = primary.call_raw("session.load", json!({ "path": path1 }), |_| json!(null));
+    assert_eq!(primary_by_path["result"]["session_id"], id1, "{primary_by_path}");
 
     drop(peer);
     primary.call_raw("shutdown", json!({}), |_| json!(null));

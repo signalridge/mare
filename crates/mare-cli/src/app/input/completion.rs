@@ -1,8 +1,12 @@
-//! Completion: requesting and accepting popup completions.
+//! Completion: concurrent multi-source scheduling (`mare.ui.completion.register`) and popup accept.
+
+use mare_binding::ui::completion::{collect_ranked, source_matches};
 
 use crate::app::*;
 
 pub(in crate::app) struct CompletionItem {
+    /// Owning source id (for immediate withdrawal on `release()` or dispose).
+    pub(in crate::app) source_id: u64,
     /// icon and named style from the completion source (file type colors, SPEC §6.3.1)
     pub(in crate::app) icon: Option<String>,
     pub(in crate::app) style: Option<String>,
@@ -55,52 +59,70 @@ impl CompletionState {
 }
 
 impl App {
-    pub(super) fn request_completion(&mut self, force: bool) {
-        let Some((start, token)) = self.editor.current_token() else {
-            self.completion.popup = None;
-            return;
+    pub(in crate::app) fn request_completion(&mut self, force: bool) {
+        let (start, token, row, raw_text) = {
+            let ed = self.ed();
+            let Some((start, token)) = ed.current_token() else {
+                drop(ed);
+                self.completion.invalidate();
+                return;
+            };
+            let (row, _) = ed.cursor();
+            // in shell mode the line starts after the `!` marks: a `/path` there is no command
+            let start = if row == 0 { start + ed.shell_level() as usize } else { start };
+            (start, token, row, ed.raw_text())
         };
-        let (row, _) = self.editor.cursor();
-        // in shell mode the line starts after the `!` marks: a `/path` there is no command
-        let start = if row == 0 { start + self.editor.shell_level() as usize } else { start };
-        let auto = token.starts_with('@') || (token.starts_with('/') && start == 0 && row == 0);
-        if !auto && !force {
-            self.completion.popup = None;
+        let has_match = self.ui.completion_sources.read().unwrap().iter().any(|src| source_matches(src, &token, force));
+        if !has_match {
+            self.completion.invalidate();
             return;
         }
         let seq = self.completion.next_seq();
         let h = self.host.clone();
+        let ui = self.ui.clone();
         let tx = self.app_tx.clone();
-        let payload =
-            serde_json::json!({ "token": token, "start": start, "line_index": row, "text": self.editor.raw_text() });
+        let payload = serde_json::json!({
+            "token": token,
+            "start": start,
+            "line_index": row,
+            "text": raw_text,
+            "force": force,
+        });
         tokio::task::spawn_local(async move {
-            let res = h.bail_json("input/complete", payload).await;
-            let mut items = vec![];
-            if let Some(serde_json::Value::Array(a)) = res {
-                for it in a {
-                    let label = it.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let insert =
-                        it.get("insert").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| label.clone());
-                    let s = |k: &str| it.get(k).and_then(|v| v.as_str()).map(str::to_string);
-                    let auto_execute = it.get("auto_execute").and_then(|v| v.as_bool()).unwrap_or(false);
-                    items.push(CompletionItem {
-                        icon: s("icon"),
-                        style: s("style"),
-                        label,
-                        insert,
-                        detail: s("detail"),
-                        hint: s("hint"),
-                        auto_execute,
-                    });
-                }
+            let lua = h.lua();
+            let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
+            let ranked = collect_ranked(lua, &ui, &ev, &token, force).await;
+            let mut items = Vec::with_capacity(ranked.len());
+            for (source_id, t) in ranked {
+                let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
+                let label = s("label").unwrap_or_default();
+                let insert = s("insert").unwrap_or_else(|| label.clone());
+                let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
+                items.push(CompletionItem {
+                    source_id,
+                    icon: s("icon"),
+                    style: s("style"),
+                    label,
+                    insert,
+                    detail: s("detail"),
+                    hint: s("hint"),
+                    auto_execute,
+                });
             }
             let _ = tx.send(AppMsg::Completions(seq, items));
         });
     }
 
+    pub(in crate::app) fn apply_completions(&mut self, seq: u64, mut items: Vec<CompletionItem>) {
+        let active = self.ui.completion_sources.read().unwrap();
+        items.retain(|it| active.iter().any(|s| s.id == it.source_id));
+        drop(active);
+        self.completion.apply(seq, items);
+    }
+
     pub(super) fn accept_completion(&mut self, c: Completion) {
         if let Some(it) = c.items.get(c.selected) {
-            self.editor.replace_current_token(&it.insert);
+            self.ed().replace_current_token(&it.insert);
         }
     }
 }

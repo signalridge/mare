@@ -103,7 +103,7 @@ return function(D)
 		key_cache[name] = nil
 		ctx.bus:emit("llm/providers-changed")
 		ctx.bus:emit("llm/login", { provider = name })
-		if p.list_models then
+		if p.catalog or p.list_models then
 			ctx:spawn(function()
 				llm.refresh_catalog(llm, caller, { name = name, force = true })
 			end)

@@ -124,7 +124,7 @@ fn a_peer_never_takes_over_the_sessions_ui() {
 fn peer_gets_only_the_default_methods() {
     let s = session(json!([]), "");
     let mut c = s.peer();
-    for m in ["prompt", "tools.register", "options.get", "options.set", "config.describe", "state.get", "session.new"] {
+    for m in ["prompt", "tools.register", "options.get", "options.set", "config.describe", "state.get"] {
         assert_eq!(
             err_code(&c.call_raw(m, json!({ "text": "x", "tools": [] }), |_| json!(null))),
             METHOD_NOT_FOUND,
@@ -134,6 +134,8 @@ fn peer_gets_only_the_default_methods() {
     let hook_denied =
         c.call_raw("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
     assert_eq!(hook_denied["error"]["data"]["code"], json!("denied"), "{hook_denied}");
+    let denied_create = c.call_raw("session.create", json!({}), |_| json!(null));
+    assert_eq!(denied_create["error"]["data"]["code"], "denied", "{denied_create}");
     let info = c.call_raw("peer.info", json!({}), |_| json!(null));
     let allowed: Vec<&str> = info["result"]["allowed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(allowed.contains(&"peer.message") && !allowed.contains(&"prompt"), "{info}");
@@ -143,22 +145,22 @@ fn peer_gets_only_the_default_methods() {
     s.shutdown();
 }
 
-/// A peer allowed `session.new` gets a new session: the session service's own `session/before-switch`
+/// A peer allowed `session.create` gets a new session: the session service's own `session/before-switch`
 /// decision runs inside the peer's authorized operation (policy.decide is the point owner's check,
 /// access = "peer"). The allow stays narrow: a method it does not name is still refused, and a peer
-/// without the allow is refused session.new itself (peer_gets_only_the_default_methods).
+/// without the allow is refused session.create itself (peer_gets_only_the_default_methods).
 #[test]
-fn a_peer_allowed_session_new_starts_a_session_and_nothing_else() {
-    let mut s = session(json!([]), r#"allow = { "session.new" }"#);
+fn a_peer_allowed_session_create_starts_a_session_and_nothing_else() {
+    let mut s = session(json!([]), r#"allow = { "session.create" }"#);
     let before = s.primary.call_raw("state.get", json!({}), |_| json!(null));
     let before = before["result"]["session_id"].as_str().expect("a session id").to_string();
     let mut c = s.peer();
-    let r = c.call_raw("session.new", json!({}), |_| json!(null));
-    assert!(r.get("error").is_none(), "the allowed session.new was refused: {r}");
+    let r = c.call_raw("session.create", json!({}), |_| json!(null));
+    assert!(r.get("error").is_none(), "the allowed session.create was refused: {r}");
     // a new session, not the current one handed back
     let after = s.primary.call_raw("state.get", json!({}), |_| json!(null));
     let after = after["result"]["session_id"].as_str().expect("a session id").to_string();
-    assert_ne!(after, before, "session.new left the session as it was: {r}");
+    assert_ne!(after, before, "session.create left the session as it was: {r}");
     assert_eq!(
         err_code(&c.call_raw("options.set", json!({ "key": "x", "value": 1 }), |_| json!(null))),
         METHOD_NOT_FOUND

@@ -433,3 +433,44 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelling_bash_job_tool_call_cancels_the_job() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+        let raw: String = eval(
+            &h,
+            r#"local tok = mare.task.token()
+               STARTED_ID = nil
+               C.cordis:on("jobs/changed", function(ev)
+                   if not STARTED_ID and ev.job and ev.job.status == "running" then
+                       STARTED_ID = ev.job.id
+                       tok:cancel()
+                   end
+               end)
+               local r = T:execute({
+                   id = "cancel-bash-job",
+                   name = "bash",
+                   arguments = { command = "echo started; sleep 60", workdir = "." },
+               }, { cancel = tok })
+               return mare.json.encode({ is_error = r.is_error == true, content = tostring(r.content or ""), id = STARTED_ID })"#,
+        )
+        .await;
+        let out: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["is_error"], true, "{out}");
+        let body = out["content"].as_str().unwrap_or("");
+        assert!(body.contains("[command aborted]"), "expected clean bash_run cancel result, got: {out}");
+        let jid = out["id"].as_str().expect("running job id");
+        wait_until(WAIT_SECS, "cancelled bash job to stop running", || {
+            let h = h.clone();
+            let jid = jid.to_owned();
+            async move { eval::<bool>(&h, &format!(r#"return J:get({jid:?}).status ~= "running""#)).await }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}

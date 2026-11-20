@@ -1,5 +1,4 @@
 //! Session corpus discovery, live overlay, and bounded snapshot reading.
-use mare_shared::lua::rt_err;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -54,7 +53,7 @@ fn sanitize_header(h: &Value) -> mlua::Result<Option<Value>> {
     if !h["parent_session"].is_null()
         && !h["parent_session"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 256)
     {
-        return Err(rt_err("invalid parent_session header"));
+        return Err(super::coded_err("corrupt", "invalid parent_session header"));
     }
     Ok(Some(json!({
         "id": h["id"],
@@ -304,7 +303,7 @@ pub(super) fn corpus_with_live(
                 continue;
             }
             if stamp.len > mare_store::bounded::MAX_BYTES || stamp.len > budget {
-                return Err(rt_err(
+                return Err(super::query_err(
                     "QUERY_BUDGET_EXCEEDED: raw snapshot budget exceeded; narrow the session/time filters",
                 ));
             }

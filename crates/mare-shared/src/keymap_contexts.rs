@@ -135,6 +135,7 @@ pub const CORE_ACTIONS: &[CoreAction] = &[
     act("info.page_down", "scroll page down", &["info"]),
     act("info.top", "scroll to top", &["info"]),
     act("info.bottom", "scroll to bottom", &["info"]),
+    act("info.close", "close overlay", &["info"]),
 ];
 
 /// A registered keymap context (core or plugin-declared).
@@ -143,6 +144,9 @@ pub struct ContextDef {
     pub parents: Vec<String>,
     pub core: bool,
     pub bindable: bool,
+    /// When true, unbound unmodified printable keys stop at the `before_global` editor chain
+    /// instead of falling through to text insertion or `global`.
+    pub swallow_printable: bool,
 }
 
 /// Core contexts installed in every `Keymap`: `(name, parents, bindable)`.

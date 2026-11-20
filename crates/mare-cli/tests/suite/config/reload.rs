@@ -353,7 +353,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
             end)
             mare.keymap.set('editor', '<C-k>', function() return 'old' end)
             mare.ui.renderer('test/reload', { id = 'old' })
-            mare.ui.Status:children_add(function() return 'old' end, 100, mare.ui.Status.RIGHT)
+            mare.ui.status('test_reload', { align = 'right', order = 100, render = function() mare._reload_status_val = 'old'; return 'old' end })
         "#
         );
         std::fs::write(env.config_dir().join("init.lua"), &good).unwrap();
@@ -364,7 +364,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
                mare.on('probe/reload', function() mare._new_reload_event = true end)
                mare.keymap.set('editor', '<C-k>', function() return 'new' end)
                mare.ui.renderer('test/reload', { id = 'new' })
-               mare.ui.Status:children_add(function() return 'new' end, 100, mare.ui.Status.RIGHT)
+               mare.ui.status('test_reload', { align = 'right', order = 100, render = function() mare._reload_status_val = 'new'; return 'new' end })
                error('reload sentinel')"#,
             // a real built-in name, but a rewrite point: refused as mare.policy.voter is called,
             // so the evaluation fails and nothing is committed (a-rnh4 #1)
@@ -386,7 +386,7 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
             )
             .await;
             assert_eq!((decision.as_str(), reason.as_str()), ("deny", "old deny"), "the old voter was withdrawn by a failed reload");
-            assert_eq!(eval::<i64>(&h, "local n = 0; for _, item in ipairs(mare.ui.Status._right) do if item[1]() == 'old' or item[1]() == 'new' then n = n + 1 end end; return n").await, 1);
+            assert_eq!(eval::<String>(&h, "mare.ui.status_redraw('test_reload'); return mare._reload_status_val").await, "old");
             h.kernel.emit_json("probe/reload", json!({})).await;
         }
         exec(&h, "mare._check_config({ plugins = { approvals = { policy = 42 } } }, 'cli')").await;

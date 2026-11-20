@@ -21,6 +21,18 @@ Interrupt the active turn and cancel any pending `tool.call`.
 
 ### agent
 
+#### `agent.list_messages`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
+
 #### `agent.queue_clear`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -238,18 +250,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
 
 结果: `ConfigDescribeResult`
-
-### entry
-
-#### `entry.renderer`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `kind` | `string` | 是 |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `RegistrationResult`
 
 ### events
 
@@ -586,18 +586,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
 
-### markdown
-
-#### `markdown.register_transform`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `RegistrationResult`
-
 ### mcp
 
 #### `mcp.connect`
@@ -775,80 +763,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 ### peer
 
-#### `peer.client_close`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_connect`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `target` | `PeerTarget` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_info`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_list`
-
-无参数。
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_send`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `text` | `string` | 是 |  |
-| `notifyWhenIdle` | `boolean` |  | (default `false`) |
-| `queueOnly` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_status`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_wait_idle`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_wait_message`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `id` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
 #### `peer.info`
 
 无参数。
@@ -868,17 +782,10 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | 是 |  |
-| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
 | `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 结果: `PeerMessageResult`
-
-#### `peer.notify_when_idle`
-
-无参数。
-
-结果: `EmptyResult`
 
 ### pkg
 
@@ -1043,6 +950,23 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 ### session
 
+#### `session.add_record`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `any` |  |  |
+| `kind` | `string` | 是 |  |
+| `persist` | `boolean` |  |  |
+| `sync` | `boolean` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `durable` | `boolean` | 是 |  |
+| `item_id` | `string` | 是 |  |
+
 #### `session.archive`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1050,6 +974,25 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
+
+#### `session.close`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `session.create`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cwd` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
+
+结果: `mare.Session`
 
 #### `session.delete`
 
@@ -1059,25 +1002,53 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 结果: `object`
 
-#### `session.entries`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-
-结果: `SessionEntriesResult`
-
 #### `session.fork`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the forked session's events (default: true; pass false to opt out) |
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+| `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
-结果: `SessionInfo`
+结果: `mare.Session`
+
+#### `session.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.Session`
+
+#### `session.get_item`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `after` | `integer` |  |  |
+| `before` | `integer` |  |  |
+| `item_id` | `string` | 是 |  |
+| `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `chunk` | `string` |  |  |
+| `chunk_offset` | `integer` |  |  |
+| `event` | `any` |  |  |
+| `generation` | `string` | 是 |  |
+| `neighbors` | `{ event_id: string, seq: integer, summary: string, type: string }[]` | 是 |  |
+| `next_offset` | `integer` |  |  |
+| `seq` | `integer` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `total_bytes` | `integer` |  |  |
+| `truncated` | `boolean` |  |  |
 
 #### `session.label_item`
 
@@ -1111,142 +1082,164 @@ Optional `session_id` parameter for session-scoped queries/actions that otherwis
 |---|---|---|---|
 | `data` | `mare.Session[]` | 是 |  |
 
-#### `session.messages`
-
-Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.
+#### `session.list_items`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
+| `branch` | `"current" \| "all"` |  |  |
+| `direction` | `"asc" \| "desc"` |  |  |
+| `limit` | `integer` |  |  |
+| `types` | `string[]` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionMessagesResult`
-
-#### `session.new`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the created session's events (default: true; pass false to opt out) |
-
-结果: `SessionInfo`
-
-#### `session.read_event`
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `eventId` | `string` | 是 |  |
-| `before` | `integer \| null` |  |  |
-| `after` | `integer \| null` |  |  |
-| `offset` | `integer \| null` |  |  |
-| `maxBytes` | `integer \| null` |  |  |
+| `data` | `object[]` | 是 |  |
+| `leaf_id` | `string` |  |  |
 
-结果: `HistoryEvent`
-
-#### `session.record`
-
-Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+#### `session.list_records`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `branch` | `"current" \| "all"` |  |  |
 | `kind` | `string` | 是 |  |
-| `data` | `RecordData` | 是 |  |
-| `sessionId` | `string` | 是 |  |
-| `expected_epoch` | `string \| null` |  |  |
-| `sync` | `boolean` |  | (default `false`) |
-| `persist` | `boolean` |  | (default `false`) |
+| `session_id` | `string` | 是 |  |
 
-结果: `SessionRecordResult`
-
-#### `session.records`
-
-Read custom records of `kind` for the expected session owner.
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `kind` | `string` | 是 |  |
-| `sessionId` | `string` | 是 |  |
-| `expected_epoch` | `string \| null` |  |  |
+| `data` | `any[]` | 是 |  |
 
-结果: `Array_of_RecordData`
-
-#### `session.resume`
+#### `session.load`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session` | `string` | 是 | session file path, or a session id (prefix) |
-| `subscribe` | `boolean \| null` |  | subscribe this RPC connection to the resumed session's events (default: true; pass false to opt out) |
+| `path` | `string` |  |  |
+| `session_id` | `string` |  |  |
+| `subscribe` | `boolean` |  |  |
 
-结果: `SessionInfo`
+结果: `mare.Session`
 
 #### `session.rewind`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string \| null` |  |  |
-| `beforeEntry` | `string \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `summarize` | `boolean` |  | (default `false`) |
+| `before_item_id` | `string` |  |  |
+| `restore_files` | `boolean` |  |  |
+| `session_id` | `string` |  |  |
+| `summarize` | `boolean` |  |  |
 
-结果: `SessionInfo`
+结果: `mare.Session`
 
-#### `session.search_events`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
-
-结果: `HistoryPage`
-
-#### `session.search_sessions`
+#### `session.search`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `query` | `string` |  | (default `""`) |
-| `titleQuery` | `string \| null` |  |  |
-| `sortKey` | `HistorySortKey \| null` |  |  |
-| `sortDirection` | `HistorySortDirection \| null` |  |  |
-| `filters` | `HistoryFilters \| null` |  |  |
-| `eventFilters` | `HistoryEventFilters \| null` |  |  |
-| `sessionId` | `string \| null` |  |  |
-| `cursor` | `string \| null` |  |  |
-| `stepBound` | `boolean \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-结果: `HistoryPage`
-
-#### `session.trace_event`
+结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `sessionId` | `string \| null` |  |  |
-| `eventId` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
+| `cursor` | `string` |  |  |
+| `generation` | `string` | 是 |  |
+| `hits` | `object[]` | 是 |  |
+| `incomplete` | `boolean` | 是 |  |
 
-结果: `HistoryEventTrace`
-
-#### `session.trace_session`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `sessionId` | `string` | 是 |  |
-
-结果: `HistorySessionTrace`
-
-#### `session.transition`
+#### `session.search_items`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `spec` | `any` | 是 |  |
-| `expected` | `TransitionSource` | 是 |  |
-| `defer` | `boolean` |  | (default `false`) |
+| `cursor` | `string` |  |  |
+| `event_filters` | `{ event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: "current" \| "shadowed" \| "log-only"[], time_from?: string, time_to?: string }` |  |  |
+| `filters` | `object` |  |  |
+| `query` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+| `sort_direction` | `"asc" \| "desc"` |  |  |
+| `sort_key` | `"relevance" \| "created_at" \| "updated_at"` |  |  |
+| `step_bound` | `boolean` |  |  |
+| `title_query` | `string` |  |  |
 
-结果: `TransitionReceipt`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cursor` | `string` |  |  |
+| `generation` | `string` | 是 |  |
+| `hits` | `object[]` | 是 |  |
+| `incomplete` | `boolean` | 是 |  |
+
+#### `session.snapshot`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.Session`
+
+#### `session.trace`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ancestors` | `{ created?: any, session_id: string, title_available: boolean }[]` | 是 |  |
+| `complete` | `boolean` | 是 |  |
+| `descendants` | `object[]` | 是 |  |
+| `incomplete` | `boolean` | 是 |  |
+| `metadata_only` | `boolean` | 是 |  |
+| `parent_boundary` | `boolean` | 是 |  |
+| `root` | `{ created?: any, session_id: string, title_available: boolean }` |  |  |
+| `scope` | `string` | 是 |  |
+| `target` | `{ created?: any, session_id: string, title_available: boolean }` | 是 |  |
+
+#### `session.trace_item`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `event_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `availability` | `string` | 是 |  |
+| `derived_event_seqs` | `integer[]` | 是 |  |
+| `entry_id` | `string` |  |  |
+| `event_id` | `string` | 是 |  |
+| `incomplete` | `boolean` | 是 |  |
+| `replaced_by` | `integer` |  |  |
+| `replaced_event_seqs` | `integer[]` | 是 |  |
+| `replacement_chain` | `integer[]` | 是 |  |
+| `role` | `string` |  |  |
+| `seq` | `integer` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `source_event_seqs` | `integer[]` | 是 |  |
+| `summary` | `string` | 是 |  |
+| `surface` | `string` | 是 |  |
+| `timestamp` | `any` |  |  |
+| `type` | `string` | 是 |  |
 
 #### `session.unarchive`
 
@@ -1758,6 +1751,32 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | 是 |  |
 
+#### `ui.register_entry_renderer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 |  |
+| `callbacks` | `"render"[]` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+#### `ui.register_markdown_transform`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `message_types` | `"user" \| "assistant" \| "assistant-thinking" \| "custom" \| "summary" \| "changelog"[]` |  |  |
+| `callbacks` | `"transform"[]` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 #### `ui.render_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1840,16 +1859,33 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `next_cursor` | `string` |  |  |
 | `reason` | `string` |  |  |
 
-#### `web.register`
+#### `web.register_fetch`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `kind` | `WebKind` | 是 |  |
 | `id` | `string` | 是 |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"fetch"[]` | 是 |  |
 
-结果: `RegistrationResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+#### `web.register_search`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `unconfined` | `boolean` |  |  |
+| `callbacks` | `"search"[]` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `web.search`
 
@@ -1933,16 +1969,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 | `from_seq` | `integer ≥ 0` | 是 |  |
 | `to_seq` | `integer ≥ 0` | 是 |  |
 
-### `peer.idle`
-
-`peer.idle` notification (mare → peer).
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `pid` | `integer ≥ 0` | 是 |  |
-| `name` | `string \| null` |  |  |
-| `state` | `string` | 是 | "idle" \| "exited" |
-
 ### `peer.message_status`
 
 `peer.message_status` notification (mare → peer): the receiving user's decision on a held
@@ -1967,6 +1993,20 @@ with `mode = "baseline"`, and immediately after `lagged` when a live cursor is e
 | `baseline_id` | `string` | 是 | Opaque handle for paging `parts` via `baseline.read`. |
 | `retained` | `object` |  | Retained state (`events`, `status`, `queue`, `active_turn`, `active_items` skeletons, pending approvals/interactions). (default `{}`) |
 | `parts` | `string[]` |  | Baseline parts available to page via `baseline.read` (e.g. `["entries", "active_items"]`). (default `[]`) |
+
+### `status/changed`
+
+`status/changed` (mare → host): the unified agent state of SPEC §5.10.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `state` | `string` | 是 | idle \| working \| blocked |
+| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
+| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `cwd` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `pid` | `integer \| null` |  |  |
+| `seq` | `integer ≥ 0` | 是 | strictly increasing; drop updates with a lower seq than the last one seen |
 
 ### `stream.failed`
 

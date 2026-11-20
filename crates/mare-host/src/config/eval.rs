@@ -22,6 +22,7 @@ pub(crate) async fn evaluate_config(
     let c = lua.create_table()?;
     mare.set("config", c.clone())?;
     mare.set("_sources", lua.create_table()?)?;
+    set_preset_cleared(lua, false);
     mare_plugin::load_config_api(lua, mare, &c)?;
     lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), c.clone()))?;
     let new_options: Value = mare.get("o")?;
@@ -151,23 +152,84 @@ pub(crate) async fn evaluate_config(
         cfg.value = serde_json::json!({});
     }
     let sources: Table = mare.get("_sources")?;
-    let src = |key: &str, layer: &str| -> mlua::Result<()> {
-        let t = lua.create_table()?;
-        t.set("layer", layer)?;
-        sources.set(key, t)
-    };
     for k in cfg.apply_state_defaults() {
-        src(&k, "state")?;
+        record_source(lua, &sources, &k, "state")?;
     }
     let check: Function = mare.get("_check_config")?;
     for (k, v) in mare_config::env_overrides() {
         let layer = format!("env MARE_{}", k.to_uppercase());
         let values = serde_json::json!({ k.clone(): v.clone() });
-        check.call::<()>((mare_shared::lua::config_to_lua(lua, &values)?, layer))?;
+        check.call::<()>((mare_shared::lua::config_to_lua(lua, &values)?, layer.as_str()))?;
         cfg.set_dotted(&k, v);
-        src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
+        record_source(lua, &sources, &k, &layer)?;
     }
     // every leaf of the command-line layer (SPEC 5.8.2 第 4 条; a list is one leaf)
+    record_cli_leaves(lua, &sources, cli)?;
+    // what the checks left of the command-line layer: an invalid declared plugin value is dropped
+    let cli = check_layer(lua, &check, cli, "cli")?;
+    mare_config::merge_json(&mut cfg.value, cli);
+    // the packages' opts, located and checked with the configuration the runtime will use
+    mare_plugin::config_load::merge_package_opts(lua, mare, &mut cfg.value, config_view.as_ref())?;
+    // If any post-init layer (env, cli, package) failed `plugins.preset` validation, clear any
+    // inherited preset so `plugins.preset` behaves as unset ("no preset applies").
+    if preset_cleared(lua)
+        && let Some(p) = cfg.value.get_mut("plugins").and_then(|v| v.as_object_mut())
+    {
+        p.remove("preset");
+    }
+    // refill the table the config API closures write into (no second evaluation of plugin defs)
+    refill_config_table(lua, &c, &cfg.value)?;
+    Ok(cfg.value)
+}
+
+pub(crate) fn loaded_table(lua: &mlua::Lua) -> Option<Table> {
+    lua.globals().get::<Table>("package").ok().and_then(|p| p.get::<Table>("loaded").ok())
+}
+
+fn set_preset_cleared(lua: &mlua::Lua, val: bool) {
+    if let Some(loaded) = loaded_table(lua) {
+        let _ = loaded.set("mare.preset_cleared", val);
+    }
+}
+
+fn preset_cleared(lua: &mlua::Lua) -> bool {
+    loaded_table(lua).and_then(|l| l.get::<bool>("mare.preset_cleared").ok()).unwrap_or(false)
+}
+
+fn record_source(lua: &mlua::Lua, sources: &Table, key: &str, layer: &str) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    t.set("layer", layer)?;
+    sources.set(key, t)
+}
+
+fn check_layer(
+    lua: &mlua::Lua,
+    check: &Function,
+    layer_val: &serde_json::Value,
+    layer_name: &str,
+) -> mlua::Result<serde_json::Value> {
+    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, layer_val)?, layer_name))?;
+    match checked {
+        Value::Nil => Ok(layer_val.clone()),
+        v => Ok(mare_shared::lua::config_to_json(lua, v)?),
+    }
+}
+
+fn refill_config_table(lua: &mlua::Lua, target: &Table, value: &serde_json::Value) -> mlua::Result<()> {
+    let keys: Vec<Value> = target.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
+    for k in keys {
+        target.raw_set(k, Value::Nil)?;
+    }
+    if let Value::Table(t) = mare_shared::lua::config_to_lua(lua, value)? {
+        for kv in t.pairs::<Value, Value>() {
+            let (k, v) = kv?;
+            target.raw_set(k, v)?;
+        }
+    }
+    Ok(())
+}
+
+fn record_cli_leaves(lua: &mlua::Lua, sources: &Table, cli: &serde_json::Value) -> mlua::Result<()> {
     fn leaves(prefix: &str, v: &serde_json::Value, out: &mut Vec<String>) {
         out.push(prefix.to_string());
         if let Some(obj) = v.as_object() {
@@ -181,27 +243,31 @@ pub(crate) async fn evaluate_config(
         leaves(k, v, &mut cli_leaves);
     }
     for leaf in cli_leaves {
-        src(&leaf, "cli")?;
+        record_source(lua, sources, &leaf, "cli")?;
     }
-    // what the checks left of the command-line layer: an invalid declared plugin value is dropped
-    let checked: Value = check.call((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
-    let cli = match checked {
-        Value::Nil => cli.clone(),
-        checked => mare_shared::lua::config_to_json(lua, checked)?,
-    };
-    mare_config::merge_json(&mut cfg.value, cli);
-    // the packages' opts, located and checked with the configuration the runtime will use
-    mare_plugin::config_load::merge_package_opts(lua, mare, &mut cfg.value, config_view.as_ref())?;
-    // refill the table the config API closures write into (no second evaluation of plugin defs)
-    let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
-    for k in keys {
-        c.raw_set(k, Value::Nil)?;
+    Ok(())
+}
+
+/// Apply the invocation `--set` layer when `load_init` is false (`--clean` / `--no-plugins`):
+/// record its leaf sources, validate/prune via `_check_config`, and refill `mare.config` in place
+/// so `mare.config`, `mare.o`, and `mare._cfg_internal.C` remain the same table instance.
+pub(crate) fn apply_clean_cli(lua: &mlua::Lua, mare: &Table, cli: &serde_json::Value) -> Result<serde_json::Value> {
+    if mare.raw_get::<Value>("_sources")?.is_nil() {
+        mare.set("_sources", lua.create_table()?)?;
     }
-    if let Value::Table(t) = mare_shared::lua::config_to_lua(lua, &cfg.value)? {
-        for kv in t.pairs::<Value, Value>() {
-            let (k, v) = kv?;
-            c.raw_set(k, v)?;
-        }
+    set_preset_cleared(lua, false);
+    let sources: Table = mare.get("_sources")?;
+    // Keep pre-M2 `load_init = false` `_sources` untouched outside `plugins.*` so clean/test
+    // hosts do not tag `opts.config.model` as CLI-requested during session branch restoration.
+    if let Some(plugins) = cli.get("plugins") {
+        let only_plugins = serde_json::json!({ "plugins": plugins });
+        record_cli_leaves(lua, &sources, &only_plugins)?;
     }
-    Ok(cfg.value)
+    let check: Function = mare.get("_check_config")?;
+    let out = check_layer(lua, &check, cli, "cli")?;
+    match mare.get::<Value>("config")? {
+        Value::Table(cfg_tbl) => refill_config_table(lua, &cfg_tbl, &out)?,
+        _ => mare.set("config", mare_shared::lua::config_to_lua(lua, &out)?)?,
+    }
+    Ok(out)
 }

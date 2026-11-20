@@ -88,7 +88,7 @@ INTEGRATION_SUBJECT_RE = re.compile(
 REF_HEADER_RE = re.compile(r"(?im)^(?:Reference|Refs)\s*:")
 TESTS_HEADER_RE = re.compile(r"(?im)^(?:Tests run|Tests|Verified)\b[^:\n]*:")
 SECTION_HEADER_RE = re.compile(
-    r"(?i)^(?:Net diff|Reference|Refs|Counter-proofs(?:\s*/\s*TDD)?|Signed-off-by)\s*:"
+    r"(?i)^(?:Net diff|Reference|Refs|Known-failures?|Counter-proofs(?:\s*/\s*TDD)?|Signed-off-by)\s*:"
 )
 TEST_CMD_RE = re.compile(
     r"(?i)(?:"
@@ -2310,6 +2310,8 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             "test(r29): unexecuted list\n\nTests: cargo nextest list (exit 0)\n",
             "chore(merge): non-command ok\n\nTests: everything ok\n",
             "test(merge): skipped test\n\nTests: cargo test (1 passed, 1 skipped)\n",
+            "chore(r31): partial fraction in Tests\n\nTests:\n- cargo-slot nextest run --workspace -> 12/13 passed\nKnown-failures: headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order (known-failures.toml, 2026-11-30)\n",
+            "chore(r31): known-failures without Tests\n\nKnown-failures: headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order (known-failures.toml, 2026-11-30)\n",
         )
         for bad_msg in bad_cases:
             with self.subTest(msg=bad_msg.splitlines()[0]):
@@ -2320,6 +2322,31 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                     deleted=1,
                 )
                 self.assertTrue(validate_commit_evidence(commit), bad_msg)
+
+        known_failure_ok_cases = (
+            (
+                "chore(r31): integration with inline Known-failures\n\n"
+                "Tests:\n"
+                "- cargo-slot nextest run -p mare-cli --test all (12/12 passed)\n"
+                "Known-failures: headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order (known-failures.toml, 2026-11-30)\n"
+            ),
+            (
+                "chore(r31): integration with multiline Known-failures containing non-pass tokens\n\n"
+                "Tests:\n"
+                "- cargo-slot nextest run --workspace -> 12/12 passed\n\n"
+                "Known-failures:\n"
+                "- suite::headless_pressure::resumed_stdout_preserves_required_records_and_exact_lagged_order (known-failures.toml, expires 2026-11-30, 0/1 failed)\n"
+            ),
+        )
+        for ok_msg in known_failure_ok_cases:
+            with self.subTest(msg=ok_msg.splitlines()[0]):
+                commit = CommitData(
+                    message=ok_msg,
+                    files=("crates/mare-cli/src/rpc/serve.rs",),
+                    added=1,
+                    deleted=1,
+                )
+                self.assertEqual(validate_commit_evidence(commit), [], ok_msg)
 
         # Normal non-integration commits still require Reference/file:line/Net diff.
         normal_commit = CommitData(

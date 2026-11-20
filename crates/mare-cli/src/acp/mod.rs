@@ -6,7 +6,6 @@ mod approvals;
 mod helpers;
 mod turns;
 
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ use serde_json::{Map, Value as J, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use mare_host::{Host, HostOptions};
+use mare_host::{Host, HostManager, HostOptions, SessionError};
 use mare_shared::ui::Mode;
 
 use crate::rpc::call_service;
@@ -34,7 +33,7 @@ use helpers::{
     config_options, extract_prompt, find_session, image_refusal, list_sessions, messages_to_updates, resolve_cwd,
     same_directory, send_update, set_config_option, translate_mcp_servers,
 };
-use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, close_until_confirmed, drain_prompt_forwarder, spawn_prompt_forwarder};
+use turns::{PROMPT_DRAIN_TIMEOUT, TurnCancels, drain_prompt_forwarder, spawn_prompt_forwarder};
 
 enum AcpErr {
     InvalidParams(String),
@@ -519,40 +518,20 @@ async fn start_host(
     Ok(host)
 }
 
-type ConfigMutation = (String, SessionConfigOptionValue, oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>);
-
-struct SessionEntry {
-    host: Arc<Host>,
-    cancel: CancellationToken,
-    config_tx: mpsc::UnboundedSender<ConfigMutation>,
-}
-
-impl SessionEntry {
-    fn new(host: Arc<Host>, cancel: CancellationToken) -> Self {
-        let (config_tx, mut config_rx) = mpsc::unbounded_channel::<ConfigMutation>();
-        let cfg_host = host.clone();
-        // Serialize config mutations per session in receive order without blocking other sessions.
-        tokio::task::spawn_local(async move {
-            while let Some((config_id, value, reply)) = config_rx.recv().await {
-                // a config mutation reaches the plugin tree: it waits out a reload in progress
-                // (prompts wait in Host::frontend, cancel does not wait)
-                cfg_host.kernel.reload_barrier().await;
-                let res = set_config_option(&cfg_host, &config_id, &value)
-                    .await
-                    .map_err(|e| AcpErr::InvalidParams(e).project(&cfg_host));
-                let _ = reply.send(res);
-            }
-        });
-        Self { host, cancel, config_tx }
+async fn finish_acp_session(
+    manager: &std::rc::Rc<HostManager>,
+    rt: &mare_host::SessionRuntime,
+    conn: &ConnectionTo<Client>,
+    cancels: &TurnCancels,
+) -> std::result::Result<Vec<SessionConfigOption>, AcpErr> {
+    if let Err(e) = approvals::install(&rt.host, &rt.session_id, conn, rt.cancel.clone()) {
+        let err = AcpErr::Internal(e.to_string()).project(&rt.host);
+        let _ = manager.close_session(&rt.session_id).await;
+        return Err(err);
     }
-}
-
-async fn session_id_of(host: &Host) -> Option<String> {
-    call_service(host, "session", "info", vec![])
-        .await
-        .ok()
-        .and_then(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
-        .filter(|s| !s.is_empty())
+    let cfg_opts = config_options(&rt.host).await;
+    cancels.open(&rt.session_id);
+    Ok(cfg_opts)
 }
 
 pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
@@ -572,21 +551,8 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             eprintln!("mare acp: {e:?}");
         }
     })?;
-    let mut sessions: HashMap<String, SessionEntry> = HashMap::new();
-    let mut closing: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
-    let (close_done_tx, mut close_done_rx) = mpsc::unbounded_channel::<String>();
-    loop {
-        let req = tokio::select! {
-            biased;
-            Some(sid) = close_done_rx.recv() => {
-                closing.remove(&sid);
-                continue;
-            }
-            req = rx.recv() => {
-                let Some(req) = req else { break; };
-                req
-            }
-        };
+    let manager = HostManager::new();
+    while let Some(req) = rx.recv().await {
         match req {
             Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
                 if !additional_directories.is_empty() {
@@ -609,23 +575,22 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 };
                 match start_host(&opts, cwd, mcp, None, strict_config).await {
                     Ok(host) => {
-                        let Some(id) = session_id_of(&host).await else {
-                            host.shutdown().await;
-                            let _ =
-                                reply.send(Err(AcpErr::Internal("session service did not return a session id".into())));
-                            continue;
+                        let rt = match manager.register_host(host, None, false).await {
+                            Ok(rt) => rt,
+                            Err(SessionError::MissingSessionId) => {
+                                let _ = reply
+                                    .send(Err(AcpErr::Internal("session service did not return a session id".into())));
+                                continue;
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                continue;
+                            }
                         };
-                        let cancel = CancellationToken::new();
-                        if let Err(e) = approvals::install(&host, &id, &conn, cancel.clone()) {
-                            let err = AcpErr::Internal(e.to_string()).project(&host);
-                            host.shutdown().await;
-                            let _ = reply.send(Err(err));
-                            continue;
-                        }
-                        let cfg_opts = config_options(&host).await;
-                        cancels.open(&id);
-                        sessions.insert(id.clone(), SessionEntry::new(host, cancel));
-                        let _ = reply.send(Ok((id, cfg_opts)));
+                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
+                            .await
+                            .map(|cfg_opts| (rt.session_id.clone(), cfg_opts));
+                        let _ = reply.send(res);
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -644,13 +609,21 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         continue;
                     }
                 };
-                if sessions.contains_key(&session_id) {
-                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is already active: {session_id}"))));
-                    continue;
-                }
-                if closing.contains_key(&session_id) {
-                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is closing: {session_id}"))));
-                    continue;
+                match manager.session(&session_id) {
+                    Ok(_) => {
+                        let _ =
+                            reply.send(Err(AcpErr::InvalidParams(SessionError::AlreadyLoaded(session_id).to_string())));
+                        continue;
+                    }
+                    Err(e @ SessionError::Closing(_)) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e.to_string())));
+                        continue;
+                    }
+                    Err(SessionError::NotLoaded(_)) => {}
+                    Err(e) => {
+                        let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                        continue;
+                    }
                 }
                 let Some(persisted) = find_session(&session_id) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is not resumable: {session_id}"))));
@@ -671,18 +644,24 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 let path_str = persisted.path.to_string_lossy().into_owned();
                 match start_host(&opts, cwd, mcp, Some(&path_str), strict_config).await {
                     Ok(host) => {
-                        if session_id_of(&host).await.as_deref() != Some(session_id.as_str()) {
-                            host.shutdown().await;
-                            let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
-                            continue;
-                        }
+                        let rt = match manager.register_host(host, Some(&session_id), false).await {
+                            Ok(rt) => rt,
+                            Err(SessionError::SessionIdMismatch { .. }) => {
+                                let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
+                                continue;
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                                continue;
+                            }
+                        };
                         let mut updates = if replay {
-                            match call_service(&host, "agent", "messages", vec![]).await {
+                            match call_service(&rt.host, "agent", "messages", vec![]).await {
                                 Ok(J::Array(msgs)) => messages_to_updates(&msgs),
                                 Ok(_) => Vec::new(),
                                 Err(e) => {
-                                    let err = AcpErr::Internal(e.to_string()).project(&host);
-                                    host.shutdown().await;
+                                    let err = AcpErr::Internal(e.to_string()).project(&rt.host);
+                                    let _ = manager.close_session(&rt.session_id).await;
                                     let _ = reply.send(Err(err));
                                     continue;
                                 }
@@ -690,22 +669,15 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         } else {
                             Vec::new()
                         };
-                        if let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) {
+                        if let Some(proj) = mare_shared::wire_projection::active_projector(rt.host.lua()) {
                             for u in &mut updates {
                                 proj.project_json(u);
                             }
                         }
-                        let cancel = CancellationToken::new();
-                        if let Err(e) = approvals::install(&host, &session_id, &conn, cancel.clone()) {
-                            let err = AcpErr::Internal(e.to_string()).project(&host);
-                            host.shutdown().await;
-                            let _ = reply.send(Err(err));
-                            continue;
-                        }
-                        let cfg_opts = config_options(&host).await;
-                        cancels.open(&session_id);
-                        sessions.insert(session_id, SessionEntry::new(host, cancel));
-                        let _ = reply.send(Ok(RestoredSession { config_options: cfg_opts, updates }));
+                        let res = finish_acp_session(&manager, &rt, &conn, &cancels)
+                            .await
+                            .map(|cfg_opts| RestoredSession { config_options: cfg_opts, updates });
+                        let _ = reply.send(res);
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -713,72 +685,58 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 }
             }
             Req::ListSessions { cwd, cursor, reply } => {
-                let mut active: HashSet<String> = sessions.keys().cloned().collect();
-                active.extend(closing.keys().cloned());
+                let active = manager.active_and_closing_ids();
                 let res = list_sessions(cwd.as_deref(), cursor.as_deref(), &active).map_err(AcpErr::InvalidParams);
                 let _ = reply.send(res);
             }
             Req::CloseSession { session, reply } => {
-                let Some(entry) = sessions.remove(&session) else {
-                    let msg = if closing.contains_key(&session) {
-                        format!("session is already closing: {session}")
-                    } else {
-                        format!("unknown session `{session}`")
+                if manager.is_shutting_down() {
+                    let _ = reply.send(Err(AcpErr::Internal(SessionError::ShuttingDown.to_string())));
+                    continue;
+                }
+                if let Err(err) = manager.session(&session) {
+                    let msg = match err {
+                        SessionError::Closing(_) => format!("session is already closing: {session}"),
+                        SessionError::NotLoaded(_) => format!("unknown session `{session}`"),
+                        other => other.to_string(),
                     };
                     let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
                     continue;
-                };
-                entry.cancel.cancel();
-                cancels.close(&session);
-                let done_tx = close_done_tx.clone();
-                let sid = session.clone();
-                let handle = tokio::task::spawn_local(async move {
-                    let _ = entry.host.abort().await;
-                    let host = entry.host.clone();
-                    let attempt = || {
-                        let host = host.clone();
-                        let sid = sid.clone();
-                        async move {
-                            let report = host.shutdown_report().await;
-                            if report.stop_unconfirmed() {
-                                Err(mare_shared::wire_projection::project_str(
-                                    host.lua(),
-                                    &format!(
-                                        "stop_unconfirmed: session `{sid}` did not confirm stop (tasks: {:?}, trees: {:?})",
-                                        report.unconfirmed_tasks, report.unconfirmed_trees
-                                    ),
-                                ))
-                            } else {
-                                Ok(())
-                            }
-                        }
-                    };
-                    // the session stays "closing" (refusing resume / a second close) until a stop
-                    // is confirmed, then it is released
-                    close_until_confirmed(
-                        attempt,
-                        |res| {
-                            let _ = reply.send(res.map_err(AcpErr::Internal));
-                        },
-                        || {
-                            let _ = done_tx.send(sid.clone());
-                        },
-                    )
-                    .await;
-                });
-                closing.insert(session, handle);
+                }
+                if let Err(err) = manager.begin_close(&session, true, move |res| {
+                    let _ = reply.send(res.map_err(AcpErr::Internal));
+                }) {
+                    tracing::error!("unexpected begin_close failure for `{session}`: {err}");
+                } else {
+                    cancels.close(&session);
+                }
             }
             Req::SetConfigOption { session, config_id, value, reply } => {
-                let Some(entry) = sessions.get(&session) else {
+                let Ok(entry) = manager.session(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
-                if let Err(mpsc::error::SendError((_, _, reply))) = entry.config_tx.send((config_id, value, reply)) {
-                    let _ = reply.send(Err(AcpErr::Internal("session config worker closed".into())));
+                match entry.enqueue_config(move |host| async move {
+                    set_config_option(&host, &config_id, &value)
+                        .await
+                        .map_err(|e| AcpErr::InvalidParams(e).project(&host))
+                }) {
+                    Ok(rx) => {
+                        tokio::task::spawn_local(async move {
+                            let res = match rx.await {
+                                Ok(res) => res,
+                                Err(_) => Err(AcpErr::Internal("session config worker closed".into())),
+                            };
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Err(_) => {
+                        let _ = reply.send(Err(AcpErr::Internal("session config worker closed".into())));
+                    }
                 }
             }
             Req::Prompt { session, text, images, content, updates, turn_cancel, reply } => {
-                let Some(entry) = sessions.get(&session) else {
+                let Ok(entry) = manager.session(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
@@ -844,14 +802,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             }
         }
     }
-    for (_, entry) in sessions {
-        entry.cancel.cancel();
-        let _ = entry.host.abort().await;
-        entry.host.shutdown().await;
-    }
-    for (_, handle) in closing {
-        let _ = handle.await;
-    }
+    manager.shutdown_all().await;
     let _ = proto.join();
     Ok(0)
 }

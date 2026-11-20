@@ -450,6 +450,35 @@ function M.new_parser(sink, on_error, opts)
 		{ "text", "thinking" }
 	)
 	P.order = P.calls -- calls in arrival order
+	local missing_id_seq = 0
+
+	local function append_thinking_part(text)
+		if type(text) == "string" and text ~= "" then
+			stream.stream_append(P, "thinking", text)
+			sink({ type = "thinking_delta", delta = text })
+		end
+	end
+
+	local function emit_content_array(parts)
+		for _, part in ipairs(parts) do
+			if type(part) == "table" then
+				if part.type == "thinking" then
+					if type(part.thinking) == "table" then
+						for _, tp in ipairs(part.thinking) do
+							if type(tp) == "table" and tp.type == "text" then
+								append_thinking_part(tp.text)
+							end
+						end
+					else
+						append_thinking_part(type(part.thinking) == "string" and part.thinking or part.text)
+					end
+				elseif part.type == "text" and type(part.text) == "string" and part.text ~= "" then
+					stream.stream_append(P, "text", part.text)
+					sink({ type = "text_delta", delta = part.text })
+				end
+			end
+		end
+	end
 
 	--- The call a tool_calls delta continues (pi openai-completions.ts:488-509): by index, then
 	--- by id; a delta with neither continues the last call unless it names a new one.
@@ -495,6 +524,9 @@ function M.new_parser(sink, on_error, opts)
 		local d = mare.json.decode(data)
 		if type(d) ~= "table" then
 			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
+		end
+		if type(d.id) == "string" and d.id ~= "" and not P.record_id then
+			P.record_id = d.id
 		end
 		if d.error then
 			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
@@ -553,12 +585,13 @@ function M.new_parser(sink, on_error, opts)
 			or nil
 		if type(delta.content) == "string" and delta.content ~= "" then
 			if gextra and gextra.thought == true then
-				stream.stream_append(P, "thinking", delta.content)
-				sink({ type = "thinking_delta", delta = delta.content })
+				append_thinking_part(delta.content)
 			else
 				stream.stream_append(P, "text", delta.content)
 				sink({ type = "text_delta", delta = delta.content })
 			end
+		elseif type(delta.content) == "table" then
+			emit_content_array(delta.content)
 		end
 		-- real servers send arguments before the name, or no id at all (Kimi
 		-- chat-completions-stream.ts, MIT): buffer arguments until the name is known, synthesize an
@@ -582,7 +615,36 @@ function M.new_parser(sink, on_error, opts)
 			end
 			if type(fn.name) == "string" and fn.name ~= "" and cur.name == "" then
 				cur.name = fn.name
-				cur.id = cur.id or ("call_" .. mare.crypto.random_hex(8))
+				if not cur.id then
+					missing_id_seq = missing_id_seq + 1
+					local src = (opts and opts.id_source) or M.id_source
+					if type(src) == "function" then
+						cur.id = src({ record_id = d.id, name = cur.name, index = tc.index, seq = missing_id_seq })
+					elseif P.record_id then
+						-- Deterministic across replays of the same response, <= 40 chars (Chat Completions limit)
+						local id
+						repeat
+							local seed = ("%s:%s:%s:%d"):format(
+								P.record_id,
+								tostring(cur.name or ""),
+								tostring(tc.index or ""),
+								missing_id_seq
+							)
+							id = "call_" .. mare.crypto.sha256(seed):sub(1, 32)
+							if P.by_id[id] then
+								missing_id_seq = missing_id_seq + 1
+							end
+						until not P.by_id[id]
+						cur.id = id
+					else
+						local id
+						repeat
+							id = "call_" .. mare.crypto.random_hex(8)
+						until not P.by_id[id]
+						cur.id = id
+					end
+					P.by_id[cur.id] = cur
+				end
 				sink({ type = "tool_call_start", id = cur.id, name = cur.name })
 				if cur.args ~= "" then
 					sink({ type = "tool_call_delta", id = cur.id, delta = cur.args })
@@ -715,6 +777,7 @@ return {
 	inject = { "llm", "bus" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
+	wires = { "openai-chat" },
 	providers = { "deepseek", "kimi", "openrouter", "ollama" },
 	config_schema = {
 		headers = {
@@ -830,72 +893,60 @@ return {
 		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-openai-compat")
 		local llm = ctx.llm
 
-		-- mare.provider(name, { base_url = ..., api_key = ... }) with a name no builtin provider
-		-- has defines another Chat Completions endpoint (SPEC §3.3.2: two accounts of one service
-		-- are two provider names); `wire_api = "responses"` belongs to provider-openai
-		local endpoints = {}
-		for name, ep in pairs(cfg.endpoints) do
-			endpoints[name] = ep
-		end
-		local BUILTIN = { openai = true, ["opencode-go"] = true, anthropic = true, google = true, faux = true }
-		for name, pc in pairs(mare.config.providers or {}) do
-			if
-				type(pc) == "table"
-				and not endpoints[name]
-				and not BUILTIN[name]
-				and type(pc.base_url) == "string"
-				and (pc.wire_api == nil or pc.wire_api == "chat")
-			then
-				endpoints[name] = pc
-			end
-		end
-
-		for name, ep in pairs(endpoints) do
-			local envs = ep.api_key_env and { ep.api_key_env } or {}
-			local function api_key()
-				return ep.api_key or llm:api_key(name, envs)
-			end
-
-			local function stream(req, sink)
-				local key = api_key()
-				if not key and not ep.no_key then
-					error({
-						message = ("%s is not configured: run /login %s or set %s"):format(
-							name,
-							name,
-							ep.api_key_env or "an API key"
-						),
-						retryable = false,
-					})
-				end
+		llm:register_wire({
+			name = "openai-chat",
+			config = cfg,
+			route = "chat",
+			path = "/chat/completions",
+			auth = { "bearer" },
+			errors = {
+				codes = COMPAT_CODES,
+				overflow = OVERFLOW,
+				image_limit = IMAGE_LIMIT,
+			},
+			encode = function(req, ep)
+				local prov_name = ep.provider or ep.name or "openai-compat"
 				local model = req.model
 				local schema_sanitize = require("mare_lib.schema_sanitize")
-				local compat_base = llm:base_url(name, ep.base_url)
-				local dialect = schema_sanitize.detect_dialect(name, compat_base, model.id)
-				local wire_url = llm:base_url(name, ep.base_url) .. "/chat/completions"
-				local is_openrouter = require("mare_lib").is_openrouter(name, wire_url)
-				local url = wire_url
+				local compat_base = ep.base_url
+					or (type(ep.url) == "string" and ep.url:gsub("/chat/completions$", "") or "")
+				local wire_url = ep.url
+				local dialect = schema_sanitize.detect_dialect(prov_name, compat_base, model.id)
 				local has_tools = type(req.tools) == "table" and #req.tools > 0
 				local lib = require("mare_lib")
-				local prov_cfg = (mare.config.providers or {})[name]
-				local retention, read_only, supports_long = lib.resolve_cache_retention(req, model, prov_cfg, cfg, ep)
+				local prov_cfg = ep.provider_config
+				local ep_cfg = type(ep.endpoint_config) == "table" and ep.endpoint_config or ep
+				local retention, read_only, supports_long =
+					lib.resolve_cache_retention(req, model, prov_cfg, ep.wire_config or cfg, ep_cfg, ep.global_config)
 				local body = {
 					model = model.id,
 					messages = M.convert_messages(
 						req.system,
 						req.messages,
-						name,
-						{ url = url, model_id = model.id, has_tools = has_tools }
+						prov_name,
+						{ url = wire_url, model_id = model.id, has_tools = has_tools }
 					),
 					stream = true,
 					stream_options = { include_usage = true },
 				}
-				local base_url = llm:base_url(name, ep.base_url)
 				local is_openai_url = is_openai_host(wire_url)
-				local explicit_long =
-					lib.resolve_cache_cap("supports_long_cache_retention", nil, model, prov_cfg, ep, cfg)
+				local explicit_long = lib.resolve_cache_cap(
+					"supports_long_cache_retention",
+					nil,
+					model,
+					prov_cfg,
+					ep_cfg,
+					ep.wire_config or cfg
+				)
 				local allow_long = supports_long and (is_openai_url or explicit_long == true)
-				local explicit_key = lib.resolve_cache_cap("supports_prompt_cache_key", nil, model, prov_cfg, ep, cfg)
+				local explicit_key = lib.resolve_cache_cap(
+					"supports_prompt_cache_key",
+					nil,
+					model,
+					prov_cfg,
+					ep_cfg,
+					ep.wire_config or cfg
+				)
 				local allow_key
 				if explicit_key ~= nil then
 					allow_key = explicit_key == true
@@ -910,11 +961,12 @@ return {
 				if retention == "long" and not read_only and allow_long then
 					body.prompt_cache_retention = "24h"
 				end
-				local cc_format = lib.resolve_cache_cap("cache_control_format", nil, model, prov_cfg, ep, cfg)
-				local host = type(base_url) == "string" and base_url:match("^https?://([^/:]+)") or nil
+				local cc_format =
+					lib.resolve_cache_cap("cache_control_format", nil, model, prov_cfg, ep_cfg, ep.wire_config or cfg)
+				local host = type(compat_base) == "string" and compat_base:match("^https?://([^/:]+)") or nil
 				local host_lc = type(host) == "string" and host:lower() or nil
-				local is_openrouter = name == "openrouter"
-					or ep.effort_param == "openrouter"
+				local is_openrouter = prov_name == "openrouter"
+					or ep_cfg.effort_param == "openrouter"
 					or (type(prov_cfg) == "table" and prov_cfg.effort_param == "openrouter")
 					or (
 						type(host_lc) == "string"
@@ -935,16 +987,15 @@ return {
 						apply_anthropic_cache_control(body.messages, body.tools, cc)
 					end
 				end
-				local guard_tools = require("mare_lib").guard_tool_declarations(body)
 				if req.max_tokens then
 					body.max_tokens = req.max_tokens
 				end
 				if req.output_schema ~= nil then
 					local out_dialect = schema_sanitize.detect_dialect(
-						name,
+						prov_name,
 						compat_base,
 						model.id,
-						{ output_schema = true, strict = (name == "openai") }
+						{ output_schema = true, strict = (prov_name == "openai") }
 					)
 					body.response_format = {
 						type = "json_schema",
@@ -956,98 +1007,98 @@ return {
 					}
 				end
 				local headers = { accept = "text/event-stream" }
-				-- the model's parameters (effort → the endpoint's `effort_param` field; below)
-				llm:apply_params(req, { body = body, headers = headers })
-				local mapped_headers = headers
-				headers = {}
-				for name, value in next, mapped_headers do
-					headers[name] = value
-				end
 				-- OpenRouter session affinity for sticky routing (pi `openai-completions.ts:761-764,1683-1684`)
 				if is_openrouter and type(req.session_id) == "string" and req.session_id ~= "" then
 					headers["x-session-id"] = req.session_id
 				end
-				if key then
-					for name in pairs(headers) do
-						if type(name) == "string" and string.lower(name) == "authorization" then
-							headers[name] = nil
-						end
-					end
-					headers.authorization = "Bearer " .. key
-				end
-				-- plugin-wide headers first, the endpoint's own win
-				for k, v in pairs(cfg.headers or {}) do
-					headers[k] = v
-				end
-				for k, v in pairs(ep.headers or {}) do
-					headers[k] = v
-				end
-				-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
-				-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
-				local wire = {
-					provider = name,
+				return {
+					method = "POST",
 					url = wire_url,
 					headers = headers,
 					body = body,
 					model = model.id,
 				}
-				wire = ctx.bus:waterfall("provider/request", wire) or wire
-				guard_tools(wire)
-				local custom = ctx.bus:bail(
-					"provider/transport",
-					{ provider = name, transport = cfg.transport, request = wire, cancel = req.cancel }
-				)
-				guard_tools(wire)
-				local ok, resp
-				if custom ~= nil then
-					ok, resp = true, custom
-				else
-					ok, resp = pcall(mare.http.request, {
-						method = "POST",
-						url = wire.url,
-						headers = wire.headers,
-						json = wire.body,
-						cancel = req.cancel,
-						fresh = req.fresh_connection,
-						-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
-						proxy = wire.proxy,
-						connect_timeout_ms = wire.connect_timeout_ms,
-						idle_timeout_ms = req.idle_timeout_ms,
-						header_timeout_ms = req.header_timeout_ms,
-						sse_max_line_bytes = req.sse_max_line_bytes,
-						sse_max_event_bytes = req.sse_max_event_bytes,
-						redirect = "same-origin",
+			end,
+			decoder = function(sink, context)
+				local ep, wire = context.endpoint or {}, context.request or {}
+				local prov_name = ep.provider or ep.name or ep.label
+				local P = M.new_parser(sink, function(e)
+					return { source = "stream", payload = e }
+				end, { is_openrouter = require("mare_lib").is_openrouter(prov_name, wire.url) })
+				return { event = P.feed, finish = P.finish_message }
+			end,
+		})
+		M.stream = llm:wire("openai-chat")
+
+		-- mare.provider(name, { base_url = ..., api_key = ... }) with a name no builtin provider
+		-- has defines another Chat Completions endpoint (SPEC §3.3.2: two accounts of one service
+		-- are two provider names); `wire_api = "responses"` belongs to provider-openai
+		local endpoints = {}
+		for name, ep in pairs(cfg.endpoints) do
+			endpoints[name] = ep
+		end
+		local BUILTIN = { openai = true, ["opencode-go"] = true, anthropic = true, google = true, faux = true }
+		local from_config = {}
+		for name, pc in pairs(mare.config.providers or {}) do
+			if
+				type(pc) == "table"
+				and not endpoints[name]
+				and not BUILTIN[name]
+				and type(pc.base_url) == "string"
+				and (pc.wire_api == nil or pc.wire_api == "chat")
+			then
+				endpoints[name] = pc
+				from_config[name] = true
+			end
+		end
+
+		for name, ep in pairs(endpoints) do
+			local envs = ep.api_key_env and { ep.api_key_env } or {}
+			-- Config-defined `mare.config.providers` entries may carry secret specs (`{ cmd = ... }`,
+			-- `{ env = ... }`, `{ file = ... }`), so route them through `llm:api_key` / `D.credential_scope`.
+			local raw_key = not from_config[name] and type(ep.api_key) == "string" and ep.api_key ~= "" and ep.api_key
+				or nil
+			local function api_key()
+				return raw_key or llm:api_key(name, envs)
+			end
+
+			local function endpoint(_req)
+				local key = api_key()
+				if not key and not ep.no_key then
+					error({
+						message = ("%s is not configured: run /login %s or set %s"):format(
+							name,
+							name,
+							ep.api_key_env or "an API key"
+						),
+						retryable = false,
 					})
 				end
-				if not ok then
-					error({ message = tostring(resp) })
+				-- plugin-wide headers first, the endpoint's own win
+				local merged_headers = {}
+				for k, v in pairs(cfg.headers or {}) do
+					merged_headers[k] = v
 				end
-				if not resp.ok then
-					error(llm:http_error(name, resp, { provider = name }))
+				for k, v in pairs(ep.headers or {}) do
+					merged_headers[k] = v
 				end
-				local P = M.new_parser(sink, function(e)
-					return llm:stream_error(name, e, { provider = name })
-				end, { is_openrouter = require("mare_lib").is_openrouter(name, wire.url) })
-				-- raw stream events for observers; the bus returns at once when nobody listens or streams it
-				-- (plugins/bus.lua): this runs per stream chunk
-				-- the bus and its waterfall method, read once for the stream: a traced read costs per access
-				local bus = ctx.bus
-				local waterfall = bus.waterfall
-				-- closed on every exit (end, error, cancel): the connection is released now, not at GC
-				return require("mare_lib").with_response(llm, resp, function()
-					while true do
-						local ev = resp:next_event()
-						if not ev then
-							break
-						end
-						local wf = waterfall(bus, "provider/event", { event = ev, provider = name })
-						ev = (type(wf) == "table" and wf.event ~= nil and wf.event) or ev
-						if P.feed(ev) then
-							break
-						end
-					end
-					return P.finish_message()
-				end)
+				local base = llm:base_url(name, ep.base_url)
+				return {
+					provider = name,
+					label = name,
+					base_url = base,
+					url = base .. "/chat/completions",
+					auth = "bearer",
+					key = key,
+					headers = merged_headers,
+					drop_fields = ep.drop_fields,
+					transport = ep.transport or cfg.transport,
+					endpoint_config = ep,
+				}
+			end
+
+			local function stream(req, sink)
+				return M.stream(endpoint, req, sink)
 			end
 
 			-- endpoint thinking/effort mapping (llm/params, SPEC §3.3.2): explicit `thinking_format`
@@ -1178,6 +1229,8 @@ return {
 			end
 			local decl, err = llm:provider_from_config(name, ep, {
 				route = "chat",
+				wire = "openai-chat",
+				endpoint = endpoint,
 				model_defaults = require("mare_lib").APPLY_PATCH_MODEL_DEFAULTS,
 				-- a keyless endpoint (ollama) is no reason to skip the first-run guide
 				no_key = ep.no_key or nil,
@@ -1188,7 +1241,7 @@ return {
 				-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters (OpenAI's limit)
 				tool_id_policy = { max = 40 },
 				is_configured = function()
-					return ep.no_key or ep.api_key ~= nil or llm:has_api_key(name, envs)
+					return ep.no_key or raw_key ~= nil or llm:has_api_key(name, envs)
 				end,
 				errors = {
 					codes = COMPAT_CODES,
@@ -1203,51 +1256,39 @@ return {
 						headers = { cfg = cfg.headers, ep = ep.headers },
 					}
 				end or nil,
-				catalog_scope = ep.list_models ~= false and function()
-					local k = api_key()
-					if k and k ~= "" then
-						return "api_key:" .. mare.crypto.sha256(k)
-					end
-					return ep.no_key and "default" or nil
+				catalog_scope = (ep.list_models ~= false and raw_key ~= nil) and function()
+					return "api_key:" .. mare.crypto.sha256(raw_key)
 				end or nil,
-				-- model catalogue (SPEC §4): GET {base}/models, cached on disk and refreshed in the
-				-- background by the llm plugin; `list_models = false` turns it off for an endpoint
-				list_models = ep.list_models ~= false and function()
-					local key = api_key()
-					if not key and not ep.no_key then
-						return nil -- not configured: keep the cache / static table
-					end
-					local headers = { accept = "application/json" }
-					if key then
-						headers.authorization = "Bearer " .. key
-					end
+				-- model catalogue (SPEC §4): declarative GET {base}/models fetched via llm catalog.fetch
+				catalog = ep.list_models ~= false and function(for_fetch)
+					local headers = {}
 					for k, v in pairs(cfg.headers or {}) do
 						headers[k] = v
 					end
 					for k, v in pairs(ep.headers or {}) do
 						headers[k] = v
 					end
-					local resp = mare.http.request({
-						method = "GET",
+					return {
+						label = ("%s GET /models"):format(name),
 						url = llm:base_url(name, ep.base_url) .. "/models",
 						headers = headers,
-						timeout_ms = 15000,
-						redirect = "same-origin",
-					})
-					if not resp.ok then
-						error(("GET /models: HTTP %s"):format(tostring(resp.status)))
-					end
-					local items = require("mare_lib").decode_models_envelope(
-						resp:text(),
-						"data",
-						"id",
-						("%s GET /models"):format(name)
-					)
-					local out = {}
-					for _, m in ipairs(items) do
-						out[#out + 1] = M.listed_model(m)
-					end
-					return out
+						auth = "bearer",
+						key = for_fetch and api_key() or nil,
+						no_key = ep.no_key,
+						decode = function(raw)
+							local items = require("mare_lib").decode_models_envelope(
+								raw,
+								"data",
+								"id",
+								("%s GET /models"):format(name)
+							)
+							local out = {}
+							for _, m in ipairs(items) do
+								out[#out + 1] = M.listed_model(m)
+							end
+							return out
+						end,
+					}
 				end or nil,
 			})
 			if decl then

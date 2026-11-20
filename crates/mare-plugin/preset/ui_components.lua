@@ -5,7 +5,7 @@
 --   function mare.ui.ToolCall:header(call, state) ... end          -- override
 --   local old = mare.ui.UserMessage.render                         -- wrap
 --   function mare.ui.UserMessage:render(text) return ui.Lines({ old(self, text), ui.Gap() }) end
---   mare.ui.Status:children_add(function() return ui.Span("hi") end, 500, mare.ui.Status.RIGHT)
+--   mare.ui.status("hi", { align = "right", order = 500, render = function() return ui.Span("hi") end })
 --   mare.ui.renderer("tool:bash", { compact = fn(call, result), expanded = fn(call, result) })
 --   mare.ui.select = my_fuzzy_select                                -- like dressing.nvim
 --   mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })  -- like nvim_set_hl
@@ -73,6 +73,24 @@ local function stage_registration(commit, remove)
 		commit()
 	end
 	return remove
+end
+local raw_comp_reg = ui.completion.register
+function ui.completion.register(spec)
+	local release
+	local cancelled = false
+	local function remove()
+		cancelled = true
+		if release then
+			local fn = release
+			release = nil
+			fn()
+		end
+	end
+	return stage_registration(function()
+		if not cancelled then
+			release = raw_comp_reg(spec)
+		end
+	end, remove)
 end
 --- renderer(kind, { compact = fn, expanded = fn }) -> remove()
 function ui.renderer(kind, r)
@@ -457,114 +475,100 @@ function ui.ToolCall:render(call, result, expanded, info)
 end
 
 ---------------------------------------------------------------------------
--- status bar (Yazi Status with children_add / children_remove)
+-- status bar: single status-segment registration surface (SPEC §6.3.1 / §6.6)
 ---------------------------------------------------------------------------
-ui.Status = { LEFT = 0, RIGHT = 1, _inc = 1000, _left = {}, _right = {}, sep = " · " }
+local status_entries = {}
+local status_seq = 0
 
---- children_add(fn, order, side) -> id.  fn() returns a node/Line/Span or nil to hide.
-function ui.Status:children_add(fn, order, side)
-	self._inc = self._inc + 1
-	local id = self._inc
+local function render_status_entry(entry)
+	local width = ui.width and ui.width() or 80
+	local ok, node = pcall(entry.render, width)
+	if ok then
+		ui.set_status(entry.id, entry.align, node, entry.order, entry.keep)
+	elseif mare.log then
+		pcall(mare.log, "warn", "status " .. tostring(entry.id) .. ": " .. tostring(node))
+	end
+end
+
+--- status(id, { align?, order?, keep?, render }) -> release
+function ui.status(id, spec)
+	assert(type(id) == "string" and id ~= "", "ui.status: id must be a non-empty string")
+	assert(type(spec) == "table", "ui.status: spec must be a table")
+	assert(
+		spec.align == nil or spec.align == "left" or spec.align == "right",
+		'ui.status: align must be "left" or "right"'
+	)
+	assert(spec.order == nil or type(spec.order) == "number", "ui.status: order must be a number")
+	assert(spec.keep == nil or type(spec.keep) == "boolean", "ui.status: keep must be a boolean")
+	assert(type(spec.render) == "function", "ui.status: render must be a function")
+
+	local align = spec.align or "left"
+	local order = spec.order or 1000
+	local keep = spec.keep == true
 	local cancelled = false
+	local entry
+
 	local function commit()
 		if cancelled then
 			return
 		end
-		local list = side == self.RIGHT and self._right or self._left
-		list[#list + 1] = { fn, id = id, order = order or 1000 }
-		table.sort(list, function(a, b)
+		local prev = status_entries[id]
+		local seq = prev and prev.seq
+		if not seq or prev.align ~= align or prev.order ~= order then
+			status_seq = status_seq + 1
+			seq = status_seq
+		end
+		entry = {
+			id = id,
+			align = align,
+			order = order,
+			keep = keep,
+			render = spec.render,
+			seq = seq,
+		}
+		status_entries[id] = entry
+		render_status_entry(entry)
+	end
+
+	local function remove()
+		if cancelled then
+			return
+		end
+		cancelled = true
+		if entry and status_entries[id] == entry then
+			status_entries[id] = nil
+			ui.set_status(id, entry.align, nil)
+		end
+	end
+
+	return stage_registration(commit, remove)
+end
+
+--- status_redraw(id?): re-render one registered status segment or all of them.
+function ui.status_redraw(id)
+	if id ~= nil then
+		local entry = status_entries[id]
+		if entry then
+			render_status_entry(entry)
+		end
+		return
+	end
+	local list = {}
+	for _, entry in pairs(status_entries) do
+		list[#list + 1] = entry
+	end
+	table.sort(list, function(a, b)
+		if a.align ~= b.align then
+			return a.align < b.align
+		end
+		if a.order ~= b.order then
 			return a.order < b.order
-		end)
-		if ui.Status._redraw then
-			ui.Status._redraw()
 		end
+		return a.seq < b.seq
+	end)
+	for _, entry in ipairs(list) do
+		render_status_entry(entry)
 	end
-	if in_config() and rawget(mare, "_config_components") then
-		table.insert(mare._config_components, function()
-			cancelled = true
-			self:children_remove(id, side)
-		end)
-	end
-	if in_config() and rawget(mare, "_config_stage") then
-		table.insert(mare._config_stage, {
-			commit = commit,
-			status_id = id,
-			status_side = side == self.RIGHT and self.RIGHT or self.LEFT,
-			cancel = function()
-				cancelled = true
-			end,
-		})
-	else
-		commit()
-	end
-	return id
-end
-
---- Status.set_redraw(fn): the function that pushes the rendered status bar to the core
---- (installed by the ui plugin; a replacement UI plugin installs its own)
-function ui.Status.set_redraw(fn)
-	ui.Status._redraw = fn
-end
-
-function ui.Status:children_remove(id, side)
-	if in_config() and rawget(mare, "_config_stage") then
-		for _, item in ipairs(mare._config_stage) do
-			if item.status_id == id and (side == nil or item.status_side == side) then
-				item.cancel()
-			end
-		end
-	end
-	for _, list in ipairs({ self._left, self._right }) do
-		if side == nil or list == (side == self.RIGHT and self._right or self._left) then
-			for i, c in ipairs(list) do
-				if c.id == id then
-					table.remove(list, i)
-					break
-				end
-			end
-		end
-	end
-	if ui.Status._redraw then
-		ui.Status._redraw()
-	end
-end
-
-local function as_spans(v)
-	if v == nil then
-		return nil
-	end
-	if type(v) == "string" then
-		return { ui.Span(v) }
-	end
-	if v.type == "span" then
-		return { v }
-	end
-	if v.type == "line" then
-		return v.spans
-	end
-	return nil
-end
-
-function ui.Status:children_redraw(side)
-	local spans = {}
-	for _, c in ipairs(side == self.RIGHT and self._right or self._left) do
-		local ok, v = pcall(c[1], self)
-		local s = ok and as_spans(v)
-		if s and #s > 0 then
-			if #spans > 0 then
-				spans[#spans + 1] = ui.Span(self.sep):hl("MareSubtle")
-			end
-			for _, x in ipairs(s) do
-				spans[#spans + 1] = x
-			end
-		end
-	end
-	return ui.Line(spans)
-end
-
---- render() -> left line, right line
-function ui.Status:render()
-	return self:children_redraw(self.LEFT), self:children_redraw(self.RIGHT)
 end
 
 ---------------------------------------------------------------------------
@@ -580,10 +584,10 @@ end
 
 --- KeyHints: the status bar while an overlay is open (lazygit options bar).
 --- render(hints) -> Line, hints = { {key=, desc=}, ... }
---- the working line (SPEC §6.3): nil = the core's built-in line (today's braille spinner). The
---- ui plugin installs a renderer for `mare.o.working_indicator` (plugins/lua/ui/working.lua);
---- info = { label, detail, secs, hints, color = "truecolor" | "256" | "none", still } (still:
---- reduce_motion, only still frames are drawn)
+--- the working line (SPEC §6.3): nil triggers the U3 generic text fallback; by default the ui
+--- plugin installs a renderer configured by `ui.working` (plugins/lua/ui/working.lua);
+--- info = { label, detail, secs, elapsed, hints, color = "truecolor" | "256" | "16" | "none",
+--- still, stopping, stop_hint } (still: reduce_motion, only still frames are drawn)
 ui.Working = {}
 function ui.Working:render(_info)
 	return nil
@@ -693,6 +697,143 @@ function ui.Editor:apply()
 		busy_placeholder = self.busy_placeholder,
 		border = self.border,
 	})
+end
+
+--- EditorChrome: per-frame input box styling/decoration (SPEC §6.3.1, M9-W2).
+--- render(s) -> { prompt?, prompt_style?, placeholder?, placeholder_style?, border? }
+ui.EditorChrome = { prompt_style = "accent", placeholder_style = "dim" }
+function ui.EditorChrome:render(s)
+	return {
+		prompt = s.prompt,
+		prompt_style = self.prompt_style,
+		placeholder = s.placeholder,
+		placeholder_style = self.placeholder_style,
+		border = s.border,
+	}
+end
+
+--- NoticeCard: rounded notification card in the transcript / live area (M9-W1).
+--- render(p) -> Node, p = { text, level, icon, title, style, width, is_first, max_rows }
+ui.NoticeCard = { error_title = "Error", warn_title = "Warning", success_title = "Done", info_title = "Info" }
+function ui.NoticeCard:render(p)
+	local title = p.title
+	if not title then
+		if p.level == "error" then
+			title = self.error_title
+		elseif p.level == "warning" or p.level == "warn" then
+			title = self.warn_title
+		elseif p.level == "success" then
+			title = self.success_title
+		else
+			title = self.info_title
+		end
+	end
+	local text = tostring(p.text or "")
+	local rows = {}
+	local pos = 1
+	while pos <= #text and #rows < 4 do
+		local nl = text:find("\n", pos, true)
+		local chunk = nl and text:sub(pos, nl - 1) or text:sub(pos)
+		chunk = chunk:gsub("\r$", ""):gsub("\t", "    ")
+		rows[#rows + 1] = ui.Paragraph(chunk)
+		if not nl then
+			break
+		end
+		pos = nl + 1
+	end
+	return ui.Block(ui.Lines(rows), {
+		title = { ui.Span((p.icon or "") .. " " .. title):hl(p.style) },
+		border_style = p.style,
+	})
+end
+
+--- CompletionPopup: completion menu popup (M9-W1).
+--- render(p) -> Node, p = { title, items, selected, total, width, height, commands }
+ui.CompletionPopup = { border = "MareBorder", commands_title = "Commands", files_title = "Files" }
+function ui.CompletionPopup:render(p)
+	local rows = {}
+	for _, it in ipairs(p.items or {}) do
+		local spans = {}
+		if it.icon then
+			spans[#spans + 1] = ui.Span(it.icon .. " "):hl(it.style)
+		end
+		spans[#spans + 1] = ui.Span(it.label or ""):hl(it.style)
+		if it.hint then
+			spans[#spans + 1] = ui.Span(" " .. it.hint):hl("MareHint")
+		end
+		if it.detail then
+			spans[#spans + 1] = ui.Span("  " .. it.detail):hl("MareMuted")
+		end
+		rows[#rows + 1] = ui.Line(spans)
+	end
+	local title = p.title or (p.commands and self.commands_title or self.files_title)
+	return ui.Block(ui.List(rows, { selected = p.selected, focused = true, height = p.height }), {
+		title = { ui.Span(title):hl("MareTitle") },
+		footer = tostring(p.selected) .. " of " .. tostring(p.total),
+		border_style = self.border,
+	})
+end
+
+--- WhichKey: prefix continuation popup (M9-W1).
+--- render(p) -> Node, p = { prefix, bindings = { {key, action}, ... }, width }
+ui.WhichKey = {
+	border = "MareBorderActive",
+	title_style = "MareTitle",
+	key_style = "MareKeyHint",
+	action_style = "MareMuted",
+}
+function ui.WhichKey:render(p)
+	local rows = {}
+	for _, b in ipairs(p.bindings or {}) do
+		rows[#rows + 1] = ui.Line({
+			ui.Span(string.format("%-8s", b.key or "")):hl(self.key_style),
+			ui.Span(b.action or ""):hl(self.action_style),
+		})
+	end
+	return ui.Block(ui.Lines(rows), {
+		title = { ui.Span(p.prefix or ""):hl(self.title_style) },
+		border_style = self.border,
+	})
+end
+
+--- HelpModal: keymap help modal frame (M9-W2).
+ui.HelpModal = {}
+function ui.HelpModal:frame(s)
+	return ui.Select:frame(s)
+end
+
+--- InfoModal: read-only overlay modal frame (M9-W2).
+ui.InfoModal = { border = "MareBorderActive", title_style = "MareTitle", footer_style = "MareDim" }
+function ui.InfoModal:frame(s)
+	return {
+		title = ui.Line({ ui.Span(s.title or ""):hl(self.title_style) }),
+		border = self.border,
+		footer_style = self.footer_style,
+	}
+end
+
+--- InputModal: single-line / prompt input modal frame (M9-W2).
+ui.InputModal = { border = "MareBorderActive", title_style = "MareTitle" }
+function ui.InputModal:frame(s)
+	return {
+		title = ui.Line({ ui.Span(s.title or ""):hl(self.title_style) }),
+		border = self.border,
+	}
+end
+
+--- SelectRow: single item row inside Select/Help lists (M9-W2).
+--- render(item) -> Node|nil, item = { label, detail?, header, selected, filter, index }
+ui.SelectRow = { header_style = "MareDim", detail_style = "MareMuted" }
+function ui.SelectRow:render(item)
+	if item.header then
+		return ui.Line({ ui.Span(item.label or ""):hl(self.header_style) })
+	end
+	local spans = { ui.Span(item.label or "") }
+	if item.detail and item.detail ~= "" then
+		spans[#spans + 1] = ui.Span("  ")
+		spans[#spans + 1] = ui.Span(item.detail):hl(self.detail_style)
+	end
+	return ui.Line(spans)
 end
 
 ---------------------------------------------------------------------------

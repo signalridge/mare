@@ -1,5 +1,5 @@
 //! Inbound peer messages: held for the user or taken over by a plugin, wrapped in a data
-//! boundary, delivered as a turn; the one-shot `peer.idle` notification.
+//! boundary, delivered as a turn.
 
 use super::*;
 
@@ -86,7 +86,6 @@ pub(super) async fn inbound_message(
         // self-reported, display only
         "policy": mp.policy,
         "policy_verified": false,
-        "notify_when_idle": mp.notify_when_idle,
         "queue_only": mp.queue_only,
     });
     let result = |status: &str| proto::PeerMessageResult { id: id.clone(), status: status.into() };
@@ -219,18 +218,6 @@ async fn deliver_inbound(
 fn masked(err: impl std::fmt::Display) -> String {
     tracing::warn!(target: "mare::rpc", "peer message delivery failed: {err}");
     "internal error (details are in the log)".to_string()
-}
-
-fn idle_payload(state: &str) -> proto::PeerIdleParams {
-    let name = mare_binding::peers::self_entry().and_then(|e| e.get("name").and_then(J::as_str).map(str::to_string));
-    proto::PeerIdleParams { pid: std::process::id(), name, state: state.into() }
-}
-
-/// Legacy one-shot notification fires once on idle or exit.
-pub(super) fn fire_idle(conn: &Conn, state: &str) {
-    if conn.idle_waiters.replace(0) > 0 {
-        conn.notify(methods::PEER_IDLE, serde_json::to_value(idle_payload(state)).unwrap());
-    }
 }
 
 #[cfg(test)]

@@ -189,7 +189,7 @@ fn scan_rust_emit_sites(root: &Path, out: &mut ScanResult) {
             continue;
         }
         let full = std::fs::read_to_string(&file).unwrap();
-        let text = match full.find("#[cfg(test)]") {
+        let text = match full.find("\n#[cfg(test)]\nmod ").or_else(|| full.find("#[cfg(test)]")) {
             Some(cut) => &full[..cut],
             None => full.as_str(),
         };
@@ -242,8 +242,14 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "app/exit_requested",
     "app/ready",
     "app/shutdown",
+    "conversation/changed",
+    "conversation/closed",
+    "conversation/opened",
+    "conversation/settled",
+    "conversation/stream",
     "copy/done",
     "doctor",
+    "editor/changed",
     "kernel/error",
     "kernel/reloaded",
     "key/interrupt",

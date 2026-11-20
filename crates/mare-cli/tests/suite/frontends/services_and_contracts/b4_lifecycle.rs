@@ -178,7 +178,7 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
     let methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"];
     let full: serde_json::Map<String, Value> = methods.iter().map(|&m| (m.to_string(), json!({}))).collect();
     client.call("services.register", json!({ "name": "usage", "methods": full }));
-    let session = client.call("session.new", json!({}))["id"].as_str().unwrap().to_string();
+    let session = client.call("session.create", json!({}))["session_id"].as_str().unwrap().to_string();
     let get = |client: &mut crate::common::rpc::RpcClient| client.call("usage.get", json!({ "session_id": session }));
     assert_eq!(get(&mut client)["context_tokens"], 7, "the remote usage provider answers");
 

@@ -6,9 +6,83 @@ use std::sync::Arc;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
 use mare_shared::bindings::{CORE_ACTIONS, Entry, When};
-use mare_shared::style::Color;
+use mare_shared::style::{Color, ColorMode, no_color_env};
+use mare_shared::ui::{EditorStateSnapshot, EditorSyncOp};
 
-use super::{UiCmd, UiShared, style_from};
+use super::{UiCmd, UiShared, non_neg_int, style_from};
+
+fn pos_to_table(lua: &Lua, (row, col): (usize, usize)) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("row", row)?;
+    t.set("col", col)?;
+    Ok(t)
+}
+
+fn parse_pos(v: &Value, label: &str) -> mlua::Result<(usize, usize)> {
+    let Value::Table(t) = v else {
+        return Err(mlua::Error::runtime(format!("{label}: expected {{ row = ..., col = ... }}")));
+    };
+    let row_val: Value = t.get("row")?;
+    let col_val: Value = t.get("col")?;
+    let (r, c) = if row_val.is_nil() && col_val.is_nil() {
+        (t.get::<Value>(1)?, t.get::<Value>(2)?)
+    } else {
+        (row_val, col_val)
+    };
+    Ok((non_neg_int(r, label)?, non_neg_int(c, label)?))
+}
+
+fn selection_to_value(lua: &Lua, snap: &EditorStateSnapshot) -> mlua::Result<Value> {
+    let (Some((sr, sc)), Some((er, ec))) = (snap.selection.map(|x| x.0), snap.selection.map(|x| x.1)) else {
+        return Ok(Value::Nil);
+    };
+    let t = lua.create_table()?;
+    t.set("start", pos_to_table(lua, (sr, sc))?)?;
+    t.set("end", pos_to_table(lua, (er, ec))?)?;
+    let anchor = snap.anchor.unwrap_or((sr, sc));
+    let head = snap.head.unwrap_or((er, ec));
+    t.set("anchor", pos_to_table(lua, anchor)?)?;
+    t.set("head", pos_to_table(lua, head)?)?;
+    if let Some(ref txt) = snap.selected_text {
+        t.set("text", txt.as_str())?;
+    }
+    Ok(Value::Table(t))
+}
+
+fn snapshot_to_table(lua: &Lua, snap: &EditorStateSnapshot) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("text", snap.text.as_str())?;
+    t.set("cursor", pos_to_table(lua, snap.cursor)?)?;
+    t.set("selection", selection_to_value(lua, snap)?)?;
+    t.set("empty", snap.empty)?;
+    t.set("revision", snap.revision)?;
+    Ok(t)
+}
+
+fn read_mare_option(lua: &Lua, path: &[&str]) -> Option<String> {
+    let mare: Table = lua.globals().get("mare").ok()?;
+    let mut cur: Table = mare.get("o").or_else(|_| mare.get("config")).ok()?;
+    for &seg in &path[..path.len().saturating_sub(1)] {
+        cur = cur.get(seg).ok()?;
+    }
+    path.last().and_then(|k| cur.get::<Option<String>>(*k).ok().flatten())
+}
+
+fn resolve_color_mode(lua: &Lua, shared: &UiShared, option: Option<&str>) -> ColorMode {
+    let opt = option.map(str::to_owned).or_else(|| read_mare_option(lua, &["terminal", "color"]));
+    let env = |k: &str| std::env::var(k).ok();
+    let caps = shared.caps.read().unwrap();
+    let probed_tc = caps.get("probed_truecolor").and_then(|v| v.as_bool());
+    if option.and_then(ColorMode::parse).is_none()
+        && opt.as_deref().and_then(ColorMode::parse).is_none()
+        && !no_color_env(&env)
+        && let Some(override_mode) =
+            caps.get("color_depth_override").and_then(|v| v.as_str()).and_then(ColorMode::parse)
+    {
+        return override_mode;
+    }
+    ColorMode::resolve(opt.as_deref(), &env, probed_tc)
+}
 
 pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Result<()> {
     macro_rules! sh {
@@ -17,77 +91,116 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         };
     }
 
-    // set_border(name) / set_icons(name): interface-shell theme fields (SPEC §6.3.1)
+    // set_theme_data({ border?, glyphs?, icons?, markdown? }): interface-shell theme & glyph data
+    // (SPEC §6.3.1 / §6.5.3). Omitted (nil) fields stay unchanged; passing `glyphs = false` or `{}`
+    // restores the built-in spinner glyphs.
     let s = sh!();
     ui.set(
-        "set_border",
-        lua.create_function(move |_, name: String| {
-            s.theme.write().unwrap().border = name;
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
-        })?,
-    )?;
-    // set_spinner(frames?, still?): the core-drawn spinner's glyphs (`mare.o.spinner`); nil, an
-    // empty list or a non-string element restores the built-in braille. Written once here; the
-    // renderer only reads the theme.
-    let s = sh!();
-    ui.set(
-        "set_spinner",
-        lua.create_function(move |_, (frames, still): (Option<Vec<String>>, Option<String>)| {
-            let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|g| !g.is_empty()));
-            {
-                let mut t = s.theme.write().unwrap();
-                t.spinner = frames
-                    .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect());
-                t.spinner_still =
-                    still.filter(|g| !g.is_empty()).unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+        "set_theme_data",
+        lua.create_function(move |_, opts: Option<Table>| {
+            let Some(o) = opts else {
+                return Ok(());
+            };
+            let mut changed = false;
+            let mut t = s.theme.write().unwrap();
+            if let Some(name) = o.get::<Option<String>>("border")? {
+                t.border = name;
+                changed = true;
             }
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
-        })?,
-    )?;
-    let s = sh!();
-    ui.set(
-        "set_icons",
-        lua.create_function(move |_, name: String| {
-            s.theme.write().unwrap().icons = name;
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
+            if let Some(name) = o.get::<Option<String>>("icons")? {
+                t.icons = name;
+                changed = true;
+            }
+            match o.get::<Value>("glyphs")? {
+                Value::Nil => {}
+                Value::Boolean(false) => {
+                    t.spinner = mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect();
+                    t.spinner_still = mare_shared::style::SPINNER_STILL.to_string();
+                    changed = true;
+                }
+                Value::Table(g) => {
+                    let frames: Option<Vec<String>> = match g.get::<Value>("frames")? {
+                        Value::Table(ft) => Some(ft.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?),
+                        Value::Nil if g.raw_len() > 0 => {
+                            Some(g.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?)
+                        }
+                        _ => None,
+                    };
+                    let still = g.get::<Option<String>>("still")?;
+                    let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|x| !x.is_empty()));
+                    t.spinner = frames
+                        .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|x| x.to_string()).collect());
+                    t.spinner_still = still
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+                    changed = true;
+                }
+                _ => {
+                    return Err(mlua::Error::RuntimeError("ui.set_theme_data: glyphs must be a table or false".into()));
+                }
+            }
+            if let Some(md) = o.get::<Option<Table>>("markdown")? {
+                let mut glyphs = HashMap::new();
+                if let Ok(Some(g)) = md.get::<Option<Table>>("glyphs") {
+                    for (k, v) in g.pairs::<String, String>().flatten() {
+                        glyphs.insert(k, v);
+                    }
+                }
+                let numbers = md.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
+                t.md.glyphs = glyphs;
+                t.md.code_line_numbers = numbers;
+                changed = true;
+            }
+            drop(t);
+            if changed {
+                mare_shared::style::theme_changed();
+                s.send(UiCmd::ThemeChanged);
+            }
             Ok(())
         })?,
     )?;
     let s = sh!();
     ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
-    // set_markdown{glyphs, code_line_numbers} (SPEC §6.5.3) / set_ambiwidth("single"|"double")
-    let s = sh!();
+    let s_caps = sh!();
     ui.set(
-        "set_markdown",
-        lua.create_function(move |_, opts: Option<Table>| {
-            let mut glyphs = std::collections::HashMap::new();
-            let mut numbers = false;
-            if let Some(o) = opts {
-                if let Ok(Some(g)) = o.get::<Option<Table>>("glyphs") {
-                    for (k, v) in g.pairs::<String, String>().flatten() {
-                        glyphs.insert(k, v);
-                    }
-                }
-                numbers = o.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
-            }
-            {
-                let mut t = s.theme.write().unwrap();
-                t.md.glyphs = glyphs;
-                t.md.code_line_numbers = numbers;
-            }
-            mare_shared::style::theme_changed();
-            s.send(UiCmd::ThemeChanged);
-            Ok(())
+        "color_depth",
+        lua.create_function(move |lua, ()| Ok(resolve_color_mode(lua, &s_caps, None).as_str().to_string()))?,
+    )?;
+    let s_caps = sh!();
+    ui.set(
+        "detect_icons",
+        lua.create_function(move |lua, caps: Option<Table>| {
+            let opt = read_mare_option(lua, &["icons"]);
+            let emoji_wide = caps
+                .and_then(|t| t.get::<Option<bool>>("emoji_wide").ok().flatten())
+                .or_else(|| s_caps.caps.read().unwrap().get("emoji_wide").and_then(|v| v.as_bool()));
+            let env = |k: &str| std::env::var(k).ok();
+            Ok(mare_shared::style::resolve_icons(opt.as_deref(), &env, emoji_wide).to_string())
         })?,
     )?;
     let s = sh!();
     ui.set(
-        "set_ambiwidth",
+        "set_color_mode",
+        lua.create_function(move |lua, option: Option<String>| {
+            let mode = resolve_color_mode(lua, &s, option.as_deref());
+            if let Ok(mut caps) = s.caps.write() {
+                caps["color_depth"] = serde_json::json!(mode.as_str());
+                caps["truecolor"] = serde_json::json!(mode == mare_shared::style::ColorMode::TrueColor);
+                caps["no_color"] = serde_json::json!(mode == mare_shared::style::ColorMode::NoColor);
+                if option.as_deref().and_then(mare_shared::style::ColorMode::parse).is_some()
+                    && let Some(obj) = caps.as_object_mut()
+                {
+                    obj.remove("color_depth_override");
+                }
+            }
+            s.send(UiCmd::ColorMode(mode));
+            Ok(mode.as_str().to_string())
+        })?,
+    )?;
+    // set_markdown{glyphs, code_line_numbers} (SPEC §6.5.3) / set_ambiwidth("single"|"double")
+    let s = sh!();
+    ui.set(
+        "_set_ambiwidth",
         lua.create_function(move |_, name: String| {
             mare_shared::style::set_ambiwidth_double(name == "double");
             mare_shared::style::theme_changed();
@@ -109,7 +222,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         lua.create_function(move |lua, (text, opts): (String, Option<Table>)| {
             let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
             let (keep_draft, prepend) = (flag("keep_draft"), flag("prepend"));
-            let images = opts
+            let images: Vec<serde_json::Value> = opts
                 .as_ref()
                 .map(|o| o.get::<Option<Value>>("images"))
                 .transpose()?
@@ -117,7 +230,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 .map(|v| lua.from_value(v))
                 .transpose()?
                 .unwrap_or_default();
-            let image_markers = opts
+            let image_markers: Vec<serde_json::Value> = opts
                 .as_ref()
                 .map(|o| o.get::<Option<Value>>("image_markers"))
                 .transpose()?
@@ -125,7 +238,119 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 .map(|v| lua.from_value(v))
                 .transpose()?
                 .unwrap_or_default();
+            if !keep_draft && !prepend && images.is_empty() && image_markers.is_empty() {
+                s.apply_editor_op(EditorSyncOp::SetText(text)).map_err(mlua::Error::runtime)?;
+                return Ok(());
+            }
             s.send(UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend });
+            Ok(())
+        })?,
+    )?;
+    // get_editor() -> string: current raw editor text.
+    let s = sh!();
+    ui.set("get_editor", lua.create_function(move |_, ()| Ok(s.read_editor_snapshot().text))?)?;
+    // editor_state() -> { text, cursor = {row, col}, selection = ... | nil, empty, revision }
+    let s = sh!();
+    ui.set("editor_state", lua.create_function(move |lua, ()| snapshot_to_table(lua, &s.read_editor_snapshot()))?)?;
+    // editor_cursor() -> { row, col }
+    let s = sh!();
+    ui.set("editor_cursor", lua.create_function(move |lua, ()| pos_to_table(lua, s.read_editor_snapshot().cursor))?)?;
+    // set_editor_cursor(row, col) | set_editor_cursor({ row, col })
+    let s = sh!();
+    ui.set(
+        "set_editor_cursor",
+        lua.create_function(move |_, (first, second): (Value, Option<Value>)| {
+            let (row, col) = match (&first, second) {
+                (Value::Table(_), None) => parse_pos(&first, "mare.ui.set_editor_cursor")?,
+                (_, Some(c)) => {
+                    (non_neg_int(first, "mare.ui.set_editor_cursor")?, non_neg_int(c, "mare.ui.set_editor_cursor")?)
+                }
+                _ => {
+                    return Err(mlua::Error::runtime("mare.ui.set_editor_cursor: expected (row, col) or { row, col }"));
+                }
+            };
+            s.apply_editor_op(EditorSyncOp::SetCursor { row, col }).map_err(mlua::Error::runtime)?;
+            Ok(())
+        })?,
+    )?;
+    // editor_selection() -> { start, end, anchor, head, text } | nil
+    let s = sh!();
+    ui.set(
+        "editor_selection",
+        lua.create_function(move |lua, ()| selection_to_value(lua, &s.read_editor_snapshot()))?,
+    )?;
+    // set_editor_selection(nil) | set_editor_selection(anchor, head) | set_editor_selection({ anchor, head })
+    let s = sh!();
+    ui.set(
+        "set_editor_selection",
+        lua.create_function(move |_, (first, second): (Value, Option<Value>)| {
+            let (anchor, head) = match (first, second) {
+                (Value::Nil, _) => (None, None),
+                (Value::Table(t), None) => {
+                    let a: Value = t.get("anchor")?;
+                    let h: Value = t.get("head")?;
+                    if a.is_nil() && h.is_nil() {
+                        if t.pairs::<Value, Value>().next().is_some() {
+                            return Err(mlua::Error::runtime(
+                                "mare.ui.set_editor_selection: table must provide anchor/head or be empty",
+                            ));
+                        }
+                        (None, None)
+                    } else {
+                        (
+                            Some(parse_pos(&a, "mare.ui.set_editor_selection")?),
+                            Some(parse_pos(&h, "mare.ui.set_editor_selection")?),
+                        )
+                    }
+                }
+                (a, Some(Value::Nil)) => {
+                    let _ = a;
+                    (None, None)
+                }
+                (a, Some(h)) => (
+                    Some(parse_pos(&a, "mare.ui.set_editor_selection")?),
+                    Some(parse_pos(&h, "mare.ui.set_editor_selection")?),
+                ),
+                (_, None) => {
+                    return Err(mlua::Error::runtime(
+                        "mare.ui.set_editor_selection: expected nil, (anchor, head), or { anchor = ..., head = ... }",
+                    ));
+                }
+            };
+            s.apply_editor_op(EditorSyncOp::SetSelection { anchor, head }).map_err(mlua::Error::runtime)?;
+            Ok(())
+        })?,
+    )?;
+    // editor_insert(text)
+    let s = sh!();
+    ui.set(
+        "editor_insert",
+        lua.create_function(move |_, text: String| {
+            s.apply_editor_op(EditorSyncOp::Insert(text)).map_err(mlua::Error::runtime)?;
+            Ok(())
+        })?,
+    )?;
+    // editor_replace(range_or_nil, text)
+    let s = sh!();
+    ui.set(
+        "editor_replace",
+        lua.create_function(move |_, (range, text): (Value, String)| {
+            let (start, end) = match range {
+                Value::Nil => (None, None),
+                Value::Table(t) => {
+                    let st: Value = t.get("start")?;
+                    let en: Value = t.get("end")?;
+                    let (st, en) =
+                        if st.is_nil() && en.is_nil() { (t.get::<Value>(1)?, t.get::<Value>(2)?) } else { (st, en) };
+                    (Some(parse_pos(&st, "mare.ui.editor_replace")?), Some(parse_pos(&en, "mare.ui.editor_replace")?))
+                }
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "mare.ui.editor_replace: range must be nil or { start = {row, col}, ['end'] = {row, col} }",
+                    ));
+                }
+            };
+            s.apply_editor_op(EditorSyncOp::Replace { start, end, text }).map_err(mlua::Error::runtime)?;
             Ok(())
         })?,
     )?;
@@ -241,23 +466,46 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             })
         })?,
     )?;
-    // _keymap_context(name, parent?) — registers a plugin subcontext (`parent` string) or removes
-    // it and its descendants (`parent` nil, returning the removed context names).
+    // _keymap_context(name, parent?, opts?) — registers a plugin subcontext (`parent` string, with
+    // optional `{ swallow_printable = bool, active = bool }`), removes it and its descendants
+    // (`parent` nil), or queries/toggles activation when `parent` is a table `{ active? = bool }`.
     let s = sh!();
     ui.set(
         "_keymap_context",
-        lua.create_function(move |lua, (name, parent): (String, Option<String>)| match parent {
-            Some(p) => {
-                s.keymap.write().unwrap().register_context(name.clone(), p.clone()).map_err(mlua::Error::runtime)?;
-                s.send(UiCmd::SetContext { name, parent: Some(p) });
-                Ok(Value::Nil)
-            }
-            None => {
-                let removed = s.keymap.write().unwrap().remove_context(&name);
-                if !removed.is_empty() {
-                    s.send(UiCmd::SetContext { name, parent: None });
+        lua.create_function(move |lua, (name, parent_or_opts, opts): (String, Value, Option<Table>)| {
+            match parent_or_opts {
+                Value::String(p) => {
+                    let p = p.to_str()?.to_string();
+                    let swallow = opts
+                        .as_ref()
+                        .and_then(|o| o.get::<Option<bool>>("swallow_printable").ok().flatten())
+                        .unwrap_or(false);
+                    let active =
+                        opts.as_ref().and_then(|o| o.get::<Option<bool>>("active").ok().flatten()).unwrap_or(false);
+                    s.keymap
+                        .write()
+                        .unwrap()
+                        .register_context_with(name.clone(), p.clone(), swallow, active)
+                        .map_err(mlua::Error::runtime)?;
+                    s.send(UiCmd::SetContext { name, parent: Some(p), swallow_printable: swallow, active });
+                    Ok(Value::Nil)
                 }
-                lua.to_value(&removed)
+                Value::Table(t) => match t.get::<Option<bool>>("active")? {
+                    Some(on) => {
+                        s.keymap.write().unwrap().set_context_active(&name, on).map_err(mlua::Error::runtime)?;
+                        s.send(UiCmd::SetContextActive { name, active: on });
+                        Ok(Value::Boolean(on))
+                    }
+                    None => Ok(Value::Boolean(s.keymap.read().unwrap().is_context_active(&name))),
+                },
+                Value::Nil => {
+                    let removed = s.keymap.write().unwrap().remove_context(&name);
+                    if !removed.is_empty() {
+                        s.send(UiCmd::SetContext { name, parent: None, swallow_printable: false, active: false });
+                    }
+                    lua.to_value(&removed)
+                }
+                _ => Err(mlua::Error::runtime("mare.keymap.context: invalid arguments")),
             }
         })?,
     )?;

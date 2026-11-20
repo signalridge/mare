@@ -138,7 +138,7 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
         expose(&h);
-        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:new()").await;
+        exec(&h, "local i=S:info(); OLD={session_id=i.id,generation=i.generation}; S:create()").await;
         let status: String = eval(&h, "return A:try_prompt('old work',OLD).status").await;
         assert_eq!(status, "stale");
         assert!(!eval::<bool>(&h, "return A:busy()").await);
@@ -167,20 +167,21 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
-    let info = rpc.call_raw("session.new", json!({}), |_| json!(null));
+    let info = rpc.call_raw("session.create", json!({}), |_| json!(null));
     let owner = &info["result"];
     assert!(owner.get("generation").is_none(), "{info}");
     assert!(owner["session_epoch"].is_string(), "{info}");
-    let stale =
-        rpc.call_raw("prompt.try", json!({"text":"old","sessionId":owner["id"],"expected_epoch":"old"}), |_| {
-            json!(null)
-        });
+    let stale = rpc.call_raw(
+        "prompt.try",
+        json!({"text":"old","sessionId":owner["session_id"],"expected_epoch":"old"}),
+        |_| json!(null),
+    );
     assert_eq!(stale["result"]["status"], "stale");
     let invalid_opt = rpc.call_raw(
         "prompt.try",
         json!({
             "text": "bad opt",
-            "sessionId": owner["id"],
+            "sessionId": owner["session_id"],
             "expected_epoch": owner["session_epoch"],
             "options": { "turnId": "forged" }
         }),
@@ -189,7 +190,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
         "text": "start",
-        "sessionId": owner["id"],
+        "sessionId": owner["session_id"],
         "expected_epoch": owner["session_epoch"],
         "options": { "source": "rpc-test", "system": "be brief" }
     });
@@ -256,7 +257,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
             mare.ui.set_editor=function() end
             mare.ui.confirm=function() return true end
             mare.ui.select=function() return 2 end
-            S:load(LOCKED_PATH)
+            S:load({ path = LOCKED_PATH })
             local i=S:info(); assert(i.readonly)
             return A:try_prompt("should reject",{session_id=i.id,generation=i.generation}).status
         "#,
@@ -269,7 +270,7 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
         let poisoned_json: String = eval(
             &h,
             r#"
-            S:new()
+            S:create()
             local i = S:info()
             mare.task.fail_session("disk full")
             -- refused at the published agent's call boundary (raised, the barrier's error) or by
@@ -584,7 +585,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         json!({ "include": ["item/delta", "turn/completed", "compact/started", "compact/completed"] }),
     );
     inbox.reply(&mut lines, id);
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     let info = inbox.reply(&mut lines, id);
     let owner = info["result"].clone();
 
@@ -627,7 +628,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     );
     let id = rpc.request(
         "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["id"], "expected_epoch": owner["session_epoch"] }),
+        json!({ "text": "during compact", "sessionId": owner["session_id"], "expected_epoch": owner["session_epoch"] }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(

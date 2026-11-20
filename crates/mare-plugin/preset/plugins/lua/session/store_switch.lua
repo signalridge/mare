@@ -18,7 +18,10 @@ local function require_idle(st)
 	end
 	local failure = st.ctx.agent:persist_error()
 	if failure then
-		error("Cannot switch sessions while persistence records are pending: " .. tostring(failure), 0)
+		require("mare_lib").fail(
+			"persist_failed",
+			"Cannot switch sessions while persistence records are pending: " .. tostring(failure)
+		)
 	end
 end
 
@@ -77,7 +80,7 @@ local function holds()
 end
 
 local function hold(st)
-	if st.switch_lease then
+	if st.switch_lease and not poison_reason() then
 		require("mare_lib").fail("busy", "Cannot bind a call to the session while it is switching; retry")
 	end
 	local token = {}
@@ -187,13 +190,15 @@ local function drain_side(st, wait_turn, expected_owner)
 end
 
 -- A detached state for a pending load. No live session or agent state is touched.
-local function new_snapshot(st)
+local function new_snapshot(st, cwd)
 	local id = mare.crypto.uuid()
+	local target_dir = cwd and mare.store.dir(cwd) or st.dir
 	return {
 		id = id,
 		generation = mare.crypto.uuid(),
+		cwd = cwd,
 		created = mare.task.now(),
-		planned = require("mare_lib").session_file_path(st.dir, id),
+		planned = require("mare_lib").session_file_path(target_dir, id),
 		entries = {},
 		known_ids = {},
 		list = {},
@@ -586,8 +591,8 @@ return function(opts)
 		hold = function()
 			return hold(st)
 		end,
-		new_snapshot = function()
-			return new_snapshot(st)
+		new_snapshot = function(cwd)
+			return new_snapshot(st, cwd)
 		end,
 		revision = function()
 			return revision(st)

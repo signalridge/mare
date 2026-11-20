@@ -13,7 +13,8 @@ async fn the_approval_dialog_allows_and_denies() {
             { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
             { "text": "done b" }
         ]);
-        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let cfg =
+            json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
         let mut t = Term::with(script, cfg, 80, 24).await;
         let cwd = t._env.cwd.clone();
         t.submit("write a").await;

@@ -1,70 +1,86 @@
--- The send path for spec-based model wires. Legacy stream functions are adapted in routes.lua
--- until their wires migrate. Retry and fallback between attempts remain in llm.stream.
+-- The send path for spec-based model wires. Retry and fallback between attempts remain in llm.stream.
 return function(D)
 	local ctx, llm, lib = D.ctx, D.llm, D.lib
 
-	return function(spec, endpoint, req, sink)
-		if type(endpoint) == "function" then
-			endpoint = endpoint(req)
-		end
-		-- Give the encoder a request-local view of configuration; it must not read changing
-		-- process configuration while encoding a request.
-		local view = {}
-		for k, v in pairs(endpoint) do
-			view[k] = v
-		end
-		view.provider_config = (mare.config.providers or {})[endpoint.provider]
-		view.global_config = { cache_retention = mare.config.cache_retention }
-		view.wire_config = spec.config
-		endpoint = view
-		local wire, state = spec.encode(req, endpoint)
-		wire.method = wire.method or "POST"
-		local method = wire.method
-		wire.provider = endpoint.provider
-		wire.model = wire.model or req.model.id
-		wire.headers = wire.headers or {}
-		local guard_tools = lib.guard_tool_declarations(wire.body)
-		llm.apply_params(nil, nil, req, wire)
-
-		-- Parameter mappings must not retain or replace credentials. Configured provider headers
-		-- are merged afterward, as they were in the legacy providers.
-		local headers = {}
-		for name, value in pairs(wire.headers) do
-			headers[name] = value
-		end
-		local auth = endpoint.auth or (type(spec.auth) == "table" and spec.auth[1])
-		if endpoint.key ~= nil and auth then
-			local auth_name = auth == "bearer" and "authorization" or auth
-			for name in pairs(headers) do
-				if type(name) == "string" and string.lower(name) == string.lower(auth_name) then
-					headers[name] = nil
-				end
+	return function(spec, endpoint_arg, req, sink)
+		local endpoint, wire, state, method, guard_tools, err_opts, label
+		local function encode_and_prepare()
+			local resolved = type(endpoint_arg) == "function" and endpoint_arg(req) or endpoint_arg
+			-- Give the encoder a request-local view of configuration; it must not read changing
+			-- process configuration while encoding a request.
+			local view = {}
+			for k, v in pairs(resolved) do
+				view[k] = v
 			end
-			headers[auth_name] = auth == "bearer" and ("Bearer " .. endpoint.key) or endpoint.key
+			view.provider_config = (mare.config.providers or {})[resolved.provider]
+			view.global_config = { cache_retention = mare.config.cache_retention }
+			view.wire_config = spec.config
+			endpoint = view
+
+			wire, state = spec.encode(req, endpoint)
+			wire.method = wire.method or "POST"
+			method = wire.method
+			wire.provider = endpoint.provider
+			wire.model = wire.model or req.model.id
+			wire.headers = wire.headers or {}
+			guard_tools = lib.guard_tool_declarations(wire.body)
+			llm.apply_params(nil, nil, req, wire)
+
+			-- Parameter mappings must not retain or replace credentials. Configured provider headers
+			-- are merged afterward, as they were in the legacy providers.
+			local headers = {}
+			for name, value in pairs(wire.headers) do
+				headers[name] = value
+			end
+			local auth = endpoint.auth or (type(spec.auth) == "table" and spec.auth[1])
+			if endpoint.key ~= nil and auth then
+				local auth_name = auth == "bearer" and "authorization" or auth
+				for name in pairs(headers) do
+					if type(name) == "string" and string.lower(name) == string.lower(auth_name) then
+						headers[name] = nil
+					end
+				end
+				headers[auth_name] = auth == "bearer" and ("Bearer " .. endpoint.key) or endpoint.key
+			end
+			for _, field in ipairs(endpoint.drop_fields or {}) do
+				wire.body[field] = nil
+			end
+			for name, value in pairs(endpoint.headers or {}) do
+				headers[name] = value
+			end
+			wire.headers = headers
+			if spec.finalize then
+				spec.finalize(req, endpoint, wire, state)
+			end
+			wire = ctx.bus:waterfall("provider/request", wire) or wire
+			guard_tools(wire)
+
+			err_opts = {
+				provider = endpoint.provider,
+				wire_errors = spec.errors,
+				no_reply_left = type(state) == "table" and state.no_reply_left == true or nil,
+			}
+			if spec.error then
+				err_opts.extract = spec.error
+			end
+			label = endpoint.label or endpoint.provider or "provider"
 		end
-		for _, field in ipairs(endpoint.drop_fields or {}) do
-			wire.body[field] = nil
-		end
-		for name, value in pairs(endpoint.headers or {}) do
-			headers[name] = value
-		end
-		wire.headers = headers
-		if spec.finalize then
-			spec.finalize(req, endpoint, wire, state)
-		end
-		wire = ctx.bus:waterfall("provider/request", wire) or wire
-		guard_tools(wire)
+
+		encode_and_prepare()
 
 		local function dispatch()
 			local custom = ctx.bus:bail("provider/transport", {
 				provider = endpoint.provider,
+				label = label,
 				transport = endpoint.transport,
+				endpoint = endpoint,
 				request = wire,
 				cancel = req.cancel,
 				fresh = req.fresh_connection,
 				session_id = req.session_id,
 				credential_id = endpoint.credential_id,
 				proxy = wire.proxy,
+				no_reply_left = err_opts.no_reply_left,
 			})
 			guard_tools(wire)
 			if custom ~= nil then
@@ -79,7 +95,7 @@ return function(D)
 				fresh = req.fresh_connection,
 				proxy = wire.proxy,
 				connect_timeout_ms = wire.connect_timeout_ms,
-				idle_timeout_ms = req.idle_timeout_ms,
+				idle_timeout_ms = req.idle_timeout_ms or endpoint.idle_timeout_ms,
 				header_timeout_ms = req.header_timeout_ms,
 				sse_max_line_bytes = req.sse_max_line_bytes,
 				sse_max_event_bytes = req.sse_max_event_bytes,
@@ -91,22 +107,24 @@ return function(D)
 			return response
 		end
 
-		-- Classify HTTP and stream errors through the shared classifier (errors.lua).
-		local err_opts = {
-			provider = endpoint.provider,
-			wire_errors = spec.errors,
-		}
-		for k, v in pairs(spec.legacy_error_options or {}) do
-			err_opts[k] = v
-		end
-		if spec.error then
-			err_opts.extract = spec.error
-		end
-		local label = endpoint.label or endpoint.provider or "provider"
 		local response = dispatch()
+		if not response.ok and response.status == 401 and type(endpoint.on_unauthorized) == "function" then
+			local should_retry = endpoint.on_unauthorized({
+				status = response.status,
+				headers = response.headers,
+				endpoint = endpoint,
+				wire = wire,
+			})
+			if should_retry then
+				pcall(D.with_response, response, function() end)
+				encode_and_prepare()
+				response = dispatch()
+			end
+		end
 		if not response.ok then
 			local err = llm.http_error(nil, nil, label, response, err_opts)
 			if spec.retry and spec.retry(wire, err) then
+				pcall(D.with_response, response, function() end)
 				response = dispatch()
 			else
 				error(err, 0)
@@ -117,7 +135,12 @@ return function(D)
 		end
 
 		local ok, msg = pcall(D.with_response, response, function(resp)
-			local decoder = spec.decoder(sink, { endpoint = endpoint, request = wire })
+			local decoder = spec.decoder(sink, {
+				endpoint = endpoint,
+				request = wire,
+				response = resp,
+				state = state,
+			})
 			local ctype = ""
 			for name, value in pairs(resp.headers or {}) do
 				if type(name) == "string" and string.lower(name) == "content-type" then

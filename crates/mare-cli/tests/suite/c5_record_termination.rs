@@ -85,7 +85,7 @@ async fn readonly_custom_sync_record_never_acknowledges_or_publishes() {
             mare.ui.notify = function() end
             mare.ui.confirm = function() return true end
             mare.ui.select = function() return 2 end
-            assert(S:load(PATH))
+            assert(S:load({ path = PATH }))
             assert(S:info().readonly)
             "#,
         )
@@ -165,31 +165,30 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     };
     let init = request("initialize", json!({ "protocolVersion": "3.0" }), &mut notifications);
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
-    assert!(methods.contains(&json!("session.record")), "{init}");
-    assert!(methods.contains(&json!("session.records")), "{init}");
+    assert!(methods.contains(&json!("session.add_record")), "{init}");
+    assert!(methods.contains(&json!("session.list_records")), "{init}");
 
-    let session = request("session.new", json!({}), &mut notifications)["result"].clone();
+    let session = request("session.create", json!({}), &mut notifications)["result"].clone();
     assert!(session.get("generation").is_none(), "{session}");
-    let owner = json!({"kind":"probe","sessionId":session["id"],"expected_epoch":session["session_epoch"]});
+    let s1_id = session["session_id"].as_str().unwrap().to_owned();
+    let owner = json!({"kind": "probe", "session_id": s1_id});
     let mut write = owner.clone();
-    write["data"] = json!({"revision":1});
+    write["data"] = json!({"revision": 1});
     write["sync"] = json!(true);
-    let result = request("session.record", write.clone(), &mut notifications);
+    let result = request("session.add_record", write.clone(), &mut notifications);
     assert_eq!(result["result"]["durable"], true, "{result}");
-    let read = request("session.records", owner.clone(), &mut notifications);
-    assert_eq!(read["result"][0]["revision"], 1, "{read}");
-    write["expected_epoch"] = json!("stale");
-    assert!(request("session.record", write, &mut notifications).get("error").is_some());
+    let read = request("session.list_records", owner.clone(), &mut notifications);
+    assert_eq!(read["result"]["data"][0]["revision"], 1, "{read}");
     for reserved in ["permission/preset", "sandbox/mode", "agent/queue", "session/transition-initial"] {
         let mut forged = owner.clone();
         forged["kind"] = json!(reserved);
         forged["data"] = json!({"preset": "full-access"});
-        let resp = request("session.record", forged, &mut notifications);
-        assert!(resp.get("error").is_some(), "RPC session.record must reject reserved kind {reserved}: {resp}");
+        let resp = request("session.add_record", forged, &mut notifications);
+        assert!(resp.get("error").is_some(), "RPC session.add_record must reject reserved kind {reserved}: {resp}");
     }
-    let mut stale = owner;
-    stale["expected_epoch"] = json!("stale");
-    assert!(request("session.records", stale, &mut notifications).get("error").is_some());
+    let _s2 = request("session.create", json!({}), &mut notifications);
+    assert_eq!(request("session.add_record", write, &mut notifications)["error"]["data"]["code"], "unknown_session");
+    assert_eq!(request("session.list_records", owner, &mut notifications)["error"]["data"]["code"], "unknown_session");
 
     let prompt_res = request("prompt", json!({ "text": "hello", "wait": true }), &mut notifications);
     assert_eq!(prompt_res["result"]["result"]["termination_reason"], "completed", "{prompt_res}");
@@ -312,4 +311,112 @@ fn headless_settled_carries_structured_termination_reason() {
         assert_eq!(settled["type"], "settled");
         assert_eq!(settled["data"]["termination_reason"], expected_reason, "{settled}");
     }
+}
+
+#[test]
+fn b18c_session_items_records_and_agent_list_messages() {
+    use std::io::BufReader;
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(cfg.join("plugins")).unwrap();
+    std::fs::write(cfg.join("init.lua"), r#"_G.KEEP_B18C_SECRET = mare.projection.register("top-secret-b18c")"#)
+        .unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
+    let caps = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for present in ["session.list_items", "session.add_record", "session.list_records", "agent.list_messages"] {
+        assert!(caps.iter().any(|m| m == present), "missing {present} in capabilities: {caps:?}");
+    }
+    for removed in ["session.entries", "session.messages", "session.record", "session.records"] {
+        assert!(!caps.iter().any(|m| m == removed), "removed {removed} still advertised");
+        let err = rpc.call_raw(removed, json!({}), |_| json!(null));
+        assert_eq!(err["error"]["code"], -32601, "removed {removed} must be -32601: {err}");
+    }
+
+    let s1 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let s1_id = s1["session_id"].as_str().unwrap().to_string();
+    assert!(
+        rpc.call_raw("prompt", json!({ "text": "echo top-secret-b18c", "wait": true }), |_| json!(null))
+            .get("error")
+            .is_none()
+    );
+
+    let msgs = rpc.call_raw("agent.list_messages", json!({ "session_id": s1_id }), |_| json!(null));
+    let msg_arr = msgs["result"]["data"].as_array().expect("agent.list_messages must return { data }");
+    assert!(!msg_arr.is_empty(), "{msgs}");
+    assert!(!msgs.to_string().contains("top-secret-b18c"), "secret leaked in agent.list_messages: {msgs}");
+
+    let items_all = rpc.call_raw(
+        "session.list_items",
+        json!({ "session_id": s1_id, "branch": "current", "direction": "desc", "limit": 2 }),
+        |_| json!(null),
+    );
+    let item_arr = items_all["result"]["data"].as_array().expect("session.list_items must return { data }");
+    assert!(!item_arr.is_empty() && item_arr.len() <= 2, "{items_all}");
+    assert!(items_all["result"]["leaf_id"].is_string(), "{items_all}");
+    assert!(!items_all.to_string().contains("top-secret-b18c"), "secret leaked in session.list_items: {items_all}");
+
+    let items_filtered =
+        rpc.call_raw("session.list_items", json!({ "session_id": s1_id, "types": ["message"] }), |_| json!(null));
+    for it in items_filtered["result"]["data"].as_array().unwrap() {
+        assert_eq!(it["type"], "message", "{it}");
+    }
+
+    let add_rec = rpc.call_raw(
+        "session.add_record",
+        json!({
+            "session_id": s1_id,
+            "kind": "probe/custom",
+            "data": { "token": "top-secret-b18c", "rev": 1 },
+            "sync": true
+        }),
+        |_| json!(null),
+    );
+    assert!(add_rec["result"]["item_id"].is_string(), "{add_rec}");
+    assert_eq!(add_rec["result"]["durable"], true, "{add_rec}");
+
+    let list_rec = rpc.call_raw(
+        "session.list_records",
+        json!({ "session_id": s1_id, "kind": "probe/custom", "branch": "current" }),
+        |_| json!(null),
+    );
+    let rec_rows = list_rec["result"]["data"].as_array().expect("session.list_records must return { data }");
+    assert_eq!(rec_rows.len(), 1, "{list_rec}");
+    assert_eq!(rec_rows[0]["rev"], 1, "{list_rec}");
+    assert!(!list_rec.to_string().contains("top-secret-b18c"), "secret leaked in session.list_records: {list_rec}");
+
+    for reserved in [
+        "job",
+        "permission/preset",
+        "sandbox/mode",
+        "approval/resolved",
+        "agent/queue",
+        "session/transition-initial",
+        "working-directory/change",
+    ] {
+        let err =
+            rpc.call_raw("session.add_record", json!({ "session_id": s1_id, "kind": reserved, "data": {} }), |_| {
+                json!(null)
+            });
+        assert!(err.get("error").is_some(), "reserved kind {reserved} must be rejected: {err}");
+    }
+
+    // Switching sessions invalidates old session_id for session-scoped record calls.
+    let s2 = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
+    let stale_err =
+        rpc.call_raw("session.list_records", json!({ "session_id": s1_id, "kind": "probe/custom" }), |_| json!(null));
+    assert_eq!(stale_err["error"]["data"]["code"], "unknown_session", "{stale_err}");
+    let _ = s2;
+
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
 }

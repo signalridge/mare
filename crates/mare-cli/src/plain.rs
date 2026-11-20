@@ -171,7 +171,7 @@ impl<W: Write> Plain<'_, W> {
                 let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
                 self.print_lines(&lines);
             }
-            UiCmd::Overlay { title, node } | UiCmd::TranscriptView { title, node, .. } => {
+            UiCmd::Overlay { title, node, .. } | UiCmd::TranscriptView { title, node, .. } => {
                 self.say(&format!("── {title} ──"));
                 let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
                 self.print_lines(&lines);
@@ -293,6 +293,10 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::Flag { .. }
             | UiCmd::SetBindings { .. }
             | UiCmd::SetContext { .. }
+            | UiCmd::SetContextActive { .. }
+            | UiCmd::EditorOp(_)
+            | UiCmd::SyncEditorChanged
+            | UiCmd::CompletionSourceRemoved { .. }
             | UiCmd::ThemeChanged
             | UiCmd::Widget { .. }
             | UiCmd::Status { .. }
@@ -300,7 +304,8 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::Title { .. }
             | UiCmd::Clear
             | UiCmd::ExitGuard { .. }
-            | UiCmd::Layout(_) => {}
+            | UiCmd::Layout(_)
+            | UiCmd::ColorMode(_) => {}
         }
     }
 

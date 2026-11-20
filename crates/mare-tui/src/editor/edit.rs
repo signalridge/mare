@@ -357,6 +357,80 @@ impl Editor {
         Some((start, before[start..].to_string()))
     }
 
+    /// Clamp `(row, byte_col)` to valid buffer coordinates on a grapheme boundary.
+    pub fn clamp_pos(&self, row: usize, col: usize) -> (usize, usize) {
+        let r = row.min(self.lines.len().saturating_sub(1));
+        let line = &self.lines[r];
+        let clamped = col.min(line.len());
+        if clamped == line.len() {
+            return (r, clamped);
+        }
+        let snapped = line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i);
+        (r, self.snap_out_of_token(r, snapped))
+    }
+
+    /// Move cursor to `(row, byte_col)` clamped to a grapheme boundary and clear selection.
+    pub fn set_cursor(&mut self, row: usize, col: usize) {
+        let (r, c) = self.clamp_pos(row, col);
+        self.row = r;
+        self.col = c;
+        self.selection_anchor = None;
+        self.preferred_x = None;
+        self.last_op = LastOp::Other;
+    }
+
+    /// Set `(anchor, head)` selection (or clear when either is `None`).
+    pub fn set_selection(&mut self, anchor: Option<(usize, usize)>, head: Option<(usize, usize)>) {
+        match (anchor, head) {
+            (Some((ar, ac)), Some((hr, hc))) => {
+                let a = self.clamp_pos(ar, ac);
+                let h = self.clamp_pos(hr, hc);
+                self.row = h.0;
+                self.col = h.1;
+                self.selection_anchor = (a != h).then_some(a);
+                self.preferred_x = None;
+                self.last_op = LastOp::Other;
+            }
+            _ => {
+                self.selection_anchor = None;
+            }
+        }
+    }
+
+    /// Insert `text` at the cursor (replacing any active selection) as a single undoable edit.
+    pub fn insert_at_cursor(&mut self, text: &str) {
+        self.begin(LastOp::Other);
+        self.delete_selection_internal();
+        if !text.is_empty() {
+            self.insert_str(text);
+        }
+    }
+
+    /// Replace `(start..end)` (or current selection/cursor when either bound is `None`) with `text`.
+    pub fn replace_range(&mut self, start: Option<(usize, usize)>, end: Option<(usize, usize)>, text: &str) {
+        let (Some((sr, sc)), Some((er, ec))) = (start, end) else {
+            self.insert_at_cursor(text);
+            return;
+        };
+        let a = self.clamp_pos(sr, sc);
+        let b = self.clamp_pos(er, ec);
+        let (from, to) = if a <= b { (a, b) } else { (b, a) };
+        self.begin(LastOp::Other);
+        if from == to {
+            self.row = from.0;
+            self.col = from.1;
+            self.selection_anchor = None;
+        } else {
+            self.selection_anchor = Some(from);
+            self.row = to.0;
+            self.col = to.1;
+            self.delete_selection_internal();
+        }
+        if !text.is_empty() {
+            self.insert_str(text);
+        }
+    }
+
     /// Replace the token before the cursor with `s` (cursor ends after it).
     pub fn replace_current_token(&mut self, s: &str) {
         let start = self.current_token().map(|(st, _)| st).unwrap_or(self.col);

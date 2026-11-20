@@ -54,7 +54,7 @@ function M.fit(left, right, L, room)
 	return l, r
 end
 
---- pieces → a Line (a piece: { text, style name, bold?, fg colour? })
+--- pieces → a Line (a piece: { text, style name, bold?, fg colour?, link? })
 function M.line(pieces)
 	local ui = mare.ui
 	local spans = {}
@@ -68,6 +68,9 @@ function M.line(pieces)
 		end
 		if p[4] then
 			sp = sp:fg(p[4])
+		end
+		if p[5] then
+			sp = sp:link(p[5])
 		end
 		spans[#spans + 1] = sp
 	end
@@ -177,6 +180,7 @@ function M.install(ctx, cfg, P, L)
 	ctx.ui:status("left", {
 		align = "left",
 		order = 0,
+		keep = true,
 		render = function()
 			return both("left")
 		end,
@@ -188,10 +192,6 @@ function M.install(ctx, cfg, P, L)
 			return both("right")
 		end,
 	})
-	-- folded into the sides
-	for _, id in ipairs({ "cost", "quota" }) do
-		ctx.ui:status(id, { render = function() end })
-	end
 end
 
 return M

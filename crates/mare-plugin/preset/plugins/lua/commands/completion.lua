@@ -6,9 +6,6 @@ local M = {}
 
 local function complete_commands(ctx, commands, ev)
 	local tok = ev.token or ""
-	if ev.start ~= 0 or string.sub(tok, 1, 1) ~= "/" or ev.line_index ~= 0 then
-		return nil
-	end
 	local items = {}
 	local running = avail.busy(ctx)
 	for _, d in ipairs(commands:list().data) do
@@ -75,14 +72,8 @@ end
 
 local function complete_paths(ev)
 	local tok = ev.token or ""
-	if ev.start == 0 and ev.line_index == 0 then
+	if tok == "" then
 		return nil
-	end
-	if not (string.find(tok, "/", 1, true) or string.find(tok, "^~") or string.find(tok, "^%.")) then
-		return nil
-	end
-	if string.sub(tok, 1, 1) == "@" then
-		return nil -- file-ref owns @mentions
 	end
 	local dir, base = string.match(tok, "^(.*/)([^/]*)$")
 	if not dir then
@@ -129,21 +120,48 @@ function M.register(ctx, reg)
 			end
 			return ev.handled == true
 		end)
-	end)
 
-	-- completion for "/..."
-	ctx:on("input/complete", function(ev)
-		return complete_commands(ctx, commands, ev)
+		-- completion for "/..."
+		sub.ui:completion_register({
+			name = "commands",
+			triggers = { "/" },
+			min_prefix = 0,
+			score_offset = 10,
+			enabled = function(ev)
+				local tok = ev.token or ""
+				return ev.start == 0 and ev.line_index == 0 and string.sub(tok, 1, 1) == "/"
+			end,
+			complete = function(ev)
+				return complete_commands(ctx, commands, ev)
+			end,
+		})
+
+		-- path completion for arguments (Tab): ./x, ../x, ~/x, /x, dir/x
+		sub.ui:completion_register({
+			name = "paths",
+			triggers = {},
+			score_offset = 0,
+			enabled = function(ev)
+				local tok = ev.token or ""
+				if ev.start == 0 and ev.line_index == 0 then
+					return false
+				end
+				if string.sub(tok, 1, 1) == "@" then
+					return false
+				end
+				return string.find(tok, "/", 1, true) ~= nil
+					or string.find(tok, "^~") ~= nil
+					or string.find(tok, "^%.") ~= nil
+			end,
+			complete = function(ev)
+				return complete_paths(ev)
+			end,
+		})
 	end)
 
 	-- argument completion for "/<command> <arg>"
 	ctx:on("input/complete", function(ev)
 		return complete_arguments(reg, ev)
-	end)
-
-	-- path completion for arguments (Tab): ./x, ../x, ~/x, /x, dir/x
-	ctx:on("input/complete", function(ev)
-		return complete_paths(ev)
 	end)
 end
 

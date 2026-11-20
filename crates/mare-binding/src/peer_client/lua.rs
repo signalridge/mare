@@ -62,14 +62,12 @@ impl UserData for PeerClient {
             struct Params {
                 text: String,
                 #[serde(default)]
-                notify_when_idle: bool,
-                #[serde(default)]
                 queue_only: bool,
             }
             let mut value = lua_to_json(&lua, Value::Table(params))?;
             mare_shared::wire_projection::project_json(&lua, &mut value);
             let params: Params = serde_json::from_value(value).map_err(mlua::Error::external)?;
-            output(&lua, this.send(params.text, params.notify_when_idle, params.queue_only, options(&opts)?).await)
+            output(&lua, this.send(params.text, params.queue_only, options(&opts)?).await)
         });
         m.add_async_method("wait_message", |lua, this, (id, opts): (String, Option<Table>)| async move {
             if let Err(error) = check(&lua, &this) {

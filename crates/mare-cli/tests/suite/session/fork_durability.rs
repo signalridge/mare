@@ -30,7 +30,7 @@ async fn fork_installs_and_syncs_attachments_before_writing_journal_references()
             Ok(())
         });
 
-        let fork_path: String = eval(&h, "S:fork(nil, true); return S:info().path").await;
+        let fork_path: String = eval(&h, "S:fork({ session_id = S:info().id }); return S:info().path").await;
         assert!(probed.load(Ordering::SeqCst), "directory sync ordering probe did not run");
         h.shutdown().await;
 
@@ -43,7 +43,7 @@ async fn fork_installs_and_syncs_attachments_before_writing_journal_references()
         let restored: String = eval(
             &h,
             r#"
-            S:load(FORK_PATH)
+            S:load({ path = FORK_PATH })
             for _, m in ipairs(A:messages()) do
                 for _, b in ipairs(m.content or {}) do
                     if b.type == 'image' then return b.data end
@@ -81,7 +81,7 @@ async fn fork_aborts_cleanly_when_attachment_directory_sync_fails() {
         let (ok, err, cur_id, cur_path): (bool, String, String, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(function() S:fork(nil, true) end)
+            local ok, err = pcall(function() S:fork({ session_id = S:info().id }) end)
             return ok, tostring(err), S:info().id, S:info().path
             "#,
         )

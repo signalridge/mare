@@ -74,7 +74,8 @@ impl App {
             None if self.startup.starting => "startup is still in progress — press Enter once it's ready".into(),
             None => return false,
         };
-        crate::not_sent::restore(&mut self.editor, text);
+        crate::not_sent::restore(&mut self.ed(), text);
+        self.sync_editor_state();
         if self.startup.starting {
             // the transcript is still being set up (a resumed session replaces it): a card
             self.notices.push((format!("not sent: {reason}"), "warning".into(), Instant::now()));
@@ -108,9 +109,10 @@ impl App {
         self.startup.starting = false;
         self.startup.error = Some(error.clone());
         if let Some(prompt) = self.startup.prompt.take()
-            && self.editor.text().trim().is_empty()
+            && self.ed().text().trim().is_empty()
         {
-            self.editor.set_text(&prompt);
+            self.ed().set_text(&prompt);
+            self.sync_editor_state();
         }
         self.notices.push((startup_blocked_notice(&error), "error".into(), Instant::now()));
         if self.startup.watch.is_empty() {

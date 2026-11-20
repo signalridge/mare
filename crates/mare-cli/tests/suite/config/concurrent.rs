@@ -57,20 +57,20 @@ async fn yielding_config_publishes_managed_ui_only_after_success() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let init = env.config_dir().join("init.lua");
-        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'old')\nmare.ui.renderer('test/staged', {{id='old'}})\nmare._old_status=mare.ui.Status:children_add(function() end)")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'old')\nmare.ui.renderer('test/staged', {{id='old'}})\nmare._old_status=mare.ui.status('test_staged', {{render=function() mare._staged_status='old'; return 'old' end}})")).unwrap();
         h.reload_config().await.unwrap();
-        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new')\nmare.ui.renderer('test/staged', {{id='new'}})\nmare._new_status=mare.ui.Status:children_add(function() end)\nmare._staged_started = true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new')\nmare.ui.renderer('test/staged', {{id='new'}})\nmare._new_status=mare.ui.status('test_staged', {{render=function() mare._staged_status='new'; return 'new' end}})\nmare._staged_started = true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end")).unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
             wait_flag(&h, "_staged_started").await;
             assert_eq!(eval::<String>(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m].action").await, "old");
             assert_eq!(eval::<String>(&h, "return mare.ui.get_renderer('test/staged').id").await, "old");
-            assert!(eval::<bool>(&h, "local old,new=false,false; for _,v in ipairs(mare.ui.Status._left) do old=old or v.id==mare._old_status; new=new or v.id==mare._new_status end; return old and not new").await);
+            assert_eq!(eval::<String>(&h, "mare.ui.status_redraw('test_staged'); return mare._staged_status").await, "old");
             release_reload(&h).await;
         });
         result.unwrap();
         assert_eq!(eval::<String>(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m].action").await, "new");
         assert_eq!(eval::<String>(&h, "return mare.ui.get_renderer('test/staged').id").await, "new");
-        assert!(eval::<bool>(&h, "local old,new=false,false; for _,v in ipairs(mare.ui.Status._left) do old=old or v.id==mare._old_status; new=new or v.id==mare._new_status end; return not old and new").await);
+        assert_eq!(eval::<String>(&h, "mare.ui.status_redraw('test_staged'); return mare._staged_status").await, "new");
         h.shutdown().await;
     }).await
 }

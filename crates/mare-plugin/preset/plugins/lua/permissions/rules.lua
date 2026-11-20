@@ -85,20 +85,175 @@ return function(D)
 		end
 		return out
 	end
+	local function bin_name(w)
+		return type(w) == "string" and w:match("[^/\\]+$") or nil
+	end
+	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true }
+	local PS_BINS = { pwsh = true, powershell = true, cmd = true }
+	local WRAPPER_VAL_OPTS = {
+		sudo = {
+			["-u"] = 1,
+			["-g"] = 1,
+			["-U"] = 1,
+			["-C"] = 1,
+			["-D"] = 1,
+			["-h"] = 1,
+			["-p"] = 1,
+			["-r"] = 1,
+			["-t"] = 1,
+			["-T"] = 1,
+			["--user"] = 1,
+			["--group"] = 1,
+		},
+		doas = { ["-u"] = 1, ["-C"] = 1 },
+		env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1, ["-S"] = 1, ["--split-string"] = 1 },
+		nice = { ["-n"] = 1, ["--adjustment"] = 1 },
+		timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
+		xargs = {
+			["-I"] = 1,
+			["-L"] = 1,
+			["-n"] = 1,
+			["-P"] = 1,
+			["-s"] = 1,
+			["-d"] = 1,
+			["-E"] = 1,
+			["-a"] = 1,
+			["--delimiter"] = 1,
+			["--max-args"] = 1,
+		},
+		exec = { ["-a"] = 1 },
+		stdbuf = { ["-i"] = 1, ["-o"] = 1, ["-e"] = 1 },
+	}
+	local WRAPPER_BINS = {
+		sudo = true,
+		doas = true,
+		env = true,
+		command = true,
+		exec = true,
+		nohup = true,
+		nice = true,
+		timeout = true,
+		xargs = true,
+		time = true,
+		stdbuf = true,
+		chronic = true,
+		busybox = true,
+	}
+	local function argv_shell(argv)
+		local i = 1
+		while i <= #argv do
+			local b = bin_name(argv[i])
+			local exe = b and b:lower():gsub("%.exe$", "") or ""
+			if PS_BINS[exe] then
+				return "powershell"
+			elseif BASH_BINS[exe] then
+				return "bash"
+			elseif not WRAPPER_BINS[exe] then
+				break
+			end
+			i = i + 1
+			local takes = WRAPPER_VAL_OPTS[exe]
+			while i <= #argv do
+				local tok = argv[i]
+				if tok == "--" then
+					i = i + 1
+					break
+				elseif takes and takes[tok] then
+					i = i + 2
+				elseif tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+=")) then
+					i = i + 1
+				elseif exe == "timeout" and tok:match("^%d") then
+					i = i + 1
+					break
+				else
+					break
+				end
+			end
+		end
+		return mare.os == "windows" and "powershell" or "bash"
+	end
+	local function resolve_command(call, info)
+		if not (info and info.command_tool == true) then
+			return nil
+		end
+		local args = type(call and call.arguments) == "table" and call.arguments or {}
+		local spec = info.command
+		if type(spec) ~= "table" then
+			return { kind = "unanalyzable", reason = "command representation is not declared" }
+		end
+		if type(spec.shell) == "string" and type(spec.arg) == "string" then
+			local shell = spec.shell
+			local raw = args[spec.arg]
+			local text = type(raw) == "string" and raw or nil
+			if shell ~= "bash" and shell ~= "powershell" and shell ~= "pwsh" then
+				return {
+					kind = "unanalyzable",
+					text = text,
+					reason = ("unsupported command shell `%s`"):format(shell),
+				}
+			end
+			if shell == "pwsh" then
+				shell = "powershell"
+			end
+			if text == nil then
+				return {
+					kind = "unanalyzable",
+					shell = shell,
+					reason = ("command argument `%s` is missing or not a string"):format(spec.arg),
+				}
+			end
+			return { kind = "shell", shell = shell, text = text }
+		end
+		if type(spec.argv) == "table" then
+			local argv, err = require("mare_lib").expand_argv_template(spec.argv, spec.defaults, args)
+			if not argv then
+				return { kind = "unanalyzable", reason = err }
+			end
+			return {
+				kind = "argv",
+				shell = argv_shell(argv),
+				argv = argv,
+				text = table.concat(argv, " "),
+			}
+		end
+		return { kind = "unanalyzable", reason = "command representation is not declared" }
+	end
+
+	local function command_text(call, info)
+		local repr = resolve_command(call, info)
+		if repr then
+			return repr.text
+		end
+		local args = type(call and call.arguments) == "table" and call.arguments or nil
+		return args and type(args.command) == "string" and args.command or nil
+	end
+
 	--- Evaluate shell rules on the parsed command. Returns
 	--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 	---   rule = the deciding rule, unmatched = n }
-	local function shell_verdict(call, command)
-		local shell = call.name == "powershell" and "powershell" or "bash"
+	local function shell_verdict(call, repr)
+		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local popt = cfg.parse or {}
-		local parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+		local command = repr.text
+		local parsed
+		if repr.kind == "shell" then
+			parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+		elseif repr.kind == "argv" then
+			parsed = mare.text.shell_parse(repr.argv, { shell = shell, safe_sinks = popt.safe_sinks })
+		else
+			parsed = {
+				analyzable = false,
+				reason = repr.reason or "command representation is not analyzable",
+				segments = {},
+			}
+		end
 		if parsed.analyzable and popt.deny_commands and #popt.deny_commands > 0 then
 			local deny = {}
 			for _, w in ipairs(popt.deny_commands) do
 				deny[w] = true
 			end
 			for _, seg in ipairs(parsed.segments) do
-				local w = seg.argv[1] and seg.argv[1]:match("[^/\\]+$")
+				local w = bin_name(seg.argv[1])
 				if w and deny[w] then
 					parsed = {
 						analyzable = false,
@@ -114,7 +269,7 @@ return function(D)
 		-- only tighten: mark the command or single segments not analyzable, add deny reasons,
 		-- add notes for the dialog. A different parse (other argv, ops, more segments) or
 		-- turning "not analyzable" into segments is ignored.
-		parsed = tighten_parse(parsed, command, call.name, shell)
+		parsed = tighten_parse(parsed, command or "", call.name, shell)
 		local v = { parsed = parsed, segs = {}, unmatched = 0 }
 		if parsed.deny_reasons and #parsed.deny_reasons > 0 then
 			v.decision = "forbidden"
@@ -126,7 +281,7 @@ return function(D)
 			-- shell) still enforce an exact `forbidden` rule as `deny` instead of downgrading
 			-- it to a word-scan `ask`
 			for _, seg in ipairs(parsed.segments or {}) do
-				local r = rule_for(seg, parsed.script ~= nil, call.cwd)
+				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell)
 				if r and r.decision == "forbidden" then
 					v.decision, v.rule = "forbidden", r
 					return v
@@ -134,17 +289,20 @@ return function(D)
 			end
 			-- allow rules never apply; a forbidden/prompt rule whose command word appears
 			-- anywhere in the text still asks (unanalyzable syntax must not dodge it)
-			local _, commands = mare.text.dangerous(command, { shell = shell })
 			local seen = {}
-			for _, argv in ipairs(commands or {}) do
-				if argv[1] then
-					seen[exe_key(argv[1], shell)] = true
+			local scan_cmd = parsed.script or command
+			if type(scan_cmd) == "string" and scan_cmd ~= "" then
+				local _, commands = mare.text.dangerous(scan_cmd, { shell = shell })
+				for _, argv in ipairs(commands or {}) do
+					if argv[1] then
+						seen[exe_key(argv[1], shell)] = true
+					end
 				end
-			end
-			-- A syntax error or unsupported shell may have no literal parse. Over-reporting
-			-- command-like words is safe for deny/prompt rules; it must never grant an allow.
-			for word in command:gmatch("[^%s;&|()<>\"'`]+") do
-				seen[exe_key(word, shell)] = true
+				-- A syntax error or unsupported shell may have no literal parse. Over-reporting
+				-- command-like words is safe for deny/prompt rules; it must never grant an allow.
+				for word in scan_cmd:gmatch("[^%s;&|()<>\"'`]+") do
+					seen[exe_key(word, shell)] = true
+				end
 			end
 			for _, r in ipairs(all_rules()) do
 				-- the same directory scope as argv_match: a rule for /repos/prod never asks in /repos/dev
@@ -304,6 +462,8 @@ return function(D)
 		{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 	return {
+		resolve_command = resolve_command,
+		command_text = command_text,
 		tool_rule = tool_rule,
 		shell_verdict = shell_verdict,
 		segments_text = segments_text,

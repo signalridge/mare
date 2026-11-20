@@ -58,7 +58,9 @@ local PROVIDER_FIELDS = {
 	auth_mode = "function_or_string",
 	catalog_target = "function",
 	catalog_scope = "function",
+	catalog = "function",
 	list_models = "function",
+	on_unauthorized = "function",
 	is_configured = "function",
 	prepare = "function",
 	compact = "function",
@@ -110,13 +112,12 @@ local WIRE_FIELDS = {
 	path = "string",
 	auth = "string_array",
 	config = "table",
-	legacy_error_options = "table",
+	errors = "table",
 	encode = "function",
 	decoder = "function",
 	finalize = "function",
 	error = "function",
 	retry = "function",
-	legacy_stream = "function",
 }
 
 local function check_fields(tbl, schema, scope)
@@ -288,13 +289,11 @@ function M.wire(name, spec)
 	if type(spec) ~= "table" then
 		return false, key, ("register_wire(%s): spec must be a table"):format(name)
 	end
-	if not spec.legacy_stream then
-		if type(spec.encode) ~= "function" then
-			return false, key, ("register_wire(%s) needs spec.encode"):format(name)
-		end
-		if type(spec.decoder) ~= "function" then
-			return false, key, ("register_wire(%s) needs spec.decoder"):format(name)
-		end
+	if type(spec.encode) ~= "function" then
+		return false, key, ("register_wire(%s) needs spec.encode"):format(name)
+	end
+	if type(spec.decoder) ~= "function" then
+		return false, key, ("register_wire(%s) needs spec.decoder"):format(name)
 	end
 	local ok, field, why = check_fields(spec, WIRE_FIELDS)
 	if not ok then
@@ -382,7 +381,9 @@ function M.provider_from_config(id, pc, opts)
 		is_configured = opts.is_configured,
 		catalog_target = opts.catalog_target,
 		catalog_scope = opts.catalog_scope,
+		catalog = opts.catalog,
 		list_models = opts.list_models,
+		on_unauthorized = opts.on_unauthorized,
 		prepare = opts.prepare,
 		compact = opts.compact,
 		unavailable_for = opts.unavailable_for,

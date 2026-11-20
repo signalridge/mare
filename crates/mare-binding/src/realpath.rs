@@ -29,68 +29,7 @@ pub(crate) fn lexical(p: &Path) -> PathBuf {
 /// canonical target and act on it). One implementation for every backend (Windows included,
 /// `dunce` strips `\\?\`).
 pub fn resolve(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
-    let mut pending: std::collections::VecDeque<std::ffi::OsString> = std::collections::VecDeque::new();
-    let mut out = PathBuf::new();
-    for c in abs.components() {
-        match c {
-            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
-            other => pending.push_back(other.as_os_str().to_os_string()),
-        }
-    }
-    let mut hops = 0;
-    let mut missing = false; // once a component doesn't exist, the rest is lexical
-    while let Some(name) = pending.pop_front() {
-        if name == "." {
-            continue;
-        }
-        if name == ".." {
-            out.pop();
-            continue;
-        }
-        let cand = out.join(&name);
-        if missing {
-            out = cand;
-            continue;
-        }
-        match std::fs::symlink_metadata(&cand) {
-            Ok(m) if m.file_type().is_symlink() => {
-                hops += 1;
-                let Ok(target) = std::fs::read_link(&cand) else {
-                    out = cand;
-                    continue;
-                };
-                if hops > 40 {
-                    // a link loop: leave it to the kernel (it fails with ELOOP)
-                    out = cand;
-                    continue;
-                }
-                // splice the target's components in front of what's left
-                let mut front: Vec<std::ffi::OsString> = vec![];
-                if target.is_absolute() {
-                    out = PathBuf::new();
-                    for c in target.components() {
-                        match c {
-                            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
-                            other => front.push(other.as_os_str().to_os_string()),
-                        }
-                    }
-                } else {
-                    front.extend(target.components().map(|c| c.as_os_str().to_os_string()));
-                }
-                for f in front.into_iter().rev() {
-                    pending.push_front(f);
-                }
-            }
-            Ok(_) => out = cand,
-            Err(_) => {
-                missing = true;
-                out = cand;
-            }
-        }
-    }
-    // the same spelling canonicalize gives (macOS /private/var, Windows without \\?\)
-    dunce::canonicalize(&out).unwrap_or(out)
+    mare_shared::paths::resolve_canonical_lexical(p)
 }
 
 /// Case-folding key for comparing paths on case-insensitive file systems (macOS, Windows):

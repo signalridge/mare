@@ -14,11 +14,11 @@ use tokio_util::sync::CancellationToken;
 
 use mare_host::Host;
 
-fn acp_tool_kind(name: &str) -> ToolKind {
-    match name {
+fn acp_tool_kind(info: &J) -> ToolKind {
+    match super::helpers::acp_tool_kind_str(info) {
+        "execute" => ToolKind::Execute,
         "read" => ToolKind::Read,
-        "write" | "edit" | "apply_patch" => ToolKind::Edit,
-        "bash" => ToolKind::Execute,
+        "edit" => ToolKind::Edit,
         _ => ToolKind::Other,
     }
 }
@@ -45,6 +45,7 @@ fn permission_options(kind: &str, a: &[J]) -> (Vec<PermissionOption>, bool) {
 fn build_tool_call_update(kind: &str, a: &[J]) -> ToolCallUpdate {
     if kind == "tool" {
         let call = &a[0];
+        let info = a.get(1).unwrap_or(&J::Null);
         let call_id = call.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
         let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
         let args = call.get("arguments").cloned().unwrap_or(J::Null);
@@ -56,7 +57,7 @@ fn build_tool_call_update(kind: &str, a: &[J]) -> ToolCallUpdate {
         let title = if arg.is_empty() { name.to_string() } else { format!("{name} {arg}") };
         let fields = ToolCallUpdateFields::new()
             .title(title)
-            .kind(acp_tool_kind(name))
+            .kind(acp_tool_kind(info))
             .status(ToolCallStatus::Pending)
             .raw_input(args);
         ToolCallUpdate::new(call_id.to_string(), fields)
@@ -208,4 +209,20 @@ pub(super) fn install(
         host.kernel.host_voter(&ctx, owner, event, f, opts)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn acp_tool_kind_derives_from_command_tool_and_side_effect() {
+        assert_eq!(acp_tool_kind(&json!({ "command_tool": true, "side_effect": "external" })), ToolKind::Execute);
+        assert_eq!(acp_tool_kind(&json!({ "command_tool": true, "side_effect": "read" })), ToolKind::Execute);
+        assert_eq!(acp_tool_kind(&json!({ "side_effect": "read" })), ToolKind::Read);
+        assert_eq!(acp_tool_kind(&json!({ "side_effect": "write" })), ToolKind::Edit);
+        assert_eq!(acp_tool_kind(&json!({ "side_effect": "external" })), ToolKind::Other);
+        assert_eq!(acp_tool_kind(&json!({})), ToolKind::Other);
+    }
 }

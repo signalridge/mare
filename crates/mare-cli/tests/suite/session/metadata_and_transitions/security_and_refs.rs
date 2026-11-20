@@ -89,7 +89,7 @@ async fn resume_ignores_forged_reserved_records_and_restores_trusted_baseline() 
             &h,
             &format!(
                 r#"
-                C.cordis:get("session"):load({path})
+                C.cordis:get("session"):load({{ path = {path} }})
                 while C.cordis:get("agent"):busy() do mare.task.yield() end
                 local r = C.cordis:get("agent"):prompt('follow prompt', {{}})
                 assert(not r.error, tostring(r.error))
@@ -170,9 +170,9 @@ async fn hydrate_refuses_symlinked_attachments_dir_and_tampered_hash() {
             &h,
             &format!(
                 r#"
-                C.cordis:get("session"):load({pa})
+                C.cordis:get("session"):load({{ path = {pa} }})
                 local ma = mare.json.encode(C.cordis:get("agent"):messages())
-                C.cordis:get("session"):load({pb})
+                C.cordis:get("session"):load({{ path = {pb} }})
                 local mb = mare.json.encode(C.cordis:get("agent"):messages())
                 return ma, mb
                 "#,

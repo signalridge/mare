@@ -682,7 +682,7 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
                 mode: mare_plugin::Mode::Print,
                 config: json!({
                     "model": "faux/echo",
-                    "peer": { "allow": ["prompt", "session.new"] },
+                    "peer": { "allow": ["prompt", "session.create"] },
                     "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
@@ -704,9 +704,9 @@ async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
             let init1 = rpc_read_reply(&mut cr1, 1).await;
             assert!(init1.get("result").is_some(), "{init1}");
 
-            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let info1 = rpc_read_reply(&mut cr1, 2).await;
-            let sid = info1["result"]["id"].as_str().unwrap().to_string();
+            let sid = info1["result"]["session_id"].as_str().unwrap().to_string();
 
             rpc_send(
                 &mut cw1,
@@ -929,10 +929,10 @@ async fn prompt_receipts_scope_and_idempotency_across_session_new_in_single_host
             );
 
             // Starting a new session on the same Host yields a fresh session scope so r-dup is free.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
             let sn = rpc_read_reply(&mut cr, 5).await;
-            assert!(sn["error"].is_null(), "session.new failed: {sn}");
-            let sid_b = sn["result"]["id"].as_str().unwrap_or_default().to_string();
+            assert!(sn["error"].is_null(), "session.create failed: {sn}");
+            let sid_b = sn["result"]["session_id"].as_str().unwrap_or_default().to_string();
             assert!(!sid_b.is_empty() && sid_b != sid_a, "expected distinct session id, got {sid_b} vs {sid_a}");
 
             rpc_send(
@@ -1013,8 +1013,8 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
-            // Start a committed `session.new` so the request task stays in flight until `on_new` finishes.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            // Start a committed `session.create` so the request task stays in flight until `on_new` finishes.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             entered.notified().await;
 
             // Close the connection while the request is in flight.
@@ -1182,8 +1182,8 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             let _ = rpc_read_reply(&mut cr, 1).await;
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
-            // Wait until `session.new` has committed and entered post-commit completion on `st.ctx`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            // Wait until `session.create` has committed and entered post-commit completion on `st.ctx`.
             hold_completion_entered.notified().await;
 
             // Cancel the RPC caller's request while post-commit completion is running: the
@@ -1204,7 +1204,7 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
                 .to_string();
             assert_ne!(after_id, before_id, "committed session switch must not roll back");
             assert!(reply.get("error").is_none(), "a started switch answers with its result: {reply}");
-            assert_eq!(reply["result"]["id"], after_id, "the reply names the session now active: {reply}");
+            assert_eq!(reply["result"]["session_id"], after_id, "the reply names the session now active: {reply}");
 
             drop(cw);
             drop(cr);
@@ -1808,9 +1808,9 @@ async fn rpc_session_deleted_event_clears_prompt_request_cache_for_deleted_sessi
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
             assert!(rpc_read_reply(&mut cr, 1).await.get("result").is_some());
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
             let info = rpc_read_reply(&mut cr, 2).await;
-            let sid = info["result"]["id"].as_str().unwrap().to_string();
+            let sid = info["result"]["session_id"].as_str().unwrap().to_string();
 
             rpc_send(
                 &mut cw,

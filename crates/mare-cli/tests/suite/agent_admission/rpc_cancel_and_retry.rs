@@ -58,7 +58,7 @@ fn rpc_concurrent_retry_during_commit_ready_waits_for_admission_and_reflects_pol
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
-    rpc.call_raw("session.new", json!({}), |_| json!(null));
+    rpc.call_raw("session.create", json!({}), |_| json!(null));
 
     // Start an active turn so subsequent prompts enter the busy -> follow_up -> session/commit-ready path.
     let active = rpc.call_raw("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
@@ -177,7 +177,7 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
-    rpc.call_raw("session.new", json!({}), |_| json!(null));
+    rpc.call_raw("session.create", json!({}), |_| json!(null));
 
     let active = rpc.call_raw("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
     assert_eq!(active["result"]["started"], true, "{active}");
@@ -288,7 +288,7 @@ fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["turn/completed"] }), |_| json!(null));
-    rpc.call_raw("session.new", json!({}), |_| json!(null));
+    rpc.call_raw("session.create", json!({}), |_| json!(null));
 
     // Send wait=true prompt; claim_prompt sets A.busy = true, then the test plugin's first turn/started listener pauses.
     let req_a = rpc.request("prompt", json!({ "text": "first", "wait": true, "requestId": "req-wait-true-cancel" }));
@@ -395,7 +395,7 @@ fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     rpc.call_raw("events.subscribe", json!({ "include": ["item/delta", "turn/completed"] }), |_| json!(null));
-    rpc.call_raw("session.new", json!({}), |_| json!(null));
+    rpc.call_raw("session.create", json!({}), |_| json!(null));
 
     let active = rpc.call_raw("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
     assert_eq!(active["result"]["started"], true, "{active}");

@@ -39,7 +39,7 @@
 "crates/mare-binding/src/text/web.rs" = 1
 "crates/mare-binding/src/winsandbox/default_pty_win.rs" = 2
 "crates/mare-binding/src/winsandbox/enhanced_ipc_win.rs" = 3
-"crates/mare-cli/src/acp/mod.rs" = 9
+"crates/mare-cli/src/acp/mod.rs" = 8
 "crates/mare-cli/src/acp/turns.rs" = 1
 "crates/mare-cli/src/app/event_loop.rs" = 3
 "crates/mare-cli/src/app/input/completion.rs" = 1
@@ -61,7 +61,6 @@
 "crates/mare-cli/src/rpc/fs_rpc.rs" = 3
 "crates/mare-cli/src/rpc/host_tools.rs" = 1
 "crates/mare-cli/src/rpc/inbound.rs" = 1
-"crates/mare-cli/src/rpc/proc_rpc.rs" = 5
 "crates/mare-cli/src/rpc/providers.rs" = 1
 "crates/mare-cli/src/rpc/serve.rs" = 3
 "crates/mare-cli/src/session_addr.rs" = 2
@@ -72,6 +71,7 @@
 "crates/mare-host/src/config/runtime.rs" = 1
 "crates/mare-host/src/config/txn.rs" = 3
 "crates/mare-host/src/lib.rs" = 1
+"crates/mare-host/src/manager.rs" = 4
 "crates/mare-host/src/plugins/packages.rs" = 2
 "crates/mare-host/src/reload.rs" = 1
 "crates/mare-kernel/src/lua_env/cordis_host.rs" = 1
@@ -84,13 +84,13 @@
 "crates/mare-binding/src/mcp/oauth.rs" = 1
 "crates/mare-binding/src/task.rs" = 1
 "crates/mare-binding/src/ui/modals.rs" = 1
-"crates/mare-cli/src/acp/mod.rs" = 2
 "crates/mare-cli/src/app/event_loop.rs" = 2
 "crates/mare-cli/src/app/testkit.rs" = 3
 "crates/mare-cli/src/plain.rs" = 1
 "crates/mare-host/src/agent/mod.rs" = 1
 "crates/mare-host/src/approvals/child.rs" = 1
 "crates/mare-host/src/config/txn.rs" = 2
+"crates/mare-host/src/manager.rs" = 1
 "crates/mare-host/src/reload.rs" = 1
 "crates/mare-host/src/startup/lifecycle.rs" = 1
 "crates/mare-plugin/src/pkg_binding.rs" = 1
@@ -102,7 +102,7 @@
 "crates/mare-binding/src/http_serve_stream.rs" = 1
 "crates/mare-binding/src/http_serve_ws.rs" = 1
 "crates/mare-binding/src/human_wait.rs" = 1
-"crates/mare-binding/src/job.rs" = 5
+"crates/mare-binding/src/job.rs" = 4
 "crates/mare-binding/src/mcp/conn_handler.rs" = 1
 "crates/mare-binding/src/mcp/conn_transport.rs" = 1
 "crates/mare-binding/src/net_unix.rs" = 1
@@ -131,11 +131,10 @@
 "crates/mare-cli/src/app/testkit.rs" = 1
 "crates/mare-cli/src/peer.rs" = 1
 "crates/mare-cli/src/plain.rs" = 1
-"crates/mare-cli/src/rpc/proc_rpc.rs" = 1
 "crates/mare-cli/src/rpc/serve.rs" = 1
 "crates/mare-cli/src/signals.rs" = 2
 "crates/mare-config/src/trust.rs" = 1
-"crates/mare-kernel/src/dispatch/tap.rs" = 1
+"crates/mare-host/src/manager.rs" = 1
 "crates/mare-kernel/src/dispatch/tap/admission.rs" = 1
 "crates/mare-pkg/src/git.rs" = 1
 "crates/mare-pkg/src/lock.rs" = 1
@@ -152,7 +151,7 @@
 "crates/mare-binding/src/http_listener.rs" = 1
 "crates/mare-binding/src/http_response.rs" = 1
 "crates/mare-binding/src/http_serve_stream.rs" = 1
-"crates/mare-binding/src/job.rs" = 6
+"crates/mare-binding/src/job.rs" = 5
 "crates/mare-binding/src/mcp/conn.rs" = 1
 "crates/mare-binding/src/mcp/conn_transport.rs" = 2
 "crates/mare-binding/src/mcp/mod.rs" = 2
@@ -168,8 +167,8 @@
 "crates/mare-binding/src/pgroups.rs" = 2
 "crates/mare-binding/src/platform/notify.rs" = 1
 "crates/mare-binding/src/platform/pipe.rs" = 1
-"crates/mare-binding/src/proc/mod.rs" = 3
 "crates/mare-binding/src/proc/manager.rs" = 2
+"crates/mare-binding/src/proc/mod.rs" = 3
 "crates/mare-binding/src/proc/run.rs" = 4
 "crates/mare-binding/src/pty.rs" = 10
 "crates/mare-binding/src/pty/output.rs" = 2
@@ -184,6 +183,7 @@
 "crates/mare-binding/src/task.rs" = 2
 "crates/mare-binding/src/text/mod.rs" = 1
 "crates/mare-binding/src/trees.rs" = 6
+"crates/mare-binding/src/ui/completion.rs" = 1
 "crates/mare-binding/src/ui_image_resource.rs" = 1
 "crates/mare-binding/src/winsandbox/default_pty_win.rs" = 1
 "crates/mare-binding/src/winsandbox/enhanced.rs" = 1
@@ -201,7 +201,6 @@
 "crates/mare-cli/src/plain.rs" = 2
 "crates/mare-cli/src/rpc/dispatch.rs" = 1
 "crates/mare-cli/src/rpc/peer_client.rs" = 2
-"crates/mare-cli/src/rpc/proc_rpc.rs" = 3
 "crates/mare-cli/src/rpc/serve.rs" = 4
 "crates/mare-cli/src/signals.rs" = 4
 "crates/mare-host/src/agent_registry.rs" = 2
@@ -210,7 +209,6 @@
 "crates/mare-host/src/startup/lifecycle.rs" = 1
 "crates/mare-kernel/src/bytecode.rs" = 2
 "crates/mare-kernel/src/dispatch/mod.rs" = 1
-"crates/mare-kernel/src/dispatch/policy_prims.rs" = 1
 "crates/mare-kernel/src/dispatch/timing.rs" = 1
 "crates/mare-kernel/src/lua_env/watchdog.rs" = 1
 "crates/mare-kernel/src/plugins/lifecycle.rs" = 1

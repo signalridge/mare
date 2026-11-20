@@ -2,7 +2,6 @@
 //! cancellation, update forwarding, and the close-until-confirmed state.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -124,34 +123,10 @@ pub(super) async fn drain_prompt_forwarder(
     }
 }
 
-/// Outcome of one close attempt: `Ok` when every task and process tree confirmed its stop.
-pub(super) type CloseAttempt = Result<(), String>;
-
-/// Close a session until its stop is confirmed. The first attempt answers the client (success,
-/// or `stop_unconfirmed`); after an unconfirmed first attempt the session stays "closing" and
-/// is retried until a later attempt confirms, and only then is it released (`done`), so a
-/// later close, resume or list sees it as gone.
-pub(super) async fn close_until_confirmed<F, Fut>(
-    mut attempt: F,
-    answer: impl FnOnce(CloseAttempt),
-    done: impl FnOnce(),
-) where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = CloseAttempt>,
-{
-    let first = attempt().await;
-    let confirmed = first.is_ok();
-    answer(first);
-    if !confirmed {
-        // each attempt runs the full shutdown sequence, which already waits its grace periods
-        while attempt().await.is_err() {}
-    }
-    done();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mare_host::manager::close_until_confirmed;
     use serde_json::json;
 
     async fn push_text_event(log: &mare_kernel::EventLog, i: usize) {

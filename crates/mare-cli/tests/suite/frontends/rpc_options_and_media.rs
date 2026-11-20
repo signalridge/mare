@@ -401,12 +401,10 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
     }
     assert!(failures.is_empty(), "refusal failures:\n{}", failures.join("\n"));
 
-    let msgs = rpc.call_raw("session.messages", json!({}), |_| json!(null));
-    assert_eq!(
-        msgs["result"]["messages"],
-        json!([]),
-        "refused media prompts must not queue or record messages: {msgs}"
-    );
+    let sid =
+        rpc.call_raw("state.get", json!({}), |_| json!(null))["result"]["session_id"].as_str().unwrap().to_string();
+    let msgs = rpc.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null));
+    assert_eq!(msgs["result"]["data"], json!([]), "refused media prompts must not queue or record messages: {msgs}");
 
     let ok = rpc.call_raw("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
     assert!(ok.get("error").is_none(), "{ok}");

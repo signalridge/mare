@@ -174,6 +174,11 @@ function ui.detect_icons(caps) end
 --- gives "none").
 ---@return "truecolor"|"256"|"16"|"none"
 function ui.color_depth() end
+--- Recompute and apply the terminal color depth from `option` (or `mare.o.terminal.color`),
+--- environment variables, and probed capabilities, returning the active depth.
+---@param option? "auto"|"truecolor"|"256"|"16"|"none"
+---@return "truecolor"|"256"|"16"|"none"
+function ui.set_color_mode(option) end
 --- Interface-shell components the core draws its overlays with (SPEC §6.3.1). Lua describes, the
 --- core draws and caches: each method runs only when its input changes (an overlay opens, the
 --- selection or a tab changes, a search starts), never per typed filter character.
@@ -238,34 +243,22 @@ function ui.Logo:render(info) end
 function ui.Logo:compact(info) end
 ---@return string
 function ui.icon_set() end
----@param name "nerd"|"unicode"|"ascii"
-function ui.set_icons(name) end
----@param name "rounded"|"single"|"double"|"thick"|"hidden"
-function ui.set_border(name) end
---- Glyphs of the core-drawn spinners (`mare.o.spinner`): `frames` one per step, `still` the
---- marker under reduce_motion; nil restores the built-in braille / `•`. Read once here; the
---- render path only reads the theme.
----@param frames? string[]
----@param still? string
-function ui.set_spinner(frames, still) end
+--- Update interface-shell theme & glyph data (omitted fields stay unchanged; `glyphs = false`
+--- restores the built-in spinner glyphs).
+---@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean}}
+function ui.set_theme_data(opts) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
---- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
---- "truecolor"|"256"|"none", still } (`still`: reduce_motion — only the still frame of each
---- ui.Frames is drawn, so animation frames may be left out); asked again only when one of them
---- changes. The `ui` plugin sets it from `mare.o.working_indicator` (plugins/lua/ui/working.lua);
---- replace it to draw your own.
+--- to engage the core's generic U3 text fallback. info = { label, detail?, secs, hints = {…},
+--- color = "truecolor"|"256"|"16"|"none", still, stopping? } (`still`: reduce_motion — only the still
+--- frame of each ui.Frames is drawn; `stopping`: interrupted turn waiting for child stop).
+---@class mare.ui.Working
+---@field looks? table<string, table>
+---@field frames? table<string, table>
+---@field sweeps? table<string, table>
 ui.Working = {}
----@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean}
+---@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean, stopping?: boolean}
 ---@return mare.Node|nil
 function ui.Working:render(info) end
---- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph
---- overrides by key (bullet1/2/3, rule, quote, code_top, code_bottom, streaming, task_done,
---- task_todo, table_rule, note, tip, important, warning, caution) and code line numbers.
----@param opts {glyphs?: table<string, string>, code_line_numbers?: boolean}
-function ui.set_markdown(opts) end
---- Width of East Asian ambiguous characters (`mare.o.ambiwidth`, like Vim's `ambiwidth`).
----@param name "single"|"double"
-function ui.set_ambiwidth(name) end
 --- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
 --- placeholder; fitted into max_rows × max_cols cells (defaults 16 × 80).
 ---@param opts {resource?:table, fallback?:mare.Node, path?: string, bytes?: string, image_id?: integer, max_rows?: integer, max_cols?: integer}
@@ -428,7 +421,8 @@ function ui.editor(t) end
 function ui.questions(t) end
 ---@param title string
 ---@param node mare.Node
-function ui.overlay(title, node) end
+---@param opts? {context?: mare.KeyContext, cursor?: {row: integer, col: integer}}
+function ui.overlay(title, node, opts) end
 --- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
 --- title while open refreshes it in place (keeps the scroll position, follows the end).
 --- `opts.keys`: the view's own keys for its header, e.g. `{ { action = "agents.back", label =
@@ -447,12 +441,92 @@ function ui.transcript_title() end
 --- their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen.
 ---@param title? string
 function ui.transcript_close(title) end
+---@class mare.EditorPos
+---@field row integer 0-based line index
+---@field col integer 0-based UTF-8 byte offset on the line
+
+---@class mare.EditorRange
+---@field start mare.EditorPos
+---@field end mare.EditorPos
+
+---@class mare.EditorSelection
+---@field start mare.EditorPos
+---@field end mare.EditorPos
+---@field anchor mare.EditorPos
+---@field head mare.EditorPos
+---@field text? string
+
+---@class mare.EditorState
+---@field text string
+---@field cursor mare.EditorPos
+---@field selection mare.EditorSelection|nil
+---@field empty boolean
+---@field revision integer
+
+---@class mare.CompletionItem
+---@field label string
+---@field insert? string
+---@field detail? string
+---@field hint? string
+---@field icon? string
+---@field style? string
+---@field auto_execute? boolean
+---@field score? number
+---@field source? string
+---@field source_id? integer
+
+---@class mare.CompletionContext
+---@field token string
+---@field start integer
+---@field line_index integer
+---@field text string
+---@field force boolean
+
+---@class mare.CompletionSource
+---@field name string
+---@field triggers? string[]
+---@field complete fun(ctx: mare.CompletionContext): mare.CompletionItem[]|nil
+---@field enabled? boolean|fun(ctx: mare.CompletionContext): boolean
+---@field min_prefix? integer
+---@field score_offset? number
+---@field timeout_ms? integer
+
 --- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
 ---@param text string
 --- `prepend = true` restores before any newer draft. `images` contains attachment blocks in
 --- marker order; colliding image markers are remapped while preserving the newer draft.
 ---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 function ui.set_editor(text, opts) end
+---@return string
+function ui.get_editor() end
+---@return mare.EditorState
+function ui.editor_state() end
+---@return mare.EditorPos
+function ui.editor_cursor() end
+---@param row integer|mare.EditorPos
+---@param col? integer
+function ui.set_editor_cursor(row, col) end
+---@return mare.EditorSelection|nil
+function ui.editor_selection() end
+---@param anchor? mare.EditorPos|{anchor?: mare.EditorPos, head?: mare.EditorPos}
+---@param head? mare.EditorPos
+function ui.set_editor_selection(anchor, head) end
+---@param text string
+function ui.editor_insert(text) end
+---@param range? mare.EditorRange
+---@param text string
+function ui.editor_replace(range, text) end
+
+---@class mare.ui.completion
+ui.completion = {}
+---@param spec mare.CompletionSource
+---@return fun() release
+function ui.completion.register(spec) end
+---@param ev mare.CompletionContext
+---@return mare.CompletionItem[]
+function ui.completion.collect(ev) end
+---@return table[]
+function ui.completion.list() end
 --- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
 --- "expand_all" (the Ctrl+O compact/expanded view).
 ---@param name string
@@ -674,28 +748,14 @@ function ui.ToolCall:running(label) end
 ---@return boolean
 function ui.ToolCall:has_diff(node) end
 
----@class mare.ui.Status
----@field LEFT integer
----@field RIGHT integer
----@field sep string
-ui.Status = {}
----@param fn fun(self): mare.Node
----@param order? integer
----@param side? integer ui.Status.LEFT|ui.Status.RIGHT
----@return integer id
-function ui.Status:children_add(fn, order, side) end
----@param id integer
----@param side? integer
-function ui.Status:children_remove(id, side) end
----@return mare.Line left, mare.Line right
-function ui.Status:render() end
---- The spans one side (`self.LEFT` or `self.RIGHT`) of the status line draws now.
----@param side any
----@return mare.Span[]
-function ui.Status:children_redraw(side) end
---- Install the function that pushes the rendered status bar to the core (UI plugins).
----@param fn fun()
-function ui.Status.set_redraw(fn) end
+--- Register or update a status bar segment; returns a release function.
+---@param id string
+---@param spec {align?: "left"|"right", order?: number, keep?: boolean, render: fun(width: integer): mare.Node|nil}
+---@return fun() release
+function ui.status(id, spec) end
+--- Redraw one registered status segment (`id`) or all of them (`nil`).
+---@param id? string
+function ui.status_redraw(id) end
 
 ---@class mare.ui.Editor
 ---@field prompt string
@@ -704,6 +764,74 @@ function ui.Status.set_redraw(fn) end
 ---@field border mare.StyleName
 ui.Editor = {}
 function ui.Editor:apply() end
+
+---@class mare.ui.EditorChrome
+---@field prompt_style mare.Color
+---@field placeholder_style mare.Color
+ui.EditorChrome = {}
+---@param s {prompt: string, placeholder: string, border: mare.StyleName, shell: integer, working: boolean, empty: boolean}
+---@return {prompt?: string, prompt_style?: mare.Color, placeholder?: string, placeholder_style?: mare.Color, border?: mare.StyleName}|mare.Node|nil
+function ui.EditorChrome:render(s) end
+
+---@class mare.ui.NoticeCard
+---@field error_title string
+---@field warn_title string
+---@field success_title string
+---@field info_title string
+ui.NoticeCard = {}
+---@param p {text: string, level: string, icon: string, title: string, style: mare.StyleName, width: integer, is_first: boolean, max_rows: integer}
+---@return mare.Node|nil
+function ui.NoticeCard:render(p) end
+
+---@class mare.ui.CompletionPopup
+---@field border mare.StyleName
+---@field commands_title string
+---@field files_title string
+ui.CompletionPopup = {}
+---@param p {title: string, items: {label: string, detail?: string, hint?: string, icon?: string, style?: mare.StyleName}[], selected: integer, total: integer, width: integer, height: integer, commands: boolean}
+---@return mare.Node|nil
+function ui.CompletionPopup:render(p) end
+
+---@class mare.ui.WhichKey
+---@field border mare.StyleName
+---@field title_style mare.StyleName
+---@field key_style mare.StyleName
+---@field action_style mare.StyleName
+ui.WhichKey = {}
+---@param p {prefix: string, bindings: {key: string, action: string}[], width: integer}
+---@return mare.Node|nil
+function ui.WhichKey:render(p) end
+
+---@class mare.ui.HelpModal
+ui.HelpModal = {}
+---@param s {title: string, tabs: string[], tab: integer, searching: boolean}
+---@return table|nil
+function ui.HelpModal:frame(s) end
+
+---@class mare.ui.InfoModal
+---@field border mare.StyleName
+---@field title_style mare.StyleName
+---@field footer_style mare.StyleName
+ui.InfoModal = {}
+---@param s {title: string, total: integer, shown: integer, scroll: integer}
+---@return {title?: mare.Node|string, border?: mare.StyleName, footer_style?: mare.StyleName}|nil
+function ui.InfoModal:frame(s) end
+
+---@class mare.ui.InputModal
+---@field border mare.StyleName
+---@field title_style mare.StyleName
+ui.InputModal = {}
+---@param s {title: string, placeholder: string, secret: boolean}
+---@return {title?: mare.Node|string, border?: mare.StyleName}|nil
+function ui.InputModal:frame(s) end
+
+---@class mare.ui.SelectRow
+---@field header_style mare.StyleName
+---@field detail_style mare.StyleName
+ui.SelectRow = {}
+---@param item {label: string, detail?: string, header: boolean, selected: boolean, filter: string, index: integer}
+---@return mare.Node|nil
+function ui.SelectRow:render(item) end
 
 ---@class mare.ImageBlock
 ---@field type "image"
@@ -824,8 +952,33 @@ function ui.image_id() end
 ---@field order? string[] Ordered list of stacked region names.
 ---@field regions? table<string, mare.UiRegionOpts> Per-region overrides.
 
+---@class mare.TerminalProbeOpts
+---@field enabled? boolean Enable post-first-frame terminal capability probe (default `true`).
+---@field background? boolean Include OSC 11 background query in the terminal probe (default `true`).
+
+---@class mare.TerminalOpts
+---@field ambiwidth? "single"|"double" Width of East Asian ambiguous characters (`"single"` | `"double"`).
+---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).
+---@field probe? mare.TerminalProbeOpts Startup terminal probe controls.
+
+---@class mare.UiWorkingOpts
+---@field preset? string Working preset name (default `"combined"`).
+---@field glyph? string Glyph animation name (default `"swell"`).
+---@field label? string Label treatment (`"accent"|"shimmer"|"glint"|"foam"|"dots"`).
+---@field time? string Elapsed format (`"secs"|"codex"`).
+---@field elapsed? string Alias for `time`.
+---@field tokens? boolean|"on"|"off" Show detail/token count.
+---@field esc? boolean|"on"|"off" Show `"esc to interrupt"`.
+---@field sep? string `"dot"|"bullet"`.
+---@field tail? boolean|"off" Show trailing status details.
+---@field tools? string `"still"|"spin"`.
+---@field interval_ms? integer Custom animation interval in milliseconds.
+---@field frames? {frames: string[], ms?: integer, still?: string}
+---@field verbs? table<string, string>
+
 ---@class mare.UiOpts
 ---@field layout? string[]|mare.UiLayoutOpts Stacked region layout order and/or per-region overrides.
+---@field working? string|mare.UiWorkingOpts Working line appearance and verb overrides.
 
 --- Configure the stacked region layout (`ui.layout`). Errors on invalid region names, missing
 --- `editor`/`status`, duplicate regions, or invalid region options, keeping the previous layout.

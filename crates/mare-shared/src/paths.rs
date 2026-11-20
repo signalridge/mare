@@ -1,7 +1,7 @@
 //! Well-known directories. XDG-style on every platform (like pi / neovim):
 //! config `~/.config/mare`, state `~/.local/state/mare`, data `~/.local/share/mare`.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -104,6 +104,89 @@ pub fn expand(p: &str) -> PathBuf {
         return home();
     }
     PathBuf::from(p)
+}
+
+/// Resolve symlinks component-by-component and normalize `.` / `..` lexically, appending any
+/// nonexistent suffix components without failing and stripping `\\?\` via `dunce`.
+pub fn resolve_canonical_lexical(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> = std::collections::VecDeque::new();
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            other => pending.push_back(other.as_os_str().to_os_string()),
+        }
+    }
+    let mut hops = 0;
+    let mut missing = false;
+    while let Some(name) = pending.pop_front() {
+        if name == "." {
+            continue;
+        }
+        if name == ".." {
+            out.pop();
+            continue;
+        }
+        let cand = out.join(&name);
+        if missing {
+            out = cand;
+            continue;
+        }
+        match std::fs::symlink_metadata(&cand) {
+            Ok(m) if m.file_type().is_symlink() => {
+                hops += 1;
+                let Ok(target) = std::fs::read_link(&cand) else {
+                    out = cand;
+                    continue;
+                };
+                if hops > 40 {
+                    out = cand;
+                    continue;
+                }
+                let mut front: Vec<std::ffi::OsString> = vec![];
+                if target.is_absolute() {
+                    out = PathBuf::new();
+                    for c in target.components() {
+                        match c {
+                            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+                            other => front.push(other.as_os_str().to_os_string()),
+                        }
+                    }
+                } else {
+                    front.extend(target.components().map(|c| c.as_os_str().to_os_string()));
+                }
+                for f in front.into_iter().rev() {
+                    pending.push_front(f);
+                }
+            }
+            Ok(_) => out = cand,
+            Err(_) => {
+                missing = true;
+                out = cand;
+            }
+        }
+    }
+    dunce::canonicalize(&out).unwrap_or_else(|_| dunce::simplified(&out).to_path_buf())
+}
+
+fn is_wsl_mount_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
+    let mut bytes = rest.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+}
+
+/// Normalize a workspace root path for identity and trust-key comparisons: resolves symlinks and
+/// `.` / `..` even across missing suffixes, strips `\\?\`, and folds ASCII case on Windows and
+/// Linux WSL `/mnt/<drive>` mounts (Codex `path-utils` + `project_trust`).
+pub fn normalize_workspace_path(p: &Path) -> PathBuf {
+    let resolved = resolve_canonical_lexical(p);
+    if cfg!(windows) || (cfg!(target_os = "linux") && is_wsl_mount_path(&resolved)) {
+        PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase())
+    } else {
+        resolved
+    }
 }
 
 /// `rename(from, to)` that tolerates Windows' "file in use" errors (SPEC §2.2): an open file
@@ -375,5 +458,37 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0);
         assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn normalize_workspace_path_handles_missing_ancestors_symlinks_and_wsl_case() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let missing_via_real = normalize_workspace_path(&real.join("sub/../missing/leaf"));
+            let missing_via_link = normalize_workspace_path(&link.join("missing/leaf"));
+            assert_eq!(missing_via_real, missing_via_link);
+
+            // Standard POSIX paths preserve ASCII case.
+            let upper = normalize_workspace_path(&d.path().join("CaseDir"));
+            let lower = normalize_workspace_path(&d.path().join("casedir"));
+            assert_ne!(upper, lower);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // Linux WSL /mnt/<drive> paths normalize ASCII case when pointing to Windows mounts,
+            // while non-drive /mnt/<dir> names remain case-sensitive.
+            assert_eq!(
+                normalize_workspace_path(Path::new("/mnt/Z/Nonexistent-Ws/Sub/../Proj")),
+                PathBuf::from("/mnt/z/nonexistent-ws/proj")
+            );
+            assert_ne!(normalize_workspace_path(Path::new("/mnt/cc/UpperDir")), PathBuf::from("/mnt/cc/upperdir"));
+        }
     }
 }

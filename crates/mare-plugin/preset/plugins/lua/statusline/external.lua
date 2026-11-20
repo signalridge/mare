@@ -74,7 +74,7 @@ function M.setup(ctx, cfg, S)
 			end,
 		})
 		if cfg.command_replaces then
-			for _, id in ipairs({ "left", "right", "cost", "quota" }) do
+			for _, id in ipairs({ "left", "right" }) do
 				ctx.ui:status(id, { render = function() end })
 			end
 		end

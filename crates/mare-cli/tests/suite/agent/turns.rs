@@ -330,11 +330,13 @@ async fn ordinary_plugins_cannot_access_or_call_host_internal_apis() {
             r#"return { name = "probe_inject", inject = { "host_internal" }, apply = function(ctx)
                 local ok_s, err_s = pcall(function() ctx.host_internal:set_session_identity("forged") end)
                 local ok_l, err_l = pcall(function() return ctx.host_internal:request_lease() end)
-                mare._inject_probe = { ok_s = ok_s, err_s = tostring(err_s), ok_l = ok_l, err_l = tostring(err_l) }
+                local ok_q, err_q = pcall(function() return ctx.host_internal:run_query(function() return 1 end) end)
+                mare._inject_probe = { ok_s = ok_s, err_s = tostring(err_s), ok_l = ok_l, err_l = tostring(err_l), ok_q = ok_q, err_q = tostring(err_q) }
                 ctx:on("probe/call", function()
                     local ok1, err1 = pcall(function() return ctx.host_internal:request_lease() end)
                     local ok2, err2 = pcall(function() ctx.host_internal:set_session_identity("forged") end)
-                    mare._call_probe = { ok1 = ok1, err1 = tostring(err1), ok2 = ok2, err2 = tostring(err2) }
+                    local ok3, err3 = pcall(function() return ctx.host_internal:run_query(function() return 1 end) end)
+                    mare._call_probe = { ok1 = ok1, err1 = tostring(err1), ok2 = ok2, err2 = tostring(err2), ok3 = ok3, err3 = tostring(err3) }
                 end)
             end }"#,
         )
@@ -347,9 +349,9 @@ async fn ordinary_plugins_cannot_access_or_call_host_internal_apis() {
         assert!(!mare_lease, "ordinary plugin must not see mare.request_lease");
         assert!(!ctx_internal, "ordinary plugin must not receive ctx.host_internal without inject");
 
-        let (inj_ok_s, inj_err_s, inj_ok_l, inj_err_l): (bool, String, bool, String) = eval(
+        let (inj_ok_s, inj_err_s, inj_ok_l, inj_err_l, inj_ok_q, inj_err_q): (bool, String, bool, String, bool, String) = eval(
             &h,
-            "return mare._inject_probe.ok_s, mare._inject_probe.err_s, mare._inject_probe.ok_l, mare._inject_probe.err_l",
+            "return mare._inject_probe.ok_s, mare._inject_probe.err_s, mare._inject_probe.ok_l, mare._inject_probe.err_l, mare._inject_probe.ok_q, mare._inject_probe.err_q",
         )
         .await;
         assert!(
@@ -360,12 +362,16 @@ async fn ordinary_plugins_cannot_access_or_call_host_internal_apis() {
             !inj_ok_l && inj_err_l.contains("permission denied"),
             "ordinary plugin injecting host_internal must fail on request_lease: {inj_err_l}"
         );
+        assert!(
+            !inj_ok_q && inj_err_q.contains("permission denied"),
+            "ordinary plugin injecting host_internal must fail on run_query: {inj_err_q}"
+        );
 
         // Calling host-internal methods during later event dispatch under an ordinary plugin owner
         // also fails with permission denied.
         h.kernel.emit("probe/call", mlua::MultiValue::new()).await;
-        let (c_ok1, c_err1, c_ok2, c_err2): (bool, String, bool, String) =
-            eval(&h, "return mare._call_probe.ok1, mare._call_probe.err1, mare._call_probe.ok2, mare._call_probe.err2")
+        let (c_ok1, c_err1, c_ok2, c_err2, c_ok3, c_err3): (bool, String, bool, String, bool, String) =
+            eval(&h, "return mare._call_probe.ok1, mare._call_probe.err1, mare._call_probe.ok2, mare._call_probe.err2, mare._call_probe.ok3, mare._call_probe.err3")
                 .await;
         assert!(
             !c_ok1 && c_err1.contains("permission denied"),
@@ -374,6 +380,10 @@ async fn ordinary_plugins_cannot_access_or_call_host_internal_apis() {
         assert!(
             !c_ok2 && c_err2.contains("permission denied"),
             "expected permission denied for set_session_identity: {c_err2}"
+        );
+        assert!(
+            !c_ok3 && c_err3.contains("permission denied"),
+            "expected permission denied for run_query: {c_err3}"
         );
         h.shutdown().await;
     })

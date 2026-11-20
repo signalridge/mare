@@ -68,22 +68,96 @@ return function(ctx, cfg, defaults)
 		strike = true,
 		reverse = true,
 	}
-	local function styles(t)
-		assert(type(t) == "table", "theme styles must be a table")
+	local known_styles = {}
+	for k in pairs(defaults.palette(defaults.colors.dark)) do
+		known_styles[k] = true
+	end
+	local seen_diagnostics = {}
+	local function warn_once(msg)
+		if not seen_diagnostics[msg] then
+			seen_diagnostics[msg] = true
+			ctx.logger:warn(msg)
+		end
+	end
+	local function diag(strict, msg)
+		if strict then
+			error(msg, 0)
+		end
+		warn_once(msg)
+	end
+	local function is_reserved_style(name)
+		return type(name) == "string" and name:sub(1, 4) == "Mare" and not known_styles[name]
+	end
+	local function merge_style_into(combined, name, spec)
+		local cur = type(combined[name]) == "table" and copy(combined[name]) or {}
+		for k, v in pairs(spec) do
+			cur[k] = copy(v)
+		end
+		combined[name] = cur
+	end
+	local function sanitize_styles(t, source, allow_reserved, strict)
+		if type(t) ~= "table" then
+			diag(strict, source .. ": theme styles must be a table")
+			return {}
+		end
+		local out = {}
 		for name, s in pairs(t) do
-			assert(type(name) == "string" and name ~= "", "style name must be nonempty")
-			assert(type(s) == "table", "style must be a table")
-			for k, v in pairs(s) do
-				assert(style_keys[k], "unknown style field: " .. tostring(k))
-				assert(
-					(k == "fg" or k == "bg") and color(v) or (k ~= "fg" and k ~= "bg" and type(v) == "boolean"),
-					"invalid style field: " .. k
-				)
+			if type(name) ~= "string" or name == "" then
+				diag(strict, source .. ": style name must be a non-empty string")
+			elseif not allow_reserved and is_reserved_style(name) then
+				diag(strict, ("%s: unknown core style `%s` (`Mare*` prefix is reserved for core)"):format(source, name))
+			elseif not strict and type(s) == "string" then
+				if color(s) then
+					out[name] = { fg = s }
+				else
+					warn_once(("%s: invalid color `%s` for style `%s`"):format(source, tostring(s), name))
+				end
+			elseif type(s) ~= "table" then
+				diag(strict, ("%s: style `%s` must be a table"):format(source, name))
+			else
+				local cleaned, any = {}, false
+				for k, v in pairs(s) do
+					if not style_keys[k] then
+						diag(strict, ("%s: unknown field `%s` on style `%s`"):format(source, tostring(k), name))
+					elseif k == "fg" or k == "bg" then
+						if color(v) then
+							cleaned[k] = v
+							any = true
+						else
+							diag(strict, ("%s: invalid color `%s` on `%s.%s`"):format(source, tostring(v), name, k))
+						end
+					elseif type(v) == "boolean" then
+						cleaned[k] = v
+						any = true
+					else
+						diag(strict, ("%s: field `%s.%s` must be a boolean"):format(source, name, tostring(k)))
+					end
+				end
+				if any then
+					out[name] = cleaned
+				end
 			end
 		end
-		return copy(t)
+		return out
 	end
-	local function variant(t)
+	local function sanitize_palette(t, base, source, strict)
+		if type(t) ~= "table" then
+			diag(strict, source .. ": theme palette must be a table")
+			return {}
+		end
+		local out = {}
+		for k, v in pairs(t) do
+			if defaults.colors[base][k] == nil then
+				diag(strict, ("%s: unknown palette color `%s`"):format(source, tostring(k)))
+			elseif not color(v) then
+				diag(strict, ("%s: invalid color `%s` for palette `%s`"):format(source, tostring(v), tostring(k)))
+			else
+				out[k] = v
+			end
+		end
+		return out
+	end
+	local function variant(t, origin)
 		assert(type(t) == "table", "theme variant must be a table")
 		local base = t.base or "dark"
 		assert(base == "dark" or base == "light", "theme base must be dark or light")
@@ -92,20 +166,12 @@ return function(ctx, cfg, defaults)
 		if t.syntax then
 			mare.ui.syntax_theme(t.syntax, true)
 		end
+		local strict = origin ~= "user" and origin ~= "config"
 		if t.palette then
 			assert(type(t.palette) == "table", "theme palette must be a table")
-			for k, v in pairs(t.palette) do
-				assert(
-					(
-						defaults.colors[base][k] ~= nil
-						or (cfg.colors and cfg.colors[base] and cfg.colors[base][k] ~= nil)
-					) and color(v),
-					"invalid palette color: " .. tostring(k)
-				)
-			end
-			result.palette = merge(merge(defaults.colors[base], cfg.colors and cfg.colors[base]), t.palette)
+			result.palette = merge(defaults.colors[base], sanitize_palette(t.palette, base, "theme palette", strict))
 		else
-			result.styles = styles(t.styles or {})
+			result.styles = sanitize_styles(t.styles or {}, "theme styles", origin == "builtin", strict)
 		end
 		return result
 	end
@@ -131,11 +197,11 @@ return function(ctx, cfg, defaults)
 				assert(v.base == nil or v.base == mode, "variant base must match " .. mode)
 				v = copy(v)
 				v.base = mode
-				variants[mode] = variant(v)
+				variants[mode] = variant(v, origin)
 			end
 			assert(variants.dark and variants.light, "paired theme requires dark and light variants")
 		else
-			local v = variant(def)
+			local v = variant(def, origin)
 			variants[v.base] = v
 		end
 		return {
@@ -314,8 +380,32 @@ return function(ctx, cfg, defaults)
 		end
 		mare.ui.syntax_theme(v.syntax or (v.palette and defaults.syntax(v.palette)))
 		local combined = defaults.palette(defaults.colors[v.base])
+		local live_theme = mare.o and mare.o.theme
+		local user_theme = type(live_theme) == "table" and live_theme
+			or (type(mare.config.theme) == "table" and mare.config.theme or {})
+		local function user_palette_colors(base)
+			local tbl = user_theme.colors
+			if type(tbl) ~= "table" then
+				return {}
+			end
+			local flat, sub = {}, {}
+			for k, val in pairs(tbl) do
+				if k == "dark" or k == "light" then
+					if k == base and type(val) == "table" then
+						sub = sanitize_palette(val, base, "config.theme.colors." .. base)
+					end
+				else
+					flat[k] = val
+				end
+			end
+			return merge(sanitize_palette(flat, base, "config.theme.colors"), sub)
+		end
 		if v.palette then
 			local p = copy(v.palette)
+			if cfg.colors and cfg.colors[v.base] then
+				p = merge(p, sanitize_palette(cfg.colors[v.base], v.base, "theme-default.colors." .. v.base))
+			end
+			p = merge(p, user_palette_colors(v.base))
 			if background and cfg.blend_background then
 				p = defaults.blend(p, background, v.base, merge(defaults.ratios, cfg.ratios))
 			end
@@ -325,9 +415,13 @@ return function(ctx, cfg, defaults)
 				background = background,
 			})
 			p = (type(wf) == "table" and type(wf.palette) == "table" and wf.palette) or p
-			combined = merge(combined, defaults.palette(p))
+			for name, spec in pairs(defaults.palette(p)) do
+				merge_style_into(combined, name, spec)
+			end
 		else
-			combined = merge(combined, v.styles)
+			for name, spec in pairs(v.styles) do
+				merge_style_into(combined, name, spec)
+			end
 		end
 		local ordered = {}
 		for _, layer in pairs(layers) do
@@ -337,12 +431,27 @@ return function(ctx, cfg, defaults)
 			return a.seq < b.seq
 		end)
 		for _, layer in ipairs(ordered) do
-			combined = merge(combined, layer.styles)
+			for name, spec in pairs(layer.styles) do
+				merge_style_into(combined, name, spec)
+			end
 		end
-		for name, vv in pairs(mare.config.theme or {}) do
-			combined[name] = type(vv) == "string" and { fg = vv } or copy(vv)
+		local direct_user = {}
+		for name, vv in pairs(user_theme) do
+			if name ~= "colors" and name ~= "styles" then
+				direct_user[name] = vv
+			end
 		end
-		combined = merge(combined, mare.ui.style_overrides())
+		for name, spec in pairs(sanitize_styles(direct_user, "config.theme", false)) do
+			merge_style_into(combined, name, spec)
+		end
+		if user_theme.styles ~= nil then
+			for name, spec in pairs(sanitize_styles(user_theme.styles, "config.theme.styles", false)) do
+				merge_style_into(combined, name, spec)
+			end
+		end
+		for name, spec in pairs(mare.ui.style_overrides()) do
+			combined[name] = copy(spec)
+		end
 		for name in pairs(applied) do
 			if not combined[name] then
 				mare.ui.theme_style(name, {})
@@ -491,7 +600,7 @@ return function(ctx, cfg, defaults)
 		local old = layers[layer_id]
 		assert(not old or old.owner == owner, "override owned by another caller")
 		seq = seq + 1
-		local layer = { owner = owner, seq = seq, styles = styles(value) }
+		local layer = { owner = owner, seq = seq, styles = sanitize_styles(value, "theme override", false, true) }
 		layers[layer_id] = layer
 		apply()
 		local function remove()

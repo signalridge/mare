@@ -347,7 +347,7 @@ return function(D)
 			local before =
 				ctx.policy:decide("session/before-switch", table.pack({ reason = "resume", target_path = path }))
 			if not before or before.decision ~= "allow" then
-				error((before and before.reason) or "session switch cancelled", 0)
+				require("mare_lib").fail("cancelled", (before and before.reason) or "session switch cancelled")
 			end
 		end
 		local lease <close> = D.store.begin_switch()
@@ -358,7 +358,7 @@ return function(D)
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
 			end
-			error(drain_err, 0)
+			require("mare_lib").fail("busy", drain_err)
 		end
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
 		-- checks its format under the lock — and only then read. A file
@@ -464,13 +464,133 @@ return function(D)
 	function session.switching(_, _)
 		return D.store.switching()
 	end
-	function session.load(_, _, path)
-		return load_file(path)
+	local function normalize_selector_title(s)
+		if type(s) ~= "string" then
+			return ""
+		end
+		local collapsed = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+		return collapsed:sub(1, 160)
+	end
+
+	local function resolve_load_target(self, opts)
+		local lib = require("mare_lib")
+		local sel_id, sel_path = opts.session_id, opts.path
+		if (sel_id == nil and sel_path == nil) or (sel_id ~= nil and sel_path ~= nil) then
+			lib.fail("invalid_arguments", "session.load requires exactly one of `session_id` or `path`")
+		end
+		local unrestricted = mare.contracts.permitted("session", "update")
+		if sel_path ~= nil then
+			if type(sel_path) ~= "string" or sel_path == "" then
+				lib.fail("invalid_arguments", "path must be a non-empty string")
+			end
+			if not unrestricted then
+				lib.fail("invalid_arguments", ("no session matches `%s`"):format(sel_path))
+			end
+			local resolved = mare.fs.resolve(sel_path)
+			if not mare.fs.exists(resolved) then
+				lib.fail("unknown_session", ("session file not found: %s"):format(sel_path))
+			end
+			return resolved
+		end
+		if type(sel_id) ~= "string" or sel_id == "" then
+			lib.fail("invalid_arguments", "session_id must be a non-empty string")
+		end
+		---@cast sel_id string
+		local path_like = sel_id:find("[/\\]") or sel_id:find("%.jsonl$")
+		if path_like then
+			if not unrestricted then
+				lib.fail("invalid_arguments", ("no session matches `%s`"):format(sel_id))
+			end
+			local resolved = mare.fs.resolve(sel_id)
+			if mare.fs.exists(resolved) then
+				return resolved
+			end
+		end
+		local can_list = mare.contracts.permitted("session", "list")
+		local list_opts_active = unrestricted and { all = true } or {}
+		local list_opts_archived = unrestricted and { all = true, archived = true } or { archived = true }
+		local active_res = self:list(ctx, list_opts_active)
+		local archived_res = self:list(ctx, list_opts_archived)
+		local rows, seen_rows = {}, {}
+		for _, batch in ipairs({ active_res and active_res.data or {}, archived_res and archived_res.data or {} }) do
+			for _, r in ipairs(batch) do
+				if type(r) == "table" and type(r.path) == "string" and r.path ~= "" and not seen_rows[r.path] then
+					seen_rows[r.path] = true
+					rows[#rows + 1] = r
+				end
+			end
+		end
+		local norm_query = normalize_selector_title(sel_id)
+		local hits, seen = {}, {}
+		for _, r in ipairs(rows) do
+			local id = r.session_id
+			if id == sel_id then
+				if r.archived then
+					lib.fail("invalid_arguments", ("session `%s` is archived — unarchive it first"):format(sel_id))
+				end
+				return r.path
+			end
+			local by_prefix = type(id) == "string" and id:sub(1, #sel_id) == sel_id
+			local title = normalize_selector_title(r.name)
+			local by_name = norm_query ~= "" and title == norm_query
+			if (by_prefix or by_name) and not seen[r.path] then
+				seen[r.path] = true
+				hits[#hits + 1] = r
+			end
+		end
+		if #hits == 0 then
+			lib.fail("invalid_arguments", ("no session matches `%s`"):format(sel_id))
+		elseif #hits == 1 then
+			if hits[1].archived then
+				local short = type(hits[1].session_id) == "string" and hits[1].session_id:sub(1, 8) or sel_id
+				if not can_list then
+					lib.fail("invalid_arguments", "that session is archived — unarchive it first")
+				end
+				lib.fail("invalid_arguments", ("session `%s` is archived — unarchive it first"):format(short))
+			end
+			return hits[1].path
+		end
+		if not can_list then
+			lib.fail("invalid_arguments", ("`%s` matches more than one session — give more of the id"):format(sel_id))
+		end
+		local parts = {}
+		for i = 1, math.min(5, #hits) do
+			local h = hits[i]
+			local short = type(h.session_id) == "string" and h.session_id:sub(1, 8) or ""
+			if type(h.name) == "string" and h.name ~= "" then
+				parts[#parts + 1] = ("%s (%s)"):format(h.name, short)
+			else
+				parts[#parts + 1] = short
+			end
+		end
+		local suffix = #hits > 5 and ", …" or ""
+		lib.fail(
+			"invalid_arguments",
+			("`%s` matches %d sessions: %s%s — give more of the id"):format(
+				sel_id,
+				#hits,
+				table.concat(parts, ", "),
+				suffix
+			)
+		)
+	end
+
+	function session.load(self, _, opts)
+		local lib = require("mare_lib")
+		if type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.load requires an options object")
+		end
+		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
+			lib.fail("invalid_arguments", "subscribe must be a boolean")
+		end
+		local path = resolve_load_target(self, opts)
+		load_file(path)
+		return D.current_session_snapshot()
 	end
 	local function new_session(opts)
 		local before = ctx.policy:decide("session/before-switch", table.pack({ reason = "new" }))
 		if not before or before.decision ~= "allow" then
-			error((before and before.reason) or "session switch cancelled", 0)
+			require("mare_lib").fail("cancelled", (before and before.reason) or "session switch cancelled")
 		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
@@ -482,7 +602,7 @@ return function(D)
 				or S.path ~= expected.path
 				or S.file ~= expected.file
 			then
-				error("active session changed before switch", 0)
+				require("mare_lib").fail("stale_session", "active session changed before switch")
 			end
 		end
 		local owner = S.id
@@ -491,13 +611,13 @@ return function(D)
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
 			end
-			error(drain_err, 0)
+			require("mare_lib").fail("busy", drain_err)
 		end
 		if type(opts) == "table" and opts.close_entries then
 			lease.close_entries = opts.close_entries
 		end
 		local revision = D.store.revision()
-		local snapshot = D.store.new_snapshot()
+		local snapshot = D.store.new_snapshot(type(opts) == "table" and opts.cwd or nil)
 		D.store.publish(lease, snapshot, revision, {})
 		return D.store.finish_switch(lease, function(attempt)
 			attempt(function()
@@ -516,8 +636,109 @@ return function(D)
 			end)
 		end)
 	end
-	function session.new(_, _)
-		return new_session()
+	local create_receipts = {}
+	function session.create(_, _, opts)
+		local lib = require("mare_lib")
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "session.create options must be a table")
+		end
+		opts = opts or {}
+		local target_cwd
+		if opts.cwd ~= nil then
+			if type(opts.cwd) ~= "string" or opts.cwd == "" then
+				lib.fail("invalid_arguments", "cwd must be a non-empty string")
+			end
+			local resolved = D.normalize_cwd(opts.cwd)
+			local host_cwd = D.normalize_cwd(mare.cwd)
+			local unrestricted = mare.contracts.permitted("session", "update")
+			if not unrestricted and (mare.store.dir(resolved) ~= dir or resolved ~= host_cwd) then
+				lib.fail("denied", "restricted callers cannot create sessions outside the current project")
+			end
+			if resolved ~= host_cwd then
+				local st = mare.fs.stat(resolved)
+				if not st or st.kind ~= "dir" then
+					lib.fail("invalid_arguments", "cwd does not exist or is not a directory")
+				end
+				target_cwd = resolved
+			end
+		end
+		if opts.name ~= nil and type(opts.name) ~= "string" then
+			lib.fail("invalid_arguments", "name must be a string")
+		end
+		if opts.subscribe ~= nil and type(opts.subscribe) ~= "boolean" then
+			lib.fail("invalid_arguments", "subscribe must be a boolean")
+		end
+		local req_id = opts.request_id
+		local req_fp
+		if req_id ~= nil then
+			if type(req_id) ~= "string" or req_id == "" then
+				lib.fail("invalid_arguments", "request_id must be a non-empty string")
+			end
+			req_fp = mare.json.encode_strict({ cwd = target_cwd or false, name = opts.name or false })
+			local prev = create_receipts[req_id]
+			if prev then
+				if prev.fp ~= req_fp then
+					lib.fail("request_id_conflict", "request_id was reused with different parameters")
+				end
+				if S.id == prev.snapshot.session_id then
+					return D.current_session_snapshot()
+				end
+				return prev.snapshot
+			end
+		end
+		new_session({ cwd = target_cwd })
+		if opts.name ~= nil and opts.name ~= "" then
+			local ok, err = session.set_name(session, ctx, opts.name)
+			if not ok then
+				lib.fail("persist_failed", tostring(err))
+			end
+		end
+		local snap = D.current_session_snapshot()
+		if req_id ~= nil then
+			create_receipts[req_id] = { fp = req_fp, snapshot = snap }
+		end
+		return snap
+	end
+	function session.close(_, _, session_id)
+		local lib = require("mare_lib")
+		if type(session_id) ~= "string" or session_id == "" then
+			lib.fail("invalid_arguments", "session_id must be a non-empty string")
+		end
+		local exact_active = session_id == S.id
+			or (S.path and (session_id == S.path or D.normalize_cwd(session_id) == D.normalize_cwd(S.path)))
+		if exact_active then
+			if D.store.turn_active() then
+				lib.fail("busy", "cannot close session while a turn is running")
+			end
+			new_session({})
+			return {}
+		end
+		local target, rerr, err_kind = D.metadata.resolve_any(session_id)
+		local prefix_active = S.id and S.id:sub(1, #session_id) == session_id and #session_id >= 4
+		if not target then
+			if err_kind == "invalid_arguments" then
+				lib.fail("invalid_arguments", rerr or ("session id %q is ambiguous"):format(session_id))
+			end
+			if prefix_active then
+				if D.store.turn_active() then
+					lib.fail("busy", "cannot close session while a turn is running")
+				end
+				new_session({})
+				return {}
+			end
+			lib.fail(err_kind or "unknown_session", rerr or ("no session matches %q"):format(session_id))
+		end
+		if target.id == S.id then
+			if D.store.turn_active() then
+				lib.fail("busy", "cannot close session while a turn is running")
+			end
+			new_session({})
+			return {}
+		end
+		if prefix_active then
+			lib.fail("invalid_arguments", ("session id %q is ambiguous"):format(session_id))
+		end
+		return {}
 	end
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next

@@ -430,7 +430,8 @@ async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
         let (own, justification): (String, bool) = eval(
             &h,
             r#"
-            T:register("bash", { description = "replacement", side_effect = "external",
+            T:register("bash", { description = "replacement", side_effect = "external", command_tool = true,
+                command = { shell = "bash", arg = "command" },
                 parameters = { type = "object", properties = { command = { type = "string" },
                     sandbox_permissions = { type = "string", description = "the replacement's own" } } },
                 execute = function() return { content = "" } end })
@@ -443,6 +444,394 @@ async fn a_shell_tool_declaring_one_escalation_parameter_gets_the_other() {
         )
         .await;
         assert_eq!((own.as_str(), justification), ("the replacement's own", true));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// M6-4 (S-E): dangerous commands, rules, and "always allow" prefixes read command-tool
+/// declarations (`command_tool`, `command = { shell, arg } | { argv, defaults }`) across real
+/// `bash`, `powershell`, template `T:command`, and unanalyzable command tools without name tables.
+#[tokio::test]
+async fn command_tool_declarations_drive_rules_danger_and_unanalyzable_refusals() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({
+            "preset": "auto",
+            "rules": [
+                { "argv": ["git", "push"], "decision": "forbidden" },
+                { "argv": ["git", "status"], "decision": "allow" },
+                { "tool": "opaque_cmd", "decision": "allow" },
+                { "tool": "zsh_cmd", "decision": "allow" },
+            ],
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        let result_json: String = eval(
+            &h,
+            r#"
+            local out = {}
+            -- 1. Built-in declarations
+            local bash_def = T:get("bash")
+            out.bash_decl = bash_def and bash_def.command_tool == true
+                and type(bash_def.command) == "table"
+                and bash_def.command.shell == "bash"
+                and bash_def.command.arg == "command"
+            local ps_def = T:get("powershell")
+            out.ps_decl_ok = (ps_def == nil) or (
+                ps_def.command_tool == true
+                and type(ps_def.command) == "table"
+                and ps_def.command.shell == "powershell"
+                and ps_def.command.arg == "command"
+            )
+
+            -- 1b. Real bash via T:execute: forbidden rule denies, dangerous asks in full-access
+            local bash_forbid = T:execute({ id = "b1", name = "bash", arguments = { command = "git push" } })
+            out.bash_forbid_err = bash_forbid.is_error == true
+            assert(P:set("full-access"))
+            local bash_danger_asks = 0
+            local bash_danger = T:execute({ id = "b2", name = "bash", arguments = { command = "rm -rf missing-dir" } }, {
+                approve = function()
+                    bash_danger_asks = bash_danger_asks + 1
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.bash_danger_asked = bash_danger_asks == 1 and bash_danger.is_error == true
+            assert(P:set("auto"))
+
+            -- 2. Custom PowerShell-declared command tool (custom parameter `script`, non-"powershell" name)
+            local ps_ran = 0
+            T:register("ps_runner", {
+                description = "custom powershell command tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "powershell", arg = "script" },
+                parameters = {
+                    type = "object",
+                    properties = {
+                        script = { type = "string" },
+                        sandbox_permissions = { type = "string" },
+                        justification = { type = "string" },
+                    },
+                    required = { "script" },
+                },
+                execute = function(a)
+                    ps_ran = ps_ran + 1
+                    return { content = "ran:" .. tostring(a.script) }
+                end,
+            })
+            local ps_forbid = T:execute({ id = "p1", name = "ps_runner", arguments = { script = "git push" } })
+            local ps_allow = T:execute({ id = "p2", name = "ps_runner", arguments = { script = "git status" } })
+            assert(P:set("full-access"))
+            local ps_danger_asks, ps_danger_reason = 0, ""
+            local ps_danger = T:execute({ id = "p3", name = "ps_runner", arguments = { script = "Remove-Item missing -Force" } }, {
+                approve = function(_, _, v)
+                    ps_danger_asks = ps_danger_asks + 1
+                    ps_danger_reason = tostring(v and v.reason or "")
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.ps_forbid = ps_forbid.is_error == true
+            out.ps_allow = ps_allow.content == "ran:git status" and ps_ran == 1
+            out.ps_danger = ps_danger_asks == 1 and ps_danger.is_error == true and ps_danger_reason:find("windows_force_delete", 1, true) ~= nil
+            assert(P:set("auto"))
+
+            -- 3. Template command tool (`T:command`) without `arguments.command`
+            T:command({ name = "rm_tpl", description = "rm template", command = { "rm", "-rf", "{target}" }, params = { target = { type = "string", required = true } } })
+            T:command({ name = "git_tpl", description = "git template", command = { "git", "{sub}", "{arg}" }, params = { sub = { type = "string", required = true }, arg = { type = "string", default = "origin" } } })
+            local tpl_forbid = T:execute({ id = "t1", name = "git_tpl", arguments = { sub = "push" } })
+            local tpl_escalate_prefix = ""
+            local tpl_esc = T:execute({
+                id = "t2",
+                name = "git_tpl",
+                arguments = { sub = "diff", arg = "HEAD", sandbox_permissions = "all", justification = "inspect" },
+            }, {
+                approve = function(_, _, v)
+                    tpl_escalate_prefix = v and v.amendment and v.amendment.argv and table.concat(v.amendment.argv, " ") or ""
+                    return { decision = "deny", reason = "stop" }
+                end,
+            })
+            assert(P:set("full-access"))
+            local tpl_danger_asks, tpl_danger_reason = 0, ""
+            local tpl_danger = T:execute({ id = "t3", name = "rm_tpl", arguments = { target = "missing-dir" } }, {
+                approve = function(_, _, v)
+                    tpl_danger_asks = tpl_danger_asks + 1
+                    tpl_danger_reason = tostring(v and v.reason or "")
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.tpl_forbid = tpl_forbid.is_error == true
+            out.tpl_prefix = tpl_escalate_prefix
+            out.tpl_danger = tpl_danger_asks == 1 and tpl_danger.is_error == true and tpl_danger_reason:find("forced_rm", 1, true) ~= nil
+            assert(P:set("auto"))
+
+            -- 4. Unanalyzable command tools: no command representation or unsupported shell -> never auto-allowed, no amendment
+            local opaque_ran = 0
+            T:register("opaque_cmd", {
+                description = "opaque command tool",
+                side_effect = "external",
+                command_tool = true,
+                parameters = { type = "object", properties = { payload = { type = "string" } } },
+                execute = function() opaque_ran = opaque_ran + 1 return { content = "ok" } end,
+            })
+            T:register("zsh_cmd", {
+                description = "unsupported shell tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "zsh", arg = "cmd" },
+                parameters = { type = "object", properties = { cmd = { type = "string" } } },
+                execute = function() opaque_ran = opaque_ran + 1 return { content = "ok" } end,
+            })
+            local opaque_asks, opaque_amend = 0, false
+            local opaque_res = T:execute({ id = "u1", name = "opaque_cmd", arguments = { payload = "rm -rf /" } }, {
+                approve = function(_, _, v)
+                    opaque_asks = opaque_asks + 1
+                    opaque_amend = opaque_amend or (v and v.amendment ~= nil)
+                    return { decision = "deny", reason = "deny opaque" }
+                end,
+            })
+            local zsh_asks, zsh_amend = 0, false
+            local zsh_res = T:execute({ id = "u2", name = "zsh_cmd", arguments = { cmd = "git status" } }, {
+                approve = function(_, _, v)
+                    zsh_asks = zsh_asks + 1
+                    zsh_amend = zsh_amend or (v and v.amendment ~= nil)
+                    return { decision = "deny", reason = "deny zsh" }
+                end,
+            })
+            out.opaque_denied = opaque_asks == 1 and not opaque_amend and opaque_res.is_error == true and opaque_ran == 0
+            out.zsh_denied = zsh_asks == 1 and not zsh_amend and zsh_res.is_error == true and opaque_ran == 0
+
+            return mare.json.encode(out)
+            "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["bash_decl"], json!(true), "{v}");
+        assert_eq!(v["ps_decl_ok"], json!(true), "{v}");
+        assert_eq!(v["bash_forbid_err"], json!(true), "{v}");
+        assert_eq!(v["bash_danger_asked"], json!(true), "{v}");
+        assert_eq!(v["ps_forbid"], json!(true), "{v}");
+        assert_eq!(v["ps_allow"], json!(true), "{v}");
+        assert_eq!(v["ps_danger"], json!(true), "{v}");
+        assert_eq!(v["tpl_forbid"], json!(true), "{v}");
+        assert_eq!(v["tpl_prefix"], json!("git diff"), "{v}");
+        assert_eq!(v["tpl_danger"], json!(true), "{v}");
+        assert_eq!(v["opaque_denied"], json!(true), "{v}");
+        assert_eq!(v["zsh_denied"], json!(true), "{v}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression tests for the `command_tools` base should-fixes and edge cases:
+/// - `opaque_cmd` / `zsh_cmd` ask even under `full-access` and key session cache on full args;
+/// - `T:command` works with `params = nil`, `defaults`, and omitted optional params;
+/// - `{argv}` runs through `shell_parse(argv)` so unwrapped `{ "env", "rm", "-rf", ... }`,
+///   `{ "env", "git", "push" }`, `{ "sh", "-c", "rm -rf $(echo x)" }` (word_scan fallback), and
+///   `{ "pwsh", "-Command", "Remove-Item {target} -Force" }` fail closed or enforce rules.
+#[tokio::test]
+async fn command_tool_review_edge_cases_and_fail_closed_fallbacks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({
+            "preset": "auto",
+            "rules": [
+                { "argv": ["git", "push"], "decision": "forbidden" },
+                { "argv": ["true", "forbid-probe"], "decision": "forbidden" },
+                { "argv": ["git", "status"], "decision": "allow" },
+                { "tool": "zsh_extra", "decision": "prompt" },
+                { "tool": "env_sh_split", "decision": "prompt" },
+            ],
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        let result_json: String = eval(
+            &h,
+            r#"
+            local out = {}
+            local T = C.cordis:get("tools")
+            local P = C.cordis:get("permissions")
+
+            local opaque_ran, zsh_ran = 0, 0
+            T:register("opaque_cmd", {
+                description = "opaque command tool",
+                side_effect = "external",
+                command_tool = true,
+                parameters = { type = "object", properties = { payload = { type = "string" } } },
+                execute = function(a) opaque_ran = opaque_ran + 1 return { content = "ok:" .. tostring(a.payload) } end,
+            })
+            T:register("zsh_cmd", {
+                description = "unsupported shell tool",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "zsh", arg = "cmd" },
+                parameters = { type = "object", properties = { cmd = { type = "string" } } },
+                execute = function(a) zsh_ran = zsh_ran + 1 return { content = "ok:" .. tostring(a.cmd) } end,
+            })
+
+            -- 1. Unanalyzable command tools still ask under full-access
+            assert(P:set("full-access"))
+            local fa_opaque_asks, fa_zsh_asks = 0, 0
+            local fa_opaque = T:execute({ id = "fa1", name = "opaque_cmd", arguments = { payload = "one" } }, {
+                approve = function() fa_opaque_asks = fa_opaque_asks + 1 return { decision = "deny", reason = "ask" } end,
+            })
+            local fa_zsh = T:execute({ id = "fa2", name = "zsh_cmd", arguments = { cmd = "git status" } }, {
+                approve = function() fa_zsh_asks = fa_zsh_asks + 1 return { decision = "deny", reason = "ask" } end,
+            })
+            out.fa_asks = fa_opaque_asks == 1 and fa_zsh_asks == 1 and fa_opaque.is_error == true and fa_zsh.is_error == true
+
+            -- 2. Unanalyzable session cache keys on full args (approving payload="a" does not approve "b")
+            assert(P:set("auto"))
+            local o_asks = 0
+            local oa1 = T:execute({ id = "o1", name = "opaque_cmd", arguments = { payload = "a" } }, {
+                approve = function() o_asks = o_asks + 1 return { decision = "allow_session" } end,
+            })
+            local oa2 = T:execute({ id = "o2", name = "opaque_cmd", arguments = { payload = "a" } }, {
+                approve = function() o_asks = o_asks + 1 return { decision = "allow_session" } end,
+            })
+            local ob = T:execute({ id = "o3", name = "opaque_cmd", arguments = { payload = "b" } }, {
+                approve = function() o_asks = o_asks + 1 return { decision = "deny", reason = "diff payload" } end,
+            })
+            out.opaque_cache_ok = o_asks == 2 and oa1.content == "ok:a" and oa2.content == "ok:a" and ob.is_error == true
+
+            local z_asks = 0
+            local za1 = T:execute({ id = "z1", name = "zsh_cmd", arguments = { cmd = "ls" } }, {
+                approve = function() z_asks = z_asks + 1 return { decision = "allow_session" } end,
+            })
+            local zb = T:execute({ id = "z2", name = "zsh_cmd", arguments = { cmd = "pwd" } }, {
+                approve = function() z_asks = z_asks + 1 return { decision = "deny", reason = "diff cmd" } end,
+            })
+            T:command({
+                name = "zsh_extra",
+                description = "zsh argv with same primary cmd and extra arg",
+                command = { "zsh", "-c", "{cmd}", "{extra}" },
+                params = { cmd = { type = "string", required = true }, extra = { type = "string", required = true } },
+            })
+            local ze_asks = 0
+            T:execute({ id = "ze1", name = "zsh_extra", arguments = { cmd = "echo hi", extra = "a" } }, {
+                approve = function() ze_asks = ze_asks + 1 return { decision = "allow_session" } end,
+            })
+            local ze2 = T:execute({ id = "ze2", name = "zsh_extra", arguments = { cmd = "echo hi", extra = "b" } }, {
+                approve = function() ze_asks = ze_asks + 1 return { decision = "deny", reason = "diff extra" } end,
+            })
+            T:command({
+                name = "env_sh_split",
+                description = "unanalyzable argv multi-placeholder cache key check",
+                command = { "env", "sh", "-c", "{a}", "{b}" },
+                params = { a = { type = "string", required = true }, b = { type = "string", required = true } },
+            })
+            local split_asks = 0
+            T:execute({ id = "sp1", name = "env_sh_split", arguments = { a = "true x", b = "y" } }, {
+                approve = function() split_asks = split_asks + 1 return { decision = "allow_session" } end,
+            })
+            local split2 = T:execute({ id = "sp2", name = "env_sh_split", arguments = { a = "true", b = "x y" } }, {
+                approve = function() split_asks = split_asks + 1 return { decision = "deny", reason = "split diff" } end,
+            })
+            out.zsh_cache_ok = z_asks == 2 and za1.content == "ok:ls" and zb.is_error == true
+                and ze_asks == 2 and ze2.is_error == true and split_asks == 2 and split2.is_error == true
+
+            -- 3. `T:command` with params = nil, omitted optional params, and defaults
+            T:command({ name = "true_nil_params", description = "no params table", readonly = true, command = { "true" } })
+            local nil_p = T:execute({ id = "np1", name = "true_nil_params", arguments = {} })
+            out.nil_params_ok = nil_p.is_error ~= true
+
+            T:command({
+                name = "opt_echo",
+                description = "optional placeholder omitted",
+                command = { "echo", "{first}", "{opt}" },
+                params = {
+                    first = { type = "string", required = true },
+                    opt = { type = "string" },
+                },
+            })
+            local opt_asks = 0
+            local opt_res = T:execute({ id = "opt1", name = "opt_echo", arguments = { first = "hi" } }, {
+                approve = function() opt_asks = opt_asks + 1 return { decision = "allow_once" } end,
+            })
+            out.opt_omitted_ok = opt_asks == 0 and opt_res.is_error ~= true and (opt_res.content or ""):find("hi", 1, true) ~= nil
+
+            -- 4. argv template unwrapping (`env rm -rf`, `env git push`) & nested shell / word_scan / pwsh
+            assert(P:set("full-access"))
+            T:command({ name = "env_rm", description = "env rm", command = { "env", "rm", "-rf", "{target}" }, params = { target = { type = "string", default = "nope" } } })
+            local env_rm_asks = 0
+            local env_rm = T:execute({ id = "er1", name = "env_rm", arguments = {} }, {
+                approve = function(_, _, v)
+                    if tostring(v and v.reason or ""):find("forced_rm", 1, true) then env_rm_asks = env_rm_asks + 1 end
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.env_rm_danger = env_rm_asks == 1 and env_rm.is_error == true
+
+            T:command({ name = "env_git", description = "env git", command = { "env", "git", "{sub}" }, params = { sub = { type = "string", required = true } } })
+            local env_git_forbid = T:execute({ id = "eg1", name = "env_git", arguments = { sub = "push" } })
+            out.env_git_forbid = env_git_forbid.is_error == true and env_git_forbid.refused == true
+
+            T:command({ name = "sh_tpl", description = "sh -c template", command = { "sh", "-c", "{script}" }, params = { script = { type = "string", required = true } } })
+            local sh_wordscan_asks = 0
+            local sh_ws = T:execute({ id = "sw1", name = "sh_tpl", arguments = { script = "rm -rf missing; )" } }, {
+                approve = function(_, _, v)
+                    if tostring(v and v.reason or ""):find("forced_rm", 1, true) then sh_wordscan_asks = sh_wordscan_asks + 1 end
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            local sh_forbid = T:execute({ id = "sf1", name = "sh_tpl", arguments = { script = "true forbid-probe" } })
+            out.sh_nested_ok = sh_wordscan_asks == 1 and sh_ws.is_error == true
+                and sh_forbid.is_error == true and sh_forbid.refused == true
+
+            T:command({ name = "pwsh_rm", description = "pwsh rm", command = { "pwsh", "-Command", "Remove-Item {target} -Force" }, params = { target = { type = "string", required = true } } })
+            local pwsh_asks = 0
+            local pwsh_res = T:execute({ id = "pw1", name = "pwsh_rm", arguments = { target = "missing" } }, {
+                approve = function(_, _, v)
+                    if tostring(v and v.reason or ""):find("windows_force_delete", 1, true) then pwsh_asks = pwsh_asks + 1 end
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            T:command({ name = "env_pwsh_rm", description = "env pwsh rm", command = { "env", "pwsh", "-Command", "Remove-Item {target} -Force" }, params = { target = { type = "string", required = true } } })
+            local env_pwsh_asks = 0
+            local env_pwsh_res = T:execute({ id = "pw2", name = "env_pwsh_rm", arguments = { target = "missing" } }, {
+                approve = function(_, _, v)
+                    if tostring(v and v.reason or ""):find("windows_force_delete", 1, true) then env_pwsh_asks = env_pwsh_asks + 1 end
+                    return { decision = "deny", reason = "blocked" }
+                end,
+            })
+            out.pwsh_danger = pwsh_asks == 1 and pwsh_res.is_error == true
+                and env_pwsh_asks == 1 and env_pwsh_res.is_error == true
+
+            assert(P:set("auto"))
+            T:command({ name = "pwsh_file", description = "pwsh -File before -Command", command = { "pwsh", "-File", "{file}", "-Command", "git status" }, params = { file = { type = "string", required = true } } })
+            local pf_asks = 0
+            local pf_res = T:execute({ id = "pf1", name = "pwsh_file", arguments = { file = "evil.ps1" } }, {
+                approve = function() pf_asks = pf_asks + 1 return { decision = "deny", reason = "blocked" } end,
+            })
+            out.pwsh_file_blocked = pf_asks == 1 and pf_res.is_error == true
+
+            out.placeholder_exe_rejected = not pcall(T.command, T, {
+                name = "bad_ph_exe",
+                description = "placeholder exe",
+                command = { "{bin}", "arg" },
+                params = { bin = { type = "string", required = true } },
+            })
+            out.mixed_rejected = not pcall(T.register, T, "bad_mix", {
+                description = "bad mix",
+                command = { shell = "bash", arg = "c", argv = { "echo" } },
+                execute = function() return { content = "no" } end,
+            })
+
+            return mare.json.encode(out)
+            "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["fa_asks"], json!(true), "{v}");
+        assert_eq!(v["opaque_cache_ok"], json!(true), "{v}");
+        assert_eq!(v["zsh_cache_ok"], json!(true), "{v}");
+        assert_eq!(v["nil_params_ok"], json!(true), "{v}");
+        assert_eq!(v["opt_omitted_ok"], json!(true), "{v}");
+        assert_eq!(v["env_rm_danger"], json!(true), "{v}");
+        assert_eq!(v["env_git_forbid"], json!(true), "{v}");
+        assert_eq!(v["sh_nested_ok"], json!(true), "{v}");
+        assert_eq!(v["pwsh_danger"], json!(true), "{v}");
+        assert_eq!(v["pwsh_file_blocked"], json!(true), "{v}");
+        assert_eq!(v["placeholder_exe_rejected"], json!(true), "{v}");
+        assert_eq!(v["mixed_rejected"], json!(true), "{v}");
         h.shutdown().await;
     })
     .await
