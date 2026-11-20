@@ -20,12 +20,13 @@ pub(super) async fn inbound_message(
     conn: &Rc<Conn>,
     mp: proto::PeerMessageParams,
 ) -> Result<proto::PeerMessageResult, (&'static str, String)> {
-    let host = conn.host.clone();
-    let session_cancel = host.session_cancel_token();
     // invalid fields are refused, never treated as a normal message
     if mp.text.trim().is_empty() {
         return Err(("invalid_arguments", "`text` must not be empty".into()));
     }
+    let (rt, _) = resolve_session_target(conn, None, None).await.map_err(error_pair)?;
+    let host = rt.host.clone();
+    let session_cancel = host.session_cancel_token();
     let (name, pid, initial_session) = if conn.is_owner() {
         // the session's own stdio frontend
         ("rpc".to_string(), None, None)
@@ -219,6 +220,7 @@ fn masked(err: impl std::fmt::Display) -> String {
     tracing::warn!(target: "mare::rpc", "peer message delivery failed: {err}");
     "internal error (details are in the log)".to_string()
 }
+
 
 #[cfg(test)]
 mod tests {

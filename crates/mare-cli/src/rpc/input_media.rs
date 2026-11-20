@@ -149,20 +149,24 @@ fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> boo
     }
 }
 
-async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
+async fn read_policy_image(
+    conn: &Conn,
+    host: &Host,
+    raw_path: &str,
+) -> Result<mare_binding::image::Encoded, proto::RpcError> {
     if !conn.is_owner() {
         return Err(rpc_err(
             proto::ErrorCode::InvalidArguments,
             "peer connections cannot attach image paths; pass inline base64 `data` instead",
         ));
     }
-    let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
+    let unresolved = mare_binding::fs::resolve_path(&host.cwd, raw_path);
     let path = mare_binding::fs::normalize_lexical(&unresolved);
-    let policy = check_permissions_read(&conn.host, &path).await?;
-    mare_binding::fs::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
+    let policy = check_permissions_read(host, &path).await?;
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &path, &host.cwd)
         .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
 
-    let cwd = conn.host.cwd.clone();
+    let cwd = host.cwd.clone();
     let path_for_open = unresolved.clone();
     let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
         .await
@@ -178,7 +182,7 @@ async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::
             format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
         ));
     }
-    mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
+    mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &host.cwd)
         .map_err(|m| proto::RpcError::coded("invalid_arguments", m))?;
     let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
         rpc_err(proto::ErrorCode::InvalidArguments, format!("cannot re-verify opened image path `{raw_path}`: {e}"))
@@ -246,6 +250,7 @@ fn mention_block(path: &str, name: Option<&str>, mime: Option<&str>) -> J {
 /// with a structured unsupported error when no capable backend/model exists.
 pub(super) async fn build_ordered_input(
     conn: &Conn,
+    host: &Host,
     text: &str,
     list: &[proto::Attachment],
     content: &[proto::ContentPart],
@@ -284,7 +289,7 @@ pub(super) async fn build_ordered_input(
             return Err(rpc_err(proto::ErrorCode::InvalidArguments, "attachment requires `path`, `data`, or `url`"));
         };
         if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(std::path::Path::new(p)) {
-            let img = read_policy_image(conn, p).await?;
+            let img = read_policy_image(conn, host, p).await?;
             let block = json!({ "type": "image", "data": img.data, "mime": img.mime });
             images.push(block.clone());
             blocks.push(block);
@@ -313,7 +318,7 @@ pub(super) async fn build_ordered_input(
                         "mime": mime.clone().unwrap_or_else(|| "image/png".into()),
                     })
                 } else if let Some(p) = path {
-                    let img = read_policy_image(conn, p).await?;
+                    let img = read_policy_image(conn, host, p).await?;
                     json!({ "type": "image", "data": img.data, "mime": img.mime })
                 } else if let Some(u) = url {
                     image_block_from_url(u)?
@@ -336,11 +341,12 @@ pub(super) async fn build_ordered_input(
 
 pub(super) async fn build_input_opts(
     conn: &Conn,
+    host: &Host,
     text: &str,
     attachments: &[proto::Attachment],
     content: &[proto::ContentPart],
 ) -> Result<J, proto::RpcError> {
-    let (blocks, images) = build_ordered_input(conn, text, attachments, content).await?;
+    let (blocks, images) = build_ordered_input(conn, host, text, attachments, content).await?;
     let mut opts = json!({
         "images": images,
         "source": if conn.is_owner() { "rpc" } else { "peer" },
@@ -353,20 +359,20 @@ pub(super) async fn build_input_opts(
 
 pub(super) async fn dispatch_queue_input(
     conn: &Conn,
-    host: &Host,
     p: &Option<J>,
     steer: bool,
 ) -> Result<J, proto::RpcError> {
     let invalid = |msg: String| rpc_err(proto::ErrorCode::InvalidArguments, msg);
     let qp: proto::QueueInputParams = params_req(p).map_err(invalid)?;
-    resolve_session_target(conn, qp.session_id.as_deref(), None).await?;
+    let (rt, _) = resolve_session_target(conn, qp.session_id.as_deref(), None).await?;
+    let host = &rt.host;
     let cancel = super::request_cancel();
     let session_cancel = host.session_cancel_token();
     let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
     if op_cancel.is_cancelled() {
         return Err(rpc_err(proto::ErrorCode::Cancelled, "cancelled"));
     }
-    let opts = build_input_opts(conn, &qp.text, &qp.attachments, &qp.content).await?;
+    let opts = build_input_opts(conn, host, &qp.text, &qp.attachments, &qp.content).await?;
     let res = if steer {
         host.steer_with_cancel(&qp.text, opts, op_cancel.clone()).await
     } else {

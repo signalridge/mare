@@ -71,8 +71,9 @@ pub(super) async fn reload_settled(
     if RELOAD_EXEMPT.contains(&method) {
         return Ok(());
     }
+    let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
     tokio::select! {
-        _ = conn.host.kernel.reload_barrier() => Ok(()),
+        _ = host.kernel.reload_barrier() => Ok(()),
         _ = cancel.cancelled() => Err(proto::RpcError::coded("cancelled", "request cancelled")),
     }
 }

@@ -6,8 +6,8 @@
 use super::*;
 
 /// The `rpc` host plugin's service, once the tree is booted.
-fn rpc_service(conn: &Conn) -> Option<Table> {
-    match conn.host.kernel.service("rpc") {
+fn rpc_service(host: &Host) -> Option<Table> {
+    match host.kernel.service("rpc") {
         Some(mlua::Value::Table(t)) => Some(t),
         _ => None,
     }
@@ -15,9 +15,8 @@ fn rpc_service(conn: &Conn) -> Option<Table> {
 
 /// `svc[m](svc, ...)`: the service is cordis's traceable proxy, whose methods are callable tables;
 /// settle any returned Cordis Future so disconnect awaits async effect cleanups.
-fn invoker(conn: &Conn) -> mlua::Result<Function> {
-    conn.host
-        .lua()
+fn invoker(host: &Host) -> mlua::Result<Function> {
+    host.lua()
         .load(
             r#"local svc, m = ...
 local r = svc[m](svc, select(3, ...))
@@ -29,49 +28,60 @@ return r"#,
         .into_function()
 }
 
-struct ConnRemote(std::rc::Weak<Conn>);
+struct ConnRemote {
+    conn: std::rc::Weak<Conn>,
+    host: std::sync::Weak<Host>,
+}
 
 impl mare_kernel::RemoteChannel for ConnRemote {
     fn revoked(&self, event: &str) -> Option<String> {
-        let conn = self.0.upgrade()?;
+        let conn = self.conn.upgrade()?;
         if conn.is_owner() {
             return None;
         }
-        if !super::services::permits(&conn, "hooks", "subscribe") {
+        let fallback = conn.rpc.anchor_host();
+        let host = self.host.upgrade();
+        let host = host.as_deref().or(fallback.as_deref()).unwrap_or(&conn.host);
+        if !super::services::permits_on(&conn, host, "hooks", "subscribe") {
             return Some("hooks.subscribe is no longer granted to this peer".into());
         }
-        if !conn.host.kernel.is_public_declared_event(event) {
+        if !host.kernel.is_public_declared_event(event) {
             return Some("the event is no longer public".into());
         }
         None
     }
 
     fn callbacks_active(&self) -> bool {
-        self.0.upgrade().is_some_and(|conn| conn.caps.borrow().callbacks)
+        self.conn.upgrade().is_some_and(|conn| conn.caps.borrow().callbacks)
     }
 
     fn subscribe_refused(&self, event: &str) -> Option<String> {
-        let conn = self.0.upgrade()?;
-        if conn.host.kernel.is_spi_event(event) {
+        let conn = self.conn.upgrade()?;
+        let fallback = conn.rpc.anchor_host();
+        let host = self.host.upgrade();
+        let host = host.as_deref().or(fallback.as_deref()).unwrap_or(&conn.host);
+        if host.kernel.is_spi_event(event) {
             return Some(format!("`{event}` is `expose = \"spi\"` and cannot be subscribed remotely"));
         }
-        if !conn.is_owner() && !conn.host.kernel.is_public_declared_event(event) {
+        if !conn.is_owner() && !host.kernel.is_public_declared_event(event) {
             return Some(format!("not a public event for a peer hook: {event}"));
         }
         None
     }
 }
 
-/// On the tree: the connection's fiber and its remote-hook probe. No-op on the Rust engine.
-pub(super) async fn connect(conn: &Rc<Conn>) {
-    let kernel = &conn.host.kernel;
-    kernel.set_remote_channel(conn.ctx_id, Some(Rc::new(ConnRemote(Rc::downgrade(conn)))));
-    if let Some(rpc) = rpc_service(conn)
-        && let Ok(invoke) = invoker(conn)
+/// On the tree: the connection's fiber and its remote-hook probe on `host`. No-op on the Rust engine.
+pub(super) async fn connect_host(conn: &Rc<Conn>, _session_id: &str, host: &Arc<Host>, ctx_id: u64) {
+    let kernel = &host.kernel;
+    kernel.set_remote_channel(ctx_id, Some(Rc::new(ConnRemote { conn: Rc::downgrade(conn), host: Arc::downgrade(host) })));
+    if let Some(rpc) = rpc_service(host)
+        && let Ok(invoke) = invoker(host)
     {
-        match invoke.call_async::<mlua::Value>((rpc, "connect", conn.ctx_id)).await {
+        match invoke.call_async::<mlua::Value>((rpc, "connect", ctx_id)).await {
             Ok(mlua::Value::Table(fiber)) => {
-                if let Ok(uid) = fiber.get::<u64>("uid") {
+                if conn.fiber_uid.get().is_none()
+                    && let Ok(uid) = fiber.get::<u64>("uid")
+                {
                     conn.fiber_uid.set(Some(uid));
                 }
             }
@@ -81,32 +91,30 @@ pub(super) async fn connect(conn: &Rc<Conn>) {
     }
 }
 
-/// The connection is gone: its fiber (and every hook on it) and its probe.
-pub(super) async fn disconnect(conn: &Rc<Conn>) {
-    if let Some(rpc) = rpc_service(conn)
-        && let Ok(invoke) = invoker(conn)
-        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "disconnect", conn.ctx_id)).await
+/// The connection is gone from `host`: dispose its fiber (and every hook on it) and its probe.
+pub(super) async fn disconnect_host(host: &Arc<Host>, ctx_id: u64) {
+    if let Some(rpc) = rpc_service(host)
+        && let Ok(invoke) = invoker(host)
+        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "disconnect", ctx_id)).await
     {
         tracing::warn!("rpc connection fiber dispose: {error}");
     }
-    conn.host.kernel.set_remote_channel(conn.ctx_id, None);
+    host.kernel.set_remote_channel(ctx_id, None);
 }
 
-/// The connection fiber's cordis ctx on the tree (`rpc:context(id)`), or None (the Rust engine,
-/// or the connection is closed). Calling a service with it makes the connection the caller; what a
-/// call registers is an effect of the connection's fiber, withdrawn when the connection ends.
-pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
-    let rpc = rpc_service(conn)?;
-    match invoker(conn).ok()?.call::<mlua::Value>((rpc, "context", conn.ctx_id)) {
+/// The connection fiber's cordis ctx on `host` (`rpc:context(id)`), or None.
+pub(super) fn connection_ctx_on(host: &Host, ctx_id: u64) -> Option<mlua::Value> {
+    let rpc = rpc_service(host)?;
+    match invoker(host).ok()?.call::<mlua::Value>((rpc, "context", ctx_id)) {
         Ok(mlua::Value::Nil) | Err(_) => None,
         Ok(ctx) => Some(ctx),
     }
 }
 
-/// [`connection_ctx`] as the table a host registration takes (`Kernel::host_on` / `host_voter`):
+/// [`connection_ctx_on`] as the table a host registration takes (`Kernel::host_on` / `host_voter`):
 /// an error once the connection is closed.
-pub(super) fn connection_table(conn: &Rc<Conn>) -> mlua::Result<Table> {
-    connection_ctx(conn)
+pub(super) fn connection_table_on(host: &Host, ctx_id: u64) -> mlua::Result<Table> {
+    connection_ctx_on(host, ctx_id)
         .and_then(|v| v.as_table().cloned())
         .ok_or_else(|| mlua::Error::runtime("the connection is closed"))
 }
@@ -121,20 +129,19 @@ pub(super) fn release_fn(lua: &mlua::Lua, release: mlua::Value) -> mlua::Result<
     }
 }
 
-/// `name:method(...)` as the connection: the service is read through the connection's fiber
-/// (`ctx:get(name)`), so a mare.Service method's caller (`self.ctx`) is the connection and what it
-/// registers is withdrawn with the connection (CK-3). An error off the tree, after the connection
-/// closed, or while the service is down.
-pub(super) async fn connection_call<R: mlua::FromLuaMulti>(
-    conn: &Rc<Conn>,
+/// `name:method(...)` as the connection on `host`: the service is read through the connection's fiber.
+pub(super) async fn connection_call_on<R: mlua::FromLuaMulti>(
+    host: &Host,
+    ctx_id: u64,
     name: &str,
     method: &str,
     args: impl mlua::IntoLuaMulti,
 ) -> mlua::Result<R> {
     let unavailable = || mlua::Error::runtime(format!("service `{name}` is not available"));
-    let ctx = connection_ctx(conn).ok_or_else(unavailable)?;
+    let ctx = connection_ctx_on(host, ctx_id).ok_or_else(unavailable)?;
+    // compiled once per VM; a traced method is a callable table, so the call is made in Lua
     const KEY: &str = "mare.rpc_connection_call";
-    let lua = conn.host.lua();
+    let lua = host.lua();
     let call: Function = match lua.named_registry_value::<Function>(KEY) {
         Ok(f) => f,
         Err(_) => {
@@ -157,20 +164,19 @@ if service == nil then error(("service `%s` is not available"):format(name), 0) 
 return service[method](service, select(4, ...))
 "#;
 
-/// `services.register` on the tree: `rpc:provide(...)` from the connection's fiber, returning the
-/// provision's disposer (released with [`mare_kernel::release_disposer`]). Async: the service's
-/// fiber is started and waited for (a refused admission is this error).
-pub(super) async fn provide(
-    conn: &Rc<Conn>,
+/// `services.register` on the tree for `host`/`ctx_id`.
+pub(super) async fn provide_on(
+    host: &Host,
+    ctx_id: u64,
     name: &str,
     implementation: mlua::Value,
     options: Table,
 ) -> mlua::Result<mlua::Value> {
-    let rpc = rpc_service(conn).ok_or_else(|| mlua::Error::runtime("the rpc host plugin is not running"))?;
+    let rpc = rpc_service(host).ok_or_else(|| mlua::Error::runtime("the rpc host plugin is not running"))?;
     mare_shared::lua::call_async(
-        conn.host.lua(),
-        &invoker(conn)?,
-        (rpc, "provide", conn.ctx_id, name.to_string(), implementation, options),
+        host.lua(),
+        &invoker(host)?,
+        (rpc, "provide", ctx_id, name.to_string(), implementation, options),
     )
     .await
 }

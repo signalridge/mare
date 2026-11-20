@@ -22,28 +22,29 @@ fn run_test_prompt_spawned_hook(cancel: &tokio_util::sync::CancellationToken) {
     }
 }
 
-pub(super) async fn handle_prompt_try(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
+pub(super) async fn handle_prompt_try(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     let internal = super::failure;
     let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
     if pp.expected_epoch.as_deref().is_some_and(|e| e.trim().is_empty()) {
         return Err(invalid("expected_epoch must not be empty".into()));
     }
+    let (rt, current) = match require_session_target(conn, &pp.session_id, pp.expected_epoch.as_deref()).await {
+        Ok(pair) => pair,
+        Err(e) if e.error_code() == Some("stale_session") => {
+            return Ok(serde_json::to_value(proto::TryPromptResult::Stale).unwrap_or(J::Null));
+        }
+        Err(e) => return Err(e),
+    };
+    let host = &rt.host;
     if conn.is_owner() && !host.supports_abort_turn() {
         return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
     }
     if conn.output_lost.get() {
         return Err(rpc_err(proto::ErrorCode::Internal, "RPC output disconnected"));
     }
-    let current = SessionIdentity::current(host).await;
-    let matches_id = current.as_ref().map(|c| c.id.as_str()) == Some(pp.session_id.as_str());
-    let matches_epoch =
-        pp.expected_epoch.as_deref().is_none_or(|exp| current.as_ref().map(|c| c.session_epoch.as_str()) == Some(exp));
-    if !matches_id || !matches_epoch {
-        return Ok(serde_json::to_value(proto::TryPromptResult::Stale).unwrap_or(J::Null));
-    }
-    let internal_gen = current.as_ref().and_then(|c| c.generation.clone()).unwrap_or_default();
-    let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[]).await?;
+    let internal_gen = current.generation.clone().unwrap_or_default();
+    let (blocks, images) = build_ordered_input(conn, host, &pp.text, &pp.attachments, &[]).await?;
     let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
     if !blocks.is_empty() {
         options["content"] = json!(blocks);
@@ -67,23 +68,21 @@ pub(super) async fn handle_prompt_try(conn: &Rc<Conn>, host: &Arc<Host>, p: &Opt
     .await
 }
 
-pub(super) async fn handle_prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<J>) -> Result<J, proto::RpcError> {
+pub(super) async fn handle_prompt(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     let internal = super::failure;
     let cancel = super::request_cancel();
-    let session_cancel = host.session_cancel_token();
     let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
-    let targeted_identity = if pp.session_id.is_some() {
-        mare_shared::cancel::or_cancel_both(
-            resolve_session_target(conn, pp.session_id.as_deref(), None),
-            &cancel,
-            Some(&session_cancel),
-        )
-        .await
-        .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))??
-    } else {
-        None
-    };
+    let (rt, targeted_identity) = mare_shared::cancel::or_cancel_both(
+        resolve_session_target(conn, pp.session_id.as_deref(), None),
+        &cancel,
+        None,
+    )
+    .await
+    .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))??;
+    let host = &rt.host;
+    let session_cancel = host.session_cancel_token();
+    let targeted_identity = pp.session_id.as_ref().map(|_| targeted_identity);
     if let Some(rid) = &pp.request_id
         && rid.len() > PROMPT_REQUEST_ID_MAX_BYTES
     {
@@ -254,7 +253,7 @@ pub(super) async fn handle_prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<
             }
         }
     };
-    let mut opts = build_input_opts(conn, &pp.text, &pp.attachments, &pp.content).await?;
+    let mut opts = build_input_opts(conn, host, &pp.text, &pp.attachments, &pp.content).await?;
     let text = pp.text;
     // the agent tags every event of this run with the turn id (`turn/started`)
     let turn_id = new_turn_id();
@@ -330,9 +329,10 @@ pub(super) async fn handle_prompt(conn: &Rc<Conn>, host: &Arc<Host>, p: &Option<
         })
         .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
     // a listener of the connection's fiber (CK-3 step 4)
-    let c_release = super::tree_hooks::connection_table(conn)
+    let ctx_id = conn.ensure_session_ctx(&rt.session_id, host).await?;
+    let c_release = super::tree_hooks::connection_table_on(host, ctx_id)
         .and_then(|c_ctx| {
-            host.kernel.host_on(&c_ctx, conn.ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
+            host.kernel.host_on(&c_ctx, ctx_id, "agent/commit", c_fn, mare_kernel::HostOn::default())
         })
         .map_err(|e| rpc_err(proto::ErrorCode::Internal, e.to_string()))?;
     // owned from registration on: a cancel that aborts the task before its first poll

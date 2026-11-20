@@ -106,6 +106,15 @@ fn admit(stream: &mare_binding::platform::pipe::PipeStream) -> Option<Option<u32
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
 pub fn start(host: &Arc<Host>) -> Result<bool> {
+    start_inner(host, None)
+}
+
+/// Start serving and register this multi-session RPC process peer endpoint.
+pub fn start_manager(rpc: Rc<crate::rpc::RpcRuntime>, anchor_host: &Arc<Host>) -> Result<bool> {
+    start_inner(anchor_host, Some(rpc))
+}
+
+fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Result<bool> {
     let Some(opt) = option(host) else { return Ok(false) };
     let pid = std::process::id();
     // drop entries of sessions that are gone before adding ours
@@ -134,13 +143,18 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
 
     // accept loop: every connection is a secondary RPC frontend with its own ctx
     let h = host.clone();
+    let rpc_accept = rpc.clone();
     let accept = tokio::task::spawn_local(async move {
         loop {
             match <Ipc as IpcBackend>::accept(&listener).await {
                 Ok(stream) => {
                     let Some(pid) = admit(&stream) else { continue };
                     let (r, w) = tokio::io::split(stream);
-                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, pid));
+                    if let Some(ref runtime) = rpc_accept {
+                        tokio::task::spawn_local(crate::rpc::serve_peer_manager(runtime.clone(), r, w, pid));
+                    } else {
+                        tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, pid));
+                    }
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");
@@ -200,23 +214,28 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         }
     });
 
-    // unregister and stop serving when the plugin tree closes: an effect of the tree's root, run
-    // by Host::shutdown after the app/shutdown dispatch returned, so every app/shutdown listener
-    // (e.g. a final peer notification) still has the peer endpoint
+    // unregister and stop serving when the plugin tree closes (or when RpcRuntime drops for manager mode)
     let tasks = RefCell::new(Some((accept, status)));
-    let lua = host.lua();
-    let off = lua.create_function(move |_, _: mlua::MultiValue| {
+    let cleanup = move || {
         if let Some((a, s)) = tasks.borrow_mut().take() {
             a.abort();
             s.abort();
         }
         peers::unregister_self();
-        Ok(())
-    })?;
-    let root: mlua::Table = host.kernel.cordis_boot()?.get("root")?;
-    lua.load("local root, off = ... root:effect(function() return off end, 'peer registration')")
-        .set_name("=peer registration")
-        .call::<()>((root, off))?;
+    };
+    if let Some(rpc) = rpc {
+        rpc.set_peer_cleanup(Box::new(cleanup));
+    } else {
+        let lua = host.lua();
+        let off = lua.create_function(move |_, _: mlua::MultiValue| {
+            cleanup();
+            Ok(())
+        })?;
+        let root: mlua::Table = host.kernel.cordis_boot()?.get("root")?;
+        lua.load("local root, off = ... root:effect(function() return off end, 'peer registration')")
+            .set_name("=peer registration")
+            .call::<()>((root, off))?;
+    }
     Ok(true)
 }
 

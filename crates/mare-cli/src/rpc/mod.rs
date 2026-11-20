@@ -22,8 +22,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak as SyncWeak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -32,7 +32,7 @@ use serde_json::{Value as J, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use mare_host::Host;
+use mare_host::{Host, HostManager, HostOptions, SessionError, SessionRuntime};
 #[cfg(test)]
 use mare_protocol::codes;
 use mare_protocol::{self as proto, Message, RequestId, methods};
@@ -61,7 +61,7 @@ mod tree_hooks;
 #[cfg(test)]
 mod wait_probe;
 
-pub use serve::{run, serve, serve_peer};
+pub use serve::{run, run_manager, serve, serve_manager, serve_peer, serve_peer_manager};
 
 /// `mare rpc schema`: the protocol layer (Rust types) plus every remote method derived from the
 /// built-in service contracts (SPEC §5.8.1). No provider runs; the contracts are data.
@@ -154,17 +154,196 @@ impl Principal {
     }
 }
 
+/// Process-level multi-session RPC coordinator holding [`HostManager`], active connections, and
+/// `Scope::All` injection notifications across all loaded [`SessionRuntime`]s.
+pub struct RpcRuntime {
+    pub manager: Rc<HostManager>,
+    pub(super) base_opts: RefCell<HostOptions>,
+    pub(super) fallback_host: RefCell<Option<Arc<Host>>>,
+    pub(super) default_session_id: RefCell<Option<String>>,
+    connections: RefCell<HashMap<mare_host::ConnId, Weak<Conn>>>,
+    pub(super) event_wake: tokio::sync::watch::Sender<u64>,
+    pub(super) shutdown_on_drop: bool,
+    peer_cleanup: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl Drop for RpcRuntime {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.peer_cleanup.borrow_mut().take() {
+            cleanup();
+        }
+    }
+}
+
+impl RpcRuntime {
+    pub fn new(
+        manager: Rc<HostManager>,
+        base_opts: HostOptions,
+        anchor_host: Arc<Host>,
+        default_session_id: Option<String>,
+        shutdown_on_drop: bool,
+    ) -> Rc<Self> {
+        let (event_wake, _) = tokio::sync::watch::channel(0);
+        Rc::new(Self {
+            manager,
+            base_opts: RefCell::new(base_opts),
+            fallback_host: RefCell::new(Some(anchor_host)),
+            default_session_id: RefCell::new(default_session_id),
+            connections: RefCell::new(HashMap::new()),
+            event_wake,
+            shutdown_on_drop,
+            peer_cleanup: RefCell::new(None),
+        })
+    }
+
+    pub(crate) fn set_peer_cleanup(&self, cleanup: Box<dyn FnOnce()>) {
+        if let Some(prev) = self.peer_cleanup.borrow_mut().replace(cleanup) {
+            prev();
+        }
+    }
+
+    pub(super) async fn from_single_host(host: &Arc<Host>) -> Rc<Self> {
+        let manager = HostManager::new();
+        let (ev_id, _) = host.kernel.event_log().session_identity();
+        let ephemeral = ev_id.is_none()
+            || host
+                .lua()
+                .globals()
+                .get::<Table>("mare")
+                .and_then(|m| m.get::<Option<Table>>("args"))
+                .ok()
+                .flatten()
+                .and_then(|a| a.get::<Option<bool>>("no_session").ok().flatten())
+                .unwrap_or(false);
+        let sid = if let Ok(rt) = manager.register_host(host.clone(), ev_id.as_deref(), ephemeral).await {
+            Some(rt.session_id.clone())
+        } else {
+            ev_id
+        };
+        let mut args = json!({});
+        if ephemeral {
+            args["no_session"] = J::Bool(true);
+        }
+        let base_opts = HostOptions {
+            cwd: host.cwd.clone(),
+            mode: host.mode,
+            config: host.config(),
+            load_init: host.load_init(),
+            project_trusted: host.is_project_trusted(),
+            args,
+            no_user_plugins: host.no_user_plugins(),
+        };
+        Self::new(manager, base_opts, host.clone(), sid, false)
+    }
+
+    pub(super) fn active_sessions(&self) -> Vec<Rc<SessionRuntime>> {
+        let mut ids = self.manager.active_ids();
+        ids.sort();
+        ids.into_iter().filter_map(|id| self.manager.session(&id).ok()).collect()
+    }
+
+    pub(super) fn default_session(&self) -> Result<Rc<SessionRuntime>, proto::RpcError> {
+        let sid = self.default_session_id.borrow().clone();
+        match sid {
+            Some(id) => self.manager.session(&id).map_err(session_error_to_rpc),
+            None => Err(proto::RpcError::coded("unknown_session", "no session is open in this process")),
+        }
+    }
+
+    pub(super) fn anchor_host(&self) -> Option<Arc<Host>> {
+        if let Ok(rt) = self.default_session() {
+            return Some(rt.host.clone());
+        }
+        if let Some(rt) = self.active_sessions().into_iter().next() {
+            return Some(rt.host.clone());
+        }
+        self.fallback_host.borrow().clone()
+    }
+
+    pub(super) fn wake_events(&self) {
+        self.event_wake.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    pub(super) fn clone_base_opts(&self, cwd_override: Option<&str>) -> Result<HostOptions, proto::RpcError> {
+        let mut opts = self.base_opts.borrow().clone();
+        if let Some(raw) = cwd_override {
+            if raw.trim().is_empty() {
+                return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "cwd must not be empty"));
+            }
+            let path = std::path::PathBuf::from(raw);
+            let resolved = if path.is_absolute() { path } else { opts.cwd.join(path) };
+            let canonical = dunce::canonicalize(&resolved).unwrap_or(resolved);
+            if !canonical.is_dir() {
+                return Err(proto::RpcError::core(
+                    proto::ErrorCode::InvalidArguments,
+                    format!("cwd directory does not exist: {}", canonical.display()),
+                ));
+            }
+            opts.cwd = canonical;
+        }
+        Ok(opts)
+    }
+
+    async fn on_session_opened(&self, rt: &Rc<SessionRuntime>, creator: Option<&Rc<Conn>>) {
+        if self.default_session_id.borrow().is_none() {
+            *self.default_session_id.borrow_mut() = Some(rt.session_id.clone());
+        }
+        *self.fallback_host.borrow_mut() = Some(rt.host.clone());
+        if let Some(conn) = creator
+            && conn.is_owner()
+        {
+            let _ = apply_initialize_on_session(conn, &rt.session_id, &rt.host).await;
+        }
+        let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
+        for conn in conns {
+            let is_creator = creator.is_some_and(|c| c.id == conn.id);
+            if !is_creator
+                && conn.is_owner()
+                && conn.initialized.get()
+                && conn.caps.borrow().callbacks
+                && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
+            {
+                rt.host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(&conn, &rt.session_id)));
+            }
+            inject_global_registrations_on(&conn, rt).await;
+        }
+        self.wake_events();
+    }
+
+    pub(super) fn on_session_closed(&self, session_id: &str) {
+        if self.default_session_id.borrow().as_deref() == Some(session_id) {
+            *self.default_session_id.borrow_mut() = None;
+        }
+        let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
+        for conn in conns {
+            conn.on_session_closed(session_id);
+        }
+        self.wake_events();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GlobalRegistrations {
+    pub tools: Vec<(String, proto::ToolSpec)>,
+    pub providers: Vec<(String, proto::ProviderRegisterParams)>,
+    pub services: Vec<(String, proto::services::RegisterParams)>,
+}
+
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
     id: mare_host::ConnId,
+    rpc: Rc<RpcRuntime>,
     host: Arc<Host>,
     out: mpsc::Sender<OutLine>,
     out_budget: Arc<tokio::sync::Semaphore>,
     out_slots: Arc<tokio::sync::Semaphore>,
     pending: Pending,
-    /// connection-wide cancellation token (child of host root token); cancelled on disconnect
+    /// connection-wide cancellation token (cancelled on disconnect)
     conn_cancel: tokio_util::sync::CancellationToken,
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
+    /// Per-session Kernel owner contexts (`session_id -> (weak Host, ctx_id)`).
+    session_ctxs: RefCell<HashMap<String, (SyncWeak<Host>, u64)>>,
+    global_registrations: RefCell<GlobalRegistrations>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -172,14 +351,17 @@ struct Conn {
     approval_timeout: Cell<Option<Duration>>,
     /// default event filter applied to unscoped `events.subscribe` & newly created/resumed/forked sessions
     default_filter: RefCell<EventFilter>,
-    /// per-session event stream cursors (`SessionTarget` -> cursor + filter + failure watch)
-    subscriptions: RefCell<HashMap<mare_kernel::SessionTarget, SubscriptionSlot>>,
-    /// failure watch for the internal `status/changed` + `app/shutdown` tracking cursor
-    tracking_failure: RefCell<Option<tokio::sync::watch::Receiver<Option<String>>>>,
+    /// whether this connection auto-subscribes to newly opened sessions (`events.subscribe` without `session_id`)
+    default_subscribe_all: Cell<bool>,
+    /// sessions explicitly created/loaded with `subscribe = false`
+    suppressed_subscriptions: RefCell<std::collections::HashSet<String>>,
+    /// per-session event stream cursors (`session_id` -> cursor + filter + failure watch)
+    subscriptions: RefCell<HashMap<String, SubscriptionSlot>>,
+    /// failure watches for internal per-session `status/changed` tracking cursors
+    tracking_failures: RefCell<HashMap<String, tokio::sync::watch::Receiver<Option<String>>>>,
     /// shared notification across all `EventCursor`s on this connection
     sub_wake: Arc<tokio::sync::Notify>,
-    /// the connection's owner record (Kernel::open_owner): what it provides, registers and holds
-    /// is attributed to it; disposed on disconnect (CK-3 step 3: no Ctx userdata)
+    /// Primary identifier for connection-scoped registration ids and sandbox cell prefixes.
     ctx_id: u64,
     /// uid of the connection's cordis fiber (`rpc:<ctx_id>`), matching `mare_lib.caller_id`
     fiber_uid: Cell<Option<u64>>,
@@ -204,8 +386,6 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// current session id tracked by request handlers (`initialize`, `session.create`, `session.load`)
-    session_id: RefCell<Option<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -215,6 +395,8 @@ pub(super) struct EventFilter {
 }
 
 pub(super) struct SubscriptionSlot {
+    host: SyncWeak<Host>,
+    ctx_id: u64,
     cursor: mare_kernel::EventCursor,
     filter: Arc<std::sync::RwLock<EventFilter>>,
     failure: tokio::sync::watch::Receiver<Option<String>>,
@@ -224,14 +406,16 @@ pub(super) struct SubscriptionSlot {
 /// response line is sent so replay/snapshot records never precede the reply frame.
 pub(super) enum PendingActivation {
     Cursor {
-        target: mare_kernel::SessionTarget,
+        session_id: String,
         slot: SubscriptionSlot,
         default_filter: Option<EventFilter>,
+        narrow_to_session: bool,
         snapshot: Option<proto::BaselineSnapshotParams>,
     },
     Filter {
-        target: mare_kernel::SessionTarget,
+        session_ids: Vec<String>,
         filter: EventFilter,
+        default_subscribe_all: Option<bool>,
     },
 }
 
@@ -300,8 +484,39 @@ impl Conn {
         self.principal.is_owner()
     }
 
-    fn is_answerer(&self) -> bool {
-        self.host.answerer.is_holder(self.id)
+    fn is_answerer_on(&self, host: &Host) -> bool {
+        host.answerer.is_holder(self.id)
+    }
+
+    fn ctx_id_for_host(&self, host: &Host) -> Option<u64> {
+        self.session_ctxs
+            .borrow()
+            .values()
+            .find_map(|(w, cid)| w.upgrade().filter(|h| std::ptr::eq(Arc::as_ptr(h), host)).map(|_| *cid))
+    }
+
+    async fn ensure_session_ctx(self: &Rc<Self>, session_id: &str, host: &Arc<Host>) -> Result<u64, proto::RpcError> {
+        if let Some((weak, cid)) = self.session_ctxs.borrow().get(session_id).cloned()
+            && weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
+        {
+            return Ok(cid);
+        }
+        let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
+        tree_hooks::connect_host(self, session_id, host, ctx_id).await;
+        stream_pump::attach_connection_listeners_on(self, session_id, host, ctx_id);
+        if self.caps.borrow().callbacks {
+            host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(self, session_id)));
+        }
+        self.session_ctxs.borrow_mut().insert(session_id.to_owned(), (Arc::downgrade(host), ctx_id));
+        Ok(ctx_id)
+    }
+
+    fn on_session_closed(&self, session_id: &str) {
+        self.session_ctxs.borrow_mut().remove(session_id);
+        self.suppressed_subscriptions.borrow_mut().remove(session_id);
+        self.subscriptions.borrow_mut().remove(session_id);
+        self.tracking_failures.borrow_mut().remove(session_id);
+        self.sub_wake.notify_one();
     }
 
     fn cancel_answerer_pending(&self, reason: &str) {
@@ -337,26 +552,31 @@ impl Conn {
     }
 
     fn has_tap_failure(&self) -> bool {
-        self.tracking_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some())
+        self.tracking_failures.borrow().values().any(|rx| rx.borrow().is_some())
             || self.subscriptions.borrow().values().any(|s| s.failure.borrow().is_some())
     }
 
-    pub(super) fn open_subscription(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_subscription_on(
         &self,
-        target: mare_kernel::SessionTarget,
+        session_id: &str,
+        host: &Arc<Host>,
+        ctx_id: u64,
         requested_epoch: Option<&str>,
         last_seq: Option<u64>,
         live_only: bool,
         event_filter: EventFilter,
         update_default: bool,
+        narrow_to_session: bool,
     ) -> Result<(proto::SubscribeMode, String, u64, PendingActivation), proto::RpcError> {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
-        let wants = build_rpc_filter(&self.host, self.is_owner(), Arc::clone(&filter));
+        let wants = build_rpc_filter(host, self.is_owner(), Arc::clone(&filter));
+        let target = mare_kernel::SessionTarget::Exact(session_id.to_owned());
         let (outcome, snapshot) = if live_only {
             (
-                self.host.kernel.subscribe_cursor(
-                    target.clone(),
+                host.kernel.subscribe_cursor(
+                    target,
                     requested_epoch,
                     last_seq,
                     true,
@@ -366,12 +586,11 @@ impl Conn {
                 None,
             )
         } else {
-            let retain_filter = |name: &str| event_selected_for_rpc(&self.host, self.is_owner(), &filter, name);
-            self.host
-                .kernel
+            let retain_filter = |name: &str| event_selected_for_rpc(host, self.is_owner(), &filter, name);
+            host.kernel
                 .subscribe_with_baseline(
-                    self.ctx_id,
-                    target.clone(),
+                    ctx_id,
+                    target,
                     requested_epoch,
                     last_seq,
                     false,
@@ -386,9 +605,16 @@ impl Conn {
         let session_epoch = outcome.session_epoch;
         let seq = outcome.seq;
         let activation = PendingActivation::Cursor {
-            target,
-            slot: SubscriptionSlot { failure: outcome.cursor.failure(), cursor: outcome.cursor, filter },
+            session_id: session_id.to_owned(),
+            slot: SubscriptionSlot {
+                host: Arc::downgrade(host),
+                ctx_id,
+                failure: outcome.cursor.failure(),
+                cursor: outcome.cursor,
+                filter,
+            },
             default_filter,
+            narrow_to_session,
             snapshot,
         };
         Ok((mode, session_epoch, seq, activation))
@@ -403,8 +629,12 @@ impl Conn {
     ) {
         let Ok(value) = outcome else { return };
         for act in activations {
-            if let PendingActivation::Filter { target, .. } = act {
-                let (cur_epoch, cur_tail) = self.host.kernel.event_log().session_tail(target);
+            if let PendingActivation::Filter { session_ids, .. } = act
+                && let Some(sid) = session_ids.first()
+                && let Ok(rt) = self.rpc.manager.session(sid)
+            {
+                let target = mare_kernel::SessionTarget::Exact(sid.clone());
+                let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
                 *value = serde_json::to_value(proto::EventsSubscribeResult {
                     mode: proto::SubscribeMode::Live,
                     session_epoch: cur_epoch,
@@ -420,30 +650,61 @@ impl Conn {
             return;
         }
         let mut snapshots = Vec::new();
+        let mut touched_hosts: Vec<Arc<Host>> = Vec::new();
         {
             let mut subs = self.subscriptions.borrow_mut();
             for act in activations {
                 match act {
-                    PendingActivation::Cursor { target, slot, default_filter, snapshot } => {
+                    PendingActivation::Cursor {
+                        session_id,
+                        slot,
+                        default_filter,
+                        narrow_to_session,
+                        snapshot,
+                    } => {
                         if let Some(df) = default_filter {
                             *self.default_filter.borrow_mut() = df;
                         }
-                        subs.insert(target, slot);
+                        if narrow_to_session {
+                            self.default_subscribe_all.set(false);
+                            subs.retain(|k, old| {
+                                if k != &session_id
+                                    && let Some(h) = old.host.upgrade()
+                                {
+                                    touched_hosts.push(h);
+                                }
+                                k == &session_id
+                            });
+                        }
+                        if let Some(h) = slot.host.upgrade() {
+                            touched_hosts.push(h);
+                        }
+                        subs.insert(session_id, slot);
                         if let Some(snap) = snapshot {
                             snapshots.push(snap);
                         }
                     }
-                    PendingActivation::Filter { target, filter } => {
+                    PendingActivation::Filter { session_ids, filter, default_subscribe_all } => {
                         *self.default_filter.borrow_mut() = filter.clone();
-                        if let Some(slot) = subs.get(&target) {
-                            *slot.filter.write().expect("event filter poisoned") = filter;
-                            slot.cursor.clear_decisions();
+                        if let Some(all) = default_subscribe_all {
+                            self.default_subscribe_all.set(all);
+                        }
+                        for sid in session_ids {
+                            if let Some(slot) = subs.get(&sid) {
+                                *slot.filter.write().expect("event filter poisoned") = filter.clone();
+                                slot.cursor.clear_decisions();
+                                if let Some(h) = slot.host.upgrade() {
+                                    touched_hosts.push(h);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        self.host.kernel.taps_changed();
+        for h in touched_hosts {
+            h.kernel.taps_changed();
+        }
         for snap in snapshots {
             self.notify(methods::SNAPSHOT, json!(snap));
         }
@@ -747,6 +1008,13 @@ impl SessionIdentity {
         Some(Self { id, session_epoch: ev_epoch, generation })
     }
 
+    pub(super) async fn current_for_runtime(rt: &SessionRuntime) -> Self {
+        Self::current(&rt.host).await.unwrap_or_else(|| {
+            let (_, ev_epoch) = rt.host.kernel.event_log().session_identity();
+            Self { id: rt.session_id.clone(), session_epoch: ev_epoch, generation: None }
+        })
+    }
+
     pub(super) fn expected_session(&self) -> Option<J> {
         self.generation.as_deref().map(|generation| json!({ "session_id": self.id, "generation": generation }))
     }
@@ -771,11 +1039,46 @@ pub(super) enum ResolvedRegistrationScope {
     Session(String),
 }
 
+pub(super) fn session_error_to_rpc(err: SessionError) -> proto::RpcError {
+    match err {
+        SessionError::NotLoaded(sid) | SessionError::Closing(sid) => {
+            proto::RpcError::coded("unknown_session", format!("session `{sid}` is not open in this process"))
+        }
+        SessionError::ShuttingDown | SessionError::ConfigWorkerClosed => {
+            proto::RpcError::coded("unavailable", "host is shutting down")
+        }
+        SessionError::AlreadyLoaded(sid) | SessionError::Loading(sid) => {
+            proto::RpcError::coded("busy", format!("session `{sid}` is already loaded"))
+        }
+        SessionError::WorkspaceMismatch { .. }
+        | SessionError::SessionIdMismatch { .. }
+        | SessionError::MissingSessionId => proto::RpcError::coded("invalid_arguments", err.to_string()),
+        SessionError::HostFailed(e) => failure(e),
+    }
+}
+
+async fn find_session_runtime(conn: &Conn, sid: &str) -> Result<Rc<SessionRuntime>, proto::RpcError> {
+    match conn.rpc.manager.session(sid) {
+        Ok(rt) => Ok(rt),
+        Err(SessionError::NotLoaded(_)) => {
+            for cand in conn.rpc.active_sessions() {
+                if let Some(id) = SessionIdentity::current(&cand.host).await
+                    && id.id == sid
+                {
+                    return Ok(cand);
+                }
+            }
+            Err(session_error_to_rpc(SessionError::NotLoaded(sid.to_owned())))
+        }
+        Err(e) => Err(session_error_to_rpc(e)),
+    }
+}
+
 async fn resolve_session_target(
     conn: &Conn,
     session_id: Option<&str>,
     expected_epoch: Option<&str>,
-) -> Result<Option<SessionIdentity>, proto::RpcError> {
+) -> Result<(Rc<SessionRuntime>, SessionIdentity), proto::RpcError> {
     if let Some(sid) = session_id
         && sid.trim().is_empty()
     {
@@ -786,28 +1089,25 @@ async fn resolve_session_target(
     {
         return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "expected_epoch must not be empty"));
     }
-    let current = SessionIdentity::current(&conn.host).await;
-    if let Some(sid) = session_id
-        && current.as_ref().map(|c| c.id.as_str()) != Some(sid)
-    {
-        return Err(proto::RpcError::coded("unknown_session", format!("session `{sid}` is not open in this process")));
-    }
+    let rt = match session_id {
+        Some(sid) => find_session_runtime(conn, sid).await?,
+        None => conn.rpc.default_session()?,
+    };
+    let identity = SessionIdentity::current_for_runtime(&rt).await;
     if let Some(epoch) = expected_epoch
-        && current.as_ref().map(|c| c.session_epoch.as_str()) != Some(epoch)
+        && identity.session_epoch != epoch
     {
         return Err(proto::RpcError::coded("stale_session", "the session changed since expected_epoch was obtained"));
     }
-    Ok(current)
+    Ok((rt, identity))
 }
 
 async fn require_session_target(
     conn: &Conn,
     session_id: &str,
     expected_epoch: Option<&str>,
-) -> Result<SessionIdentity, proto::RpcError> {
-    resolve_session_target(conn, Some(session_id), expected_epoch).await?.ok_or_else(|| {
-        proto::RpcError::coded("unknown_session", format!("session `{session_id}` is not open in this process"))
-    })
+) -> Result<(Rc<SessionRuntime>, SessionIdentity), proto::RpcError> {
+    resolve_session_target(conn, Some(session_id), expected_epoch).await
 }
 
 fn error_pair(e: proto::RpcError) -> (&'static str, String) {
@@ -822,18 +1122,26 @@ fn error_pair(e: proto::RpcError) -> (&'static str, String) {
     (code, e.message().to_owned())
 }
 
-fn resolve_workspace_host<'a>(conn: &'a Conn, cwd: &str) -> Result<&'a Arc<Host>, proto::RpcError> {
+fn resolve_workspace_host(conn: &Conn, cwd: &str) -> Result<Rc<SessionRuntime>, proto::RpcError> {
     if cwd.trim().is_empty() {
         return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "cwd must not be empty"));
     }
     let req = dunce::canonicalize(std::path::Path::new(cwd)).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
-    let host_cwd = dunce::canonicalize(&conn.host.cwd).unwrap_or_else(|_| conn.host.cwd.clone());
-    let host_root = conn.host.workspace_root();
-    if req == host_cwd || req == host_root {
-        Ok(&conn.host)
-    } else {
-        Err(proto::RpcError::coded("unknown_session", format!("workspace `{cwd}` is not open in this process")))
+    let mut sessions = conn.rpc.active_sessions();
+    // Prefer default session if its workspace matches so single-workspace calls stay deterministic.
+    if let Ok(default_rt) = conn.rpc.default_session()
+        && let Some(pos) = sessions.iter().position(|r| r.session_id == default_rt.session_id)
+    {
+        sessions.swap(0, pos);
     }
+    for rt in sessions {
+        let host_cwd = dunce::canonicalize(&rt.host.cwd).unwrap_or_else(|_| rt.host.cwd.clone());
+        let host_root = rt.host.workspace_root();
+        if req == host_cwd || req == host_root {
+            return Ok(rt);
+        }
+    }
+    Err(proto::RpcError::coded("unknown_session", format!("workspace `{cwd}` is not open in this process")))
 }
 
 async fn validate_registration_scope(
@@ -861,22 +1169,78 @@ async fn validate_registration_scope(
                     "session_id is required when scope is `session`",
                 )
             })?;
-            require_session_target(conn, sid, None).await?;
-            Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+            let (rt, _) = require_session_target(conn, sid, None).await?;
+            Ok(ResolvedRegistrationScope::Session(rt.session_id.clone()))
         }
         None => {
             if let Some(sid) = session_id {
-                require_session_target(conn, sid, None).await?;
-                Ok(ResolvedRegistrationScope::Session(sid.to_owned()))
+                let (rt, _) = require_session_target(conn, sid, None).await?;
+                Ok(ResolvedRegistrationScope::Session(rt.session_id.clone()))
             } else if conn.is_owner() {
                 Ok(ResolvedRegistrationScope::All)
-            } else if let Some(current) = SessionIdentity::current(&conn.host).await {
-                Ok(ResolvedRegistrationScope::Session(current.id))
             } else {
-                Ok(ResolvedRegistrationScope::All)
+                let rt = conn.rpc.default_session()?;
+                Ok(ResolvedRegistrationScope::Session(rt.session_id.clone()))
             }
         }
     }
+}
+
+fn resolve_registration_targets(
+    conn: &Conn,
+    scope: &ResolvedRegistrationScope,
+) -> Result<Vec<Rc<SessionRuntime>>, proto::RpcError> {
+    match scope {
+        ResolvedRegistrationScope::All => Ok(conn.rpc.active_sessions()),
+        ResolvedRegistrationScope::Session(sid) => {
+            Ok(vec![conn.rpc.manager.session(sid).map_err(session_error_to_rpc)?])
+        }
+    }
+}
+
+async fn apply_initialize_on_session(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+) -> Result<(), proto::RpcError> {
+    let ctx_id = conn.ensure_session_ctx(session_id, host).await?;
+    let caps = conn.caps.borrow().clone();
+    let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
+    if wants_answerer {
+        let weak = Rc::downgrade(conn);
+        host.answerer.acquire(
+            host.lua(),
+            conn.id,
+            Box::new(move |reason| {
+                if let Some(c) = weak.upgrade() {
+                    c.cancel_answerer_pending(reason);
+                    let mut c_caps = c.caps.borrow_mut();
+                    c_caps.ui = false;
+                    c_caps.approvals = false;
+                    c_caps.elicitation = false;
+                }
+            }),
+        );
+    }
+    if caps.ui {
+        forward_ui::forward_ui_on(conn, host, ctx_id).map_err(|e| failure(e.into()))?;
+    } else {
+        host.answerer.restore_ui(host.lua(), conn.id);
+    }
+    forward_approvals::set_approvals_on(conn, session_id, host, ctx_id, caps.approvals)
+        .map_err(|e| failure(e.into()))?;
+    mcp::set_elicitation_on(conn, session_id, host, ctx_id, caps.elicitation).map_err(|e| failure(e.into()))?;
+    host.kernel.set_callback_channel(ctx_id, caps.callbacks.then(|| services::callback_channel(conn, session_id)));
+    if !wants_answerer {
+        host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
+    }
+    Ok(())
+}
+
+async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
+    host_tools::inject_globals_for_session(conn, rt).await;
+    providers::inject_globals_for_session(conn, rt).await;
+    services::inject_globals_for_session(conn, rt).await;
 }
 
 pub(crate) async fn call_service_scoped(

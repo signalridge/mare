@@ -5,6 +5,11 @@ use super::dispatch::handle_with_activations;
 use super::*;
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
+    let rpc = RpcRuntime::from_single_host(&host).await;
+    run_manager(rpc).await
+}
+
+pub async fn run_manager(rpc: Rc<RpcRuntime>) -> Result<i32> {
     // with --peer the stdio session is also reachable over its socket (SPEC §5.11)
     // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and
     // shut down normally, so plugins still see app/shutdown (headless does the same, headless.rs)
@@ -14,7 +19,7 @@ pub async fn run(host: Arc<Host>) -> Result<i32> {
             _ = tokio::signal::ctrl_c() => {}
         }
     };
-    serve(host, tokio::io::stdin(), tokio::io::stdout(), true, stop).await;
+    serve_manager(rpc, tokio::io::stdin(), tokio::io::stdout(), true, None, stop).await;
     Ok(0)
 }
 
@@ -31,8 +36,23 @@ pub async fn serve<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let rpc = RpcRuntime::from_single_host(&host).await;
+    serve_manager(rpc, reader, writer, primary, None, stop).await
+}
+
+pub async fn serve_manager<R, W>(
+    rpc: Rc<RpcRuntime>,
+    reader: R,
+    writer: W,
+    primary: bool,
+    peer_pid: Option<u32>,
+    stop: impl std::future::Future<Output = ()>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let principal = if primary { Principal::Owner { remote_admin: true } } else { Principal::Peer };
-    serve_inner(host, reader, writer, principal, primary, None, stop).await
+    serve_inner(rpc, reader, writer, principal, primary, peer_pid, stop).await
 }
 
 /// A peer socket connection (SPEC §5.11): secondary, default methods only (the socket already
@@ -43,7 +63,16 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, Principal::Peer, false, peer_pid, std::future::pending()).await
+    let rpc = RpcRuntime::from_single_host(&host).await;
+    serve_peer_manager(rpc, reader, writer, peer_pid).await
+}
+
+pub async fn serve_peer_manager<R, W>(rpc: Rc<RpcRuntime>, reader: R, writer: W, peer_pid: Option<u32>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_inner(rpc, reader, writer, Principal::Peer, false, peer_pid, std::future::pending()).await
 }
 
 /// Longest accepted request line (64 MiB: room for base64 images in a prompt). A longer line is
@@ -123,7 +152,7 @@ async fn write_output<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiv
 }
 
 pub(super) async fn serve_inner<R, W>(
-    host: Arc<Host>,
+    rpc: Rc<RpcRuntime>,
     reader: R,
     writer: W,
     principal: Principal,
@@ -134,17 +163,18 @@ pub(super) async fn serve_inner<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let Some(host) = rpc.anchor_host() else { return };
     // single writer: protocol messages only
     let (out_tx, out_rx) = mpsc::channel::<OutLine>(OUT_QUEUE);
     let out_budget = Arc::new(tokio::sync::Semaphore::new(OUT_BYTES));
     let mut writer = tokio::spawn(write_output(writer, out_rx));
 
-    // the connection's owner record (CK-3 step 3): released by dispose_ctx when it closes
-    let Ok(ctx_id) = host.kernel.open_owner("<root>", "root") else { return };
+    let conn_id = mare_host::alloc_conn_id();
     let (event_barrier, event_barriers) = mpsc::channel(128);
     let is_owner = principal.is_owner();
     let conn = Rc::new(Conn {
-        id: mare_host::alloc_conn_id(),
+        id: conn_id,
+        rpc: rpc.clone(),
         host: host.clone(),
         out: out_tx.clone(),
         out_budget,
@@ -155,15 +185,19 @@ pub(super) async fn serve_inner<R, W>(
         // cancel the peer's committed prompt request before it delivers the `"aborted"` result.
         conn_cancel: tokio_util::sync::CancellationToken::new(),
         requests: RefCell::new(HashMap::new()),
+        session_ctxs: RefCell::new(HashMap::new()),
+        global_registrations: RefCell::new(GlobalRegistrations::default()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
         approval_timeout: Cell::new(None),
         default_filter: RefCell::new(EventFilter::default()),
+        default_subscribe_all: Cell::new(is_owner),
+        suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
         subscriptions: RefCell::new(HashMap::new()),
-        tracking_failure: RefCell::new(None),
+        tracking_failures: RefCell::new(HashMap::new()),
         sub_wake: Arc::new(tokio::sync::Notify::new()),
-        ctx_id,
+        ctx_id: conn_id.0,
         fiber_uid: Cell::new(None),
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
@@ -178,11 +212,13 @@ pub(super) async fn serve_inner<R, W>(
         inflight_notify: tokio::sync::Notify::new(),
         principal,
         peer_pid,
-        session_id: RefCell::new(None),
     });
-    // the cordis tree: this connection is a fiber of the rpc host plugin (remote hooks hang on it)
-    super::tree_hooks::connect(&conn).await;
-    super::stream_pump::attach_connection_listeners(&conn);
+    for rt in rpc.active_sessions() {
+        if conn.ensure_session_ctx(&rt.session_id, &rt.host).await.is_err() {
+            return;
+        }
+    }
+    rpc.connections.borrow_mut().insert(conn.id, Rc::downgrade(&conn));
     let events = super::stream_pump::spawn_event_pump(&conn, &host, event_barriers);
 
     let mut reader = BufReader::new(reader);
@@ -399,9 +435,15 @@ pub(super) async fn serve_inner<R, W>(
         conn.closed.set(true);
     }
     conn.conn_cancel.cancel();
+    conn.cancel_pending(None, "disconnected");
+    host.answerer.release(host.lua(), conn.id, "disconnected");
+    for rt in rpc.active_sessions() {
+        rt.host.answerer.release(rt.host.lua(), conn.id, "disconnected");
+    }
     #[cfg(test)]
     tests::notify_disconnect_observed();
     conn.closed.set(true);
+    rpc.connections.borrow_mut().remove(&conn.id);
     if !owns_process_lifecycle || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
         // Let cancelled pre-start request tasks observe closure before checking host state.
         tokio::task::yield_now().await;
@@ -410,49 +452,80 @@ pub(super) async fn serve_inner<R, W>(
     if input_closed {
         tests::notify_test_input_eof();
     }
-    // Withdraw registrations/hooks and dispose the connection's kernel ctx before waking any
+    // Withdraw registrations/hooks and dispose each session's kernel ctx before waking any
     // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
     // race ahead of registration cleanup.
-    super::tree_hooks::disconnect(&conn).await;
-    let deferred_callback_tokens = host.kernel.dispose_ctx_defer_callbacks(conn.ctx_id).await;
+    let ctx_entries: Vec<(SyncWeak<Host>, u64)> = conn.session_ctxs.borrow_mut().drain().map(|(_, v)| v).collect();
+    let mut deferred_callback_tokens = Vec::new();
+    for (weak_h, ctx_id) in ctx_entries {
+        if let Some(h) = weak_h.upgrade() {
+            h.kernel.release_baselines_for_owner(ctx_id);
+            super::tree_hooks::disconnect_host(&h, ctx_id).await;
+            deferred_callback_tokens.extend(h.kernel.dispose_ctx_defer_callbacks(ctx_id).await);
+        }
+    }
     conn.cancel_pending(None, "disconnected");
     host.answerer.release(host.lua(), conn.id, "disconnected");
+    for rt in rpc.active_sessions() {
+        rt.host.answerer.release(rt.host.lua(), conn.id, "disconnected");
+    }
     for token in deferred_callback_tokens {
         token.cancel();
     }
-    // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
+    // Stdio input EOF/read failure closes the primary connection and stops active runs. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if owns_process_lifecycle {
+        let stop_sessions: Vec<Rc<SessionRuntime>> = rpc.active_sessions();
         if input_closed {
             // A disconnected client cannot receive drafts returned by agent.abort.
             // Use the transport-loss cancellation path so acknowledged inbox entries
             // remain durable and can be resumed by the next connection.
-            let state = host.state().await;
-            if let Some(id) = state.get("turn_id").and_then(J::as_str) {
-                let _ = host.abort_turn(id).await;
+            for rt in &stop_sessions {
+                let state = rt.host.state().await;
+                if let Some(id) = state.get("turn_id").and_then(J::as_str) {
+                    let _ = rt.host.abort_turn(id).await;
+                }
+            }
+            if stop_sessions.is_empty() {
+                let state = host.state().await;
+                if let Some(id) = state.get("turn_id").and_then(J::as_str) {
+                    let _ = host.abort_turn(id).await;
+                }
             }
         } else if signaled || conn.shutdown.get() {
-            let _ = host.abort().await;
+            for rt in &stop_sessions {
+                let _ = rt.host.abort().await;
+            }
+            if stop_sessions.is_empty() {
+                let _ = host.abort().await;
+            }
         } else {
             loop {
-                let state = host.state().await;
-                let busy = match state.get("busy").and_then(J::as_bool) {
-                    Some(busy) => busy,
-                    None => host.is_busy().await,
-                };
-                if conn.output_lost.get() && busy {
-                    if let Some(id) = state.get("turn_id").and_then(J::as_str)
-                        && host.supports_abort_turn()
-                    {
-                        let _ = host.abort_turn(id).await;
-                    } else {
-                        // A replacement agent that cannot identify its active turn cannot be
-                        // conditionally cancelled. Finish shutdown instead of waiting forever.
-                        tracing::error!("rpc: active agent did not provide a turn ID for cancellation");
-                        break;
+                let mut any_busy = false;
+                for rt in rpc.active_sessions() {
+                    let state = rt.host.state().await;
+                    let busy = match state.get("busy").and_then(J::as_bool) {
+                        Some(busy) => busy,
+                        None => rt.host.is_busy().await,
+                    };
+                    if busy {
+                        any_busy = true;
+                    }
+                    if conn.output_lost.get() && busy {
+                        if let Some(id) = state.get("turn_id").and_then(J::as_str)
+                            && rt.host.supports_abort_turn()
+                        {
+                            let _ = rt.host.abort_turn(id).await;
+                        } else {
+                            // A replacement agent that cannot identify its active turn cannot be
+                            // conditionally cancelled. Finish shutdown instead of waiting forever.
+                            tracing::error!("rpc: active agent did not provide a turn ID for cancellation");
+                            any_busy = false;
+                            break;
+                        }
                     }
                 }
-                if conn.inflight.get() == 0 && !busy {
+                if conn.inflight.get() == 0 && !any_busy {
                     break;
                 }
                 tokio::select! {
@@ -461,7 +534,9 @@ pub(super) async fn serve_inner<R, W>(
                         conn.output_lost.set(true);
                     }
                     _ = &mut term => {
-                        let _ = host.abort().await;
+                        for rt in rpc.active_sessions() {
+                            let _ = rt.host.abort().await;
+                        }
                         break;
                     }
                     _ = conn.overflow_notify.notified() => {
@@ -473,13 +548,16 @@ pub(super) async fn serve_inner<R, W>(
         }
     }
     conn.cancel_pending(None, "disconnected");
-    host.kernel.release_baselines_for_owner(conn.ctx_id);
     wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     conn.subscriptions.borrow_mut().clear();
     events.abort();
     let _ = events.await;
     if owns_process_lifecycle {
-        host.shutdown().await;
+        if rpc.shutdown_on_drop {
+            let _ = rpc.manager.shutdown_all_report().await;
+        } else {
+            host.shutdown().await;
+        }
     }
     drop(conn);
     drop(out_tx);
@@ -550,6 +628,10 @@ mod policy_hooks_tests;
 #[cfg(test)]
 #[path = "service_refusal_tests.rs"]
 mod service_refusal_tests;
+
+#[cfg(test)]
+#[path = "multi_session_tests.rs"]
+mod multi_session_tests;
 
 #[cfg(test)]
 #[path = "serve_tests.rs"]

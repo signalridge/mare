@@ -2,8 +2,6 @@
 //! prompt admission, and stream subscriptions to dedicated submodules.
 
 use super::access::{has_method, protocol_methods};
-use super::forward_approvals::set_approvals;
-use super::forward_ui::forward_ui;
 use super::host_tools::register_tools_batch;
 use super::inbound::inbound_message;
 use super::input_media::dispatch_queue_input;
@@ -67,13 +65,21 @@ async fn handle(
     p: &Option<J>,
     activations: &mut Vec<PendingActivation>,
 ) -> Result<J, proto::RpcError> {
-    let host = &conn.host;
+    let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
     let internal = super::failure;
     let invalid = |e: String| rpc_err(proto::ErrorCode::InvalidArguments, e);
     // Domain operations are derived from service contracts; the protocol layer knows no names.
     if !has_method(method)
         && let Some((service, operation)) = method.split_once('.')
-        && conn.host.kernel.service_method(service, operation).is_some()
+        && {
+            let target_host = p
+                .as_ref()
+                .and_then(|v| v.get("session_id"))
+                .and_then(J::as_str)
+                .and_then(|sid| conn.rpc.manager.session(sid).ok())
+                .map(|rt| rt.host.clone());
+            target_host.as_deref().unwrap_or(anchor.as_ref()).kernel.service_method(service, operation).is_some()
+        }
     {
         if !conn.initialized.get() {
             return Err(rpc_err(
@@ -83,7 +89,7 @@ async fn handle(
         }
         let arguments = p.clone().unwrap_or_else(|| json!({}));
         let value = super::services::call(conn, service, operation, arguments.clone()).await?;
-        maybe_finish_session_switch(conn, host, service, operation, Some(&arguments), &value, activations);
+        maybe_finish_session_switch(conn, service, operation, Some(&arguments), &value, activations).await;
         return Ok(value);
     }
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
@@ -130,35 +136,21 @@ async fn handle(
             caps.ui &= is_owner;
             caps.approvals &= is_owner;
             caps.elicitation &= is_owner;
-            let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
-            if wants_answerer {
-                let weak = Rc::downgrade(conn);
-                host.answerer.acquire(
-                    host.lua(),
-                    conn.id,
-                    Box::new(move |reason| {
-                        if let Some(c) = weak.upgrade() {
-                            c.cancel_answerer_pending(reason);
-                            let mut c_caps = c.caps.borrow_mut();
-                            c_caps.ui = false;
-                            c_caps.approvals = false;
-                            c_caps.elicitation = false;
-                        }
-                    }),
-                );
-            }
-            if caps.ui {
-                forward_ui(conn).map_err(|e| internal(e.into()))?;
-            }
-            set_approvals(conn, caps.approvals).map_err(|e| internal(e.into()))?;
-            super::mcp::set_elicitation(conn, caps.elicitation).map_err(|e| internal(e.into()))?;
-            let withdraw_ui = conn.caps.borrow().ui && !caps.ui;
-            let withdraw_callbacks = conn.caps.borrow().callbacks && !caps.callbacks;
-            host.kernel
-                .set_callback_channel(conn.ctx_id, caps.callbacks.then(|| super::services::callback_channel(conn)));
+            let old_caps = conn.caps.borrow().clone();
+            let withdraw_ui = old_caps.ui && !caps.ui;
+            let withdraw_callbacks = old_caps.callbacks && !caps.callbacks;
             *conn.caps.borrow_mut() = caps;
+            if is_owner {
+                let sessions = conn.rpc.active_sessions();
+                if sessions.is_empty() {
+                    let _ = apply_initialize_on_session(conn, "", &anchor).await;
+                } else {
+                    for rt in sessions {
+                        apply_initialize_on_session(conn, &rt.session_id, &rt.host).await?;
+                    }
+                }
+            }
             if withdraw_ui {
-                conn.host.answerer.restore_ui(conn.host.lua(), conn.id);
                 for m in [
                     methods::UI_SELECT,
                     methods::UI_INPUT,
@@ -174,21 +166,27 @@ async fn handle(
                     Some(methods::CALLBACK_CALL),
                     proto::RpcError::coded("unsupported", "this connection no longer answers callback.call"),
                 );
-                for id in conn.host.kernel.owner_registrations_matching(conn.ctx_id, "service:") {
-                    let _ = conn.host.kernel.release_registration(conn.ctx_id, &id).await;
+                conn.global_registrations.borrow_mut().services.clear();
+                let ctxs: Vec<(Arc<Host>, u64)> =
+                    conn.session_ctxs.borrow().values().filter_map(|(w, c)| w.upgrade().map(|h| (h, *c))).collect();
+                for (h, cid) in ctxs {
+                    for id in h.kernel.owner_registrations_matching(cid, "service:") {
+                        let _ = h.kernel.release_registration(cid, &id).await;
+                    }
                 }
-            }
-            if !wants_answerer {
-                host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
             }
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
-            let session = call_service(host, "session", "info", vec![])
-                .await
-                .ok()
-                .map(|info| wire_session_json(host, info))
-                .and_then(|info| serde_json::from_value::<proto::SessionInfo>(info).ok())
-                .filter(|s| s.id.is_some());
+            let session = if let Ok(rt) = conn.rpc.default_session() {
+                call_service(&rt.host, "session", "info", vec![])
+                    .await
+                    .ok()
+                    .map(|info| wire_session_json(&rt.host, info))
+                    .and_then(|info| serde_json::from_value::<proto::SessionInfo>(info).ok())
+                    .filter(|s| s.id.is_some())
+            } else {
+                None
+            };
             let mut methods: Vec<String> =
                 protocol_methods().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             methods.extend(super::services::operations(conn));
@@ -206,25 +204,30 @@ async fn handle(
             let wp: proto::WorkspaceGetParams = params_req(p).map_err(invalid)?;
             let target = resolve_workspace_host(conn, &wp.cwd)?;
             let res = proto::WorkspaceGetResult {
-                root: target.workspace_root().to_string_lossy().into_owned(),
-                trusted: target.is_project_trusted(),
-                dirs: target.workspace_dirs().map_err(|e| internal(e.into()))?,
+                root: target.host.workspace_root().to_string_lossy().into_owned(),
+                trusted: target.host.is_project_trusted(),
+                dirs: target.host.workspace_dirs().map_err(|e| internal(e.into()))?,
             };
             Ok(serde_json::to_value(res).unwrap_or(J::Null))
         }
         methods::WORKSPACE_SET_TRUST => {
             let wp: proto::WorkspaceSetTrustParams = params_req(p).map_err(invalid)?;
             let target = resolve_workspace_host(conn, &wp.cwd)?;
-            target.set_workspace_trust(wp.trusted, wp.save.unwrap_or(true)).await.map_err(internal)?;
+            conn.rpc
+                .manager
+                .set_workspace_trust(&target.workspace, wp.trusted, wp.save.unwrap_or(true))
+                .await
+                .map_err(session_error_to_rpc)?;
             Ok(json!({}))
         }
-        methods::PROMPT_TRY => handle_prompt_try(conn, host, p).await,
-        methods::PROMPT => handle_prompt(conn, host, p).await,
-        methods::STEER => dispatch_queue_input(conn, host, p, true).await,
-        methods::FOLLOW_UP => dispatch_queue_input(conn, host, p, false).await,
+        methods::PROMPT_TRY => handle_prompt_try(conn, p).await,
+        methods::PROMPT => handle_prompt(conn, p).await,
+        methods::STEER => dispatch_queue_input(conn, p, true).await,
+        methods::FOLLOW_UP => dispatch_queue_input(conn, p, false).await,
         methods::ABORT => {
             let ap: proto::AbortParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, ap.session_id.as_deref(), None).await?;
+            let (rt, _) = resolve_session_target(conn, ap.session_id.as_deref(), None).await?;
+            let host = &rt.host;
             let mut reply = host.abort_with_inputs_for(ap.request_id.as_deref()).await.map_err(|e| {
                 let msg = e.to_string();
                 if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
@@ -247,35 +250,35 @@ async fn handle(
         }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, gp.session_id.as_deref(), None).await?;
-            options_get(host, gp.keys, gp.describe).await.map_err(internal)
+            let (rt, _) = resolve_session_target(conn, gp.session_id.as_deref(), None).await?;
+            options_get(&rt.host, gp.keys, gp.describe).await.map_err(internal)
         }
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
-            resolve_session_target(conn, sp.session_id.as_deref(), None).await?;
-            options_set(conn, sp.values).await?;
+            let (rt, _) = resolve_session_target(conn, sp.session_id.as_deref(), None).await?;
+            options_set(conn, &rt, sp.values).await?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {
             let dp: proto::ConfigDescribeParams = params(p).map_err(invalid)?;
-            config_describe(host, dp.keys).await.map_err(internal)
+            config_describe(&anchor, dp.keys).await.map_err(internal)
         }
         methods::STATE_GET => {
             let st: proto::SessionTargetParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, st.session_id.as_deref(), None).await?;
-            Ok(host.state().await)
+            let (rt, _) = resolve_session_target(conn, st.session_id.as_deref(), None).await?;
+            Ok(rt.host.state().await)
         }
         methods::STATE_SNAPSHOT => serde_json::to_value(
-            mare_binding::state_namespace::snapshot(host.lua(), p.clone().unwrap_or(J::Null)).await,
+            mare_binding::state_namespace::snapshot(anchor.lua(), p.clone().unwrap_or(J::Null)).await,
         )
         .map_err(|e| internal(e.into())),
         methods::STATE_COMPARE_EXCHANGE => serde_json::to_value(
-            mare_binding::state_namespace::compare_exchange(host.lua(), p.clone().unwrap_or(J::Null), None).await,
+            mare_binding::state_namespace::compare_exchange(anchor.lua(), p.clone().unwrap_or(J::Null), None).await,
         )
         .map_err(|e| internal(e.into())),
         methods::MODELS_LIST => {
-            let m = call_service(host, "llm", "models", vec![]).await.map_err(internal)?;
-            let cur = call_service(host, "llm", "current", vec![]).await.unwrap_or(J::Null);
+            let m = call_service(&anchor, "llm", "models", vec![]).await.map_err(internal)?;
+            let cur = call_service(&anchor, "llm", "current", vec![]).await.unwrap_or(J::Null);
             let models = match m {
                 J::Array(a) => a,
                 _ => vec![],
@@ -285,11 +288,11 @@ async fn handle(
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
-            resolve_session_target(conn, cp.session_id.as_deref(), None).await?;
-            if host.is_busy().await {
+            let (rt, _) = resolve_session_target(conn, cp.session_id.as_deref(), None).await?;
+            if rt.host.is_busy().await {
                 return Err(rpc_err(proto::ErrorCode::Internal, "agent is busy; cannot compact"));
             }
-            let _r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
+            let _r = call_service(&rt.host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
                 .await
                 .map_err(internal)?;
             Ok(ok())
@@ -301,27 +304,22 @@ async fn handle(
         }
         methods::EVENTS_LIST => {
             let _: proto::EmptyParams = params(p).map_err(invalid)?;
-            Ok(serde_json::to_value(proto::EventsListResult { data: conn.host.kernel.list_events() })
-                .unwrap_or(J::Null))
+            Ok(serde_json::to_value(proto::EventsListResult { data: anchor.kernel.list_events() }).unwrap_or(J::Null))
         }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
-            validate_registration_scope(conn, ep.scope, ep.session_id.as_deref()).await?;
-            if let Some(epoch) = ep.session_epoch.as_deref() {
-                if epoch.trim().is_empty() {
-                    return Err(invalid("session_epoch must not be empty".into()));
-                }
-                if ep.session_id.is_some() {
-                    resolve_session_target(conn, ep.session_id.as_deref(), None).await?;
-                }
+            if let Some(epoch) = ep.session_epoch.as_deref()
+                && epoch.trim().is_empty()
+            {
+                return Err(invalid("session_epoch must not be empty".into()));
             }
-            let res = handle_events_subscribe(conn, host, ep, activations)?;
+            let res = handle_events_subscribe(conn, ep, activations).await?;
             Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
-            validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
-            let ids = register_tools_batch(conn, tp.tools).await?;
+            let scope = validate_registration_scope(conn, tp.scope, tp.session_id.as_deref()).await?;
+            let ids = register_tools_batch(conn, &scope, tp.tools).await?;
             Ok(serde_json::to_value(proto::ToolsRegisterResult { ids }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_INFO => {
@@ -329,7 +327,7 @@ async fn handle(
             let info = proto::PeerInfo {
                 name: me.get("name").and_then(J::as_str).unwrap_or("mare").to_string(),
                 pid: std::process::id(),
-                cwd: host.cwd.to_string_lossy().into_owned(),
+                cwd: anchor.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 allowed: protocol_methods()
                     .filter(|m| conn.allowed(m))
@@ -346,12 +344,12 @@ async fn handle(
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
-        methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
-        methods::FLAGS_GET => super::packages::flags_get(host, p),
+        methods::FLAGS_LIST => Ok(super::packages::flags_list(&anchor)),
+        methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
         methods::UI_SELECT_HIGHLIGHT => {
             let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
-            resolve_session_target(conn, hp.session_id.as_deref(), None).await?;
-            let cb = host.answerer.get_active_select(conn.id, &hp.select_id);
+            let (rt, _) = resolve_session_target(conn, hp.session_id.as_deref(), None).await?;
+            let cb = rt.host.answerer.get_active_select(conn.id, &hp.select_id);
             let Some(cb) = cb else {
                 return Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview: None }).unwrap_or(J::Null));
             };
@@ -359,7 +357,7 @@ async fn handle(
             let preview = if matches!(v, Value::Nil) {
                 None
             } else {
-                Some(mare_binding::ui::render_node_text(&host.ui, v, 80).map_err(|e| internal(e.into()))?)
+                Some(mare_binding::ui::render_node_text(&rt.host.ui, v, 80).map_err(|e| internal(e.into()))?)
             };
             Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
         }

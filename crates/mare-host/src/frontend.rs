@@ -6,6 +6,7 @@ use mlua::{Function, MultiValue, Value};
 use crate::Host;
 
 const AGENT_SERVICE: &str = "agent";
+pub(crate) const SESSION_SERVICE: &str = "session";
 
 impl Host {
     fn resolve_service_call(&self, service: &str, method: &str, args: MultiValue) -> Result<(Function, MultiValue)> {
@@ -25,7 +26,7 @@ impl Host {
     pub async fn call_service(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
         if (service == AGENT_SERVICE
             && matches!(method, "prompt" | "continue" | "steer" | "follow_up" | "append" | "notify"))
-            || (service == "session" && matches!(method, "new" | "load" | "fork" | "record"))
+            || (service == SESSION_SERVICE && matches!(method, "new" | "load" | "fork" | "record"))
             || service == "tools"
         {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;

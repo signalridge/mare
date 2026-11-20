@@ -53,9 +53,15 @@ fn spawn_update_worker(
     })
 }
 
-/// Register a host tool through the tools service, owned by the connection ctx.
-pub(super) async fn register_tool(conn: &Rc<Conn>, reg_id: String, t: proto::ToolSpec) -> mlua::Result<Function> {
-    let host = &conn.host;
+/// Register a host tool on one `(session_id, host)` via its connection owner ctx.
+async fn register_tool_on(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+    ctx_id: u64,
+    reg_id: String,
+    t: proto::ToolSpec,
+) -> mlua::Result<Function> {
     let lua = host.lua();
     if host.service_table("tools").is_none() {
         return Err(mlua::Error::runtime("tools service not available"));
@@ -71,10 +77,14 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, reg_id: String, t: proto::Too
     }
     // the tools service enforces this; give the host its full callback window
     def.set("timeout_ms", conn.timeout.get().as_millis() as u64 + 5_000)?;
-    let name = t.name.clone();
     let weak = Rc::downgrade(conn);
+    let name = t.name.clone();
+    let session_id_for_exec = session_id.to_owned();
+    let weak_host = Arc::downgrade(host);
     let execute = lua.create_async_function(move |lua, (args, tctx): (Value, Option<Table>)| {
         let weak = weak.clone();
+        let weak_host = weak_host.clone();
+        let session_id_for_exec = session_id_for_exec.clone();
         let name = name.clone();
         let reg_id = reg_id.clone();
         async move {
@@ -99,9 +109,12 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, reg_id: String, t: proto::Too
                 .as_ref()
                 .and_then(|t| t.get::<Option<String>>("cwd").ok().flatten())
                 .filter(|s| !s.is_empty())
-                .or_else(|| Some(conn.host.cwd.to_string_lossy().into_owned()));
-            let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
-            let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+                .or_else(|| weak_host.upgrade().map(|h| h.cwd.to_string_lossy().into_owned()));
+            let session_id = Some(session_id_for_exec.clone());
+            let turn_id = match weak_host.upgrade() {
+                Some(h) => h.state().await.get("turn_id").and_then(J::as_str).map(str::to_string),
+                None => None,
+            };
             let params = serde_json::to_value(proto::CallbackCallParams {
                 registration_id: reg_id,
                 callback: "execute".into(),
@@ -185,8 +198,10 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, reg_id: String, t: proto::Too
     def.set("unconfined", true)?;
     def.set("side_effect", if t.readonly { "read" } else { "external" })?;
     // the connection is the caller: the tool is an effect of its fiber (CK-3)
-    let out: mlua::Value = tree_hooks::connection_call(conn, "tools", "register", (t.name, def)).await?;
-    tree_hooks::release_fn(conn.host.lua(), out)
+    let out: mlua::Value =
+        tree_hooks::connection_call_on(host, ctx_id, "tools", "register", (t.name.clone(), def)).await?;
+    let remove = tree_hooks::release_fn(host.lua(), out)?;
+    Ok(remove)
 }
 
 fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {
@@ -195,9 +210,10 @@ fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {
     format!("{prefix}-{}-{n}", conn.ctx_id)
 }
 
-/// Atomically register a batch of host tools, rolling back any prior registrations if any item fails.
+/// Atomically register a batch of host tools on `scope`, rolling back prior items on failure.
 pub(super) async fn register_tools_batch(
     conn: &Rc<Conn>,
+    scope: &ResolvedRegistrationScope,
     tools: Vec<proto::ToolSpec>,
 ) -> Result<Vec<String>, proto::RpcError> {
     let mut seen = std::collections::HashSet::with_capacity(tools.len());
@@ -212,36 +228,86 @@ pub(super) async fn register_tools_batch(
             ));
         }
     }
-    if conn.host.service_table("tools").is_none() {
-        return Err(proto::RpcError::core(proto::ErrorCode::Internal, "tools service not available"));
+    let targets = resolve_registration_targets(conn, scope)?;
+    let mut target_ctxs = Vec::with_capacity(targets.len());
+    for rt in &targets {
+        if rt.host.service_table("tools").is_none() {
+            return Err(proto::RpcError::core(proto::ErrorCode::Internal, "tools service not available"));
+        }
+        let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+        target_ctxs.push((rt.session_id.clone(), rt.host.clone(), ctx_id));
     }
     let mut ids: Vec<String> = Vec::with_capacity(tools.len());
-    for t in tools {
-        let reg_id = alloc_reg_id(conn, "tool");
-        match register_tool(conn, reg_id.clone(), t).await {
-            Ok(remove) => {
-                if let Err(err) = conn.host.kernel.insert_connection_registration(
-                    conn.ctx_id,
-                    Some(reg_id.clone()),
-                    Value::Function(remove),
-                    None,
-                ) {
-                    for prev_id in ids.into_iter().rev() {
-                        let _ = conn.host.kernel.release_registration(conn.ctx_id, &prev_id).await;
-                    }
-                    return Err(proto::RpcError::core(proto::ErrorCode::Internal, err.to_string()));
+    let mut global_specs: Vec<(String, proto::ToolSpec)> = Vec::new();
+    let rollback = |target_ctxs: &[(String, Arc<Host>, u64)], reg_ids: &[String]| {
+        let pairs: Vec<(Arc<Host>, u64)> = target_ctxs.iter().map(|(_, h, cid)| (h.clone(), *cid)).collect();
+        let ids_copy: Vec<String> = reg_ids.to_vec();
+        async move {
+            for prev_id in ids_copy.into_iter().rev() {
+                for (h, cid) in &pairs {
+                    let _ = h.kernel.release_registration(*cid, &prev_id).await;
                 }
-                ids.push(reg_id);
-            }
-            Err(err) => {
-                for prev_id in ids.into_iter().rev() {
-                    let _ = conn.host.kernel.release_registration(conn.ctx_id, &prev_id).await;
-                }
-                return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, err.to_string()));
             }
         }
+    };
+    for t in tools {
+        let reg_id = alloc_reg_id(conn, "tool");
+        for (sid, host, ctx_id) in &target_ctxs {
+            match register_tool_on(conn, sid, host, *ctx_id, reg_id.clone(), t.clone()).await {
+                Ok(remove) => {
+                    if let Err(err) =
+                        host.kernel.insert_connection_registration(*ctx_id, Some(reg_id.clone()), Value::Function(remove), None)
+                    {
+                        let _ = host.kernel.release_registration(*ctx_id, &reg_id).await;
+                        for (_, h, cid) in &target_ctxs {
+                            if *cid != *ctx_id || !Arc::ptr_eq(h, host) {
+                                let _ = h.kernel.release_registration(*cid, &reg_id).await;
+                            }
+                        }
+                        rollback(&target_ctxs, &ids).await;
+                        return Err(proto::RpcError::core(proto::ErrorCode::Internal, err.to_string()));
+                    }
+                }
+                Err(err) => {
+                    for (_, h, cid) in &target_ctxs {
+                        let _ = h.kernel.release_registration(*cid, &reg_id).await;
+                    }
+                    rollback(&target_ctxs, &ids).await;
+                    return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, err.to_string()));
+                }
+            }
+        }
+        ids.push(reg_id.clone());
+        if matches!(scope, ResolvedRegistrationScope::All) {
+            global_specs.push((reg_id, t));
+        }
+    }
+    if !global_specs.is_empty() {
+        conn.global_registrations.borrow_mut().tools.extend(global_specs);
     }
     Ok(ids)
+}
+
+pub(super) async fn inject_globals_for_session(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
+    let tools = conn.global_registrations.borrow().tools.clone();
+    if tools.is_empty() || rt.host.service_table("tools").is_none() {
+        return;
+    }
+    let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await else {
+        return;
+    };
+    for (id, spec) in tools {
+        match register_tool_on(conn, &rt.session_id, &rt.host, ctx_id, id.clone(), spec).await {
+            Ok(remove) => {
+                if let Err(err) =
+                    rt.host.kernel.insert_connection_registration(ctx_id, Some(id.clone()), Value::Function(remove), None)
+                {
+                    tracing::warn!("rpc global tool track into {}: {err}", rt.session_id);
+                }
+            }
+            Err(e) => tracing::warn!("rpc global tool inject into {}: {e}", rt.session_id),
+        }
+    }
 }
 
 fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {

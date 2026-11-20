@@ -357,11 +357,17 @@ async fn run_mode(
             crate::headless::run(host, prompt, json, cli.stream_deltas, cli.timeout, output_schema).await
         }
         Mode::Rpc => {
-            let host = Host::new(opts).await?;
-            if let Err(code) = prepare_non_tui_host(&host, cli.strict_config, cli.peer, None).await {
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let Err(code) = prepare_non_tui_host(&rt.host, cli.strict_config, false, None).await {
+                let _ = manager.shutdown_all().await;
                 return Ok(code);
             }
-            crate::rpc::run(host).await
+            let rpc = crate::rpc::RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), true);
+            if cli.peer {
+                start_peer_manager(&rpc, &rt.host);
+            }
+            crate::rpc::run_manager(rpc).await
         }
         Mode::Acp => crate::acp::run(opts, cli.strict_config).await,
         Mode::Child => unreachable!(),
@@ -541,7 +547,15 @@ pub(crate) fn report_plugin_warnings(host: &Host) {
 /// never silent — other sessions can't reach this one (on Windows, e.g., when another local user
 /// holds its pipe's name): a notice in the TUI, stderr otherwise (stdout carries the protocol).
 pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
-    let Err(e) = crate::peer::start(host) else { return };
+    report_peer_start(host, crate::peer::start(host));
+}
+
+pub(crate) fn start_peer_manager(rpc: &std::rc::Rc<crate::rpc::RpcRuntime>, host: &std::sync::Arc<Host>) {
+    report_peer_start(host, crate::peer::start_manager(rpc.clone(), host));
+}
+
+fn report_peer_start(host: &std::sync::Arc<Host>, result: Result<bool>) {
+    let Err(e) = result else { return };
     let msg = format!("peer socket unavailable, other sessions can't reach this one: {e:#}");
     tracing::warn!("{msg}");
     let notify = || -> mlua::Result<()> {

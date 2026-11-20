@@ -54,7 +54,8 @@ pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -
 }
 
 pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
-    events_stream_allowed_in(conn.is_owner(), &conn.host.kernel.config())
+    let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+    events_stream_allowed_in(conn.is_owner(), &host.kernel.config())
 }
 
 /// Whether `include`/`exclude` strictly matches [`PEER_DEFAULT_EVENTS`] (`status/changed` only).
@@ -67,11 +68,12 @@ fn is_default_peer_events_filter(include: Option<&[String]>, exclude: &[String])
 /// Enforce `events.subscribe` access and default-peer `status/changed` filter restriction in one place.
 pub(super) fn check_events_subscribe(
     conn: &Conn,
+    host: &Host,
     include: Option<&[String]>,
     exclude: &[String],
 ) -> Result<(), proto::RpcError> {
     let full =
-        conn.is_owner() || peer_allow(&conn.host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
+        conn.is_owner() || peer_allow(host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
     if full || is_default_peer_events_filter(include, exclude) {
         Ok(())
     } else {
@@ -90,10 +92,15 @@ impl Conn {
     /// method; a peer's admission comes strictly from the method's contract declaration (default
     /// `Primary` = owner-only).
     pub(super) fn allowed(&self, method: &str) -> bool {
+        let host = self.rpc.anchor_host().unwrap_or_else(|| self.host.clone());
+        self.allowed_on(&host, method)
+    }
+
+    pub(super) fn allowed_on(&self, host: &Host, method: &str) -> bool {
         self.is_owner()
             || match mare_protocol::method_access(method) {
                 mare_protocol::MethodAccess::PeerDefault => true,
-                mare_protocol::MethodAccess::Peer => self.granted(method),
+                mare_protocol::MethodAccess::Peer => self.granted_on(host, method),
                 mare_protocol::MethodAccess::Primary => false,
             }
     }
@@ -101,7 +108,12 @@ impl Conn {
     /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
     /// a peer's access to a contract operation: protocol defaults never grant a service.
     pub(super) fn granted(&self, name: &str) -> bool {
-        self.is_owner() || peer_allow(&self.host).iter().any(|pat| matches_pattern(pat, name))
+        let host = self.rpc.anchor_host().unwrap_or_else(|| self.host.clone());
+        self.granted_on(&host, name)
+    }
+
+    pub(super) fn granted_on(&self, host: &Host, name: &str) -> bool {
+        self.is_owner() || peer_allow(host).iter().any(|pat| matches_pattern(pat, name))
     }
 }
 

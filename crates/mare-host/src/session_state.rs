@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mlua::{Function, Lua, Value};
+use mlua::{Function, Lua, Table, Value};
 use serde_json::Value as J;
 use sha2::Digest;
 
@@ -29,7 +29,7 @@ struct AnswererState {
     conn_id: ConnId,
     lease_id: u64,
     approval_voters: Vec<Function>,
-    saved_ui: Vec<(&'static str, Value)>,
+    saved_ui: Option<(Table, Vec<(&'static str, Value)>)>,
     active_selects: HashMap<String, Function>,
     elicitation_release: Option<Function>,
     on_revoke: Option<RevokeFn>,
@@ -82,7 +82,7 @@ impl AnswererSlot {
             conn_id,
             lease_id,
             approval_voters: Vec::new(),
-            saved_ui: Vec::new(),
+            saved_ui: None,
             active_selects: HashMap::new(),
             elicitation_release: None,
             on_revoke: Some(on_revoke),
@@ -98,7 +98,7 @@ impl AnswererSlot {
         self.revoke_current(lua, reason)
     }
 
-    fn revoke_current(&self, lua: &Lua, reason: &str) -> bool {
+    fn revoke_current(&self, _lua: &Lua, reason: &str) -> bool {
         let Some(mut state) = self.inner.borrow_mut().take() else {
             return false;
         };
@@ -112,7 +112,7 @@ impl AnswererSlot {
         {
             tracing::warn!("answerer elicitation release: {e}");
         }
-        restore_saved_ui(lua, state.saved_ui);
+        restore_saved_ui(state.saved_ui);
         state.active_selects.clear();
         if let Some(cb) = state.on_revoke.take() {
             cb(reason);
@@ -142,28 +142,31 @@ impl AnswererSlot {
     }
 
     pub fn has_saved_ui(&self, conn_id: ConnId) -> bool {
-        self.inner.borrow().as_ref().is_some_and(|s| s.conn_id == conn_id && !s.saved_ui.is_empty())
+        self.inner
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.conn_id == conn_id && s.saved_ui.as_ref().is_some_and(|(_, v)| !v.is_empty()))
     }
 
-    pub fn set_saved_ui(&self, conn_id: ConnId, saved: Vec<(&'static str, Value)>) -> bool {
+    pub fn set_saved_ui(&self, conn_id: ConnId, ui_table: Table, saved: Vec<(&'static str, Value)>) -> bool {
         let mut guard = self.inner.borrow_mut();
         let Some(state) = guard.as_mut().filter(|s| s.conn_id == conn_id) else {
             return false;
         };
-        state.saved_ui = saved;
+        state.saved_ui = Some((ui_table, saved));
         true
     }
 
-    pub fn restore_ui(&self, lua: &Lua, conn_id: ConnId) {
+    pub fn restore_ui(&self, _lua: &Lua, conn_id: ConnId) {
         let saved = {
             let mut guard = self.inner.borrow_mut();
             let Some(state) = guard.as_mut().filter(|s| s.conn_id == conn_id) else {
                 return;
             };
             state.active_selects.clear();
-            std::mem::take(&mut state.saved_ui)
+            state.saved_ui.take()
         };
-        restore_saved_ui(lua, saved);
+        restore_saved_ui(saved);
     }
 
     pub fn insert_active_select(&self, conn_id: ConnId, id: String, cb: Function) {
@@ -200,14 +203,12 @@ impl AnswererSlot {
     }
 }
 
-fn restore_saved_ui(lua: &Lua, saved: Vec<(&'static str, Value)>) {
-    if saved.is_empty() {
+fn restore_saved_ui(saved: Option<(Table, Vec<(&'static str, Value)>)>) {
+    let Some((ui, entries)) = saved else {
         return;
-    }
-    if let Ok(ui) = crate::ui_wait::mare_ui_table(lua) {
-        for (k, v) in saved {
-            let _ = ui.set(k, v);
-        }
+    };
+    for (k, v) in entries {
+        let _ = ui.set(k, v);
     }
 }
 

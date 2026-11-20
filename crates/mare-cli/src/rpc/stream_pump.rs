@@ -3,15 +3,15 @@
 use super::*;
 
 /// Attach per-connection kernel event listeners (`ui/markdown-changed`, `fs/watch-event`,
-/// `session/deleted`) onto this connection's fiber.
-pub(super) fn attach_connection_listeners(conn: &Rc<Conn>) {
+/// `session/deleted`) onto one session's connection fiber.
+pub(super) fn attach_connection_listeners_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, ctx_id: u64) {
     // `ui/markdown-changed` is PROCESS_ONLY (carries internal `owner` fiber uid) so it bypasses taps;
     // deliver it only to the connection fiber that owns the document, projecting secrets on exit.
-    let Ok(ctx) = super::tree_hooks::connection_table(conn) else {
+    let Ok(ctx) = super::tree_hooks::connection_table_on(host, ctx_id) else {
         return;
     };
     let md_conn = Rc::downgrade(conn);
-    if let Ok(listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
+    if let Ok(listener) = host.lua().create_function(move |lua, payload: mlua::Value| {
         let Some(conn) = md_conn.upgrade() else {
             return Ok(());
         };
@@ -29,12 +29,12 @@ pub(super) fn attach_connection_listeners(conn: &Rc<Conn>) {
         }
         Ok(())
     }) && let Err(error) =
-        conn.host.kernel.host_on(&ctx, conn.ctx_id, "ui/markdown-changed", listener, mare_kernel::HostOn::default())
+        host.kernel.host_on(&ctx, ctx_id, "ui/markdown-changed", listener, mare_kernel::HostOn::default())
     {
         tracing::warn!("rpc markdown-changed listener: {error}");
     }
     let fs_conn = Rc::downgrade(conn);
-    if let Ok(fs_listener) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
+    if let Ok(fs_listener) = host.lua().create_function(move |lua, payload: mlua::Value| {
         let Some(conn) = fs_conn.upgrade() else {
             return Ok(());
         };
@@ -54,33 +54,29 @@ pub(super) fn attach_connection_listeners(conn: &Rc<Conn>) {
             conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
         }
         Ok(())
-    }) && let Err(error) =
-        conn.host.kernel.host_on(&ctx, conn.ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
+    }) && let Err(error) = host.kernel.host_on(&ctx, ctx_id, "fs/watch-event", fs_listener, mare_kernel::HostOn::default())
     {
         tracing::warn!("rpc fs-changed listener: {error}");
     }
-    let del_host = Arc::downgrade(&conn.host);
+    let del_host = Arc::downgrade(host);
     let del_conn = Rc::downgrade(conn);
-    if let Ok(on_deleted) = conn.host.lua().create_function(move |lua, payload: mlua::Value| {
-        if let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload)
-            && let Some(sid) = ev.get("session_id").and_then(J::as_str)
-        {
-            if let Some(host) = del_host.upgrade() {
-                host.prompt_receipts.remove_session(sid);
-            }
+    let sid_fallback = session_id.to_owned();
+    if let Ok(on_deleted) = host.lua().create_function(move |lua, payload: mlua::Value| {
+        let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload) else {
+            return Ok(());
+        };
+        let sid = ev.get("session_id").and_then(J::as_str).unwrap_or(sid_fallback.as_str());
+        if let Some(host) = del_host.upgrade() {
+            host.prompt_receipts.remove_session(sid);
             if let Some(conn) = del_conn.upgrade() {
-                if conn.session_id.borrow().as_deref() == Some(sid) {
-                    *conn.session_id.borrow_mut() = None;
-                }
-                if conn.subscriptions.borrow_mut().remove(&mare_kernel::SessionTarget::Exact(sid.to_string())).is_some()
-                {
-                    conn.host.kernel.taps_changed();
+                if conn.subscriptions.borrow_mut().remove(sid).is_some() {
+                    host.kernel.taps_changed();
                 }
             }
         }
         Ok(())
     }) && let Err(error) =
-        conn.host.kernel.host_on(&ctx, conn.ctx_id, "session/deleted", on_deleted, mare_kernel::HostOn::default())
+        host.kernel.host_on(&ctx, ctx_id, "session/deleted", on_deleted, mare_kernel::HostOn::default())
     {
         tracing::warn!("rpc session/deleted listener: {error}");
     }
@@ -116,30 +112,95 @@ fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
     }
 }
 
-fn drain_all(ev_conn: &Rc<Conn>, tracking_cursor: &mut mare_kernel::EventCursor) -> bool {
+fn reconcile_session_cursors(
+    conn: &Rc<Conn>,
+    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
+) {
+    let active = conn.rpc.active_sessions();
+    let active_ids: std::collections::HashSet<&str> = active.iter().map(|r| r.session_id.as_str()).collect();
+    tracking.retain(|sid, _| active_ids.contains(sid.as_str()));
+    let mut new_subs: Vec<(String, SubscriptionSlot, Arc<Host>)> = Vec::new();
+    for rt in &active {
+        if !tracking.contains_key(&rt.session_id) {
+            let cur = rt.host.kernel.open_scoped_cursor(
+                mare_kernel::SessionTarget::Exact(rt.session_id.clone()),
+                Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
+                Some(conn.sub_wake.clone()),
+            );
+            tracking.insert(rt.session_id.clone(), (rt.host.clone(), cur));
+        }
+        if conn.default_subscribe_all.get()
+            && access::events_stream_allowed(conn)
+            && !conn.subscriptions.borrow().contains_key(&rt.session_id)
+            && !conn.suppressed_subscriptions.borrow().contains(&rt.session_id)
+        {
+            let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
+            let filter = conn.default_filter.borrow().clone();
+            if let Ok((_, _, _, PendingActivation::Cursor { session_id, slot, .. })) = conn.open_subscription_on(
+                &rt.session_id,
+                &rt.host,
+                ctx_id,
+                None,
+                None,
+                true,
+                filter,
+                false,
+                false,
+            ) {
+                new_subs.push((session_id, slot, rt.host.clone()));
+            }
+        }
+    }
+    {
+        let mut failures = conn.tracking_failures.borrow_mut();
+        *failures = tracking.iter().map(|(sid, (_, cur))| (sid.clone(), cur.failure())).collect();
+    }
+    if !new_subs.is_empty() {
+        let mut hosts = Vec::new();
+        {
+            let mut subs = conn.subscriptions.borrow_mut();
+            for (sid, slot, h) in new_subs {
+                subs.entry(sid).or_insert(slot);
+                hosts.push(h);
+            }
+        }
+        for h in hosts {
+            h.kernel.taps_changed();
+        }
+    }
+}
+
+fn drain_all(
+    ev_conn: &Rc<Conn>,
+    tracking: &mut HashMap<String, (Arc<Host>, mare_kernel::EventCursor)>,
+) -> bool {
     if ev_conn.has_tap_failure() {
         ev_conn.fail_stream();
         return false;
     }
-    loop {
-        match tracking_cursor.try_recv() {
-            Ok(Some(mare_kernel::CursorRecord::Lagged { .. })) => {}
-            Ok(Some(rec)) => {
-                if !forward_record(ev_conn, rec) {
+    for (_, tracking_cursor) in tracking.values_mut() {
+        loop {
+            match tracking_cursor.try_recv() {
+                Ok(Some(mare_kernel::CursorRecord::Lagged { .. })) => {}
+                Ok(Some(rec)) => {
+                    if !forward_record(ev_conn, rec) {
+                        return false;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    ev_conn.fail_stream();
                     return false;
                 }
-            }
-            Ok(None) => break,
-            Err(_) => {
-                ev_conn.fail_stream();
-                return false;
             }
         }
     }
     // Snapshot the buffered records out of each subscription without holding `RefCell` across `send`.
     // Stop draining a slot immediately upon `Lagged` so we re-cut a baseline before reading further.
     struct DrainedRecord {
-        target: mare_kernel::SessionTarget,
+        session_id: String,
+        host: SyncWeak<Host>,
+        ctx_id: u64,
         cursor_id: u64,
         filter: Arc<std::sync::RwLock<EventFilter>>,
         record: mare_kernel::CursorRecord,
@@ -148,7 +209,7 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking_cursor: &mut mare_kernel::EventCursor)
         let mut subs = ev_conn.subscriptions.borrow_mut();
         let mut batch = Vec::new();
         let mut failed = false;
-        for (target, slot) in subs.iter_mut() {
+        for (sid, slot) in subs.iter_mut() {
             if slot.failure.borrow().is_some() {
                 failed = true;
                 break;
@@ -159,7 +220,9 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking_cursor: &mut mare_kernel::EventCursor)
                     Ok(Some(rec)) => {
                         let is_lagged = matches!(rec, mare_kernel::CursorRecord::Lagged { .. });
                         batch.push(DrainedRecord {
-                            target: target.clone(),
+                            session_id: sid.clone(),
+                            host: slot.host.clone(),
+                            ctx_id: slot.ctx_id,
                             cursor_id,
                             filter: Arc::clone(&slot.filter),
                             record: rec,
@@ -189,11 +252,12 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking_cursor: &mut mare_kernel::EventCursor)
     for item in drained.0 {
         match item.record {
             mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                let Some(slot_host) = item.host.upgrade() else { continue };
                 let retain_filter =
-                    |name: &str| event_selected_for_rpc(&ev_conn.host, ev_conn.is_owner(), &item.filter, name);
-                match ev_conn.host.kernel.reanchor_with_baseline(
-                    ev_conn.ctx_id,
-                    item.target.clone(),
+                    |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
+                match slot_host.kernel.reanchor_with_baseline(
+                    item.ctx_id,
+                    mare_kernel::SessionTarget::Exact(item.session_id.clone()),
                     item.cursor_id,
                     &retain_filter,
                     ev_conn.baseline_extra_retained(),
@@ -227,45 +291,40 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking_cursor: &mut mare_kernel::EventCursor)
     true
 }
 
-/// Spawn the background local task that drains validation and subscribed event cursors.
+/// Spawn the background local task that drains validation and subscribed event cursors across
+/// every active `SessionRuntime`.
 pub(super) fn spawn_event_pump(
     conn: &Rc<Conn>,
-    host: &Arc<Host>,
+    _host: &Arc<Host>,
     mut event_barriers: mpsc::Receiver<oneshot::Sender<()>>,
 ) -> tokio::task::JoinHandle<()> {
-    // Dedicated tracking cursor for `status/changed` validation across all sessions
-    // (never emits `event` lines on its own).
-    let mut tracking_cursor = host.kernel.open_scoped_cursor(
-        mare_kernel::SessionTarget::Any,
-        Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
-        Some(conn.sub_wake.clone()),
-    );
-    *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
-    if access::events_stream_allowed(conn) {
-        let initial_target: mare_kernel::SessionTarget = host.kernel.event_log().session_identity().0.into();
-        if let Ok((_, _, _, activation)) =
-            conn.open_subscription(initial_target, None, None, true, EventFilter::default(), false)
-            && let PendingActivation::Cursor { target, slot, .. } = activation
-        {
-            conn.subscriptions.borrow_mut().insert(target, slot);
-        }
-    }
+    let mut tracking: HashMap<String, (Arc<Host>, mare_kernel::EventCursor)> = HashMap::new();
+    reconcile_session_cursors(conn, &mut tracking);
 
     let ev_conn = conn.clone();
     let sub_wake = conn.sub_wake.clone();
+    let mut wake_rx = conn.rpc.event_wake.subscribe();
     tokio::task::spawn_local(async move {
         loop {
             let notified = sub_wake.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if !drain_all(&ev_conn, &mut tracking_cursor) {
+            if !drain_all(&ev_conn, &mut tracking) {
                 break;
             }
             tokio::select! {
                 biased;
                 _ = &mut notified => {}
+                res = wake_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = wake_rx.borrow_and_update();
+                    reconcile_session_cursors(&ev_conn, &mut tracking);
+                }
                 barrier = event_barriers.recv() => {
-                    if !drain_all(&ev_conn, &mut tracking_cursor) {
+                    reconcile_session_cursors(&ev_conn, &mut tracking);
+                    if !drain_all(&ev_conn, &mut tracking) {
                         return;
                     }
                     match barrier {
@@ -280,34 +339,38 @@ pub(super) fn spawn_event_pump(
     })
 }
 
-fn track_active_session(conn: &Conn, info: &J) {
-    if let Some(id) = info.get("session_id").or_else(|| info.get("id")).and_then(J::as_str) {
-        *conn.session_id.borrow_mut() = Some(id.to_string());
-    }
-}
-
-fn finish_session_switch(
+async fn finish_session_switch(
     conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    info: &J,
+    value: &J,
     subscribe: Option<bool>,
     activations: &mut Vec<PendingActivation>,
 ) {
-    track_active_session(conn, info);
-    if subscribe != Some(false) && access::events_stream_allowed(conn) {
-        let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
-        let (_, cur_epoch) = host.kernel.event_log().session_identity();
+    let Some(sid) = value.get("session_id").or_else(|| value.get("id")).and_then(J::as_str) else {
+        return;
+    };
+    if subscribe == Some(false) {
+        conn.suppressed_subscriptions.borrow_mut().insert(sid.to_owned());
+        return;
+    }
+    conn.suppressed_subscriptions.borrow_mut().remove(sid);
+    if !conn.default_subscribe_all.get() && !conn.subscriptions.borrow().is_empty() {
+        return;
+    }
+    if access::events_stream_allowed(conn)
+        && let Ok(rt) = conn.rpc.manager.session(sid)
+    {
+        let ctx_id = conn.ctx_id_for_host(&rt.host).unwrap_or(conn.ctx_id);
+        let (_, cur_epoch) = rt.host.kernel.event_log().session_identity();
         let filter = conn.default_filter.borrow().clone();
-        match conn.open_subscription(target, Some(&cur_epoch), Some(0), false, filter, false) {
+        match conn.open_subscription_on(sid, &rt.host, ctx_id, Some(&cur_epoch), Some(0), false, filter, false, false) {
             Ok((_, _, _, activation)) => activations.push(activation),
             Err(e) => tracing::warn!("baseline subscribe on session switch failed: {}", e.message()),
         }
     }
 }
 
-pub(super) fn maybe_finish_session_switch(
+pub(super) async fn maybe_finish_session_switch(
     conn: &Rc<Conn>,
-    host: &Arc<Host>,
     service: &str,
     operation: &str,
     arguments: Option<&J>,
@@ -316,43 +379,142 @@ pub(super) fn maybe_finish_session_switch(
 ) {
     if service == "session" && matches!(operation, "create" | "load" | "fork") {
         let subscribe = arguments.and_then(|a| a.get("subscribe")).and_then(J::as_bool);
-        finish_session_switch(conn, host, value, subscribe, activations);
+        finish_session_switch(conn, value, subscribe, activations).await;
     }
 }
 
-pub(super) fn handle_events_subscribe(
+pub(super) async fn handle_events_subscribe(
     conn: &Rc<Conn>,
-    host: &Arc<Host>,
     ep: proto::EventsSubscribeParams,
     activations: &mut Vec<PendingActivation>,
 ) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
-    access::check_events_subscribe(conn, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
-    let current_open = host.kernel.event_log().session_identity().0;
-    if let Some(ref requested) = ep.session_id
-        && current_open.as_deref() != Some(requested.as_str())
-    {
-        return Err(proto::RpcError::coded(
-            "unknown_session",
-            format!("session `{requested}` is not open in this process"),
-        ));
+    let _scope = validate_registration_scope(conn, ep.scope, ep.session_id.as_deref()).await?;
+    let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+    let perm_host = if let Some(ref requested) = ep.session_id {
+        let (rt, _) = require_session_target(conn, requested, ep.session_epoch.as_deref()).await?;
+        rt.host.clone()
+    } else {
+        anchor.clone()
+    };
+    access::check_events_subscribe(conn, &perm_host, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
+    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
+    let filter_only = ep.session_epoch.is_none() && ep.last_seq.is_none();
+
+    if let Some(ref requested) = ep.session_id {
+        let (rt, _) = require_session_target(conn, requested, ep.session_epoch.as_deref()).await?;
+        let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+        if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
+            let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+            let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+            activations.push(PendingActivation::Filter {
+                session_ids: vec![rt.session_id.clone()],
+                filter: new_filter,
+                default_subscribe_all: Some(false),
+            });
+            return Ok(proto::EventsSubscribeResult {
+                mode: proto::SubscribeMode::Live,
+                session_epoch: cur_epoch,
+                seq: cur_tail + 1,
+            });
+        }
+        let (mode, session_epoch, seq, activation) = conn.open_subscription_on(
+            &rt.session_id,
+            &rt.host,
+            ctx_id,
+            ep.session_epoch.as_deref(),
+            ep.last_seq,
+            filter_only,
+            new_filter,
+            filter_only,
+            true,
+        )?;
+        activations.push(activation);
+        return Ok(proto::EventsSubscribeResult { mode, session_epoch, seq });
     }
 
-    let filter_only = ep.session_id.is_none() && ep.session_epoch.is_none() && ep.last_seq.is_none();
-    let new_filter = EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
-    let target: mare_kernel::SessionTarget = ep.session_id.or(current_open).into();
+    if filter_only && conn.is_owner() {
+        let sessions = conn.rpc.active_sessions();
+        let mut reply: Option<proto::EventsSubscribeResult> = None;
+        let mut filter_ids = Vec::new();
+        for rt in &sessions {
+            if conn.subscriptions.borrow().contains_key(&rt.session_id) {
+                filter_ids.push(rt.session_id.clone());
+                if reply.is_none()
+                    && (conn.rpc.default_session_id.borrow().as_deref() == Some(rt.session_id.as_str())
+                        || sessions.first().is_some_and(|f| f.session_id == rt.session_id))
+                {
+                    let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+                    let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+                    reply = Some(proto::EventsSubscribeResult {
+                        mode: proto::SubscribeMode::Live,
+                        session_epoch: cur_epoch,
+                        seq: cur_tail + 1,
+                    });
+                }
+            } else {
+                let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+                let (mode, session_epoch, seq, activation) = conn.open_subscription_on(
+                    &rt.session_id,
+                    &rt.host,
+                    ctx_id,
+                    None,
+                    None,
+                    true,
+                    new_filter.clone(),
+                    true,
+                    false,
+                )?;
+                activations.push(activation);
+                if reply.is_none() {
+                    reply = Some(proto::EventsSubscribeResult { mode, session_epoch, seq });
+                }
+            }
+        }
+        if !filter_ids.is_empty() {
+            activations.push(PendingActivation::Filter {
+                session_ids: filter_ids,
+                filter: new_filter,
+                default_subscribe_all: Some(true),
+            });
+        } else {
+            *conn.default_filter.borrow_mut() = new_filter;
+            conn.default_subscribe_all.set(true);
+        }
+        if let Some(r) = reply {
+            return Ok(r);
+        }
+        let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+        let (_, cur_epoch) = anchor.kernel.event_log().session_identity();
+        return Ok(proto::EventsSubscribeResult { mode: proto::SubscribeMode::Live, session_epoch: cur_epoch, seq: 1 });
+    }
 
-    if filter_only && conn.subscriptions.borrow().contains_key(&target) {
-        let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail(&target);
-        activations.push(PendingActivation::Filter { target, filter: new_filter });
+    let rt = conn.rpc.default_session()?;
+    let ctx_id = conn.ensure_session_ctx(&rt.session_id, &rt.host).await?;
+    if filter_only && conn.subscriptions.borrow().contains_key(&rt.session_id) {
+        let target = mare_kernel::SessionTarget::Exact(rt.session_id.clone());
+        let (cur_epoch, cur_tail) = rt.host.kernel.event_log().session_tail(&target);
+        activations.push(PendingActivation::Filter {
+            session_ids: vec![rt.session_id.clone()],
+            filter: new_filter,
+            default_subscribe_all: None,
+        });
         return Ok(proto::EventsSubscribeResult {
             mode: proto::SubscribeMode::Live,
             session_epoch: cur_epoch,
             seq: cur_tail + 1,
         });
     }
-
-    let (mode, session_epoch, seq, activation) =
-        conn.open_subscription(target, ep.session_epoch.as_deref(), ep.last_seq, filter_only, new_filter, filter_only)?;
+    let (mode, session_epoch, seq, activation) = conn.open_subscription_on(
+        &rt.session_id,
+        &rt.host,
+        ctx_id,
+        ep.session_epoch.as_deref(),
+        ep.last_seq,
+        filter_only,
+        new_filter,
+        filter_only,
+        false,
+    )?;
     activations.push(activation);
     Ok(proto::EventsSubscribeResult { mode, session_epoch, seq })
 }
