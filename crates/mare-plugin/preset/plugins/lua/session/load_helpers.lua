@@ -21,6 +21,17 @@ function M.resolve_unopened_mode(D, path, known, f)
 		or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
 		or "this session is open in another mare process"
 	if not mare.ui.connected() then
+		if locked and not corrupt and mare.args and mare.args.fork_session then
+			local read_ok, observed = pcall(mare.store.read_fork_snapshot, path, known and known.id or nil)
+			if not read_ok then
+				error(tostring(observed), 0)
+			end
+			local valid, validation_error = pcall(D.validate_fork_source, observed, path)
+			if not valid then
+				error(tostring(validation_error), 0)
+			end
+			return true, false, false
+		end
 		require("mare_lib").fail(
 			locked and "busy" or "corrupt",
 			hint
@@ -249,8 +260,11 @@ function M.hydrate_snapshot(
 	local made_fork = fork_it
 	local msgs
 	if made_fork then
-		snap = D.completed_fork_source(snap, nil, true)
-		snap, msgs = D.prepare_fork(snap, nil, true)
+		local before_id = mare.args and mare.args.fork_before_entry or nil
+		local keep_all = before_id == nil
+		local fork_opts = mare.args and { id = mare.args.session_id, name = mare.args.name } or nil
+		snap = D.completed_fork_source(snap, before_id, keep_all)
+		snap, msgs = D.prepare_fork(snap, nil, true, fork_opts)
 		D.store.prepare_file(snap, lease)
 		f, path, opened, readonly = snap.file, snap.path, snap.file ~= nil, false
 	else

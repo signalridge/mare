@@ -105,6 +105,7 @@ pub(super) fn request_cancel() -> tokio_util::sync::CancellationToken {
 
 struct PendingRequest {
     method: String,
+    session_id: Option<String>,
     params: J,
     update_tx: Option<mpsc::Sender<J>>,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
@@ -516,6 +517,8 @@ impl Conn {
         self.suppressed_subscriptions.borrow_mut().remove(session_id);
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
+        self.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), session_id, "session closed");
+        self.cancel_pending_for_session(Some(methods::MCP_ELICITATION), session_id, "session closed");
         self.sub_wake.notify_one();
     }
 
@@ -817,11 +820,34 @@ impl Conn {
         self.cancel_pending_with(method, proto::RpcError::core(proto::ErrorCode::Internal, reason));
     }
 
+    /// Cancel pending callbacks matching a method on a specific session, leaving other sessions intact.
+    fn cancel_pending_for_session(&self, method: Option<&str>, session_id: &str, reason: &str) {
+        self.cancel_pending_filtered(
+            method,
+            Some(session_id),
+            proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None },
+        );
+    }
+
+    fn cancel_pending_for_session(&self, method: Option<&str>, session_id: &str, reason: &str) {
+        self.cancel_pending_filtered(method, Some(session_id), proto::RpcError::coded("cancelled", reason));
+    }
+
     fn cancel_pending_with(&self, method: Option<&str>, error: proto::RpcError) {
+        self.cancel_pending_filtered(method, None, error);
+    }
+
+    fn cancel_pending_filtered(&self, method: Option<&str>, session_id: Option<&str>, error: proto::RpcError) {
         let pending = {
             let mut map = self.pending.borrow_mut();
-            let ids: Vec<_> =
-                map.iter().filter(|(_, p)| method.is_none_or(|m| p.method == m)).map(|(id, _)| id.clone()).collect();
+            let ids: Vec<_> = map
+                .iter()
+                .filter(|(_, p)| {
+                    method.is_none_or(|m| p.method == m)
+                        && session_id.is_none_or(|sid| p.session_id.as_deref() == Some(sid))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
             ids.into_iter().filter_map(|id| map.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
         };
         for (id, p) in pending {
@@ -837,13 +863,23 @@ impl Conn {
         self.call_result(method, params, timeout).await.ok()
     }
 
+    async fn call_with_timeout_for_session(
+        &self,
+        method: &str,
+        session_id: &str,
+        params: J,
+        timeout: Option<Duration>,
+    ) -> Option<J> {
+        self.call_result_tagged(method, Some(session_id.to_owned()), None, params, timeout).await.ok()
+    }
+
     async fn call_result(
         &self,
         method: &str,
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_with_updates(method, params, timeout, None).await
+        self.call_result_tagged(method, None, None, params, timeout).await
     }
 
     async fn call_result_with_updates(
@@ -852,6 +888,18 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
         update_tx: Option<mpsc::Sender<J>>,
+    ) -> Result<J, mare_kernel::ServiceCallError> {
+        let session_id = params.get("session_id").or_else(|| params.get("sessionId")).and_then(J::as_str).map(str::to_owned);
+        self.call_result_tagged(method, session_id, update_tx, params, timeout).await
+    }
+
+    async fn call_result_tagged(
+        &self,
+        method: &str,
+        session_id: Option<String>,
+        update_tx: Option<mpsc::Sender<J>>,
+        params: J,
+        timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
         if method == methods::CALLBACK_CALL
             && let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua())
@@ -866,9 +914,10 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .borrow_mut()
-            .insert(id.clone(), PendingRequest { method: method.into(), params: params.clone(), update_tx, reply: tx });
+        self.pending.borrow_mut().insert(
+            id.clone(),
+            PendingRequest { method: method.into(), session_id, params: params.clone(), update_tx, reply: tx },
+        );
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {

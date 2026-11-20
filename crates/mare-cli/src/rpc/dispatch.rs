@@ -243,8 +243,8 @@ async fn handle(
                 obj.remove("side_only");
             }
             if !replayed && !side_only {
-                conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
-                conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
+                conn.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), &rt.session_id, "turn cancelled");
+                conn.cancel_pending_for_session(Some(methods::MCP_ELICITATION), &rt.session_id, "turn cancelled");
             }
             Ok(reply)
         }

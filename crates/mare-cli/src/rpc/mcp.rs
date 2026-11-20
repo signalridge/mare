@@ -6,7 +6,7 @@ use super::*;
 /// `capabilities.elicitation` is enabled on the active answerer connection.
 pub(super) fn set_elicitation_on(
     conn: &Rc<Conn>,
-    _session_id: &str,
+    session_id: &str,
     host: &Arc<Host>,
     ctx_id: u64,
     on: bool,
@@ -20,15 +20,17 @@ pub(super) fn set_elicitation_on(
         {
             tracing::warn!("elicitation listener release: {e}");
         }
-        conn.cancel_pending(Some(methods::MCP_ELICITATION), "elicitation capability withdrawn");
+        conn.cancel_pending_for_session(Some(methods::MCP_ELICITATION), session_id, "elicitation capability withdrawn");
         return Ok(());
     }
     let lua = host.lua();
     let weak = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
+    let sid = session_id.to_owned();
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let weak = weak.clone();
         let wh = wh.clone();
+        let sid = sid.clone();
         async move {
             let (Some(conn), Some(host)) = (weak.upgrade(), wh.upgrade()) else {
                 return Ok(Value::Nil);
@@ -53,8 +55,9 @@ pub(super) fn set_elicitation_on(
                 elicitation_id: s("elicitationId"),
                 meta: p.get("_meta").cloned().filter(|v| !v.is_null()),
             };
-            let request = conn.call_with_timeout(
+            let request = conn.call_with_timeout_for_session(
                 methods::MCP_ELICITATION,
+                &sid,
                 serde_json::to_value(req).unwrap_or(J::Null),
                 conn.approval_timeout.get(),
             );

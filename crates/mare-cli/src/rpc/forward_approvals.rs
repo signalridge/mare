@@ -8,7 +8,7 @@ use super::*;
 /// unanswered, a deny (SPEC §3.6).
 pub(super) fn set_approvals_on(
     conn: &Rc<Conn>,
-    _session_id: &str,
+    session_id: &str,
     host: &Arc<Host>,
     ctx_id: u64,
     on: bool,
@@ -17,14 +17,14 @@ pub(super) fn set_approvals_on(
         return Ok(());
     }
     if on {
-        return subscribe_approvals_on(conn, host, ctx_id);
+        return subscribe_approvals_on(conn, session_id, host, ctx_id);
     }
     for release in host.answerer.take_approval_voters(conn.id) {
         if let Err(e) = release.call::<()>(()) {
             tracing::warn!("approval voter release: {e}");
         }
     }
-    conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "approvals capability withdrawn");
+    conn.cancel_pending_for_session(Some(methods::APPROVAL_REQUEST), session_id, "approvals capability withdrawn");
     Ok(())
 }
 
@@ -32,16 +32,18 @@ pub(super) fn set_approvals_on(
 /// (fallback after policy/hook `tool/approval` listeners, and required for human-only approvals)
 /// and a `net/approval` policy listener on the connection ctx forward to `approval.request`.
 /// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
-fn subscribe_approvals_on(conn: &Rc<Conn>, host: &Arc<Host>, ctx_id: u64) -> mlua::Result<()> {
+fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, ctx_id: u64) -> mlua::Result<()> {
     let lua = host.lua();
     // voters of the connection's fiber (CK-3 step 4), withdrawn with it; they wait for a person
     let ctx = super::tree_hooks::connection_table_on(host, ctx_id)?;
     for (event, kind) in [("tool/approval-host", "tool"), ("net/approval-host", "network")] {
         let weak = Rc::downgrade(conn);
         let wh = Arc::downgrade(host);
+        let sid = session_id.to_owned();
         let f = lua.create_async_function(move |lua, args: MultiValue| {
             let weak = weak.clone();
             let wh = wh.clone();
+            let sid = sid.clone();
             async move {
                 // the host's answer (five approval decisions) as a policy vote (SPEC §3.2/§3.6):
                 // allow-class → {decision = "allow", grant}, abort → {decision = "deny", abort}
@@ -192,8 +194,12 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, host: &Arc<Host>, ctx_id: u64) -> mlu
                 if !conn.is_answerer_on(&host) || !conn.caps.borrow().approvals {
                     return unavailable("RPC host withdrew capabilities.approvals");
                 }
-                let request =
-                    conn.call_with_timeout(methods::APPROVAL_REQUEST, params_json, conn.approval_timeout.get());
+                let request = conn.call_with_timeout_for_session(
+                    methods::APPROVAL_REQUEST,
+                    &sid,
+                    params_json,
+                    conn.approval_timeout.get(),
+                );
                 let result = if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;

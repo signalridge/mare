@@ -455,3 +455,500 @@ async fn rpc_multi_session_events_and_peer_message_route_by_session_id() {
         })
         .await;
 }
+
+async fn setup_manager_rpc_with(
+    config: J,
+    args: J,
+    project_trusted: bool,
+) -> (
+    tempfile::TempDir,
+    EnvGuard,
+    tempfile::TempDir,
+    tokio::sync::MutexGuard<'static, ()>,
+    Rc<RpcRuntime>,
+    BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<()>,
+    String,
+) {
+    let host_guard = HOST_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let home_guard = EnvGuard::set("MARE_HOME", home.path());
+    let dir = tempfile::tempdir().unwrap();
+    let opts = mare_host::HostOptions {
+        cwd: dir.path().to_owned(),
+        mode: mare_plugin::Mode::Print,
+        config,
+        load_init: false,
+        project_trusted,
+        args,
+        no_user_plugins: true,
+    };
+    let manager = mare_host::HostManager::new();
+    let rt = manager.create_session(opts.clone()).await.unwrap();
+    let s1 = rt.session_id.clone();
+    let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+    let (client, server) = tokio::io::duplex(65536);
+    let (sr, sw) = tokio::io::split(server);
+    let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut cr = BufReader::new(cr);
+
+    rpc_send(
+        &mut cw,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "capabilities": { "approvals": true, "tools": true } }
+        }),
+    )
+    .await;
+    let init = read_reply(&mut cr, 1).await;
+    assert!(init.get("error").is_none(), "{init}");
+    (home, home_guard, dir, host_guard, rpc, cr, cw, task, s1)
+}
+
+#[tokio::test]
+async fn tdd_peer_omitted_scope_after_default_session_close_refuses_instead_of_all() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
+                json!({
+                    "model": "faux/echo",
+                    "peer": { "allow": ["events.subscribe", "tools.register", "custom/ping"] },
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                json!({}),
+                true,
+            )
+            .await;
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let _s2 = read_reply(&mut cr, 2).await["result"]["id"].as_str().unwrap().to_string();
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.close","params":{"session_id":s1}}))
+                .await;
+            assert_eq!(read_reply(&mut cr, 3).await["result"]["ok"], true);
+
+            // Peer connects after default session closed while s2 remains open.
+            let (p_client, p_server) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(p_server);
+            let p_task =
+                tokio::task::spawn_local(serve_manager(rpc.clone(), psr, psw, false, None, std::future::pending()));
+            let (pcr, mut pcw) = tokio::io::split(p_client);
+            let mut pcr = BufReader::new(pcr);
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"tools":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
+
+            // Omitting scope and session_id on a peer must fail with unknown_session, NEVER Scope::All.
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"include":["custom/ping"]}}),
+            )
+            .await;
+            let sub_res = read_reply(&mut pcr, 2).await;
+            assert_eq!(
+                sub_res["error"]["data"]["code"].as_str(),
+                Some("unknown_session"),
+                "peer must not fall back to Scope::All when default session is closed: {sub_res}"
+            );
+
+            rpc_send(
+                &mut pcw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools.register",
+                    "params": {
+                        "tools": [{ "name": "p_leak", "description": "x", "parameters": { "type": "object", "properties": {} } }]
+                    }
+                }),
+            )
+            .await;
+            let tool_res = read_reply(&mut pcr, 3).await;
+            assert_eq!(
+                tool_res["error"]["data"]["code"].as_str(),
+                Some("unknown_session"),
+                "peer tool registration must not fall back to Scope::All: {tool_res}"
+            );
+
+            drop(pcw);
+            drop(pcr);
+            tokio::time::timeout(Duration::from_secs(5), p_task).await.unwrap().unwrap();
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_session_new_resume_fork_use_host_manager_and_support_close_and_subscribe() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // Seed one completed turn in s1 so fork has a completed boundary.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"session_id":s1,"text":"seed","wait":true}}),
+            )
+            .await;
+            let p1 = read_reply(&mut cr, 2).await;
+            assert!(p1.get("error").is_none(), "{p1}");
+
+            // session.fork must create an independent SessionRuntime in HostManager.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.fork","params":{"session_id":s1}}))
+                .await;
+            let fk = read_reply(&mut cr, 3).await;
+            assert!(fk.get("error").is_none(), "{fk}");
+            let fork_id = fk["result"]["id"].as_str().unwrap().to_string();
+            assert_ne!(fork_id, s1);
+            assert!(rpc.manager.session(&fork_id).is_ok(), "forked id must be registered in HostManager");
+            assert!(rpc.manager.session(&s1).is_ok(), "source s1 must stay open after fork");
+
+            // Subscribe strictly to fork_id events, then close fork_id.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"scope":"session","session_id":fork_id,"include":["custom/ping"]}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+            rpc.manager.session(&s1).unwrap().host.emit_json("custom/ping", json!({"from":"s1"})).await;
+            rpc.manager.session(&fork_id).unwrap().host.emit_json("custom/ping", json!({"from":"fork"})).await;
+            let ev = read_event(&mut cr, "custom/ping").await;
+            assert_eq!(ev["params"]["session_id"], fork_id, "{ev}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"session.close","params":{"session_id":fork_id}}),
+            )
+            .await;
+            let close_fk = read_reply(&mut cr, 5).await;
+            assert_eq!(close_fk["result"]["ok"], true, "{close_fk}");
+            assert!(rpc.manager.session(&s1).is_ok(), "closing fork must keep s1 open");
+
+            // session.new must create a closeable SessionRuntime in HostManager.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.new","params":{}})).await;
+            let sn = read_reply(&mut cr, 6).await;
+            assert!(sn.get("error").is_none(), "{sn}");
+            let new_id = sn["result"]["id"].as_str().unwrap().to_string();
+            assert!(rpc.manager.session(&new_id).is_ok(), "session.new id must be in HostManager");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"prompt","params":{"session_id":new_id,"text":"persist","wait":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":71,"method":"session.rename","params":{"session_id":new_id,"name":"new-persisted"}}),
+            )
+            .await;
+            let ren = read_reply(&mut cr, 71).await;
+            let new_path = ren["result"]["path"].as_str().expect("persisted session path after turn").to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"session.close","params":{"session_id":new_id}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut cr, 8).await["result"]["ok"], true);
+
+            // session.resume must load into HostManager and be closeable by session_id.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"session.resume","params":{"session":new_path}}),
+            )
+            .await;
+            let sr = read_reply(&mut cr, 9).await;
+            assert!(sr.get("error").is_none(), "{sr}");
+            let resumed_id = sr["result"]["id"].as_str().unwrap().to_string();
+            assert_eq!(resumed_id, new_id);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"session.close","params":{"session_id":resumed_id}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut cr, 10).await["result"]["ok"], true);
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_terminal_routes_to_target_session_isolates_handles_and_cleans_up_on_close() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            let dir2_canon = dunce::canonicalize(dir2.path()).unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["id"].as_str().unwrap().to_string();
+
+            // Open a terminal explicitly on s1 and on s2 (verifies no terminal handle collision and workspace routing).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"terminal.open","params":{"session_id":s1,"cmd":"sh","args":["-c","pwd; sleep 30"]}}),
+            )
+            .await;
+            let t1_res = read_reply(&mut cr, 3).await;
+            assert!(t1_res.get("error").is_none(), "{t1_res}");
+            let term1 = t1_res["result"]["sessionId"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"terminal.open","params":{"session_id":s2,"cmd":"sh","args":["-c","pwd; sleep 30"]}}),
+            )
+            .await;
+            let t2_res = read_reply(&mut cr, 4).await;
+            assert!(t2_res.get("error").is_none(), "{t2_res}");
+            let term2 = t2_res["result"]["sessionId"].as_str().unwrap().to_string();
+            assert_ne!(term1, term2, "terminal handles across sessions must be disambiguated");
+
+            // Close default session s1 while s2 remains active; term1 must be cleaned up, term2 must keep working in dir2.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.close","params":{"session_id":s1}}))
+                .await;
+            assert_eq!(read_reply(&mut cr, 5).await["result"]["ok"], true);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"terminal.read","params":{"sessionId":term1,"cursor":0}}),
+            )
+            .await;
+            let r1_after = read_reply(&mut cr, 6).await;
+            assert!(r1_after.get("error").is_some(), "closed session terminal must reject reads: {r1_after}");
+
+            let mut out2 = String::new();
+            let mut cursor = 0u64;
+            for req_id in 7..17 {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":req_id,"method":"terminal.read","params":{"sessionId":term2,"cursor":cursor,"waitMs":2000}}),
+                )
+                .await;
+                let r2 = read_reply(&mut cr, req_id).await;
+                assert!(r2.get("error").is_none(), "s2 terminal must still work after s1 close: {r2}");
+                out2.push_str(r2["result"]["text"].as_str().unwrap_or(""));
+                cursor = r2["result"]["nextCursor"].as_u64().unwrap_or(cursor);
+                if out2.contains(&dir2_canon.to_string_lossy().to_string()) {
+                    break;
+                }
+            }
+            assert!(
+                out2.contains(&dir2_canon.to_string_lossy().to_string()),
+                "terminal.open(session_id=s2) must run in dir2 ({}), got: {out2:?}",
+                dir2_canon.display()
+            );
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":20,"method":"terminal.list","params":{"session_id":s2}}))
+                .await;
+            let list2 = read_reply(&mut cr, 20).await;
+            assert!(list2.get("error").is_none(), "{list2}");
+            let ids2: Vec<_> =
+                list2["result"]["sessions"].as_array().unwrap().iter().filter_map(|v| v["sessionId"].as_str()).collect();
+            assert_eq!(ids2, vec![term2.as_str()], "{list2}");
+
+            // Closing s2 cleans up term2.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":21,"method":"session.close","params":{"session_id":s2}}))
+                .await;
+            assert_eq!(read_reply(&mut cr, 21).await["result"]["ok"], true);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":22,"method":"terminal.read","params":{"sessionId":term2,"cursor":0}}),
+            )
+            .await;
+            let r2_after = read_reply(&mut cr, 22).await;
+            assert!(r2_after.get("error").is_some(), "term2 must fail after s2 close: {r2_after}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_events_subscribe_status_changed_isolated_by_session_id() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["id"].as_str().unwrap().to_string();
+
+            // Subscribe exclusively to s2 status/changed events.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"scope":"session","session_id":s2,"include":["status/changed"]}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // Run s1, emit status/changed on s1, then close s1, then run s2.
+            let mut s2_events = 0usize;
+            async fn read_reply_checking_status(
+                cr: &mut (impl AsyncBufReadExt + Unpin),
+                id: i64,
+                expected_sid: &str,
+                s2_events: &mut usize,
+            ) -> J {
+                loop {
+                    let msg = rpc_read(cr).await;
+                    if msg["method"] == "event" && msg["params"]["type"] == "status/changed" {
+                        assert_eq!(
+                            msg["params"]["session_id"], expected_sid,
+                            "status/changed leaked from another session: {msg}"
+                        );
+                        *s2_events += 1;
+                    }
+                    if msg["id"] == id {
+                        return msg;
+                    }
+                }
+            }
+            rpc.manager
+                .session(&s1)
+                .unwrap()
+                .host
+                .emit_json(
+                    "status/changed",
+                    json!({ "state": "working", "message": "s1-only", "session": {}, "cwd": "", "seq": 1 }),
+                )
+                .await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"prompt","params":{"session_id":s1,"text":"p1","wait":true}}),
+            )
+            .await;
+            assert!(read_reply_checking_status(&mut cr, 4, &s2, &mut s2_events).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.close","params":{"session_id":s1}}))
+                .await;
+            assert_eq!(read_reply_checking_status(&mut cr, 5, &s2, &mut s2_events).await["result"]["ok"], true);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"prompt","params":{"session_id":s2,"text":"p2","wait":true}}),
+            )
+            .await;
+            assert!(read_reply_checking_status(&mut cr, 6, &s2, &mut s2_events).await.get("error").is_none());
+
+            // Wait for any trailing async `status/changed` emission if not already delivered before prompt reply.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while s2_events == 0 {
+                let msg = tokio::time::timeout_at(deadline, rpc_read(&mut cr))
+                    .await
+                    .expect("expected at least one status/changed event for s2");
+                if msg["method"] == "event" && msg["params"]["type"] == "status/changed" {
+                    assert_eq!(msg["params"]["session_id"], s2, "status/changed leaked from another session: {msg}");
+                    s2_events += 1;
+                }
+            }
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"options.get","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply_checking_status(&mut cr, 7, &s2, &mut s2_events).await.get("error").is_none());
+            assert!(s2_events >= 1, "expected at least one status/changed event for s2");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tdd_abort_on_other_session_does_not_cancel_in_flight_approval_request() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir2 = tempfile::tempdir().unwrap();
+            let target_dir = tempfile::tempdir().unwrap();
+            let target_file = target_dir.path().join("approved.txt");
+            let script = json!([
+                {"tool_calls": [{"name": "bash", "arguments": {"command": format!("touch {}", target_file.display()), "sandbox_permissions": "all", "justification": "tdd"}}]},
+                {"text": "approved-done"}
+            ]);
+            let (_home, _hg, _dir1, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
+                json!({
+                    "model": "faux/echo",
+                    "plugins": { "provider-faux": { "script_json": script.to_string() } }
+                }),
+                json!({ "permission": "read-only" }),
+                false,
+            )
+            .await;
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir2.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["id"].as_str().unwrap().to_string();
+
+            // Start s1 prompt that will block awaiting approval.request.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"prompt","params":{"session_id":s1,"text":"go","wait":true}}),
+            )
+            .await;
+            let approval_req = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "approval.request" {
+                    break msg;
+                }
+            };
+            let approval_id = approval_req["id"].clone();
+
+            // Abort s2 while s1's approval.request is still unanswered.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"abort","params":{"session_id":s2}})).await;
+            let mut saw_cancel_for_s1 = false;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "$/cancelRequest" && msg["params"]["id"] == approval_id {
+                    saw_cancel_for_s1 = true;
+                }
+                if msg["id"] == 11 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+            assert!(!saw_cancel_for_s1, "abort(s2) must NOT cancel s1's pending approval.request");
+
+            // Now approve s1's request; prompt 10 must complete cleanly (not denied/aborted).
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":approval_id,"result":{"decision":"allow"}})).await;
+            let p10 = read_reply(&mut cr, 10).await;
+            assert!(p10.get("error").is_none(), "{p10}");
+            assert!(target_file.exists(), "approved tool must execute after s2 abort");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
