@@ -2,7 +2,7 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
-local function setup_model_admission(ctx, S, metrics, compact)
+local function setup_model_admission(ctx, S, metrics, run_compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
 	ctx:on("llm/model-changing", function(ev)
 		-- refusals are expected outcomes: ev.refuse makes them the declared llm.model_unavailable
@@ -59,7 +59,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 			model = { ref = ev.model.ref, effort = ev.effort },
 			target_model = ev.model,
 		}
-		local called, res = pcall(compact.run_internal, compact, ctx, nil, { reason = "model_switch" })
+		local called, res = pcall(run_compact, nil, { reason = "model_switch" })
 		local ok = called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged")
 		local why = nil
 		if called and ok and metrics.estimate(S.transaction.messages) + metrics.overhead(ev.model, true) >= b.limit then
@@ -99,7 +99,7 @@ local function setup_model_admission(ctx, S, metrics, compact)
 	end, { timeout_ms = false })
 end
 
-local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
+local function setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	-- after a failed auto-compaction, wait before trying again (doubling backoff)
 	local fail_backoff, retry_at = nil, 0
 
@@ -127,7 +127,7 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 				and (not S.last_compacted or metrics.estimate(msgs) + metrics.overhead(model) > S.last_compacted)
 				and mare.task.clock() >= retry_at
 			then
-				local called, res = pcall(compact.run_internal, compact, ctx, nil, { reason = "auto" })
+				local called, res = pcall(run_compact, nil, { reason = "auto" })
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
 					fail_backoff, retry_at = nil, 0
 					msgs = table.copy(ctx.agent:messages())
@@ -161,6 +161,14 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 			reset_compaction_guard()
 		end
 	end)
+	ctx:on("compact/overflow", function(req)
+		local called, res = pcall(run_compact, nil, {
+			cancel = req and req.cancel,
+			reason = "overflow",
+		})
+		return { handled = true, ok = called, res = res }
+	end)
+
 	ctx:on("compact/after", function(ev)
 		if ev.reason ~= "auto" and ev.ok then
 			reset_compaction_guard()
@@ -259,9 +267,9 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 	end)
 end
 
-function M.setup(ctx, cfg, S, metrics, compact)
-	setup_model_admission(ctx, S, metrics, compact)
-	setup_auto_compaction(ctx, cfg, S, metrics, compact)
+function M.setup(ctx, cfg, S, metrics, compact, run_compact)
+	setup_model_admission(ctx, S, metrics, run_compact)
+	setup_auto_compaction(ctx, cfg, S, metrics, run_compact)
 	setup_ui_and_command(ctx, S, metrics, compact)
 end
 

@@ -136,8 +136,7 @@ async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
             })).await;
             expose(&h);
             exec(&h, r#"COMPACTED = 0
-                K = C.cordis:get("compact")
-                K.run = function(_, opts) COMPACTED = COMPACTED + 1 return { status = "compacted", tokens_before = 0, tokens_after = 0 } end"#).await;
+                C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, ok = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let compacted: i64 = eval(&h, "return COMPACTED").await;
             assert_eq!(compacted, 1, "{case_name}: silent overflow must trigger compaction: {result}");
@@ -319,10 +318,10 @@ async fn payload_too_large_413_offloads_images_and_retries() {
                 if OFFLOAD_CALLS == 1 then return 2 end
                 return 0
             end
-            K.run = function(_, opts)
+            C.cordis:on("compact/overflow", function()
                 COMPACT_CALLS = COMPACT_CALLS + 1
-                return { status = "compacted", tokens_before = 0, tokens_after = 0 }
-            end"#,
+                return { handled = true, ok = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } }
+            end, { prepend = true })"#,
         )
         .await;
 

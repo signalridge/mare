@@ -77,7 +77,7 @@ async fn mid_turn_compaction_puts_the_summary_last() {
                C.cordis:on("context/transform", function(msgs, model, next)
                    if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                    DONE = true
-                   assert(K:run_internal(nil, { reason = "overflow" }).status == "compacted")
+                   assert(C.cordis:get("bus"):waterfall("compact/overflow", {}).res.status == "compacted")
                    local roles = {}
                    for _, m in ipairs(A:messages()) do
                        roles[#roles + 1] = m.compaction and "summary" or m.role

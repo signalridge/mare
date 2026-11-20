@@ -10,9 +10,3 @@ local M = {}
 ---@param opts? {messages?: table<string, any>[], reason?: "manual", summarize_only?: boolean, cancel?: (fun(): mare.Token|nil)}
 ---@return {dropped?: integer, status: "compacted"|"nothing_to_compact"|"unchanged"|"summarized", summary?: string, tokens_after: integer, tokens_before: integer}
 function M:run(instructions, opts) end
-
---- Internal compaction entry supporting internal turn/model-switch reasons (Lua-only).
----@param instructions? string
----@param opts? {reason?: "manual"|"auto"|"overflow"|"model_switch", cancel?: mare.Token|(fun(): mare.Token|nil), summarize_only?: boolean, messages?: table<string, any>[]}
----@return {dropped?: integer, status: "compacted"|"nothing_to_compact"|"unchanged"|"summarized", summary?: string, tokens_after: integer, tokens_before: integer}
-function M:run_internal(instructions, opts) end

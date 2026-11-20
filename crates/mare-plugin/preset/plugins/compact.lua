@@ -171,7 +171,7 @@ return {
 			end
 		end)
 
-		local compact = require("compact.service").create(ctx, cfg, S, metrics)
-		require("compact.hooks").setup(ctx, cfg, S, metrics, compact)
+		local compact, run_compact = require("compact.service").create(ctx, cfg, S, metrics)
+		require("compact.hooks").setup(ctx, cfg, S, metrics, compact, run_compact)
 	end,
 }

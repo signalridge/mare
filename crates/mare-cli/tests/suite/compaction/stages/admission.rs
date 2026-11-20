@@ -226,8 +226,10 @@ async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
                 { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
             })
             local before = mare.json.encode(A:messages())
-            local ok, res = pcall(K.run_internal, K, nil, { reason = "auto" })
-            return ok and res.status == "compacted", REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
+            local after = nil
+            C.cordis:on("compact/after", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
+            return after and after.ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages())"#).await;
         assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
         assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
         h.shutdown().await;
@@ -264,8 +266,10 @@ async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
             })
             A.busy = function() return true end
             local before = mare.json.encode(A:messages())
-            local ok, res = pcall(K.run_internal, K, nil, { reason = "auto" })
-            return ok and res.status == "compacted", REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
+            local after = nil
+            C.cordis:on("compact/after", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
+            return after and after.ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
                 before == mare.json.encode(A:messages())"#,
         )
         .await;

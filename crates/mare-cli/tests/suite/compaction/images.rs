@@ -89,7 +89,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, inline, refs): (bool, i64, Vec<String>) = eval(
             &h,
-            r#"local res = K:run_internal(nil, { reason = "auto" })
+            r#"local res = C.cordis:get("bus"):waterfall("compact/overflow", {}).res
                local inline, refs = 0, {}
                for _, m in ipairs(A:messages()) do
                    for _, b in ipairs(m.content) do
@@ -131,7 +131,7 @@ async fn offloaded_images_from_reused_positions_keep_their_own_contents() {
                  A:set_messages({{ role = "user", content = {
                    { type = "image", mime = "image/png", data = mare.crypto.base64_encode(bytes) }
                  } }})
-                 K:run_internal(nil, { reason = "auto" })
+                 C.cordis:get("bus"):waterfall("compact/overflow", {})
                  return A:messages()[1].content[1].text:match("%[Attachment: (.-) %(read%-only")
                end
                local a = offload("FIRST-IMAGE")
@@ -274,7 +274,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, a, b): (bool, String, String) = eval(
             &h,
-            r#"local res = K:run_internal(nil, { reason = "auto" })
+            r#"local res = C.cordis:get("bus"):waterfall("compact/overflow", {}).res
                local m = A:messages()
                return res.status == "compacted", mare.json.encode(m[3].content), mare.json.encode(m[4].content)"#,
         )
@@ -284,7 +284,7 @@ async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offload
         assert!(a.contains("tool result middle pruned") && a.contains("HEAD-ü") && a.contains("TAIL"), "{a}");
         assert!(b.contains("tool result middle pruned") && b.contains("[Attachment:"), "offloaded, then pruned: {b}");
         // a second prune leaves already pruned text alone
-        let again: String = eval(&h, r#"K:run_internal(nil, { reason = "auto" }) return mare.json.encode(A:messages()[3].content)"#).await;
+        let again: String = eval(&h, r#"C.cordis:get("bus"):waterfall("compact/overflow", {}) return mare.json.encode(A:messages()[3].content)"#).await;
         assert_eq!(again.matches("tool result middle pruned").count(), 1, "{again}");
         h.shutdown().await;
     })

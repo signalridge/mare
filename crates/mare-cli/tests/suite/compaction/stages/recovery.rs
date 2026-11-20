@@ -92,8 +92,10 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
                 { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
-            local r = K:run_internal(nil, { reason = "auto" })
-            return (r.status == "compacted" or r.status == "unchanged"), ATTEMPTS, RESCUED, STALLED, #requests,
+            local after = nil
+            C.cordis:on("compact/after", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
+            return after and after.ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
                 #requests == 2 and requests[1] ~= requests[2]"#,
         )
         .await;
@@ -432,7 +434,8 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local before_est = K:measure()
                U:set_context(50000)
-               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.ok == true, reply.res
                local after_est = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), before_est, after_est"#,
         )
@@ -469,7 +472,8 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                    return true
                end)
                U:set_context(50000)
-               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.ok == true, reply.res
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err)"#,
         )
         .await;
@@ -504,7 +508,8 @@ async fn overflow_progressed_compares_local_estimate_consistently_across_grew_sa
                })
                local b = K:measure()
                U:set_context(50000)
-               local ok, err = pcall(K.run_internal, K, nil, { reason = "overflow" })
+               local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+               local ok, err = reply.ok == true, reply.res
                local a = K:measure()
                return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), b, a"#,
         )

@@ -256,6 +256,7 @@ const INTERNAL_EMITTED_EVENTS: &[&str] = &[
     "compact/approaching",
     "compact/before",
     "compact/idle",
+    "compact/overflow",
     "compact/summary-error",
     "context/report",
     "context/system",

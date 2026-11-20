@@ -202,14 +202,9 @@ function M.create(ctx, cfg, S, metrics)
 		return call_run(instructions, opts)
 	end
 
-	--- Internal Lua-only entrypoint supporting `"auto"`, `"overflow"`, and `"model_switch"`.
-	function compact.run_internal(_, _, instructions, opts)
-		return call_run(instructions, opts)
-	end
-
 	-- a mare.Service (SPEC 3.2, CK-3)
 	require("mare_lib").service(ctx, "compact", compact)
-	return compact
+	return compact, call_run
 end
 
 return M

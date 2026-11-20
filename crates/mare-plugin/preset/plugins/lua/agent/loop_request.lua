@@ -307,12 +307,13 @@ return function(D)
 			local max_rounds = cfg.max_overflow_compactions or 3
 			if S.overflow_rounds < max_rounds then
 				S.overflow_rounds = S.overflow_rounds + 1
-				local called, res = pcall(K.run_internal, K, nil, {
+				local reply = ctx.bus:waterfall("compact/overflow", {
 					cancel = function()
 						return S.token
 					end,
-					reason = "overflow",
 				})
+				local called = type(reply) == "table" and reply.ok == true
+				local res = type(reply) == "table" and reply.res or nil
 				if called and type(res) == "table" and res.status == "compacted" then
 					if message_started then
 						ctx.bus:emit("agent/message-end", { message = msg, id = message_id })

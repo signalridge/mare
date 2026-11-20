@@ -41,18 +41,6 @@ return {
 				errors = { "not_compacted" },
 				result = run_result,
 			},
-			run_internal = {
-				doc = "Internal compaction entry supporting internal turn/model-switch reasons (Lua-only).",
-				expose = "lua",
-				access = "primary",
-				lua = {
-					instructions = "string?",
-					opts = '{reason?: "manual"|"auto"|"overflow"|"model_switch", cancel?: mare.Token|(fun(): mare.Token|nil), summarize_only?: boolean, messages?: table<string, any>[]}?',
-				},
-				order = { "instructions", "opts" },
-				errors = { "not_compacted" },
-				result = run_result,
-			},
 			register_stage = {
 				doc = "Add a stage or replace a built-in one; order comes from the `stages` option. "
 					.. "Withdrawn when the caller is disposed or the returned disposer is called.",

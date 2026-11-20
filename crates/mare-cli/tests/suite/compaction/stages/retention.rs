@@ -227,14 +227,17 @@ async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
                 { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
                 { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
             })
-            local ok, err = pcall(K.run_internal, K, nil, { reason = "auto" })
+            local after = nil
+            C.cordis:on("compact/after", function(ev) after = ev end)
+            C.cordis:get("bus"):waterfall("context/transform", A:messages(), L:current())
+            local ok, err = after and after.ok == true, after and tostring(after.error or "") or "missing compact/after"
             local kept = ""
             for _, m in ipairs(A:messages()) do
                 if m.preserved and m.role == "user" then
                     for _, b in ipairs(m.content or {}) do kept = kept .. (b.text or "") end
                 end
             end
-            return ok and (err.status == "compacted" or err.status == "unchanged"), tostring(err), kept, K:measure(), REQUESTS"#).await;
+            return ok, err, kept, K:measure(), REQUESTS"#).await;
         assert!(ok, "{err}");
         assert!(latest.contains("LATEST-USER-START"), "latest user message must remain: {latest}");
         assert!(latest.contains("truncated"), "large latest user message should be truncated: {latest}");
@@ -278,7 +281,8 @@ async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
             C.cordis:on("context/transform", function(msgs, model, next)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = pcall(K.run_internal, K, nil, { reason = "overflow" })
+                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+                COMPACT_OK, COMPACT_ERROR = reply.ok == true, reply.res
                 COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
                 for _, m in ipairs(A:messages()) do
                     if m.preserved and m.role == "user" then KEPT = m.content[1].text end
@@ -339,7 +343,8 @@ async fn in_place_history_change_discards_the_stale_summary() {
             C.cordis:on("context/transform", function(msgs, model, next)
                 if msgs[#msgs].role ~= "tool_result" or DONE then return next() end
                 DONE = true
-                COMPACT_OK, COMPACT_ERROR = pcall(K.run_internal, K, nil, { reason = "overflow" })
+                local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+                COMPACT_OK, COMPACT_ERROR = reply.ok == true, reply.res
                 COMPACT_OK = COMPACT_OK and COMPACT_ERROR.status == "compacted"
                 return next(COMPACT_OK and table.copy(A:messages()) or msgs, model)
             end)"#,
