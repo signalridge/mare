@@ -196,10 +196,10 @@ Defined in `types/mare/services/agent.lua`, `types/mare/services/jobs.gen.lua`.
 | `ctx.jobs:track(spec)` | Track anything with the mare.Job interface (sub-agents, terminals) as a job. |
 | `ctx.jobs:get(id, owner)` |  |
 | `ctx.jobs:write(id, data, opts)` |  |
-| `ctx.jobs:background(id)` | Mark a job as backgrounded so completion emits a notification. |
-| `ctx.jobs:kill(id, reason, opts)` | Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms). |
-| `ctx.jobs:list(owner)` | Background jobs in start order, optionally filtered by owner. |
-| `ctx.jobs:read(id, opts)` | Read new output from a job since the last read (consumes it), with a trailing [status: ...] line. |
+| `ctx.jobs:background(job_id)` | Mark a job as backgrounded so completion emits a notification. |
+| `ctx.jobs:cancel(job_id, reason, opts)` | Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms). |
+| `ctx.jobs:list(opts)` | Background jobs in start order, optionally filtered by owner (with optional cursor pagination). |
+| `ctx.jobs:read(job_id, opts)` | Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line. |
 
 ## ctx.kernel
 
@@ -368,7 +368,7 @@ Defined in `types/mare/services/pkg.gen.lua`, `types/mare/services/pkg.lua`.
 |---|---|
 | `ctx.pkg:install(name, opts)` | Install missing declared git packages (`sync`); raises `pkg.failed` on error. |
 | `ctx.pkg:list(kind)` | Declared/installed packages, parsed `mare-pkg.toml` manifests, and resource directories. |
-| `ctx.pkg:remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error. |
+| `ctx.pkg:uninstall(name, opts)` | Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error. |
 | `ctx.pkg:update(name, opts)` | Update declared git packages to their newest allowed revision (`upgrade`); raises `pkg.failed` on error. |
 | `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
 | `ctx.pkg:choose_extras()` | Offer the optional extras, install selected packages, and return the outcome; nil when the offer is not due (answered already, or an extras.json shows extras were chosen: recorded as chosen). |
@@ -470,16 +470,16 @@ Defined in `types/mare/services/spill.gen.lua`, `types/mare/services/spill.lua`.
 
 | | |
 |---|---|
+| `ctx.spill:delete(spill_id)` | Invalidate and delete a session-owned spill object. |
 | `ctx.spill:list_backends()` | Registered spill storage backends, with which one is currently selected. |
-| `ctx.spill:read(handle, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill handle. |
+| `ctx.spill:read(spill_id, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object. |
 | `ctx.spill:register(name, backend)` | Register a named spill backend; removed automatically on disposal. |
-| `ctx.spill:remove(handle)` | Invalidate and remove a session-owned spill handle. |
 | `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
 | `ctx.spill:save_owned(session_id, content, opts)` | Save UTF-8 recovery text under an explicit owning `session_id`. |
 | `ctx.spill:save_bytes(session_id, bytes, opts)` | Save raw binary bytes under an explicit owning `session_id`. |
-| `ctx.spill:read_owned(session_id, handle, opts)` | Read a page of UTF-8 text from `handle` owned by `session_id`. |
-| `ctx.spill:read_bytes(session_id, handle, opts)` | Read raw bytes from `handle` owned by `session_id`. |
-| `ctx.spill:remove_owned(session_id, handle)` | Remove a stored spill handle owned by `session_id`. |
+| `ctx.spill:read_owned(session_id, spill_id, opts)` | Read a page of UTF-8 text from `spill_id` owned by `session_id`. |
+| `ctx.spill:read_bytes(session_id, spill_id, opts)` | Read raw bytes from `spill_id` owned by `session_id`. |
+| `ctx.spill:delete_owned(session_id, spill_id)` | Delete a stored spill object owned by `session_id`. |
 
 ## ctx.status
 
@@ -495,12 +495,12 @@ Defined in `types/mare/services/subagent.gen.lua`.
 
 | | |
 |---|---|
-| `ctx.subagent:cancel(session_id)` | Request cancellation of a subagent and its descendants. |
-| `ctx.subagent:get(session_id)` | Get a subagent by its child session_id (or unique name). |
-| `ctx.subagent:list(opts)` | List subagents spawned in this host (optionally paginated by cursor and limit). |
-| `ctx.subagent:spawn(opts)` | Spawn an isolated child subagent and return its subagent info. |
-| `ctx.subagent:steer(session_id, text)` | Deliver steering input to a running subagent. |
-| `ctx.subagent:wait(session_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
+| `ctx.subagent:cancel(subagent_id)` | Request cancellation of a subagent and its descendants. |
+| `ctx.subagent:get(subagent_id)` | Get a subagent by its subagent_id (or unique name). |
+| `ctx.subagent:list(opts)` | List subagents started in this host (optionally paginated by cursor and limit). |
+| `ctx.subagent:start(opts)` | Start an isolated child subagent and return its subagent info. |
+| `ctx.subagent:steer(subagent_id, text)` | Deliver steering input to a running subagent. |
+| `ctx.subagent:wait(subagent_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
 
 ## ctx.terminal
 
@@ -509,9 +509,9 @@ Defined in `types/mare/services/terminal.gen.lua`.
 | | |
 |---|---|
 | `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly. |
+| `ctx.terminal:create(opts)` | Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
 | `ctx.terminal:list()` | List PTY sessions owned by the caller connection or plugin. |
-| `ctx.terminal:open(opts)` | Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
-| `ctx.terminal:read(opts)` | Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
+| `ctx.terminal:read(opts)` | Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
 | `ctx.terminal:resize(opts)` | Resize an owned PTY window. |
 | `ctx.terminal:send(opts)` | Send input bytes/text to an owned PTY and optionally wait for output/exit, capped at `max_bytes` bytes. |
 | `ctx.terminal:signal(opts)` | Deliver a signal to the foreground process group of an owned PTY. |
@@ -525,10 +525,10 @@ Defined in `types/mare/services/theme.gen.lua`, `types/mare/services/theme.lua`.
 | `ctx.theme:cancel_preview()` | End the current preview. |
 | `ctx.theme:get()` | The active theme snapshot. |
 | `ctx.theme:list()` | Installed and registered themes, sorted by name. |
-| `ctx.theme:override(id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
 | `ctx.theme:preview(name)` | Preview a theme. Affects rendering only, never the preference; ends with its caller. |
 | `ctx.theme:register(definition)` | Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto. |
-| `ctx.theme:select(name, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
+| `ctx.theme:register_override(layer_id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
+| `ctx.theme:select(theme, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
 | `ctx.theme:inspect()` | Builtin, dynamic, inactive and override-only tokens. |
 
 ## ctx.tools
@@ -610,11 +610,11 @@ Defined in `types/mare/presentations.lua`, `types/mare/services/session.lua`, `t
 | `ctx.ui:entry_renderer(kind, r)` |  |
 | `ctx.ui:markdown_transform(fn, opts)` |  |
 | `ctx.ui:handler(kind, name, opts, fn)` | An ordered handler of `input/submit` ("submit") or `key/interrupt` ("interrupt"): run in ascending `order` (ties in registration order) before ui's own routing; the first returning true handles the event (§14 ordered chains). Withdrawn with the caller. |
+| `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
+| `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:get_markdown(document_id)` | Latest rendered snapshot for a caller-owned Markdown document. |
 | `ctx.ui:list_markdown_presenters()` | Active fenced-code presenter registrations, sorted by language. |
-| `ctx.ui:markdown_cancel(id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
-| `ctx.ui:markdown_document(id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
-| `ctx.ui:markdown_forget(id)` | Remove a caller-owned Markdown document and cancel its pending work. |
-| `ctx.ui:markdown_snapshot(id)` | Latest rendered snapshot for a caller-owned Markdown document. |
+| `ctx.ui:render_markdown(document_id, source, opts)` | Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
 

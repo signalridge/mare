@@ -49,7 +49,7 @@ return function(ctx, run)
 		end
 		cell.cursor = #cell.items
 		local status = cell.done
-				and (cell.result.cancelled and "terminated" or cell.result.is_error and "failed" or "completed")
+				and (cell.result.cancelled and "cancelled" or cell.result.is_error and "failed" or "completed")
 			or "running"
 		local function clone_json(value)
 			return mare.json.decode_lossless(mare.json.encode_strict(value))
@@ -59,8 +59,6 @@ return function(ctx, run)
 			status = status,
 			content = clone_json(content),
 			result = clone_json(cell.done and cell.result.result or mare.json.null),
-			is_error = cell.done and cell.result.is_error or false,
-			cancelled = cell.done and cell.result.cancelled or false,
 			error = cell.done and cell.result.error or nil,
 			stop_unconfirmed = cell.done and cell.result.stop_unconfirmed or nil,
 		}
@@ -89,8 +87,6 @@ return function(ctx, run)
 					cell_id = cell.cell_id,
 					status = "running",
 					content = mare.json.array(),
-					is_error = true,
-					cancelled = true,
 					error = "Wait cancelled; script still running",
 				}
 			end
@@ -102,8 +98,6 @@ return function(ctx, run)
 				cell_id = cell.cell_id,
 				status = "running",
 				content = mare.json.array(),
-				is_error = true,
-				cancelled = true,
 				stop_unconfirmed = true,
 				error = "Script stop is unconfirmed",
 			}
@@ -242,7 +236,10 @@ return function(ctx, run)
 		local out = mare.json.array()
 		for _, cell in pairs(cells) do
 			if not owner or cell.owner == owner then
-				out[#out + 1] = { cell_id = cell.cell_id, status = cell.done and "completed" or "running" }
+				local st = cell.done
+						and (cell.result.cancelled and "cancelled" or cell.result.is_error and "failed" or "completed")
+					or "running"
+				out[#out + 1] = { cell_id = cell.cell_id, status = st }
 			end
 		end
 		table.sort(out, function(a, b)

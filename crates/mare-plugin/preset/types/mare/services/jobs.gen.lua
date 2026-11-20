@@ -6,24 +6,24 @@
 local M = {}
 
 --- Mark a job as backgrounded so completion emits a notification.
----@param id string
+---@param job_id string
 ---@return table
-function M:background(id) end
+function M:background(job_id) end
 
 --- Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).
----@param id string
+---@param job_id string
 ---@param reason? string
 ---@param opts? {silent?: boolean}
----@return {killed: boolean}
-function M:kill(id, reason, opts) end
+---@return table
+function M:cancel(job_id, reason, opts) end
 
---- Background jobs in start order, optionally filtered by owner.
----@param owner? string
----@return {data: ({background?: boolean, code?: integer, description?: string, ended?: integer, id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, signal?: integer, started: integer, status: "running"|"completed"|"failed"|"killed"|"interrupted", stop_unconfirmed?: boolean, [string]: any})[], next_cursor?: string}
-function M:list(owner) end
+--- Background jobs in start order, optionally filtered by owner (with optional cursor pagination).
+---@param opts? {cursor?: string, limit?: integer, owner?: string}
+---@return {data: ({background?: boolean, description?: string, ended_at_ms?: integer, exit_code?: integer, exit_signal?: integer, job_id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_unconfirmed?: boolean, [string]: any})[], next_cursor?: string}
+function M:list(opts) end
 
---- Read new output from a job since the last read (consumes it), with a trailing [status: ...] line.
----@param id string
----@param opts? {max_bytes?: integer}
----@return {done?: boolean, dropped?: integer, text: string}
-function M:read(id, opts) end
+--- Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line.
+---@param job_id string
+---@param opts? {max_bytes?: integer, offset?: integer}
+---@return {done?: boolean, dropped?: integer, next_offset?: integer, text: string}
+function M:read(job_id, opts) end

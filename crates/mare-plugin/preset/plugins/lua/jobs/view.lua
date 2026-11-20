@@ -129,7 +129,7 @@ return function(D)
 					view_job(j)
 				elseif a == 2 then
 					-- stopped by the user: the model hears about it ([stopped: ...] / notification)
-					service.kill(service, ctx, j.id, "stopped by the user", { silent = false })
+					service.cancel(service, ctx, j.id, "stopped by the user", { silent = false })
 				end
 			end,
 		})

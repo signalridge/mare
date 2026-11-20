@@ -322,7 +322,7 @@ return {
 			local res
 			if d.deliver_as == "next_turn" then
 				ctx.agent:queue_custom(canonical, "next_turn")
-				res = { ok = true, status = "queued", message = canonical }
+				res = { status = "queued", message = canonical }
 				if request_id and identity and gen_key then
 					volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
 					volatile_receipts[gen_key][request_id] = {
@@ -332,14 +332,14 @@ return {
 				end
 			elseif ctx.agent:busy() then
 				if d.deliver_as == "steer" or (d.deliver_as ~= "follow_up" and d.trigger_turn) then
-					res = { ok = true, status = "queued", message = canonical }
+					res = { status = "queued", message = canonical }
 					ctx.agent:steer(summary_text(canonical), {
 						custom_message = canonical,
 						operation = make_operation(res),
 					})
 					committed = can_persist_receipt
 				elseif d.deliver_as == "follow_up" then
-					res = { ok = true, status = "queued", message = canonical }
+					res = { status = "queued", message = canonical }
 					ctx.agent:follow_up(summary_text(canonical), {
 						custom_message = canonical,
 						operation = make_operation(res),
@@ -347,7 +347,7 @@ return {
 					committed = can_persist_receipt
 				else
 					ctx.agent:queue_custom(canonical, "pending")
-					res = { ok = true, status = "deferred", message = canonical }
+					res = { status = "deferred", message = canonical }
 					if request_id and identity and gen_key then
 						volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
 						volatile_receipts[gen_key][request_id] = {
@@ -362,7 +362,7 @@ return {
 					error(tostring(err or "failed to append custom message"), 0)
 				end
 				local run_res = ctx.agent:continue()
-				res = { ok = true, status = "triggered", message = canonical, result = run_res }
+				res = { status = "triggered", message = canonical, result = run_res }
 				local op = make_operation(res)
 				if op then
 					local ok_commit, cerr = ctx.agent:append(nil, { operation = op })
@@ -373,7 +373,6 @@ return {
 				end
 			else
 				res = {
-					ok = true,
 					status = d.trigger_turn and "triggered" or "appended",
 					message = canonical,
 				}

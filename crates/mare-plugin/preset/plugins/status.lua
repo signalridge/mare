@@ -150,7 +150,7 @@ return {
 				state = state,
 				message = message,
 				session = {
-					id = session.id,
+					session_id = session.id,
 					path = session.path,
 					resume = session.id and { "mare", "-r", session.id } or nil,
 				},
@@ -205,7 +205,7 @@ return {
 				env = {
 					MARE_STATE = s.state,
 					MARE_MESSAGE = s.message or "",
-					MARE_SESSION_ID = s.session.id or "",
+					MARE_SESSION_ID = s.session.session_id or "",
 					MARE_SESSION_PATH = s.session.path or "",
 					MARE_CWD = s.cwd or "",
 					MARE_SESSION_MODEL = s.model or "",

@@ -1,65 +1,78 @@
 ---@meta _
 -- The `jobs` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, integer, string, boolean, list_of = S.object, S.integer, S.string, S.boolean, S.list_of
+local object, integer, string, boolean, page_of = S.object, S.integer, S.string, S.boolean, S.page_of
 local job = object({
-	id = string,
+	job_id = string,
 	kind = string,
 	description = string,
 	label = string,
 	owner = string,
-	status = { type = "string", enum = { "running", "completed", "failed", "killed", "interrupted" } },
-	code = integer,
-	signal = integer,
+	status = { type = "string", enum = { "running", "completed", "failed", "cancelled", "interrupted" } },
+	exit_code = integer,
+	exit_signal = integer,
 	background = boolean,
-	started = integer,
-	ended = integer,
+	started_at_ms = integer,
+	ended_at_ms = integer,
 	kill_requested = boolean,
 	kill_reason = string,
 	stop_unconfirmed = boolean,
 	over_limit = integer,
-}, { "id", "kind", "owner", "status", "started" }, true)
+}, { "job_id", "kind", "owner", "status", "started_at_ms" }, true)
 return {
 	["jobs"] = {
 		doc = "Background jobs started by bash or tracked by plugins.",
 		errors = {
-			unknown_job = { doc = "no job with that id" },
+			unknown_job = { doc = "no job with that job_id" },
 		},
 		methods = {
 			list = {
-				doc = "Background jobs in start order, optionally filtered by owner.",
+				doc = "Background jobs in start order, optionally filtered by owner (with optional cursor pagination).",
 				expose = "both",
 				access = "peer",
-				params = object({ owner = string }),
-				order = { "owner" },
-				result = list_of(job),
+				scope = "session",
+				params = object(S.merged(S.page_params_props, { owner = string })),
+				order = { "..." },
+				result = page_of(job),
 			},
 			read = {
-				doc = "Read new output from a job since the last read (consumes it), with a trailing [status: ...] line.",
+				doc = "Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line.",
 				expose = "both",
 				access = "peer",
-				params = object({ id = string, max_bytes = integer }, { "id" }),
-				order = { "id", "..." },
-				result = object({ text = string, dropped = integer, done = boolean }, { "text" }),
+				scope = "session",
+				params = object({
+					job_id = string,
+					offset = { type = "integer", minimum = 0 },
+					max_bytes = { type = "integer", minimum = 1 },
+				}, { "job_id" }),
+				order = { "job_id", "..." },
+				result = object({
+					text = string,
+					dropped = integer,
+					next_offset = integer,
+					done = boolean,
+				}, { "text" }),
 				errors = { "unknown_job" },
 			},
 			background = {
 				doc = "Mark a job as backgrounded so completion emits a notification.",
 				expose = "both",
 				access = "primary",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
+				scope = "session",
+				params = object({ job_id = string }, { "job_id" }),
+				order = { "job_id" },
 				result = object({}),
 				errors = { "unknown_job" },
 			},
-			kill = {
+			cancel = {
 				doc = "Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).",
 				expose = "both",
 				access = "primary",
-				params = object({ id = string, reason = string, silent = boolean }, { "id" }),
-				order = { "id", "reason", "..." },
-				result = object({ killed = boolean }, { "killed" }),
-				errors = {},
+				scope = "session",
+				params = object({ job_id = string, reason = string, silent = boolean }, { "job_id" }),
+				order = { "job_id", "reason", "..." },
+				result = object({}),
+				errors = { "unknown_job" },
 			},
 			start = {},
 			track = {},

@@ -238,6 +238,20 @@ local function new_command_handle(s, h, sc)
 		q.lost = 0
 		return { text = text, dropped = dropped, done = q.state ~= nil and q.unread == "" }
 	end
+	function hd.read_at(_, offset, o)
+		pump()
+		local req = math.max(0, math.floor(offset or 0))
+		local base = q.total - #q.tail
+		local dropped = 0
+		if req < base then
+			dropped = base - req
+			req = base
+		end
+		local max = (o and o.max_bytes) or 50 * 1024
+		local rel = req - base + 1
+		local slice = rel <= #q.tail and string.sub(q.tail, rel, rel + max - 1) or ""
+		return { text = slice, next = math.min(q.total, req + #slice), dropped = dropped }
+	end
 	function hd.tail(_, n)
 		pump()
 		return string.sub(q.tail, -(n or 4096))

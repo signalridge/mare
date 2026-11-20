@@ -7,7 +7,7 @@ local M = {}
 
 --- List directory entries filtered by the active sandbox read policy.
 ---@param path string
----@return {data: {file_name: string, is_directory: boolean, is_file: boolean}[], next_cursor?: string}
+---@return {data: {file_name: string, is_directory: boolean, is_file: boolean}[]}
 function M:list(path) end
 
 --- Read a file as base64, bounded by active sandbox policy and optional max_bytes.

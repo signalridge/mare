@@ -15,7 +15,7 @@ return function(D, service)
 		local page = spill:read_bytes(ref.session_id, ref.handle, { limit = 8 * 1024 * 1024 })
 		assert(owned(), "output image owner changed during read")
 		assert(
-			not page.more and page.size <= 8 * 1024 * 1024 and #page.bytes == page.size,
+			page.next_offset == nil and page.size <= 8 * 1024 * 1024 and #page.bytes == page.size,
 			"output image exceeds byte limit"
 		)
 		assert(mare.crypto.sha256(page.bytes) == ref.sha256, "output image digest changed")

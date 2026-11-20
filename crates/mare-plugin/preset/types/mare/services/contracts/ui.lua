@@ -14,7 +14,7 @@ local markdown_snapshot = {
 	type = "object",
 	title = "mare.MarkdownSnapshot",
 	properties = {
-		id = string,
+		document_id = string,
 		source = string,
 		revision = integer,
 		generation = integer,
@@ -28,7 +28,7 @@ local markdown_snapshot = {
 		expanded_node = node_schema,
 	},
 	required = {
-		"id",
+		"document_id",
 		"source",
 		"revision",
 		"generation",
@@ -120,7 +120,7 @@ return {
 			unknown_document = { doc = "no markdown document with that id for this caller" },
 		},
 		methods = {
-			markdown_document = {
+			render_markdown = {
 				doc = "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
 				expose = "both",
 				callbacks = {
@@ -128,38 +128,38 @@ return {
 				},
 				scope = "session",
 				params = object({
-					id = string,
+					document_id = string,
 					source = string,
 					replay = boolean,
 					base_node = node_schema,
 					viewport = markdown_viewport,
-				}, { "id", "source" }),
-				order = { "id", "source", "..." },
+				}, { "document_id", "source" }),
+				order = { "document_id", "source", "..." },
 				result = markdown_snapshot,
 			},
-			markdown_snapshot = {
+			get_markdown = {
 				doc = "Latest rendered snapshot for a caller-owned Markdown document.",
 				expose = "both",
 				scope = "session",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
+				params = object({ document_id = string }, { "document_id" }),
+				order = { "document_id" },
 				result = markdown_snapshot,
 				errors = { "unknown_document" },
 			},
-			markdown_cancel = {
+			cancel_markdown = {
 				doc = "Cancel outstanding presenter work for a Markdown document and fall back to source.",
 				expose = "both",
 				scope = "session",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
+				params = object({ document_id = string }, { "document_id" }),
+				order = { "document_id" },
 				result = object({}),
 			},
-			markdown_forget = {
+			delete_markdown = {
 				doc = "Remove a caller-owned Markdown document and cancel its pending work.",
 				expose = "both",
 				scope = "session",
-				params = object({ id = string }, { "id" }),
-				order = { "id" },
+				params = object({ document_id = string }, { "document_id" }),
+				order = { "document_id" },
 				result = object({}),
 			},
 			list_markdown_presenters = {

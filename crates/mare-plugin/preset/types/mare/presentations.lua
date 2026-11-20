@@ -29,7 +29,7 @@
 ---@field replay boolean
 ---@field cancel mare.Token Supersede/dispose/cancel requests cancellation and rejects late results
 ---@class mare.MarkdownSnapshot
----@field id string
+---@field document_id string
 ---@field source string Complete original Markdown
 ---@field revision integer
 ---@field generation integer

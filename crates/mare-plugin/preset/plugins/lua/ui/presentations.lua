@@ -112,7 +112,7 @@ return function(D, service)
 			end
 		end
 		return {
-			id = doc.id,
+			document_id = doc.id,
 			source = source,
 			revision = doc.revision,
 			generation = generation,
@@ -581,11 +581,11 @@ return function(D, service)
 		return upsert_markdown_document(caller, id, source, opts, snapshot)
 	end
 
-	function service.markdown_document(_, caller, id, source, opts)
+	function service.render_markdown(_, caller, id, source, opts)
 		return upsert_markdown_document(caller, id, source, opts, wire_snapshot)
 	end
 
-	function service.markdown_forget(_, caller, id)
+	function service.delete_markdown(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
 		if not doc then
@@ -597,7 +597,7 @@ return function(D, service)
 		return {}
 	end
 
-	function service.markdown_snapshot(_, caller, id)
+	function service.get_markdown(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
 		if not doc then
@@ -626,7 +626,7 @@ return function(D, service)
 		return { data = mare.json.array(out) }
 	end
 
-	function service.markdown_cancel(_, caller, id)
+	function service.cancel_markdown(_, caller, id)
 		local owner = owner_id(caller)
 		local doc = owners[owner] and owners[owner][id]
 		if not doc then

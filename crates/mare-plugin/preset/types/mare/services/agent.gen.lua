@@ -10,7 +10,7 @@ local M = {}
 function M:queue_clear() end
 
 --- Queued inputs in delivery order (steer items first, then follow-ups; image metadata only, unpaged as queues are small).
----@return {data: ({content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string})[], next_cursor?: string}
+---@return {data: ({content?: table[], delivery: "steer"|"follow_up", id: string, images: {mime: string, path?: string, size?: integer}[], text: string})[]}
 function M:queue_list() end
 
 --- Remove one queued input by id and return its item metadata.

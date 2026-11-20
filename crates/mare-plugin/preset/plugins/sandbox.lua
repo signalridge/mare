@@ -166,7 +166,7 @@ return {
 		})
 		local function ensure_not_resetting(owner)
 			if owner.resetting then
-				lib.fail("cells.busy", "execution owner is resetting")
+				lib.fail("busy", "execution owner is resetting")
 			end
 		end
 		local function owned(caller)
@@ -390,7 +390,7 @@ return {
 				if was_running == nil then
 					lib.fail("cells.unknown_cell", "unknown cell: " .. tostring(cell_id))
 				end
-				return { cancelled = was_running }
+				return {}
 			end,
 		})
 		ctx.tools:register_executor("lua", {

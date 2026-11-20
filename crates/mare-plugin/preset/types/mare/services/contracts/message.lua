@@ -67,12 +67,11 @@ return {
 				}, { "type", "content" }),
 				order = { "..." },
 				result = object({
-					ok = boolean,
 					status = { type = "string", enum = { "appended", "queued", "deferred", "triggered" } },
 					message = { type = "object" },
 					result = { type = "object" },
 					duplicate = boolean,
-				}, { "ok", "status", "message" }),
+				}, { "status", "message" }),
 			},
 			get_type = {
 				doc = "Look up the normalized active spec for a registered custom message type (Lua-only).",

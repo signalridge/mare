@@ -136,7 +136,7 @@ return function(D)
 				if re and not matched then
 					matched = match_unread()
 				end
-				local text = service.read(service, ctx, j.id, { max_bytes = max }).text
+				local text = D.registry.read_unread(j.id, { max_bytes = max }).text
 				if re then
 					text = (matched and "[until: matched]\n" or "[until: no match yet]\n") .. text
 				end
@@ -215,7 +215,7 @@ return function(D)
 						is_error = true,
 					}
 				end
-				return { content = service.read(service, ctx, j.id, { max_bytes = max }).text }
+				return { content = D.registry.read_unread(j.id, { max_bytes = max }).text }
 			end
 			return with_reader(j, function()
 				if data ~= "" or want_eof then
@@ -240,11 +240,11 @@ return function(D)
 					pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
 					off()
 					if t.cancel and t.cancel:is_cancelled() then
-						local text = service.read(service, ctx, j.id, { max_bytes = max }).text
+						local text = D.registry.read_unread(j.id, { max_bytes = max }).text
 						return { content = "[cancelled]\n" .. text, is_error = true }
 					end
 				end
-				return { content = service.read(service, ctx, j.id, { max_bytes = max }).text }
+				return { content = D.registry.read_unread(j.id, { max_bytes = max }).text }
 			end)
 		end,
 	})
@@ -274,7 +274,7 @@ return function(D)
 			if j.status ~= "running" then
 				return { content = ("Job %s is not running [status: %s]"):format(j.id, status_text(j)) }
 			end
-			service.kill(service, ctx, j.id, a.reason or "requested by the model")
+			service.cancel(service, ctx, j.id, a.reason or "requested by the model")
 			return { content = ("Stop requested for %s."):format(j.id) }
 		end,
 	})

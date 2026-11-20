@@ -364,8 +364,8 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
             assert(not pcall(function() theme:select("does-not-exist") end))
             assert(theme:get().preference == before.preference)
             assert(not pcall(function() theme:register({name="test-custom", palette={}}) end))
-            local old = theme:override("test-layer", {OverrideOnly={fg="#abcdef"}})
-            local new = theme:override("test-layer", {OverrideOnly={fg="#fedcba"}})
+            local old = theme:register_override("test-layer", {OverrideOnly={fg="#abcdef"}})
+            local new = theme:register_override("test-layer", {OverrideOnly={fg="#fedcba"}})
             old()
             assert(mare.ui.style("OverrideOnly").fg == "#fedcba")
             local found = false

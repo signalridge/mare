@@ -20,9 +20,9 @@ if os.getenv("HERDR_ENV") == "1" and os.getenv("HERDR_PANE_ID") then
 		end
 		a[#a + 1] = "--seq"
 		a[#a + 1] = tostring(s.seq)
-		if s.session.id then
+		if s.session.session_id then
 			a[#a + 1] = "--agent-session-id"
-			a[#a + 1] = s.session.id
+			a[#a + 1] = s.session.session_id
 		end
 		if s.session.path then
 			a[#a + 1] = "--agent-session-path"

@@ -58,8 +58,8 @@ async fn custom_message_validate_render_display_and_model_context() {
             "#,
         )
         .await;
-        assert_eq!(res1["ok"], true);
         assert_eq!(res1["status"], "appended");
+        assert!(res1.get("ok").is_none(), "{res1}");
         let cmds1 = drain_cmds(&mut rx);
         let rendered1 = collect_pushed_text(&cmds1);
         assert!(
@@ -80,7 +80,8 @@ async fn custom_message_validate_render_display_and_model_context() {
             "#,
         )
         .await;
-        assert_eq!(res2["ok"], true);
+        assert_eq!(res2["status"], "appended");
+        assert!(res2.get("ok").is_none(), "{res2}");
         let cmds2 = drain_cmds(&mut rx);
         let rendered2 = collect_pushed_text(&cmds2);
         assert!(rendered2.is_empty(), "display=false custom message must not push UI block: {rendered2:?}");

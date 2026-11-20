@@ -7,11 +7,11 @@ local M = {}
 
 --- Append a custom message that enters model context while honoring display, delivery, and optional `request_id` idempotency.
 ---@param opts {content: string|any[], delivery?: {deliver_as?: "steer"|"follow_up"|"next_turn", trigger_turn?: boolean, wait?: boolean}, details?: any, display?: boolean, request_id?: string, timestamp?: number, type: string}
----@return {duplicate?: boolean, message: table, ok: boolean, result?: table, status: "appended"|"queued"|"deferred"|"triggered"}
+---@return {duplicate?: boolean, message: table, result?: table, status: "appended"|"queued"|"deferred"|"triggered"}
 function M:append(opts) end
 
 --- List currently registered custom message types in sorted name order.
----@return {data: {type: string}[], next_cursor?: string}
+---@return {data: {type: string}[]}
 function M:list_types() end
 
 --- Register a custom message type with optional validation and render callbacks; returns a disposer (`registration_id` over RPC).

@@ -547,7 +547,30 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
     let home = dir.path().join("home");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::create_dir_all(home.join("config/plugins/query-cursor-probe")).unwrap();
+    std::fs::write(
+        home.join("config/plugins/query-cursor-probe/init.lua"),
+        r#"
+return {
+	name = "query-cursor-probe",
+	inject = { "query" },
+	apply = function(ctx)
+		ctx.query:register("cursor-probe", {
+			source = { capability = "in-process" },
+			operations = {
+				["probe.page"] = function(req)
+					if req.cursor == "p2" then
+						return { data = { "two" } }
+					end
+					return { data = { "one" }, cursor = "p2" }
+				end,
+			},
+		})
+	end,
+}
+"#,
+    )
+    .unwrap();
     std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
     let script = dir.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
@@ -582,6 +605,15 @@ fn query_contract_validates_params_wraps_providers_and_preserves_error_codes() {
         |_| json!(null),
     );
     assert_eq!(stale_cursor["error"]["data"]["code"], json!("query.stale_cursor"), "{stale_cursor}");
+
+    let p1 = c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": {} }), |_| json!(null));
+    assert!(p1["result"].get("cursor").is_none(), "query.call must return next_cursor, not cursor: {p1}");
+    let next_cursor = p1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{p1}")).to_string();
+    let p2 = c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
+        json!(null)
+    });
+    assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
+    assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
 
     c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

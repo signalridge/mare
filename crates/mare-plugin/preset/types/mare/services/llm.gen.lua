@@ -11,11 +11,11 @@ local M = {}
 function M:get_model(ref) end
 
 --- Every visible model with its abilities, sorted by ref.
----@return {data: ({available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, defer_loading: boolean, edit_tool?: "apply_patch"|"replace", efforts: string[], id: string, images: boolean, max_output?: integer, name?: string, parameters: ({cycleable?: boolean, default?: any, id: string, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, unavailable_reason?: string, wire_route?: string})[], next_cursor?: string}
+---@return {data: ({available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, defer_loading: boolean, edit_tool?: "apply_patch"|"replace", efforts: string[], id: string, images: boolean, max_output?: integer, name?: string, parameters: ({cycleable?: boolean, default?: any, id: string, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, unavailable_reason?: string, wire_route?: string})[]}
 function M:list_models() end
 
 --- Providers and their masked login state; never a secret value.
----@return {data: {account?: string, expires?: number, hint?: string, label?: string, logged_in: boolean, method?: string, no_key?: boolean, overridden: string[], provider: string, source?: string}[], next_cursor?: string}
+---@return {data: {account?: string, expires?: number, hint?: string, label?: string, logged_in: boolean, method?: string, no_key?: boolean, overridden: string[], provider: string, source?: string}[]}
 function M:list_providers() end
 
 --- Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions.

@@ -62,7 +62,7 @@ return {
 				errors = { "stale_cursor", "provider_changed" },
 				result = {
 					type = "object",
-					properties = { provider = string, cursor = string },
+					properties = { provider = string, next_cursor = string },
 					additionalProperties = true,
 				},
 			},

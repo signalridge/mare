@@ -31,8 +31,8 @@ return {
 					.. "false (process only); init.lua still wins on the next start.",
 				expose = "both",
 				access = "peer",
-				params = object({ name = string, save = boolean }, { "name" }),
-				order = { "name", "..." },
+				params = object({ theme = string, save = boolean }, { "theme" }),
+				order = { "theme", "..." },
 				result = theme_snapshot,
 				errors = { "unknown_theme" },
 			},
@@ -51,14 +51,14 @@ return {
 				access = "peer",
 				result = theme_snapshot,
 			},
-			override = {
+			register_override = {
 				doc = "An owned style layer; later layers win, config.theme and explicit ui.style win over "
 					.. "layers. Replacing a layer id keeps one layer; an older registration cannot remove "
 					.. "its replacement.",
 				expose = "both",
 				access = "peer",
-				params = object({ id = string, styles = theme_styles }, { "id", "styles" }),
-				order = { "id", "styles" },
+				params = object({ layer_id = string, styles = theme_styles }, { "layer_id", "styles" }),
+				order = { "layer_id", "styles" },
 				registration = true,
 			},
 		},

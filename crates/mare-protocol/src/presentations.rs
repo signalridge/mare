@@ -5,7 +5,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownPresentation {
-    pub id: String,
+    pub document_id: String,
     pub source: String,
     pub revision: u64,
     pub generation: u64,

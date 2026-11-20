@@ -306,7 +306,7 @@ async fn peer_registry_status_published_and_client_send_project_secrets() {
                         return {{
                             state = "idle",
                             message = "{STATUS_SEC}",
-                            session = {{ id = "s1", path = "/tmp/s1", resume = {{}} }},
+                            session = {{ session_id = "s1", path = "/tmp/s1", resume = {{}} }},
                             cwd = "/tmp",
                             pid = 1,
                             seq = 1,

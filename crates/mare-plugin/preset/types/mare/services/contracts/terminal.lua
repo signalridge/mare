@@ -23,7 +23,7 @@ local function list_merged(base, extra)
 end
 
 local terminal_signal = { type = "string", enum = { "SIGINT", "SIGTERM", "SIGKILL", "SIGTSTP", "SIGHUP" } }
-local terminal_status = { type = "string", enum = { "running", "exited" } }
+local terminal_status = { type = "string", enum = { "running", "completed", "failed", "cancelled" } }
 local snapshot_props = {
 	terminal_id = string,
 	name = string,
@@ -34,14 +34,14 @@ local snapshot_props = {
 	exit_code = integer,
 	exit_signal = integer,
 	command_exit_code = integer,
-	cursor = integer,
+	output_offset = integer,
 	truncated = boolean,
 	screen = string,
 	view_truncated = boolean,
 	alternate_screen = boolean,
 	prompt_generation = integer,
 }
-local snapshot_req = { "terminal_id", "cols", "rows", "status", "cursor", "truncated" }
+local snapshot_req = { "terminal_id", "cols", "rows", "status", "output_offset", "truncated" }
 local terminal_snapshot = object(snapshot_props, snapshot_req)
 terminal_snapshot.title = "mare.TerminalSessionSnapshot"
 
@@ -55,12 +55,12 @@ local max_bytes_read_schema = {
 	type = "integer",
 	minimum = 1,
 	maximum = 4194304,
-	description = "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
+	description = "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
 }
 local terminal_id_schema = {
 	type = "string",
 	minLength = 1,
-	description = "Owned terminal identifier returned by `terminal.open`.",
+	description = "Owned terminal identifier returned by `terminal.create`.",
 }
 local cols_schema =
 	{ type = "integer", minimum = 1, maximum = 500, description = "Terminal columns (1..500, default 80)." }
@@ -78,16 +78,21 @@ return {
 		doc = "Owner-bound interactive PTY sessions (closed automatically when the owning plugin or RPC connection disconnects). Returned text is capped by `max_bytes` (default 262144 bytes).",
 		errors = {
 			unknown_terminal = {
-				doc = "no owned terminal with that terminal_id (including terminals opened by another connection)",
+				doc = "no owned terminal with that terminal_id (including terminals created by another connection)",
 			},
-			session_limit = { doc = "maximum active terminals (16) per owner reached" },
+			terminal_limit_reached = { doc = "maximum active terminals (16) per owner reached" },
 			duplicate_name = { doc = "another active terminal for this owner already uses that name" },
+			not_running = { doc = "the terminal has already finished and cannot accept input, signals, or resize" },
+			stop_unconfirmed = {
+				doc = "the terminal process group did not confirm termination within the grace period",
+			},
 		},
 		methods = {
-			open = {
-				doc = "Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+			create = {
+				doc = "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
 				expose = "both",
 				access = "primary",
+				scope = "session",
 				params = object({
 					name = {
 						type = "string",
@@ -107,12 +112,13 @@ return {
 				}),
 				order = { "..." },
 				result = terminal_snapshot,
-				errors = { "session_limit", "duplicate_name" },
+				errors = { "terminal_limit_reached", "duplicate_name" },
 			},
 			send = {
 				doc = "Send input bytes/text to an owned PTY and optionally wait for output/exit, capped at `max_bytes` bytes.",
 				expose = "both",
 				access = "primary",
+				scope = "session",
 				params = object({
 					terminal_id = terminal_id_schema,
 					text = string,
@@ -123,20 +129,21 @@ return {
 				}, { "terminal_id" }),
 				order = { "..." },
 				result = object(
-					merged(snapshot_props, { output = string, next_cursor = integer, timed_out = boolean }),
-					list_merged(snapshot_req, { "output", "next_cursor", "timed_out" })
+					merged(snapshot_props, { output = string, next_output_offset = integer, timed_out = boolean }),
+					list_merged(snapshot_req, { "output", "next_output_offset", "timed_out" })
 				),
-				errors = { "unknown_terminal" },
+				errors = { "unknown_terminal", "not_running" },
 			},
 			read = {
-				doc = "Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
+				doc = "Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({
 					terminal_id = terminal_id_schema,
 					offset = { type = "integer", minimum = 0 },
 					count = { type = "integer", minimum = 1, maximum = 100000 },
-					cursor = { type = "integer", minimum = 0 },
+					output_offset = { type = "integer", minimum = 0 },
 					max_bytes = max_bytes_read_schema,
 					screen = boolean,
 					wait_ms = wait_ms_schema,
@@ -148,9 +155,9 @@ return {
 						total_lines = integer,
 						line_begin = integer,
 						line_end = integer,
-						next_cursor = integer,
+						next_output_offset = integer,
 					}),
-					list_merged(snapshot_req, { "text", "total_lines", "line_begin", "line_end", "next_cursor" })
+					list_merged(snapshot_req, { "text", "total_lines", "line_begin", "line_end", "next_output_offset" })
 				),
 				errors = { "unknown_terminal" },
 			},
@@ -158,40 +165,33 @@ return {
 				doc = "Deliver a signal to the foreground process group of an owned PTY.",
 				expose = "both",
 				access = "primary",
+				scope = "session",
 				params = object(
 					{ terminal_id = terminal_id_schema, signal = terminal_signal },
 					{ "terminal_id", "signal" }
 				),
 				order = { "..." },
-				result = object({
-					terminal_id = string,
-					signal = terminal_signal,
-					target_pgid = integer,
-					delivered = boolean,
-				}, { "terminal_id", "signal", "target_pgid", "delivered" }),
-				errors = { "unknown_terminal" },
+				result = object({}),
+				errors = { "unknown_terminal", "not_running" },
 			},
 			resize = {
 				doc = "Resize an owned PTY window.",
 				expose = "both",
 				access = "primary",
+				scope = "session",
 				params = object(
 					{ terminal_id = terminal_id_schema, cols = cols_schema, rows = rows_schema },
 					{ "terminal_id", "cols", "rows" }
 				),
 				order = { "..." },
-				result = object({
-					terminal_id = string,
-					cols = integer,
-					rows = integer,
-					ok = boolean,
-				}, { "terminal_id", "cols", "rows", "ok" }),
-				errors = { "unknown_terminal" },
+				result = object({}),
+				errors = { "unknown_terminal", "not_running" },
 			},
 			close = {
 				doc = "Stop and close an owned PTY session cleanly.",
 				expose = "both",
 				access = "primary",
+				scope = "session",
 				params = object({
 					terminal_id = terminal_id_schema,
 					grace_ms = {
@@ -202,19 +202,14 @@ return {
 					},
 				}, { "terminal_id" }),
 				order = { "..." },
-				result = object({
-					terminal_id = string,
-					stopped = boolean,
-					stop_unconfirmed = boolean,
-					exit_code = integer,
-					exit_signal = integer,
-				}, { "terminal_id", "stopped", "stop_unconfirmed" }),
-				errors = { "unknown_terminal" },
+				result = terminal_snapshot,
+				errors = { "unknown_terminal", "stop_unconfirmed" },
 			},
 			list = {
 				doc = "List PTY sessions owned by the caller connection or plugin.",
 				expose = "both",
 				access = "peer",
+				scope = "session",
 				params = object({}),
 				order = {},
 				result = list_of(terminal_snapshot),

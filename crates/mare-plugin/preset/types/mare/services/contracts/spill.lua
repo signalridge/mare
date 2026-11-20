@@ -7,16 +7,15 @@ local backend_info = object({
 	selected = boolean,
 }, { "name", "selected" })
 local save_ref = object({
-	handle = string,
+	spill_id = string,
 	size = integer,
-}, { "handle", "size" })
+}, { "spill_id", "size" })
 local read_result = object({
 	content = string,
 	data_base64 = string,
-	more = boolean,
-	next_byte = integer,
+	next_offset = integer,
 	size = integer,
-}, { "more", "next_byte" })
+})
 return {
 	["spill"] = {
 		doc = "Session-owned recovery spill storage and storage backends.",
@@ -31,7 +30,9 @@ return {
 		},
 		errors = {
 			unknown_backend = { doc = "no spill backend is registered under that name" },
-			invalid_handle = { doc = "the spill handle is missing, malformed, released or owned by another session" },
+			unknown_spill = {
+				doc = "no spill object with that spill_id exists, or it was released or owned by another session",
+			},
 		},
 		methods = {
 			list_backends = {
@@ -58,35 +59,33 @@ return {
 				errors = { "unknown_backend" },
 			},
 			read = {
-				doc = 'Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill handle.',
+				doc = 'Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object.',
 				expose = "both",
 				access = "primary",
 				scope = "session",
 				params = object({
-					handle = string,
+					spill_id = string,
 					encoding = { type = "string", enum = { "text", "base64" } },
 					offset = integer,
 					limit = integer,
-					cursor = integer,
-				}, { "handle" }),
-				order = { "handle", "..." },
+				}, { "spill_id" }),
+				order = { "spill_id", "..." },
 				result = read_result,
-				errors = { "unknown_backend", "invalid_handle" },
+				errors = { "unknown_backend", "unknown_spill" },
 			},
-			remove = {
-				doc = "Invalidate and remove a session-owned spill handle.",
+			delete = {
+				doc = "Invalidate and delete a session-owned spill object.",
 				expose = "both",
 				access = "primary",
 				scope = "session",
-				params = object({ handle = string }, { "handle" }),
-				order = { "handle" },
+				params = object({ spill_id = string }, { "spill_id" }),
+				order = { "spill_id" },
 				result = object({}),
-				errors = { "unknown_backend", "invalid_handle" },
+				errors = { "unknown_backend", "unknown_spill" },
 			},
 			register = {
 				doc = "Register a named spill backend; removed automatically on disposal.",
 				expose = "lua",
-				access = "primary",
 				registration = true,
 				lua = {
 					name = "string",
@@ -97,7 +96,6 @@ return {
 			save_owned = {
 				doc = "Save UTF-8 text owned by an explicit `session_id` (Lua-only; includes host `path`).",
 				expose = "lua",
-				access = "primary",
 				lua = {
 					session_id = "string",
 					content = "string",
@@ -108,7 +106,6 @@ return {
 			save_bytes = {
 				doc = "Save raw binary bytes (max 8 MiB) owned by an explicit `session_id` (Lua-only; includes host `path`).",
 				expose = "lua",
-				access = "primary",
 				lua = {
 					session_id = "string",
 					bytes = "string",
@@ -119,34 +116,31 @@ return {
 			read_owned = {
 				doc = "Read UTF-8 text owned by an explicit `session_id` (Lua-only).",
 				expose = "lua",
-				access = "primary",
 				lua = {
 					session_id = "string",
-					handle = "string",
-					opts = "{offset?: integer, limit?: integer, cursor?: integer}?",
+					spill_id = "string",
+					opts = "{offset?: integer, limit?: integer}?",
 				},
-				order = { "session_id", "handle", "opts" },
+				order = { "session_id", "spill_id", "opts" },
 			},
 			read_bytes = {
 				doc = "Read raw binary bytes owned by an explicit `session_id` (Lua-only; used by UI image materializers).",
 				expose = "lua",
-				access = "primary",
 				lua = {
 					session_id = "string",
-					handle = "string",
-					opts = "{cursor?: integer, limit?: integer}?",
+					spill_id = "string",
+					opts = "{offset?: integer, limit?: integer}?",
 				},
-				order = { "session_id", "handle", "opts" },
+				order = { "session_id", "spill_id", "opts" },
 			},
-			remove_owned = {
-				doc = "Remove a spill handle owned by an explicit `session_id` (Lua-only).",
+			delete_owned = {
+				doc = "Delete a spill object owned by an explicit `session_id` (Lua-only).",
 				expose = "lua",
-				access = "primary",
 				lua = {
 					session_id = "string",
-					handle = "string",
+					spill_id = "string",
 				},
-				order = { "session_id", "handle" },
+				order = { "session_id", "spill_id" },
 			},
 		},
 	},

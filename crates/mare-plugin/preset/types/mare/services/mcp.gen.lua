@@ -19,21 +19,21 @@ function M:get_prompt(server, name, arguments) end
 
 --- Prompts exposed by connected MCP servers (or one named server).
 ---@param opts? {connect?: boolean, server?: string}
----@return {data: table<string, any>[], next_cursor?: string}
+---@return {data: table<string, any>[]}
 function M:list_prompts(opts) end
 
 --- Resources and resource templates exposed by connected MCP servers (or one named server).
 ---@param opts? {connect?: boolean, server?: string}
----@return {data: table<string, any>[], next_cursor?: string, resource_templates: table<string, any>[]}
+---@return {data: table<string, any>[], resource_templates: table<string, any>[]}
 function M:list_resources(opts) end
 
 --- Configured MCP servers and their current connection status (never connects).
----@return {data: mare.McpServerStatus[], errors: string[], next_cursor?: string}
+---@return {data: mare.McpServerStatus[], errors: string[]}
 function M:list_servers() end
 
 --- Tools discovered from configured MCP servers (or one named server).
 ---@param opts? {connect?: boolean, server?: string}
----@return {data: {description?: string, input_schema?: any, name?: string, registered_name?: string, schema_error?: string, server: string, tier?: string}[], next_cursor?: string}
+---@return {data: {description?: string, input_schema?: any, name?: string, registered_name?: string, schema_error?: string, server: string, tier?: string}[]}
 function M:list_tools(opts) end
 
 --- Read one MCP resource URI from a server.

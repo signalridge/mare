@@ -19,8 +19,21 @@ return {
 			Fs.super.constructor(self, owner, "fs")
 		end
 
-		local function fail_io(op, path, err)
-			lib.fail("fs.io_failed", ("%s `%s`: %s"):format(op, path, tostring(err)))
+		local function fail_op(op, path, err, kind)
+			local msg = ("%s `%s`: %s"):format(op, path, tostring(err))
+			if
+				kind == "denied"
+				or (type(err) == "string" and (err:find("sandbox:", 1, true) or err:find("blocked by policy", 1, true)))
+			then
+				lib.fail("denied", msg)
+			elseif kind == "not_found" then
+				lib.fail("fs.not_found", msg)
+			elseif kind == "already_exists" then
+				lib.fail("fs.already_exists", msg)
+			elseif kind == "too_large" then
+				lib.fail("fs.too_large", msg)
+			end
+			lib.fail("fs.io_failed", msg)
 		end
 
 		function Fs:read(path, opts)
@@ -28,12 +41,12 @@ return {
 			if opts.max_bytes ~= nil and opts.max_bytes < 0 then
 				lib.fail("invalid_arguments", "max_bytes must be non-negative")
 			end
-			local ok, bytes, err = pcall(fs_read, path, {
+			local ok, bytes, err, kind = pcall(fs_read, path, {
 				max_bytes = opts.max_bytes,
 				session_policy = true,
 			})
 			if not ok or bytes == nil then
-				fail_io("fs.read", path, ok and err or bytes)
+				fail_op("fs.read", path, ok and err or bytes, ok and kind or nil)
 			end
 			---@cast bytes string
 			return { data_base64 = base64_encode(bytes) }
@@ -48,26 +61,26 @@ return {
 			if bytes == nil then
 				lib.fail("invalid_arguments", "invalid data_base64")
 			end
-			local ok, written, err = pcall(fs_write, path, bytes, {
+			local ok, written, err, kind = pcall(fs_write, path, bytes, {
 				atomic = opts.atomic == true,
 				create_new = opts.create_new == true,
 				session_policy = true,
 				capture_snapshot = true,
 			})
 			if not ok or not written then
-				fail_io("fs.write", path, ok and err or written)
+				fail_op("fs.write", path, ok and err or written, ok and kind or nil)
 			end
 			return {}
 		end
 
 		function Fs:list(path)
-			local ok, entries, err = pcall(fs_list, path, {
+			local ok, entries, err, kind = pcall(fs_list, path, {
 				strict = true,
 				filter_denied = true,
 				session_policy = true,
 			})
 			if not ok or entries == nil then
-				fail_io("fs.list", path, ok and err or entries)
+				fail_op("fs.list", path, ok and err or entries, ok and kind or nil)
 			end
 			---@cast entries mare.FsListEntries
 			local data = {}
@@ -82,12 +95,12 @@ return {
 		end
 
 		function Fs:stat(path)
-			local ok, st, err = pcall(fs_stat, path, {
+			local ok, st, err, kind = pcall(fs_stat, path, {
 				strict = true,
 				session_policy = true,
 			})
 			if not ok or st == nil then
-				fail_io("fs.stat", path, ok and err or st)
+				fail_op("fs.stat", path, ok and err or st, ok and kind or nil)
 			end
 			---@cast st table
 			return {

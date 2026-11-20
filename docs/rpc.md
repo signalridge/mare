@@ -255,7 +255,7 @@ call that finds its session changed anyway returns error.data.code stale_session
 
 Results follow the contract: lists are {data, next_cursor?}, a mutation returns the resource
 or {}, and a Lua `nil, message` is an error. A registering method (theme.register,
-theme.override) returns a disposer in Lua and {registration_id} to JSON callers;
+theme.register_override) returns a disposer in Lua and {registration_id} to JSON callers;
 registrations.release {registration_id} releases it and answers {removed} once it is withdrawn
 (false for an unknown or already released id), and closing the connection releases all of them. Values that cannot be encoded fail the call.
 

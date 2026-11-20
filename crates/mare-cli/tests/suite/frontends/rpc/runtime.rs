@@ -17,9 +17,10 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in [
-        "subagent.spawn",
+        "subagent.start",
         "subagent.list",
         "subagent.get",
         "subagent.wait",
@@ -28,7 +29,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         "jobs.list",
         "jobs.read",
         "jobs.background",
-        "jobs.kill",
+        "jobs.cancel",
     ] {
         assert!(methods.iter().any(|v| v.as_str() == Some(m)), "missing {m} in {methods:?}");
     }
@@ -36,8 +37,10 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
     assert!(sub.get("error").is_none(), "{sub}");
 
     let mut events = Vec::new();
-    let spawn_req = rpc
-        .request("subagent.spawn", json!({ "prompt": "do work", "name": "worker-1", "run_id": "run-c12", "seq": 1 }));
+    let spawn_req = rpc.request(
+        "subagent.start",
+        json!({ "session_id": parent_sid, "prompt": "do work", "name": "worker-1", "run_id": "run-c12", "seq": 1 }),
+    );
     let mut spawned = json!(null);
     loop {
         let m = rpc.read();
@@ -57,7 +60,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
             events.push(m["params"].clone());
         }
     }
-    let session_id = spawned["result"]["session_id"].as_str().unwrap().to_string();
+    let session_id = spawned["result"]["subagent_id"].as_str().unwrap().to_string();
     assert_eq!(spawned["result"]["name"], "worker-1");
     assert_eq!(spawned["result"]["run_id"], "run-c12");
     assert!(spawned["result"]["parent_session_id"].is_string(), "{spawned}");
@@ -65,17 +68,20 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
     assert!(spawned["result"].get("numericId").is_none(), "{spawned}");
     assert!(spawned["result"].get("childSessionId").is_none(), "{spawned}");
 
-    let dup = rpc.call_raw("subagent.spawn", json!({ "prompt": "dup", "name": "worker-1" }), |_| json!(null));
+    let dup =
+        rpc.call_raw("subagent.start", json!({ "session_id": parent_sid, "prompt": "dup", "name": "worker-1" }), |_| {
+            json!(null)
+        });
     assert_eq!(dup["error"]["data"]["code"], "subagent.duplicate_name", "duplicate name should fail: {dup}");
 
-    let listed = rpc.call_raw("subagent.list", json!({}), |_| json!(null));
+    let listed = rpc.call_raw("subagent.list", json!({ "session_id": parent_sid }), |_| json!(null));
     let agents = listed["result"]["data"].as_array().unwrap();
-    assert!(agents.iter().any(|a| a["session_id"] == session_id && a["name"] == "worker-1"), "{listed}");
+    assert!(agents.iter().any(|a| a["subagent_id"] == session_id && a["name"] == "worker-1"), "{listed}");
 
-    let got = rpc.call_raw("subagent.get", json!({ "session_id": "worker-1" }), |_| json!(null));
-    assert_eq!(got["result"]["session_id"], session_id, "{got}");
+    let got = rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": "worker-1" }), |_| json!(null));
+    assert_eq!(got["result"]["subagent_id"], session_id, "{got}");
 
-    let wait_req = rpc.request("subagent.wait", json!({ "session_id": session_id }));
+    let wait_req = rpc.request("subagent.wait", json!({ "session_id": parent_sid, "subagent_id": session_id }));
     let mut wait_res = json!(null);
     loop {
         let m = rpc.read();
@@ -89,7 +95,7 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
         }
     }
     assert!(wait_res.get("error").is_none(), "{wait_res}");
-    assert_eq!(wait_res["result"]["session_id"], session_id, "{wait_res}");
+    assert_eq!(wait_res["result"]["subagent_id"], session_id, "{wait_res}");
     assert_eq!(wait_res["result"]["status"], "completed", "{wait_res}");
     assert_eq!(wait_res["result"]["timed_out"], false, "{wait_res}");
     assert_eq!(wait_res["result"]["text"], "child-ok", "{wait_res}");
@@ -134,29 +140,40 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let _ = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let parent_sid = init["result"]["session_id"].as_str().unwrap().to_string();
 
     // Legacy `agent.*` subagent RPCs must be removed (no dual path).
     let old = rpc.call_raw("agent.list", json!({}), |_| json!(null));
     assert_eq!(old["error"]["code"], -32601, "legacy agent.list must be gone: {old}");
 
-    // Unknown session_id raises subagent.unknown_subagent.
-    let miss = rpc.call_raw("subagent.get", json!({ "session_id": "nonexistent-child" }), |_| json!(null));
+    // Unknown subagent_id raises subagent.unknown_subagent.
+    let miss =
+        rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": "nonexistent-child" }), |_| {
+            json!(null)
+        });
     assert_eq!(miss["error"]["data"]["code"], "subagent.unknown_subagent", "{miss}");
 
-    let spawned =
-        rpc.call_raw("subagent.spawn", json!({ "prompt": "slow work", "name": "cancel-wait-test" }), |_| json!(null));
+    let spawned = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": parent_sid, "prompt": "slow work", "name": "cancel-wait-test" }),
+        |_| json!(null),
+    );
     assert!(spawned.get("error").is_none(), "{spawned}");
-    let session_id = spawned["result"]["session_id"].as_str().expect("session_id").to_string();
+    let session_id = spawned["result"]["subagent_id"].as_str().expect("subagent_id").to_string();
     assert!(spawned["result"].get("id").is_none(), "{spawned}");
     assert!(spawned["result"].get("numericId").is_none(), "{spawned}");
     assert!(spawned["result"].get("childSessionId").is_none(), "{spawned}");
 
-    let dup = rpc.call_raw("subagent.spawn", json!({ "prompt": "dup", "name": "cancel-wait-test" }), |_| json!(null));
+    let dup = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": parent_sid, "prompt": "dup", "name": "cancel-wait-test" }),
+        |_| json!(null),
+    );
     assert_eq!(dup["error"]["data"]["code"], "subagent.duplicate_name", "{dup}");
 
     // Cancelling subagent.wait via $/cancelRequest aborts only the waiter, leaving the child running.
-    let wait_id = rpc.request("subagent.wait", json!({ "session_id": session_id }));
+    let wait_id = rpc.request("subagent.wait", json!({ "session_id": parent_sid, "subagent_id": session_id }));
     rpc.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": wait_id } }));
     let cancel_res = loop {
         let msg = rpc.read();
@@ -167,35 +184,52 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
     assert_eq!(cancel_res["id"], wait_id, "{cancel_res}");
     assert_eq!(cancel_res["error"]["code"], -32800, "expected RequestCancelled (-32800): {cancel_res}");
 
-    let got = rpc.call_raw("subagent.get", json!({ "session_id": session_id }), |_| json!(null));
+    let got = rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| json!(null));
     assert_eq!(got["result"]["status"], "running", "child must still be running after wait cancel: {got}");
 
-    let final_wait =
-        rpc.call_raw("subagent.wait", json!({ "session_id": session_id, "timeout_ms": 10000 }), |_| json!(null));
+    let final_wait = rpc.call_raw(
+        "subagent.wait",
+        json!({ "session_id": parent_sid, "subagent_id": session_id, "timeout_ms": 10000 }),
+        |_| json!(null),
+    );
     assert!(final_wait.get("error").is_none(), "{final_wait}");
-    assert_eq!(final_wait["result"]["session_id"], session_id);
+    assert_eq!(final_wait["result"]["subagent_id"], session_id);
     assert_eq!(final_wait["result"]["status"], "completed", "{final_wait}");
     assert_eq!(final_wait["result"]["timed_out"], false, "{final_wait}");
 
-    // Steering or cancelling an already-completed child returns false cleanly (and unknown fails).
-    let steer_done =
-        rpc.call_raw("subagent.steer", json!({ "session_id": session_id, "text": "after-done" }), |_| json!(null));
-    assert_eq!(steer_done["result"]["delivered"], false, "{steer_done}");
-    let cancel_done = rpc.call_raw("subagent.cancel", json!({ "session_id": session_id }), |_| json!(null));
-    assert_eq!(cancel_done["result"]["cancelled"], false, "{cancel_done}");
-    let neg_to = rpc.call_raw("subagent.wait", json!({ "session_id": session_id, "timeout_ms": -1 }), |_| json!(null));
+    // Steering a completed child rejects with subagent.steer_rejected; cancel is idempotent `{}`.
+    let steer_done = rpc.call_raw(
+        "subagent.steer",
+        json!({ "session_id": parent_sid, "subagent_id": session_id, "text": "after-done" }),
+        |_| json!(null),
+    );
+    assert_eq!(steer_done["error"]["data"]["code"], "subagent.steer_rejected", "{steer_done}");
+    let cancel_done =
+        rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| json!(null));
+    assert_eq!(cancel_done["result"], json!({}), "{cancel_done}");
+    let neg_to = rpc.call_raw(
+        "subagent.wait",
+        json!({ "session_id": parent_sid, "subagent_id": session_id, "timeout_ms": -1 }),
+        |_| json!(null),
+    );
     assert!(neg_to.get("error").is_some(), "timeout_ms = -1 must fail: {neg_to}");
 
     // Real RPC subagent.cancel on a running child + idempotency + timeout_ms=0 probe.
-    let c_spawn =
-        rpc.call_raw("subagent.spawn", json!({ "prompt": "cancellable work", "name": "cancel-real" }), |_| json!(null));
-    let c_sid = c_spawn["result"]["session_id"].as_str().expect("c_sid").to_string();
-    let probe = rpc.call_raw("subagent.wait", json!({ "session_id": c_sid, "timeout_ms": 0 }), |_| json!(null));
+    let c_spawn = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": parent_sid, "prompt": "cancellable work", "name": "cancel-real" }),
+        |_| json!(null),
+    );
+    let c_sid = c_spawn["result"]["subagent_id"].as_str().expect("c_sid").to_string();
+    let probe =
+        rpc.call_raw("subagent.wait", json!({ "session_id": parent_sid, "subagent_id": c_sid, "timeout_ms": 0 }), |_| {
+            json!(null)
+        });
     assert!(probe.get("error").is_none(), "{probe}");
-    let c1 = rpc.call_raw("subagent.cancel", json!({ "session_id": c_sid }), |_| json!(null));
-    assert!(c1.get("error").is_none(), "{c1}");
-    let c2 = rpc.call_raw("subagent.cancel", json!({ "session_id": c_sid }), |_| json!(null));
-    assert_eq!(c2["result"]["cancelled"], false, "second cancel must be idempotent false: {c2}");
+    let c1 = rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
+    assert_eq!(c1["result"], json!({}), "{c1}");
+    let c2 = rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
+    assert_eq!(c2["result"], json!({}), "second cancel must be idempotent {{}}: {c2}");
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
@@ -228,27 +262,41 @@ fn rpc_jobs_list_read_background_and_kill() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
     let prompt_res = rpc.call_raw("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
     assert!(prompt_res.get("error").is_none(), "{prompt_res}");
 
-    let listed = rpc.call_raw("jobs.list", json!({}), |_| json!(null));
+    let listed = rpc.call_raw("jobs.list", json!({ "session_id": session_id }), |_| json!(null));
     assert!(listed.get("error").is_none(), "{listed}");
     let jobs = listed["result"]["data"].as_array().unwrap();
     assert_eq!(jobs.len(), 1, "{listed}");
-    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    let job_id = jobs[0]["job_id"].as_str().unwrap().to_string();
     assert_eq!(jobs[0]["status"], "running", "{listed}");
+    assert!(jobs[0]["started_at_ms"].as_i64().is_some(), "{listed}");
 
-    let bg = rpc.call_raw("jobs.background", json!({ "id": job_id }), |_| json!(null));
+    let bg = rpc.call_raw("jobs.background", json!({ "session_id": session_id, "job_id": job_id }), |_| json!(null));
     assert!(bg.get("error").is_none(), "{bg}");
     assert_eq!(bg["result"], json!({}), "{bg}");
 
-    let read = rpc.call_raw("jobs.read", json!({ "id": job_id }), |_| json!(null));
-    assert!(read.get("error").is_none(), "{read}");
-    assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
+    // Non-consuming read: reading twice from offset 0 returns the same output without consuming it.
+    let read1 =
+        rpc.call_raw("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "offset": 0 }), |_| json!(null));
+    assert!(read1.get("error").is_none(), "{read1}");
+    assert!(read1["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read1}");
+    let read2 =
+        rpc.call_raw("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "offset": 0 }), |_| json!(null));
+    assert_eq!(read1["result"]["text"], read2["result"]["text"], "jobs.read must be non-consuming: {read2}");
 
-    let killed = rpc.call_raw("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }), |_| json!(null));
-    assert_eq!(killed["result"]["killed"], true, "{killed}");
+    let cancelled =
+        rpc.call_raw("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }), |_| {
+            json!(null)
+        });
+    assert_eq!(cancelled["result"], json!({}), "{cancelled}");
+    // Idempotent second cancel returns {}
+    let cancelled_again =
+        rpc.call_raw("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id }), |_| json!(null));
+    assert_eq!(cancelled_again["result"], json!({}), "{cancelled_again}");
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
@@ -283,6 +331,7 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         root.path(),
     );
     let init = client.call("initialize", json!({ "capabilities": {} }));
+    let session_id = init["session_id"].as_str().unwrap().to_string();
     client.call("prompt", json!({ "text": "start job", "wait": true }));
 
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
@@ -295,41 +344,43 @@ fn rpc_jobs_peer_access_and_error_contracts() {
         "peer must not be granted primary-only jobs.background: {peer_methods:?}"
     );
     assert!(
-        !peer_methods.iter().any(|m| m == "jobs.kill"),
-        "peer must not be granted primary-only jobs.kill: {peer_methods:?}"
+        !peer_methods.iter().any(|m| m == "jobs.cancel"),
+        "peer must not be granted primary-only jobs.cancel: {peer_methods:?}"
     );
 
-    let listed = peer.call("jobs.list", json!({}));
+    let listed = peer.call("jobs.list", json!({ "session_id": session_id }));
     assert!(listed.get("error").is_none(), "{listed}");
     let jobs = listed["result"]["data"].as_array().unwrap();
     assert_eq!(jobs.len(), 1, "{listed}");
     assert!(jobs[0].get("handle").is_none(), "jobs.list must strip internal handle: {listed}");
-    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    let job_id = jobs[0]["job_id"].as_str().unwrap().to_string();
 
-    let read = peer.call("jobs.read", json!({ "id": job_id, "max_bytes": 4096 }));
+    let read = peer.call("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "max_bytes": 4096 }));
     assert!(read.get("error").is_none(), "{read}");
     assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
 
-    let missing_read = peer.call("jobs.read", json!({ "id": "job-missing" }));
+    let missing_read = peer.call("jobs.read", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_read["error"]["data"]["code"], "jobs.unknown_job", "{missing_read}");
 
-    let bg_denied = peer.call("jobs.background", json!({ "id": job_id }));
+    let bg_denied = peer.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
     assert_eq!(bg_denied["error"]["data"]["code"], "denied", "{bg_denied}");
 
-    let kill_denied = peer.call("jobs.kill", json!({ "id": job_id, "reason": "peer attempt" }));
+    let kill_denied =
+        peer.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "peer attempt" }));
     assert_eq!(kill_denied["error"]["data"]["code"], "denied", "{kill_denied}");
 
-    let missing_bg = client.call_err("jobs.background", json!({ "id": "job-missing" }));
+    let missing_bg = client.call_err("jobs.background", json!({ "session_id": session_id, "job_id": "job-missing" }));
     assert_eq!(missing_bg["data"]["code"], "jobs.unknown_job", "{missing_bg}");
 
-    let bg = client.call("jobs.background", json!({ "id": job_id }));
+    let bg = client.call("jobs.background", json!({ "session_id": session_id, "job_id": job_id }));
     assert_eq!(bg, json!({}), "jobs.background returns {{}} without ok flag: {bg}");
 
-    let not_killed = client.call("jobs.kill", json!({ "id": "job-missing" }));
-    assert_eq!(not_killed, json!({ "killed": false }), "{not_killed}");
+    let missing_cancel = client.call_err("jobs.cancel", json!({ "session_id": session_id, "job_id": "job-missing" }));
+    assert_eq!(missing_cancel["data"]["code"], "jobs.unknown_job", "{missing_cancel}");
 
-    let killed = client.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }));
-    assert_eq!(killed, json!({ "killed": true }), "{killed}");
+    let cancelled =
+        client.call("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }));
+    assert_eq!(cancelled, json!({}), "{cancelled}");
 
     drop(peer);
     client.shutdown_and_wait();

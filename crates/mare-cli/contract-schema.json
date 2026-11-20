@@ -165,9 +165,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -319,23 +316,20 @@
       "properties": {
         "cell_id": {
           "type": "string"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "cell_id"
+        "cell_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "cancelled": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "cancelled"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
@@ -348,10 +342,17 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -406,10 +407,17 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -424,7 +432,9 @@
               "status": {
                 "enum": [
                   "running",
-                  "completed"
+                  "completed",
+                  "failed",
+                  "cancelled"
                 ],
                 "type": "string"
               }
@@ -451,7 +461,15 @@
     "description": "Cancel active cells owned by this caller and release caller-owned retained VM state.",
     "params": {
       "type": "object",
-      "additionalProperties": false
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -495,19 +513,20 @@
         },
         "yield_time_ms": {
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "code"
+        "code",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
       "properties": {
-        "cancelled": {
-          "type": "boolean"
-        },
         "cell_id": {
           "type": "string"
         },
@@ -518,16 +537,13 @@
         "error": {
           "type": "string"
         },
-        "is_error": {
-          "type": "boolean"
-        },
         "result": {},
         "status": {
           "enum": [
             "running",
             "completed",
             "failed",
-            "terminated"
+            "cancelled"
           ],
           "type": "string"
         },
@@ -538,9 +554,7 @@
       "required": [
         "cell_id",
         "status",
-        "content",
-        "cancelled",
-        "is_error"
+        "content"
       ],
       "title": "mare.CellResult",
       "type": "object"
@@ -550,7 +564,15 @@
     "description": "Status of the caller's cell environment.",
     "params": {
       "type": "object",
-      "additionalProperties": false
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -593,19 +615,20 @@
         },
         "yield_time_ms": {
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "cell_id"
+        "cell_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
       "properties": {
-        "cancelled": {
-          "type": "boolean"
-        },
         "cell_id": {
           "type": "string"
         },
@@ -616,16 +639,13 @@
         "error": {
           "type": "string"
         },
-        "is_error": {
-          "type": "boolean"
-        },
         "result": {},
         "status": {
           "enum": [
             "running",
             "completed",
             "failed",
-            "terminated"
+            "cancelled"
           ],
           "type": "string"
         },
@@ -636,9 +656,7 @@
       "required": [
         "cell_id",
         "status",
-        "content",
-        "cancelled",
-        "is_error"
+        "content"
       ],
       "title": "mare.CellResult",
       "type": "object"
@@ -785,9 +803,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -980,9 +995,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -1152,12 +1164,16 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -1167,12 +1183,12 @@
       "type": "object"
     }
   },
-  "jobs.kill": {
+  "jobs.cancel": {
     "description": "Request a running job to stop (SIGTERM, then SIGKILL after kill_grace_ms).",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
           "type": "string"
         },
         "reason": {
@@ -1180,36 +1196,46 @@
         },
         "silent": {
           "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "killed": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "killed"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
   "jobs.list": {
-    "description": "Background jobs in start order, optionally filtered by owner.",
+    "description": "Background jobs in start order, optionally filtered by owner (with optional cursor pagination).",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "owner": {
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -1221,16 +1247,19 @@
               "background": {
                 "type": "boolean"
               },
-              "code": {
-                "type": "integer"
-              },
               "description": {
                 "type": "string"
               },
-              "ended": {
+              "ended_at_ms": {
                 "type": "integer"
               },
-              "id": {
+              "exit_code": {
+                "type": "integer"
+              },
+              "exit_signal": {
+                "type": "integer"
+              },
+              "job_id": {
                 "type": "string"
               },
               "kill_reason": {
@@ -1251,10 +1280,7 @@
               "owner": {
                 "type": "string"
               },
-              "signal": {
-                "type": "integer"
-              },
-              "started": {
+              "started_at_ms": {
                 "type": "integer"
               },
               "status": {
@@ -1262,7 +1288,7 @@
                   "running",
                   "completed",
                   "failed",
-                  "killed",
+                  "cancelled",
                   "interrupted"
                 ],
                 "type": "string"
@@ -1272,11 +1298,11 @@
               }
             },
             "required": [
-              "id",
+              "job_id",
               "kind",
               "owner",
               "status",
-              "started"
+              "started_at_ms"
             ],
             "type": "object"
           },
@@ -1293,19 +1319,28 @@
     }
   },
   "jobs.read": {
-    "description": "Read new output from a job since the last read (consumes it), with a trailing [status: ...] line.",
+    "description": "Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "id": {
+        "job_id": {
           "type": "string"
         },
         "max_bytes": {
+          "minimum": 1,
           "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "id"
+        "job_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -1316,6 +1351,9 @@
           "type": "boolean"
         },
         "dropped": {
+          "type": "integer"
+        },
+        "next_offset": {
           "type": "integer"
         },
         "text": {
@@ -1678,9 +1716,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -1744,9 +1779,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2184,9 +2216,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2218,9 +2247,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         },
         "resource_templates": {
           "items": {
@@ -2297,9 +2323,6 @@
             "type": "string"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2356,9 +2379,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2523,9 +2543,6 @@
         "message": {
           "type": "object"
         },
-        "ok": {
-          "type": "boolean"
-        },
         "result": {
           "type": "object"
         },
@@ -2540,7 +2557,6 @@
         }
       },
       "required": [
-        "ok",
         "status",
         "message"
       ],
@@ -2571,9 +2587,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -2716,26 +2729,7 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "dirs": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "dir": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "name",
-              "dir"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "packages": {
+        "data": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -2864,16 +2858,35 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "dirs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "packages",
+        "data",
         "dirs"
       ],
       "type": "object"
     }
   },
-  "pkg.remove": {
+  "pkg.uninstall": {
     "description": "Remove disabled or undeclared package checkouts (`clean`); raises `pkg.failed` on error.",
     "params": {
       "additionalProperties": false,
@@ -3048,7 +3061,7 @@
     "result": {
       "additionalProperties": true,
       "properties": {
-        "cursor": {
+        "next_cursor": {
           "type": "string"
         },
         "provider": {
@@ -3114,9 +3127,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -3299,9 +3309,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -3418,6 +3425,30 @@
       "type": "object"
     }
   },
+  "spill.delete": {
+    "description": "Invalidate and delete a session-owned spill object.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "spill_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "spill_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
   "spill.list_backends": {
     "description": "Registered spill storage backends, with which one is currently selected.",
     "params": {
@@ -3446,9 +3477,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -3458,21 +3486,15 @@
     }
   },
   "spill.read": {
-    "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill handle.",
+    "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill object.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "cursor": {
-          "type": "integer"
-        },
         "encoding": {
           "enum": [
             "text",
             "base64"
           ],
-          "type": "string"
-        },
-        "handle": {
           "type": "string"
         },
         "limit": {
@@ -3481,12 +3503,15 @@
         "offset": {
           "type": "integer"
         },
+        "spill_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "handle",
+        "spill_id",
         "session_id"
       ],
       "type": "object"
@@ -3500,44 +3525,13 @@
         "data_base64": {
           "type": "string"
         },
-        "more": {
-          "type": "boolean"
-        },
-        "next_byte": {
+        "next_offset": {
           "type": "integer"
         },
         "size": {
           "type": "integer"
         }
       },
-      "required": [
-        "more",
-        "next_byte"
-      ],
-      "type": "object"
-    }
-  },
-  "spill.remove": {
-    "description": "Invalidate and remove a session-owned spill handle.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "handle": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "handle",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
       "type": "object"
     }
   },
@@ -3567,15 +3561,15 @@
     "result": {
       "additionalProperties": false,
       "properties": {
-        "handle": {
-          "type": "string"
-        },
         "size": {
           "type": "integer"
+        },
+        "spill_id": {
+          "type": "string"
         }
       },
       "required": [
-        "handle",
+        "spill_id",
         "size"
       ],
       "type": "object"
@@ -3609,9 +3603,6 @@
         "session": {
           "additionalProperties": false,
           "properties": {
-            "id": {
-              "type": "string"
-            },
             "path": {
               "type": "string"
             },
@@ -3620,6 +3611,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "session_id": {
+              "type": "string"
             }
           },
           "type": "object"
@@ -3650,38 +3644,39 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "cancelled": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "cancelled"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
   "subagent.get": {
-    "description": "Get a subagent by its child session_id (or unique name).",
+    "description": "Get a subagent by its subagent_id (or unique name).",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
@@ -3710,10 +3705,6 @@
         "seq": {
           "type": "integer"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "started_at_ms": {
           "type": "integer"
         },
@@ -3726,21 +3717,24 @@
           ],
           "type": "string"
         },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        },
         "task": {
           "type": "string"
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "started_at_ms"
       ],
-      "title": "mare.SubagentInfo",
       "type": "object"
     }
   },
   "subagent.list": {
-    "description": "List subagents spawned in this host (optionally paginated by cursor and limit).",
+    "description": "List subagents started in this host (optionally paginated by cursor and limit).",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -3748,10 +3742,17 @@
           "type": "string"
         },
         "limit": {
+          "minimum": 1,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -3781,10 +3782,6 @@
               "seq": {
                 "type": "integer"
               },
-              "session_id": {
-                "description": "Unique session id of the subagent.",
-                "type": "string"
-              },
               "started_at_ms": {
                 "type": "integer"
               },
@@ -3797,16 +3794,19 @@
                 ],
                 "type": "string"
               },
+              "subagent_id": {
+                "description": "Unique identifier (child session id) of the subagent.",
+                "type": "string"
+              },
               "task": {
                 "type": "string"
               }
             },
             "required": [
-              "session_id",
+              "subagent_id",
               "status",
               "started_at_ms"
             ],
-            "title": "mare.SubagentInfo",
             "type": "object"
           },
           "type": "array"
@@ -3821,8 +3821,8 @@
       "type": "object"
     }
   },
-  "subagent.spawn": {
-    "description": "Spawn an isolated child subagent and return its subagent info.",
+  "subagent.start": {
+    "description": "Start an isolated child subagent and return its subagent info.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -3888,10 +3888,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "prompt"
+        "prompt",
+        "session_id"
       ],
       "type": "object"
     },
@@ -3919,10 +3923,6 @@
         "seq": {
           "type": "integer"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "started_at_ms": {
           "type": "integer"
         },
@@ -3935,16 +3935,19 @@
           ],
           "type": "string"
         },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        },
         "task": {
           "type": "string"
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "started_at_ms"
       ],
-      "title": "mare.SubagentInfo",
       "type": "object"
     }
   },
@@ -3953,29 +3956,26 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "session_id": {
+        "subagent_id": {
           "type": "string"
         },
         "text": {
           "type": "string"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "session_id",
-        "text"
+        "subagent_id",
+        "text",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
-      "properties": {
-        "delivered": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "delivered"
-      ],
+      "properties": {},
       "type": "object"
     }
   },
@@ -3984,14 +3984,18 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "session_id": {
+        "subagent_id": {
           "type": "string"
         },
         "timeout_ms": {
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
+        "subagent_id",
         "session_id"
       ],
       "type": "object"
@@ -4008,10 +4012,6 @@
           },
           "type": "array"
         },
-        "session_id": {
-          "description": "Unique session id of the subagent.",
-          "type": "string"
-        },
         "status": {
           "enum": [
             "running",
@@ -4019,6 +4019,10 @@
             "failed",
             "cancelled"
           ],
+          "type": "string"
+        },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
           "type": "string"
         },
         "text": {
@@ -4032,11 +4036,10 @@
         }
       },
       "required": [
-        "session_id",
+        "subagent_id",
         "status",
         "timed_out"
       ],
-      "title": "mare.SubagentWaitResult",
       "type": "object"
     }
   },
@@ -4052,132 +4055,89 @@
           "type": "integer"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
     "result": {
       "additionalProperties": false,
       "properties": {
+        "alternate_screen": {
+          "type": "boolean"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "command_exit_code": {
+          "type": "integer"
+        },
         "exit_code": {
           "type": "integer"
         },
         "exit_signal": {
           "type": "integer"
         },
-        "stop_unconfirmed": {
-          "type": "boolean"
+        "name": {
+          "type": "string"
         },
-        "stopped": {
-          "type": "boolean"
+        "output_offset": {
+          "type": "integer"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "prompt_generation": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
         },
         "terminal_id": {
           "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "view_truncated": {
+          "type": "boolean"
         }
       },
       "required": [
         "terminal_id",
-        "stopped",
-        "stop_unconfirmed"
+        "cols",
+        "rows",
+        "status",
+        "output_offset",
+        "truncated"
       ],
+      "title": "mare.TerminalSessionSnapshot",
       "type": "object"
     }
   },
-  "terminal.list": {
-    "description": "List PTY sessions owned by the caller connection or plugin.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "data": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "alternate_screen": {
-                "type": "boolean"
-              },
-              "cols": {
-                "type": "integer"
-              },
-              "command_exit_code": {
-                "type": "integer"
-              },
-              "cursor": {
-                "type": "integer"
-              },
-              "exit_code": {
-                "type": "integer"
-              },
-              "exit_signal": {
-                "type": "integer"
-              },
-              "name": {
-                "type": "string"
-              },
-              "pid": {
-                "type": "integer"
-              },
-              "prompt_generation": {
-                "type": "integer"
-              },
-              "rows": {
-                "type": "integer"
-              },
-              "screen": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "running",
-                  "exited"
-                ],
-                "type": "string"
-              },
-              "terminal_id": {
-                "type": "string"
-              },
-              "truncated": {
-                "type": "boolean"
-              },
-              "view_truncated": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "terminal_id",
-              "cols",
-              "rows",
-              "status",
-              "cursor",
-              "truncated"
-            ],
-            "title": "mare.TerminalSessionSnapshot",
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    }
-  },
-  "terminal.open": {
-    "description": "Open an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+  "terminal.create": {
+    "description": "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -4228,9 +4188,15 @@
         "scrollback_lines": {
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
     },
     "result": {
       "additionalProperties": false,
@@ -4244,9 +4210,6 @@
         "command_exit_code": {
           "type": "integer"
         },
-        "cursor": {
-          "type": "integer"
-        },
         "exit_code": {
           "type": "integer"
         },
@@ -4255,6 +4218,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "output_offset": {
+          "type": "integer"
         },
         "pid": {
           "type": "integer"
@@ -4271,7 +4237,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -4290,15 +4258,108 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated"
       ],
       "title": "mare.TerminalSessionSnapshot",
       "type": "object"
     }
   },
+  "terminal.list": {
+    "description": "List PTY sessions owned by the caller connection or plugin.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "alternate_screen": {
+                "type": "boolean"
+              },
+              "cols": {
+                "type": "integer"
+              },
+              "command_exit_code": {
+                "type": "integer"
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "exit_signal": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "output_offset": {
+                "type": "integer"
+              },
+              "pid": {
+                "type": "integer"
+              },
+              "prompt_generation": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "integer"
+              },
+              "screen": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "terminal_id": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "view_truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "terminal_id",
+              "cols",
+              "rows",
+              "status",
+              "output_offset",
+              "truncated"
+            ],
+            "title": "mare.TerminalSessionSnapshot",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
   "terminal.read": {
-    "description": "Read incremental cursor or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
+    "description": "Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -4307,12 +4368,8 @@
           "minimum": 1,
           "type": "integer"
         },
-        "cursor": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "max_bytes": {
-          "description": "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
+          "description": "Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped.",
           "maximum": 4194304,
           "minimum": 1,
           "type": "integer"
@@ -4321,11 +4378,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "output_offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "screen": {
           "type": "boolean"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
         },
@@ -4334,10 +4395,14 @@
           "maximum": 60000,
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -4351,9 +4416,6 @@
           "type": "integer"
         },
         "command_exit_code": {
-          "type": "integer"
-        },
-        "cursor": {
           "type": "integer"
         },
         "exit_code": {
@@ -4371,7 +4433,10 @@
         "name": {
           "type": "string"
         },
-        "next_cursor": {
+        "next_output_offset": {
+          "type": "integer"
+        },
+        "output_offset": {
           "type": "integer"
         },
         "pid": {
@@ -4389,7 +4454,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -4414,13 +4481,13 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated",
         "text",
         "total_lines",
         "line_begin",
         "line_end",
-        "next_cursor"
+        "next_output_offset"
       ],
       "type": "object"
     }
@@ -4443,31 +4510,11 @@
           "type": "integer"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
-        }
-      },
-      "required": [
-        "terminal_id",
-        "cols",
-        "rows"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "cols": {
-          "type": "integer"
         },
-        "ok": {
-          "type": "boolean"
-        },
-        "rows": {
-          "type": "integer"
-        },
-        "terminal_id": {
+        "session_id": {
           "type": "string"
         }
       },
@@ -4475,8 +4522,13 @@
         "terminal_id",
         "cols",
         "rows",
-        "ok"
+        "session_id"
       ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   },
@@ -4498,7 +4550,7 @@
           "type": "boolean"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
         },
@@ -4510,10 +4562,14 @@
           "maximum": 60000,
           "minimum": 0,
           "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
         }
       },
       "required": [
-        "terminal_id"
+        "terminal_id",
+        "session_id"
       ],
       "type": "object"
     },
@@ -4529,9 +4585,6 @@
         "command_exit_code": {
           "type": "integer"
         },
-        "cursor": {
-          "type": "integer"
-        },
         "exit_code": {
           "type": "integer"
         },
@@ -4541,11 +4594,14 @@
         "name": {
           "type": "string"
         },
-        "next_cursor": {
+        "next_output_offset": {
           "type": "integer"
         },
         "output": {
           "type": "string"
+        },
+        "output_offset": {
+          "type": "integer"
         },
         "pid": {
           "type": "integer"
@@ -4562,7 +4618,9 @@
         "status": {
           "enum": [
             "running",
-            "exited"
+            "completed",
+            "failed",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -4584,10 +4642,10 @@
         "cols",
         "rows",
         "status",
-        "cursor",
+        "output_offset",
         "truncated",
         "output",
-        "next_cursor",
+        "next_output_offset",
         "timed_out"
       ],
       "type": "object"
@@ -4609,46 +4667,24 @@
           "type": "string"
         },
         "terminal_id": {
-          "description": "Owned terminal identifier returned by `terminal.open`.",
+          "description": "Owned terminal identifier returned by `terminal.create`.",
           "minLength": 1,
           "type": "string"
-        }
-      },
-      "required": [
-        "terminal_id",
-        "signal"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "delivered": {
-          "type": "boolean"
         },
-        "signal": {
-          "enum": [
-            "SIGINT",
-            "SIGTERM",
-            "SIGKILL",
-            "SIGTSTP",
-            "SIGHUP"
-          ],
-          "type": "string"
-        },
-        "target_pgid": {
-          "type": "integer"
-        },
-        "terminal_id": {
+        "session_id": {
           "type": "string"
         }
       },
       "required": [
         "terminal_id",
         "signal",
-        "target_pgid",
-        "delivered"
+        "session_id"
       ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     }
   },
@@ -4826,76 +4862,12 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
         "data"
       ],
       "type": "object"
-    }
-  },
-  "theme.override": {
-    "description": "An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "styles": {
-          "additionalProperties": {
-            "additionalProperties": false,
-            "properties": {
-              "bg": {
-                "type": "string"
-              },
-              "bold": {
-                "type": "boolean"
-              },
-              "dim": {
-                "type": "boolean"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "italic": {
-                "type": "boolean"
-              },
-              "reverse": {
-                "type": "boolean"
-              },
-              "strike": {
-                "type": "boolean"
-              },
-              "underline": {
-                "type": "boolean"
-              }
-            },
-            "type": "object"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "id",
-        "styles"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "type": "object",
-      "properties": {
-        "registration_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "registration_id"
-      ],
-      "additionalProperties": false
     }
   },
   "theme.preview": {
@@ -5186,20 +5158,81 @@
       "additionalProperties": false
     }
   },
+  "theme.register_override": {
+    "description": "An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "layer_id": {
+          "type": "string"
+        },
+        "styles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "bg": {
+                "type": "string"
+              },
+              "bold": {
+                "type": "boolean"
+              },
+              "dim": {
+                "type": "boolean"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "italic": {
+                "type": "boolean"
+              },
+              "reverse": {
+                "type": "boolean"
+              },
+              "strike": {
+                "type": "boolean"
+              },
+              "underline": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "layer_id",
+        "styles"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
   "theme.select": {
     "description": "Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start.",
     "params": {
       "additionalProperties": false,
       "properties": {
-        "name": {
-          "type": "string"
-        },
         "save": {
           "type": "boolean"
+        },
+        "theme": {
+          "type": "string"
         }
       },
       "required": [
-        "name"
+        "theme"
       ],
       "type": "object"
     },
@@ -5263,6 +5296,131 @@
       "type": "object"
     }
   },
+  "ui.cancel_markdown": {
+    "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.delete_markdown": {
+    "description": "Remove a caller-owned Markdown document and cancel its pending work.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "ui.get_markdown": {
+    "description": "Latest rendered snapshot for a caller-owned Markdown document.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostic": {
+          "type": "string"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "expanded_node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "node": {
+          "additionalProperties": true,
+          "title": "mare.Node",
+          "type": "object"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "session_generation": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supports_artifact_images": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document_id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "supports_artifact_images",
+        "node",
+        "expanded_node"
+      ],
+      "title": "mare.MarkdownSnapshot",
+      "type": "object"
+    }
+  },
   "ui.list_markdown_presenters": {
     "description": "Active fenced-code presenter registrations, sorted by language.",
     "params": {
@@ -5298,9 +5456,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "next_cursor": {
-          "type": "string"
         }
       },
       "required": [
@@ -5309,31 +5464,7 @@
       "type": "object"
     }
   },
-  "ui.markdown_cancel": {
-    "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    }
-  },
-  "ui.markdown_document": {
+  "ui.render_markdown": {
     "description": "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
     "params": {
       "additionalProperties": false,
@@ -5343,7 +5474,7 @@
           "title": "mare.Node",
           "type": "object"
         },
-        "id": {
+        "document_id": {
           "type": "string"
         },
         "replay": {
@@ -5375,7 +5506,7 @@
         }
       },
       "required": [
-        "id",
+        "document_id",
         "source",
         "session_id"
       ],
@@ -5385,6 +5516,9 @@
       "additionalProperties": false,
       "properties": {
         "diagnostic": {
+          "type": "string"
+        },
+        "document_id": {
           "type": "string"
         },
         "enhanced": {
@@ -5397,9 +5531,6 @@
         },
         "generation": {
           "type": "integer"
-        },
-        "id": {
-          "type": "string"
         },
         "node": {
           "additionalProperties": true,
@@ -5426,108 +5557,7 @@
         }
       },
       "required": [
-        "id",
-        "source",
-        "revision",
-        "generation",
-        "pending",
-        "enhanced",
-        "supports_artifact_images",
-        "node",
-        "expanded_node"
-      ],
-      "title": "mare.MarkdownSnapshot",
-      "type": "object"
-    }
-  },
-  "ui.markdown_forget": {
-    "description": "Remove a caller-owned Markdown document and cancel its pending work.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    }
-  },
-  "ui.markdown_snapshot": {
-    "description": "Latest rendered snapshot for a caller-owned Markdown document.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "session_id"
-      ],
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "diagnostic": {
-          "type": "string"
-        },
-        "enhanced": {
-          "type": "boolean"
-        },
-        "expanded_node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "generation": {
-          "type": "integer"
-        },
-        "id": {
-          "type": "string"
-        },
-        "node": {
-          "additionalProperties": true,
-          "title": "mare.Node",
-          "type": "object"
-        },
-        "pending": {
-          "type": "integer"
-        },
-        "revision": {
-          "type": "integer"
-        },
-        "session_generation": {
-          "type": "string"
-        },
-        "session_id": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "supports_artifact_images": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "id",
+        "document_id",
         "source",
         "revision",
         "generation",

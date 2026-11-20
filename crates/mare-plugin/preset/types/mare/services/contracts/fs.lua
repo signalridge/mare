@@ -21,8 +21,11 @@ return {
 	["fs"] = {
 		doc = "Policy-constrained filesystem read, write, directory list and stat.",
 		errors = {
+			not_found = { doc = "the target file or directory does not exist" },
+			already_exists = { doc = "the target path already exists when create_new is set" },
+			too_large = { doc = "the file size exceeds the requested max_bytes limit" },
 			io_failed = {
-				doc = "the filesystem operation could not be completed (missing, denied by policy, size limit or I/O error)",
+				doc = "the filesystem operation could not be completed due to an I/O or decode error",
 			},
 		},
 		events = {
@@ -60,7 +63,7 @@ return {
 				}, { "path" }),
 				order = { "path", "..." },
 				result = object({ data_base64 = string }, { "data_base64" }),
-				errors = { "io_failed" },
+				errors = { "not_found", "too_large", "io_failed" },
 			},
 			write = {
 				doc = "Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.",
@@ -74,7 +77,7 @@ return {
 				}, { "path", "data_base64" }),
 				order = { "path", "data_base64", "..." },
 				result = object({}),
-				errors = { "io_failed" },
+				errors = { "already_exists", "not_found", "io_failed" },
 			},
 			list = {
 				doc = "List directory entries filtered by the active sandbox read policy.",
@@ -83,7 +86,7 @@ return {
 				params = object({ path = string }, { "path" }),
 				order = { "path" },
 				result = list_of(list_entry),
-				errors = { "io_failed" },
+				errors = { "not_found", "io_failed" },
 			},
 			stat = {
 				doc = "Inspect file metadata within the active sandbox read policy.",
@@ -92,7 +95,7 @@ return {
 				params = object({ path = string }, { "path" }),
 				order = { "path" },
 				result = stat_result,
-				errors = { "io_failed" },
+				errors = { "not_found", "io_failed" },
 			},
 		},
 	},

@@ -137,7 +137,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut callbacks,
             )
             .await;
-            assert_eq!(app["result"]["ok"], true, "{app}");
+            assert_eq!(app["result"]["status"], "appended", "{app}");
+            assert!(app["result"].get("ok").is_none(), "{app}");
 
             let peer_rec = rpc_call_handling_callbacks(
                 &mut rpc,

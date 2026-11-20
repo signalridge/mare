@@ -62,7 +62,7 @@ return {
 		function pkg.list(_, _, kind)
 			local dirs = mare.pkg.dirs(kind)
 			local packages = mare.pkg.status({ manifest = true })
-			return { packages = packages, dirs = dirs }
+			return { data = packages, dirs = dirs }
 		end
 		function pkg.install(_, _, name, opts)
 			return pkg_action("install", name, opts)
@@ -70,7 +70,7 @@ return {
 		function pkg.update(_, _, name, opts)
 			return pkg_action("update", name, opts)
 		end
-		function pkg.remove(_, _, name, opts)
+		function pkg.uninstall(_, _, name, opts)
 			return pkg_action("remove", name, opts)
 		end
 		--- news() -> titles shown: NEWS.md sections for mare and enabled extras whose version
