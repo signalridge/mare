@@ -125,6 +125,9 @@ return function(D)
 			local messages, input_error = D.inputs.consume("all", S.token)
 			if not messages then
 				S.run_error = input_error
+			elseif #messages == 0 and #A.notes == 0 and #A.next_turn == 0 then
+				S.run_error = "aborted"
+				S.termination_reason = "interrupted"
 			end
 		end
 		-- notifications that waited for this prompt go in before the first request

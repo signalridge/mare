@@ -1,0 +1,912 @@
+//! AL1 turn-exit wakeup, cancelling-window queuing, turn-stopping steer re-check,
+//! session-switch/dispose isolation, and crash-recovery non-auto-start tests (batch-2 §2.6).
+
+use crate::common::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn al1_queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must-not-run" }])).build().await;
+        expose(&h);
+        let (starts, queue): (i64, String) = eval(
+            &h,
+            r#"
+            local starts = 0
+            C.cordis:on("agent/start", function() starts = starts + 1 end)
+            local submitted = A:submit("peer-queue-only", { queue_only = true })
+            assert(submitted.status == "queued")
+            mare.task.yield()
+            mare.task.yield()
+            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true })
+            mare.task.yield()
+            mare.task.yield()
+            return starts, mare.json.encode(A:list_queue().data)
+            "#,
+        )
+        .await;
+        assert_eq!(starts, 0, "queue-only delivery must not wake an idle agent");
+        assert!(queue.contains("peer-queue-only"), "{queue}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_prompt_when_busy_queue_during_cancel_persists_before_ack_and_wakes_next_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "after-cancel-reply" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (q_status, q_id, turn2_count, msgs_json): (String, String, i64, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            local turn2_done_tx, turn2_done_rx = mare.task.channel()
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+            C.cordis:on("agent/end", function(ev)
+                if turn_starts >= 2 then
+                    turn2_done_tx:send(ev)
+                end
+            end)
+
+            local t1 = A:prompt("first")
+            assert(t1.status == "started")
+            assert(entered_rx:recv() == true)
+
+            -- Interrupt Turn 1 while Turn 1 is still active inside slow_hold (busy == true, token cancelled).
+            local c_res = A:cancel({ turn_id = t1.turn_id, clear_queue = true })
+            assert(c_res.turn_id == t1.turn_id, mare.json.encode(c_res))
+            assert(#c_res.removed == 0)
+
+            -- New input arrives AFTER interrupt was issued, BEFORE Turn 1 exits.
+            -- Must persist into durable inbox and ack `queued` before Turn 1 exits.
+            local q = A:prompt("arrived-during-cancel", { when_busy = "queue" })
+            assert(#A:list_queue().data == 1, "must be durably queued before ack returns")
+
+            -- Release Turn 1 tool so Turn 1 finishes unwinding; Turn 2 must wake automatically.
+            release_tx:send(true)
+            local r1 = A:wait(t1.turn_id)
+            assert(r1.status == "cancelled", mare.json.encode(r1))
+
+            local _, ev2 = mare.task.select(
+                function() return turn2_done_rx:recv() end,
+                function() mare.task.sleep(4000); return { error = "timeout waiting for Turn 2" } end
+            )
+            assert(not ev2.error, tostring(ev2.error))
+            assert(#A:list_queue().data == 0, "woken Turn 2 must have consumed queued item")
+            return q.status, tostring(q.input_id or ""), turn_starts, mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert_eq!(q_status, "queued");
+        assert!(!q_id.is_empty());
+        assert_eq!(turn2_count, 2, "Turn 2 must wake automatically once Turn 1 finishes unwinding");
+        assert!(msgs_json.contains("arrived-during-cancel"), "{msgs_json}");
+        assert!(msgs_json.contains("after-cancel-reply"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_steer_during_cancel_routes_to_next_turn_and_wakes_after_unwind() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "steered-next-turn-reply" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (input_id, turn_starts, msgs_json): (String, i64, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            local turn2_done_tx, turn2_done_rx = mare.task.channel()
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+            C.cordis:on("agent/end", function(ev)
+                if turn_starts >= 2 then
+                    turn2_done_tx:send(ev)
+                end
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+
+            local sres = A:steer("steer-while-cancelling")
+            assert(type(sres.input_id) == "string", mare.json.encode(sres))
+
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            local _, ev2 = mare.task.select(
+                function() return turn2_done_rx:recv() end,
+                function() mare.task.sleep(4000); return { error = "timeout waiting for Turn 2" } end
+            )
+            assert(not ev2.error, tostring(ev2.error))
+            assert(#A:list_queue().data == 0, "woken Turn 2 must drain steer-during-cancel without leaving it in steer")
+            return sres.input_id, turn_starts, mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert!(!input_id.is_empty());
+        assert_eq!(turn_starts, 2);
+        assert!(msgs_json.contains("steer-while-cancelling"), "{msgs_json}");
+        assert!(msgs_json.contains("steered-next-turn-reply"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_cancel_clear_queue_false_keeps_existing_input_idle() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "kept-inbox-ran" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (turn_starts, queued, msgs_json): (i64, String, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:prompt("keep-after-cancel", { when_busy = "queue" }).status == "queued")
+            local c_res = A:cancel({ turn_id = t1.turn_id, clear_queue = false })
+            assert(c_res.turn_id == t1.turn_id and #c_res.removed == 0)
+
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            mare.task.yield()
+            mare.task.yield()
+            return turn_starts, mare.json.encode(A:list_queue().data), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert_eq!(turn_starts, 1, "cancelled turn must not restart previously queued input");
+        assert!(queued.contains("keep-after-cancel"), "{queued}");
+        assert!(!msgs_json.contains("keep-after-cancel"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_turn_stopping_hook_inserting_steer_rechecks_and_runs_next_step() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "first-step" },
+                { "text": "after-stop-hook-steer" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (steps, text, msgs_json): (i64, String, String) = eval(
+            &h,
+            r#"
+            local steps = 0
+            local injected = false
+            C.cordis:on("agent/turn-start", function()
+                steps = steps + 1
+            end)
+            C.cordis:on("agent/turn-stopping", function()
+                if not injected then
+                    injected = true
+                    local s = A:steer("from-stop-hook")
+                    assert(type(s.input_id) == "string", mare.json.encode(s))
+                end
+                return nil
+            end)
+
+            local submitted = A:prompt("hello")
+            assert(submitted.status == "started", mare.json.encode(submitted))
+            local res = A:wait(submitted.turn_id)
+            assert(res.status == "completed", mare.json.encode(res))
+            return steps, tostring(res.text or ""), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert_eq!(steps, 2, "agent/turn-stopping inserting steer must trigger a 2nd step in the same turn");
+        assert_eq!(text, "after-stop-hook-steer");
+        assert!(msgs_json.contains("from-stop-hook"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_turn_ending_from_session_switch_never_wakes_next_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "turn1-done" },
+                { "text": "must-not-run-in-new-session" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (starts, new_msgs_len): (i64, usize) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            local switched = false
+            local switched_tx, switched_rx = mare.task.channel()
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+            C.cordis:on("agent/settled", function()
+                if turn_starts == 1 and not switched then
+                    switched = true
+                    A:set_session_id("session-two")
+                    A:set_messages({})
+                    switched_tx:send(true)
+                end
+            end)
+
+            local t1 = A:prompt("session-one-turn")
+            assert(entered_rx:recv() == true)
+            assert(A:prompt("queued-in-session-one", { when_busy = "queue" }).status == "queued")
+
+            -- Release Turn 1; its agent/settled listener switches to a brand-new session before any
+            -- spawned wakeup can run. Session 2 must never execute Session 1's queued input.
+            release_tx:send(true)
+            local _, sw_ok = mare.task.select(
+                function() return switched_rx:recv() end,
+                function() mare.task.sleep(4000); return false end
+            )
+            assert(sw_ok == true, "session switch in agent/settled must complete")
+            A:wait(t1.turn_id)
+            mare.task.yield()
+            mare.task.yield()
+            return turn_starts, #A:list_messages().data
+            "#,
+        )
+        .await;
+        assert_eq!(starts, 1, "switched-away session turn end must not wake a turn on the new session");
+        assert_eq!(new_msgs_len, 0);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_crash_recovery_preserves_unconsumed_inbox_without_auto_starting_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "first" },
+                { "text": "must-not-auto-run-on-resume" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            -- Hold Turn 1 behind request/ready deny while persisting queued item to disk inbox,
+            -- simulating crash/shutdown before consumption.
+            local held_tx, held_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            C.cordis:get("policy"):voter("request/ready", function()
+                if held_tx then
+                    local tx = held_tx; held_tx = nil
+                    tx:send(true)
+                    rel_rx:recv()
+                end
+                return { decision = "deny", reason = "simulate crash before consume" }
+            end)
+            local t1 = A:prompt("seed")
+            held_rx:recv()
+            local qres = A:prompt("survive-crash", { when_busy = "queue" })
+            assert(qres.status == "queued", mare.json.encode(qres))
+            rel_tx:send(true)
+            A:wait(t1.turn_id)
+            assert(#A:list_queue().data == 1)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let h2 = env.host().faux(json!([{ "text": "must-not-auto-run-on-resume" }])).resume().build().await;
+        expose(&h2);
+        let (starts, qlen, qtext, mlen): (i64, usize, String, usize) = eval(
+            &h2,
+            r#"
+            local starts = 0
+            C.cordis:on("agent/turn-start", function()
+                starts = starts + 1
+            end)
+            mare.task.yield()
+            mare.task.yield()
+            local q = A:list_queue().data
+            return starts, #q, q[1] and q[1].text or "", #A:list_messages().data
+            "#,
+        )
+        .await;
+        assert_eq!(starts, 0, "crash recovery must never auto-start unconsumed inbox items");
+        assert_eq!(qlen, 1);
+        assert_eq!(qtext, "survive-crash");
+        assert_eq!(mlen, 0);
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_queue_persistence_failure_refuses_ack_and_starts_no_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "must-not-run" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (starts, ok_prompt, ok_steer, qlen): (i64, bool, bool, usize) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+
+            C.cordis:get("policy"):voter("session/commit-ready", function()
+                return { decision = "deny", reason = "simulated disk full" }
+            end)
+            local ok_prompt = pcall(A.prompt, A, "lost-on-commit-fail", { when_busy = "queue" })
+            local ok_steer = pcall(A.steer, A, "lost-steer-on-commit-fail")
+
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            mare.task.yield()
+            return turn_starts, ok_prompt, ok_steer, #A:list_queue().data
+            "#,
+        )
+        .await;
+        assert!(!ok_prompt, "commit failure must reject prompt queue ack");
+        assert!(!ok_steer, "commit failure must reject steer queue ack");
+        assert_eq!(starts, 1, "rejected queue commit must not trigger Turn 2");
+        assert_eq!(qlen, 0);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_compacting_defers_wakeup_until_compact_after_same_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/replacement_compact/init.lua");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        std::fs::write(
+            plugin,
+            r#"return { name = "compact", override = true, provide = { "compact" },
+                apply = function(ctx)
+                    local Compact = require("cordis").class("Compact", mare.Service)
+                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
+                    function Compact:busy() return mare.g.fake_busy == true end
+                    function Compact:run() return true end
+                    function Compact:abort() end
+                    function Compact:register_stage() end
+                    function Compact:measure() return 0 end
+                    ctx:plugin(Compact)
+                end }"#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "after-compact-reply" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (starts_while_compacting, starts_after_compact, msgs_json): (i64, i64, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            local turn2_done_tx, turn2_done_rx = mare.task.channel()
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+            C.cordis:on("agent/end", function(ev)
+                if turn_starts >= 2 then
+                    turn2_done_tx:send(ev)
+                end
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+            assert(A:prompt("wait-for-compact", { when_busy = "queue" }).status == "queued")
+
+            mare.g.fake_busy = true
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            mare.task.yield()
+            mare.task.yield()
+            local during_compact = turn_starts
+
+            mare.g.fake_busy = false
+            C.cordis:get("bus"):emit("compact/after", { reason = "manual", ok = true, tokens_before = 10, tokens_after = 5 })
+            local _, ev2 = mare.task.select(
+                function() return turn2_done_rx:recv() end,
+                function() mare.task.sleep(4000); return { error = "timeout waiting for Turn 2" } end
+            )
+            assert(not ev2.error, tostring(ev2.error))
+            return during_compact, turn_starts, mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert_eq!(starts_while_compacting, 1, "Turn 2 must wait while compacting is active");
+        assert_eq!(starts_after_compact, 2, "Turn 2 must wake once compact/after fires");
+        assert!(msgs_json.contains("wait-for-compact"), "{msgs_json}");
+        assert!(msgs_json.contains("after-compact-reply"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_dispose_unload_while_unwinding_never_wakes_new_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "must-not-run-after-dispose" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            _G._al1_turn_starts = 0
+            C.cordis:on("agent/turn-start", function()
+                _G._al1_turn_starts = _G._al1_turn_starts + 1
+            end)
+
+            local t1 = A:prompt("before-shutdown")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+            assert(A:prompt("queued-before-shutdown", { when_busy = "queue" }).status == "queued")
+            release_tx:send(true)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let h2 = env.host().faux(json!([{ "text": "must-not-run-after-dispose" }])).resume().build().await;
+        expose(&h2);
+        let (starts, qlen, mlen): (i64, usize, usize) = eval(
+            &h2,
+            r#"
+            local starts = 0
+            C.cordis:on("agent/turn-start", function()
+                starts = starts + 1
+            end)
+            mare.task.yield()
+            mare.task.yield()
+            return starts, #A:list_queue().data, #A:list_messages().data
+            "#,
+        )
+        .await;
+        assert_eq!(starts, 0, "resumed unconsumed queue after shutdown/dispose must stay idle");
+        assert_eq!(qlen, 1);
+        assert!(mlen <= 2, "must not auto-execute Turn 2: {mlen}");
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn al1_rpc_queued_prompt_during_cancel_and_turn_stopping_steer() {
+    use std::collections::BTreeMap;
+
+    let env = tokio::runtime::Runtime::new().unwrap().block_on(TestEnv::new());
+    let home = env.home.path().to_path_buf();
+    let cfg_dir = env.config_dir();
+    std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+    std::fs::write(
+        cfg_dir.join("plugins/al1_rpc_probe.lua"),
+        r#"
+        return {
+            name = "al1_rpc_probe",
+            inject = { "agent", "tools", "commands", "bus" },
+            apply = function(ctx)
+                local rel_tx, rel_rx = mare.task.channel()
+                ctx:get("tools"):register("rpc_slow_hold", {
+                    desc = "hold ignoring turn cancel until /al1-release runs",
+                    parameters = { type = "object", properties = {} },
+                    execute = function()
+                        ctx:get("bus"):emit("agent/notice", { level = "info", text = "AL1_HOLD_ENTERED" })
+                        rel_rx:recv()
+                        return { content = { { type = "text", text = "released" } } }
+                    end,
+                })
+                ctx:get("commands"):register("al1-release", {
+                    description = "release rpc_slow_hold",
+                    run = function()
+                        rel_tx:send(true)
+                    end,
+                })
+                local first_turn = nil
+                local steered = false
+                ctx:on("agent/turn-start", function(ev)
+                    first_turn = first_turn or ev.turn_id
+                end)
+                ctx:on("agent/turn-stopping", function(ev)
+                    if first_turn and ev.turn_id ~= first_turn and not steered then
+                        steered = true
+                        ctx:get("agent"):steer("rpc-stop-hook-steer")
+                    end
+                end)
+            end,
+        }
+        "#,
+    )
+    .unwrap();
+    let script = home.join("faux_al1.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "tool_calls": [{ "id": "c1", "name": "rpc_slow_hold", "arguments": {} }] },
+            { "text": "rpc-turn2-step1" },
+            { "text": "rpc-turn2-after-stop-hook-steer" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let env_map = BTreeMap::from([
+        ("MARE_HOME".to_string(), home.display().to_string()),
+        ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
+    ]);
+    let mut client =
+        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env_map, &env.cwd);
+    let init = client.call("initialize", json!({}));
+    let session = init["session_id"].as_str().expect("session_id").to_string();
+    client.call("events.subscribe", json!({ "include": ["agent/*"] }));
+
+    let t1 = client.call("agent.prompt", json!({ "session_id": session, "input": "turn1" }));
+    assert_eq!(t1["status"], "started", "{t1}");
+    loop {
+        let ev = client.wait_event("agent/notice");
+        if ev["data"]["text"].as_str().is_some_and(|t| t.contains("AL1_HOLD_ENTERED")) {
+            break;
+        }
+    }
+
+    let c1 =
+        client.call("agent.cancel", json!({ "session_id": session, "turn_id": t1["turn_id"], "clear_queue": true }));
+    assert_eq!(c1["turn_id"], t1["turn_id"], "{c1}");
+
+    let q2 = client.call(
+        "agent.prompt",
+        json!({ "session_id": session, "input": "rpc-queued-during-cancel", "when_busy": "queue" }),
+    );
+    assert_eq!(q2["status"], "queued", "{q2}");
+
+    client.call("commands.run", json!({ "line": "/al1-release" }));
+
+    let w1 = client.call("agent.wait", json!({ "session_id": session, "turn_id": t1["turn_id"] }));
+    assert_eq!(w1["status"], "cancelled", "{w1}");
+
+    // Wait for woken Turn 2 to finish both step1 and the steer inserted during agent/turn-stopping.
+    let mut ended_turn2 = None;
+    for _ in 0..30 {
+        let ev = client.wait_event("agent/end");
+        if ev["data"]["turn_id"] != t1["turn_id"] {
+            ended_turn2 = Some(ev);
+            break;
+        }
+    }
+    let ended_turn2 = ended_turn2.expect("Turn 2 agent/end after cancel");
+    assert_eq!(ended_turn2["data"]["text"], "rpc-turn2-after-stop-hook-steer", "{ended_turn2}");
+    let msgs = client.call("agent.list_messages", json!({ "session_id": session }));
+    assert!(msgs.to_string().contains("rpc-queued-during-cancel"), "{msgs}");
+    assert!(msgs.to_string().contains("rpc-stop-hook-steer"), "{msgs}");
+    client.shutdown_and_wait();
+}
+
+#[tokio::test]
+async fn al1_remove_queued_during_cancel_suppresses_turn2_wakeup() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "must-not-run-after-remove" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (turn_starts, qlen): (i64, usize) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+
+            local q = A:prompt("transient-queued", { when_busy = "queue" })
+            assert(q.status == "queued", mare.json.encode(q))
+            A:delete_queued(q.input_id)
+            assert(#A:list_queue().data == 0)
+
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            mare.task.yield()
+            mare.task.yield()
+            return turn_starts, #A:list_queue().data
+            "#,
+        )
+        .await;
+        assert_eq!(turn_starts, 1, "removing queued item before Turn 1 exit must suppress Turn 2");
+        assert_eq!(qlen, 0);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn al1_queued_during_aborted_session_switch_wakes_on_switch_complete() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/replacement_compact/init.lua");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        std::fs::write(
+            plugin,
+            r#"return { name = "compact", override = true, provide = { "compact" },
+                apply = function(ctx)
+                    local Compact = require("cordis").class("Compact", mare.Service)
+                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
+                    function Compact:busy() return mare.g.fake_busy == true end
+                    function Compact:run() return true end
+                    function Compact:abort()
+                        local ch = mare.shared("al1_channels")
+                        if ch.abort_entered_tx then
+                            ch.abort_entered_tx:send(true)
+                            ch.abort_release_rx:recv()
+                            error("force session switch rollback")
+                        end
+                    end
+                    function Compact:register_stage() end
+                    function Compact:measure() return 0 end
+                    ctx:plugin(Compact)
+                end }"#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([
+                { "tool_calls": [{ "id": "c1", "name": "slow_hold", "arguments": {} }] },
+                { "text": "switch-complete-wake-reply" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (q_status, starts_while_switching, starts_after_switch, msgs_json): (String, i64, i64, String) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            C.cordis:get("tools"):register("slow_hold", {
+                desc = "hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return { content = { { type = "text", text = "released" } } }
+                end,
+            })
+
+            local turn_starts = 0
+            local turn2_done_tx, turn2_done_rx = mare.task.channel()
+            local abort_entered_tx, abort_entered_rx = mare.task.channel()
+            local abort_release_tx, abort_release_rx = mare.task.channel()
+            local ch = mare.shared("al1_channels")
+            ch.abort_entered_tx = abort_entered_tx
+            ch.abort_release_rx = abort_release_rx
+
+            C.cordis:on("agent/start", function()
+                turn_starts = turn_starts + 1
+            end)
+            C.cordis:on("agent/settled", function()
+                if turn_starts == 1 and not mare.g.started_abort_switch then
+                    mare.g.started_abort_switch = true
+                    mare.g.fake_busy = true
+                    mare.task.spawn(function()
+                        pcall(S.create, S)
+                    end)
+                end
+            end)
+            C.cordis:on("agent/end", function(ev)
+                if turn_starts >= 2 then
+                    turn2_done_tx:send(ev)
+                end
+            end)
+
+            local t1 = A:prompt("first")
+            assert(entered_rx:recv() == true)
+            assert(A:cancel({ turn_id = t1.turn_id, clear_queue = true }).turn_id == t1.turn_id)
+            local q = A:prompt("arrived-before-switch-end", { when_busy = "queue" })
+            assert(q.status == "queued", mare.json.encode(q))
+
+            release_tx:send(true)
+            A:wait(t1.turn_id)
+            local _, entered = mare.task.select(
+                function() return abort_entered_rx:recv() end,
+                function() mare.task.sleep(4000); return false end
+            )
+            assert(entered == true, "S:create() must enter begin_switch -> drain_side")
+            assert(S:switching(), "real session:switching() must be true while drain_side blocks")
+            mare.task.yield()
+            mare.task.yield()
+            local during = turn_starts
+
+            mare.g.fake_busy = false
+            abort_release_tx:send(true)
+            local _, ev = mare.task.select(
+                function() return turn2_done_rx:recv() end,
+                function() mare.task.sleep(4000); return { error = "timeout waiting for Turn 2" } end
+            )
+            assert(not ev.error, tostring(ev.error))
+            return q.status, during, turn_starts, mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert_eq!(q_status, "queued");
+        assert_eq!(starts_while_switching, 1, "Turn 2 must wait while switching(s) is true");
+        assert_eq!(starts_after_switch, 2, "Turn 2 must wake once session/switch-complete arrives");
+        assert!(msgs_json.contains("arrived-before-switch-end"), "{msgs_json}");
+        assert!(msgs_json.contains("switch-complete-wake-reply"), "{msgs_json}");
+        h.shutdown().await;
+    })
+    .await;
+}

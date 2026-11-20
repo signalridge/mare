@@ -5,6 +5,9 @@ return function(S)
 	-- disposing the agent (e.g. /reload) cancels the running turn and its tool tasks
 	ctx:effect(function()
 		return function()
+			if S.on_dispose then
+				S.on_dispose()
+			end
 			if A.token then
 				A.token:cancel()
 			end

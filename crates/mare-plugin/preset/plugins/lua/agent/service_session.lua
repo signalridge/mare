@@ -81,6 +81,9 @@ return function(S)
 		A.resume_request = nil
 		A.steer, A.follow = {}, follow
 		A.next_turn, A.pending_custom = {}, {}
+		if S.on_restore then
+			S.on_restore()
+		end
 	end
 
 	function agent.set_messages(_, _, msgs, opts)
@@ -170,6 +173,9 @@ return function(S)
 	--- restore queued inputs (session resume after a crash): they run as follow-ups
 	function agent.set_queued(_, _, q)
 		D.inputs.restore(q)
+		if S.on_restore then
+			S.on_restore()
+		end
 	end
 
 	local function queue_image_meta(img, include_bytes)

@@ -54,6 +54,7 @@ fn agent_contract_is_full_and_lists_every_provider_method() {
         ),
         ("agent.service_session", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/service_session.lua")),
         ("agent.service_events", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/service_events.lua")),
+        ("agent.wakeup", include_str!("../../../../mare-plugin/preset/plugins/lua/agent/wakeup.lua")),
     ] {
         preload.set(name, lua.load(source).set_name(name).into_function().unwrap()).unwrap();
     }

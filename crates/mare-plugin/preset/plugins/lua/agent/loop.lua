@@ -81,6 +81,9 @@ return function(D)
 				cont = cont.message
 			end
 			if type(cont) ~= "string" or cont == "" then
+				if #A.steer > 0 or #A.notes > 0 then
+					return true, { calls = calls, terminate = terminate }
+				end
 				return false
 			end
 			cont_msg = cont

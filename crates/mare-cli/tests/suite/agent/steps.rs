@@ -490,7 +490,19 @@ async fn terminate_tool_preserves_stopping_and_follow_up_across_step_ready() {
                 end
                 return { decision = "allow" }
             end)
+            local starts = 0
+            local restarted_tx, restarted_rx = mare.task.channel()
+            C.cordis:on("agent/start", function()
+                starts = starts + 1
+                if starts > 1 then restarted_tx:send(true) end
+            end)
             local res2 = A:wait(A:prompt("run-2").turn_id)
+            -- A bounded wait verifies that deferred wakeups do not start another turn.
+            local _, restarted = mare.task.select(
+                function() return restarted_rx:recv() end,
+                function() mare.task.sleep(250); return false end
+            )
+            assert(not restarted, "a denied step must not restart its pending follow-up")
             local q2 = {}
             for _, item in ipairs(A:list_queue().data) do
                 if item.lane == "follow_up" then q2[#q2 + 1] = item end

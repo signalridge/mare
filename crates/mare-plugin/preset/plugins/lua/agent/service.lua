@@ -1,9 +1,8 @@
 -- agent.service: the `agent` service, notification turns, dispose, session and frontend events;
 -- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
 local outcome = require("agent.outcome")
+local wakeup = require("agent.wakeup")(outcome)
 local poison_reason = mare.task.session_error
-
-local wake_if_noted -- defined below (needs run_notes)
 
 local function enqueue(s, queue, text, opts, operation, on_commit)
 	local kind = queue == s.A.steer and "steer" or "follow"
@@ -279,6 +278,21 @@ local function claim_prompt(s, opts)
 	return s.A.turn_id
 end
 
+local function finalize_turn(s, run_session_id, ok, res, turn_id)
+	ok, res = complete_run(s, ok, res)
+	s.A.busy = false
+	if not ok then
+		res = outcome.failure(res)
+		s.ctx.bus:emit("agent/error", { error = res.error })
+	end
+	wakeup.park_failed_inputs(s, res)
+	publish_end(s, res, turn_id)
+	if not s.disposed and s.A.session_id == run_session_id and not (res and res.not_sent) then
+		wakeup.wake_pending(s, run_session_id)
+	end
+	return res
+end
+
 local function finish_prompt(s, text, opts, turn_id)
 	-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
 	if s.A.resume_request then
@@ -294,6 +308,7 @@ local function finish_prompt(s, text, opts, turn_id)
 		end
 		s.A.resume_request = nil
 	end
+	local run_session_id = s.A.session_id
 	local ok, res = pcall(function()
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
@@ -314,15 +329,7 @@ local function finish_prompt(s, text, opts, turn_id)
 		end
 		return s.run(user, opts)
 	end)
-	ok, res = complete_run(s, ok, res)
-	s.A.busy = false
-	wake_if_noted(s)
-	if not ok then
-		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
-	end
-	publish_end(s, res, turn_id)
-	return res
+	return finalize_turn(s, run_session_id, ok, res, turn_id)
 end
 
 local function has_tool_call(msg)
@@ -335,47 +342,6 @@ local function has_tool_call(msg)
 		end
 	end
 	return false
-end
-
---- Run the queued notifications as a new turn (the agent was idle).
-local function run_notes(s)
-	-- A replacement provider can appear before reload completes; wait before
-	-- consuming notifications or the request readiness check can reject them.
-	s.ctx.kernel:reload_barrier()
-	if switching(s) or compacting(s) then
-		s.A.wake = true
-		return
-	end
-	if s.A.busy or #s.A.notes == 0 then
-		return
-	end
-	s.A.busy = true
-	s.A.run_id = s.A.run_id + 1
-	s.A.token = mare.task.token()
-	s.A.turn_id = mare.crypto.random_hex(8)
-	local turn_id = s.A.turn_id
-	register_turn_live(s, turn_id)
-	s.ctx.bus:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
-	local ok, res = pcall(function()
-		return s.run(s.note_message(s.drain(s.A.notes)), {})
-	end)
-	ok, res = complete_run(s, ok, res)
-	s.A.busy = false
-	if not ok then
-		res = outcome.failure(res)
-		s.ctx.bus:emit("agent/error", { error = res.error })
-	end
-	publish_end(s, res, turn_id)
-	wake_if_noted(s)
-end
-
-wake_if_noted = function(s)
-	if not s.A.busy and not switching(s) and not compacting(s) and s.A.wake and #s.A.notes > 0 then
-		s.A.wake = false
-		s.ctx:spawn(function()
-			run_notes(s)
-		end)
-	end
 end
 
 -- `expected_session` = the session a caller keyed its idempotency record to (RPC `requestId`).
@@ -585,6 +551,9 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			if session_op then
 				session_op.state.committed = true
 			end
+			if run_opts.queue_only and not s.A.busy then
+				wakeup.park_input(s, eid)
+			end
 			settle_ok({ status = "queued", input_id = eid })
 		end)
 		if not input_id then
@@ -595,6 +564,9 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			error(err, 0)
 		end
 		s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
+		if not s.A.busy then
+			wakeup.wake_pending(s)
+		end
 		return { status = "queued", input_id = input_id }
 	end
 	if session_op then
@@ -694,6 +666,7 @@ local function agent_continue(s, self, caller, opts)
 	if schema_err then
 		lib.fail("invalid_arguments", schema_err)
 	end
+	local run_session_id = s.A.session_id
 	local turn_id = claim_prompt(s, run_opts)
 	if s.ctx and s.ctx.host_internal and s.ctx.host_internal.mark_committed then
 		s.ctx.host_internal:mark_committed()
@@ -701,14 +674,7 @@ local function agent_continue(s, self, caller, opts)
 	s.ctx:spawn(function()
 		s.ctx.bus:emit("agent/start", { text = nil, continue = not run_opts.queued or nil, turn_id = turn_id })
 		local ok, res = pcall(s.run, nil, run_opts)
-		ok, res = complete_run(s, ok, res)
-		s.A.busy = false
-		wake_if_noted(s)
-		if not ok then
-			res = outcome.failure(res)
-			s.ctx.bus:emit("agent/error", { error = res.error })
-		end
-		publish_end(s, res, turn_id)
+		finalize_turn(s, run_session_id, ok, res, turn_id)
 	end)
 	return { turn_id = turn_id }
 end
@@ -771,7 +737,10 @@ local function agent_steer(s, _, _, raw_input, opts)
 		end
 		return replay_result_table(orig)
 	end
-	local input_id, err = enqueue(s, s.A.steer, text, run_opts, function(eid)
+	-- A steer received after cancellation belongs to the next turn.
+	local cancelling = s.A.token and s.A.token:is_cancelled()
+	local target_queue = cancelling and s.A.follow or s.A.steer
+	local input_id, err = enqueue(s, target_queue, text, run_opts, function(eid)
 		return build_session_op(session_op, { input_id = eid })
 	end, function(eid)
 		if session_op then
@@ -785,6 +754,9 @@ local function agent_steer(s, _, _, raw_input, opts)
 		error(err, 0)
 	end
 	s.ctx.bus:emit("agent/steer", { text = mare.projection.project(text) })
+	if not s.A.busy then
+		wakeup.wake_pending(s)
+	end
 	return { input_id = input_id }
 end
 
@@ -798,7 +770,7 @@ local function agent_notify(s, _, _, text, opts)
 		s.A.wake = true
 	end
 	if not s.A.busy then
-		wake_if_noted(s)
+		wakeup.wake_pending(s)
 	end
 end
 
@@ -961,6 +933,11 @@ local function agent_cancel(s, _, _, opts)
 				res_turn_id = s.A.turn_id
 				-- Cancelling active work is independent of whether the session barrier or reload gate is open.
 				if s.A.token then
+					if not clear_queue and not s.A.token:is_cancelled() then
+						-- A retained pre-cancel inbox is visible but does not itself restart work.
+						-- Inputs accepted after cancellation remain wakeable.
+						wakeup.park_existing_inputs(s)
+					end
 					s.A.token:cancel()
 				end
 			end
@@ -1062,6 +1039,8 @@ return function(D)
 		ctx = D.ctx,
 		cfg = D.cfg,
 		A = D.A,
+		disposed = false,
+		parked_inputs = nil,
 		settling = 0,
 		turns_live = {},
 		turns = {},
@@ -1079,6 +1058,13 @@ return function(D)
 		note_message = D.inputs.note_message,
 		entry = D.inputs.entry,
 		run = D.loop.run,
+		switching = switching,
+		compacting = compacting,
+		complete_run = complete_run,
+		publish_end = publish_end,
+		register_turn_live = register_turn_live,
+		claim_prompt = claim_prompt,
+		finish_prompt = finish_prompt,
 		normalize_input = validate.normalize_input,
 		check_media_support = validate.check_media_support,
 		validate_output_schema = validate.validate_output_schema,
@@ -1243,7 +1229,7 @@ return function(D)
 	end
 
 	s.ctx:on("session/switch-complete", function()
-		wake_if_noted(s)
+		wakeup.wake_pending(s)
 	end)
 	s.ctx:on("session/deleted", function(ev)
 		if ev and type(ev.session_id) == "string" and ev.session_id ~= "" then
@@ -1256,17 +1242,17 @@ return function(D)
 	end)
 	-- compaction finished: the built-in compact signals every release (`compact/idle`, which
 	-- covers summarize_only and early exits); a replacement compact service signals through the
-	-- public `compact/after`. Waking is idempotent, so both arriving runs the notes once.
+	-- public `compact/after`. Waking is idempotent, so both arriving runs the pending work once.
 	s.ctx:on("compact/after", function()
-		wake_if_noted(s)
+		wakeup.wake_pending(s)
 	end)
 	s.ctx:on("compact/idle", function()
-		wake_if_noted(s)
+		wakeup.wake_pending(s)
 	end)
 	-- A disposed session can no longer publish switch-complete. Retry once a replacement
 	-- service is installed, after its own state is ready.
 	s.ctx:inject({ "session" }, function()
-		wake_if_noted(s)
+		wakeup.wake_pending(s)
 	end)
 
 	require("agent.service_session")({
@@ -1276,11 +1262,17 @@ return function(D)
 		persist = s.persist,
 		D = s.D,
 		agent = agent,
+		on_restore = function()
+			wakeup.park_existing_inputs(s)
+		end,
 	})
 	require("agent.service_events")({
 		ctx = s.ctx,
 		A = s.A,
 		orphans = s.orphans,
 		agent = agent,
+		on_dispose = function()
+			s.disposed = true
+		end,
 	})
 end
