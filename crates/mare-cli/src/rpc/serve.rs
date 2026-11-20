@@ -2,7 +2,6 @@
 //! select loop.
 
 use super::dispatch::handle_with_activations;
-use super::inbound::fire_idle;
 use super::*;
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
@@ -184,10 +183,6 @@ pub(super) async fn serve_inner<R, W>(
         inflight_notify: tokio::sync::Notify::new(),
         principal,
         peer_pid,
-        idle_waiters: Cell::new(0),
-        idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
-        idle_retired: RefCell::new(std::collections::HashSet::new()),
-        peer_clients: RefCell::new(HashMap::new()),
         session_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
@@ -253,11 +248,11 @@ pub(super) async fn serve_inner<R, W>(
         }
     }
 
-    // Dedicated tracking cursor for `status/changed` and `app/shutdown` notifications across all
-    // sessions (never emits `event` lines on its own).
+    // Dedicated tracking cursor for `status/changed` notifications across all sessions
+    // (never emits `event` lines on its own).
     let mut tracking_cursor = host.kernel.open_scoped_cursor(
         mare_kernel::SessionTarget::Any,
-        Arc::new(|name| matches!(name, "status/changed" | "app/shutdown").then_some(false)),
+        Arc::new(|name| (name == methods::STATUS_CHANGED).then_some(false)),
         Some(conn.sub_wake.clone()),
     );
     *conn.tracking_failure.borrow_mut() = Some(tracking_cursor.failure());
@@ -298,12 +293,6 @@ pub(super) async fn serve_inner<R, W>(
                 }
                 if ev.name == methods::STATUS_CHANGED && !selected {
                     ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
-                    if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
-                        fire_idle(ev_conn, "idle");
-                    }
-                }
-                if ev.name == "app/shutdown" && !selected {
-                    fire_idle(ev_conn, "exited");
                 }
                 if selected {
                     ev_conn.send_raw_event(&ev.wire_json);

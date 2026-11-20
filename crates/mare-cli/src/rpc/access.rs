@@ -7,6 +7,10 @@ use super::*;
 /// read-only unified status (`status.get`).
 pub(super) const PEER_DEFAULT_OPERATIONS: &[&str] = &["status.get"];
 
+/// Public event types any peer may subscribe to via `events.subscribe` without listing
+/// `events.subscribe` in `peer.allow`.
+pub(super) const PEER_DEFAULT_EVENTS: &[&str] = &[methods::STATUS_CHANGED];
+
 /// Protocol methods that hand work to the agent. The grant of the method is their authorization;
 /// the turn that follows is the agent's own work (its tools go through the sandbox and
 /// approvals), so it does not run in the peer's caller scope.
@@ -51,6 +55,34 @@ pub(super) fn events_stream_allowed_in(primary: bool, cfg: &serde_json::Value) -
 
 pub(super) fn events_stream_allowed(conn: &Conn) -> bool {
     events_stream_allowed_in(conn.is_owner(), &conn.host.kernel.config())
+}
+
+/// Whether `include`/`exclude` strictly matches [`PEER_DEFAULT_EVENTS`] (`status/changed` only).
+fn is_default_peer_events_filter(include: Option<&[String]>, exclude: &[String]) -> bool {
+    include.is_some_and(|inc| {
+        inc.len() == PEER_DEFAULT_EVENTS.len() && inc.iter().zip(PEER_DEFAULT_EVENTS).all(|(a, b)| a == b)
+    }) && exclude.is_empty()
+}
+
+/// Enforce `events.subscribe` access and default-peer `status/changed` filter restriction in one place.
+pub(super) fn check_events_subscribe(
+    conn: &Conn,
+    include: Option<&[String]>,
+    exclude: &[String],
+) -> Result<(), proto::RpcError> {
+    let full =
+        conn.is_owner() || peer_allow(&conn.host).iter().any(|pat| matches_pattern(pat, methods::EVENTS_SUBSCRIBE));
+    if full || is_default_peer_events_filter(include, exclude) {
+        Ok(())
+    } else {
+        Err(proto::RpcError::coded("denied", "default peers may only subscribe explicitly to `status/changed`"))
+    }
+}
+
+/// Whether event `name` may pass a connection's active event subscription filter (`events` grant or
+/// default-peer `status/changed` subscription).
+pub(super) fn event_allowed_in(primary: bool, cfg: &serde_json::Value, name: &str) -> bool {
+    events_stream_allowed_in(primary, cfg) || PEER_DEFAULT_EVENTS.contains(&name)
 }
 
 impl Conn {

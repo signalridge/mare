@@ -158,8 +158,7 @@
 --   mcp/cli {action, server?, args?}, mcp/elicit (bail {server, id, params} -> {action = "accept"|"decline"|"cancel", content?})
 --   (builtin `mcp` plugin: stdio & HTTP MCP servers from `mare.plugin("mcp", { servers = ... })`;
 --   their tools are registered as unconfined `mcp__<server>__<tool>`),
--- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false,
---   notify_when_idle} (bail: a message from another session via the peer socket; `from` and
+-- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false} (bail: a message from another session via the peer socket; `from` and
 --   `policy` are self-reported — display only (the socket admits only the same OS user). Return a
 --   value to take it over; otherwise core holds it for the user), peer/held, peer/released,
 --   peer/rejected, peer/message (same

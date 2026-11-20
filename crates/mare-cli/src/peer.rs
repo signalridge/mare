@@ -202,7 +202,7 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
 
     // unregister and stop serving when the plugin tree closes: an effect of the tree's root, run
     // by Host::shutdown after the app/shutdown dispatch returned, so every app/shutdown listener
-    // (a final peer notification, notify_when_idle's "on exit") still has the peer endpoint
+    // (e.g. a final peer notification) still has the peer endpoint
     let tasks = RefCell::new(Some((accept, status)));
     let lua = host.lua();
     let off = lua.create_function(move |_, _: mlua::MultiValue| {

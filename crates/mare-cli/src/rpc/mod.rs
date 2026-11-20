@@ -48,7 +48,6 @@ mod inbound;
 mod mcp;
 mod options;
 mod packages;
-mod peer_client;
 mod providers;
 mod serve;
 mod services;
@@ -199,11 +198,6 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
-    /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
-    idle_waiters: Cell<u32>,
-    idle_subscriptions: RefCell<std::collections::HashSet<String>>,
-    idle_retired: RefCell<std::collections::HashSet<String>>,
-    peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
     /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
     session_id: RefCell<Option<String>>,
     /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
@@ -248,7 +242,7 @@ fn event_selected_for_config(
     name: &str,
 ) -> bool {
     let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-    let allowed = access::events_stream_allowed_in(primary, &cfg);
+    let allowed = access::event_allowed_in(primary, &cfg, name);
     let extra = proto::headless::extract_public_extra(&cfg);
     drop(cfg);
     // A peer's `include` narrows, never widens: it only ever selects public events.

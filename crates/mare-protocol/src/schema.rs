@@ -6,14 +6,14 @@ use crate::{
     EventsListResult, EventsSubscribeParams, EventsSubscribeResult, FlagsGetParams, FlagsGetResult, FlagsListResult,
     FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, InitializeParams,
     InitializeResult, MarkdownPresentation, McpElicitationParams, McpElicitationResult, Message, ModelsListResult,
-    OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerIdleParams, PeerInfo,
-    PeerMessageParams, PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams,
-    ProviderRegistration, ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams,
-    ProviderUnregisterResult, QueueInputParams, StateCompareExchangeRequest, StateCompareExchangeResult,
-    StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult,
-    ToolUpdateParams, ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
-    TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams,
-    UiEditorParams, UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult,
+    OkResult, OptionsGetParams, OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams,
+    PeerMessageResult, PeerMessageStatus, PromptParams, PromptResult, ProviderRegisterParams, ProviderRegistration,
+    ProviderStreamDeltaParams, ProviderStreamParams, ProviderUnregisterParams, ProviderUnregisterResult,
+    QueueInputParams, StateCompareExchangeRequest, StateCompareExchangeResult, StateSnapshotRequest,
+    StateSnapshotResult, StatusParams, StreamFailedParams, ToolCallParams, ToolCallResult, ToolUpdateParams,
+    ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult, TryPromptParams,
+    TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams,
+    UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult,
     UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
     UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events, headless, methods, services,
 };
@@ -172,7 +172,7 @@ pub fn schema() -> Value {
             COMPACT: m(s::<CompactParams>(), s::<OkResult>(), MethodAccess::Peer),
             SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>(), MethodAccess::PeerDefault),
             EVENTS_LIST: m(s::<EmptyParams>(), s::<EventsListResult>(), MethodAccess::Peer),
-            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>(), MethodAccess::Peer),
+            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<EventsSubscribeResult>(), MethodAccess::PeerDefault),
             TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<ToolsRegisterResult>(), MethodAccess::Peer),
             TOOLS_UNREGISTER: m(s::<ToolsUnregisterParams>(), s::<ToolsUnregisterResult>(), MethodAccess::Peer),
             MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>(), MethodAccess::Peer),
@@ -180,7 +180,6 @@ pub fn schema() -> Value {
             FLAGS_GET: m(s::<FlagsGetParams>(), s::<FlagsGetResult>(), MethodAccess::Peer),
             PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>(), MethodAccess::PeerDefault),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
-            PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>(), MethodAccess::PeerDefault),
             FS_WATCH: m(s::<FsWatchParams>(), s::<FsWatchResult>(), MethodAccess::Peer),
             FS_UNWATCH: m(s::<FsUnwatchParams>(), s::<FsUnwatchResult>(), MethodAccess::Peer),
             UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>(), MethodAccess::Peer),
@@ -206,7 +205,6 @@ pub fn schema() -> Value {
             UI_STATUS: s::<UiStatusParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
             STATUS_CHANGED: s::<StatusParams>(),
-            PEER_IDLE: s::<PeerIdleParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),
         },
@@ -241,7 +239,6 @@ pub fn schema() -> Value {
             .map(|(code, meaning)| (code.to_string(), serde_json::json!({ "number": crate::errors::rpc_number(code), "meaning": meaning })))
             .collect::<serde_json::Map<_, _>>(),
     });
-    catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
     catalog_references(&mut catalog, "", "");
     catalog
 }

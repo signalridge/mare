@@ -1,5 +1,5 @@
 //! Inbound peer messages: held for the user or taken over by a plugin, wrapped in a data
-//! boundary, delivered as a turn; the one-shot `peer.idle` notification.
+//! boundary, delivered as a turn.
 
 use super::*;
 
@@ -86,7 +86,6 @@ pub(super) async fn inbound_message(
         // self-reported, display only
         "policy": mp.policy,
         "policy_verified": false,
-        "notify_when_idle": mp.notify_when_idle,
         "queue_only": mp.queue_only,
     });
     let result = |status: &str| proto::PeerMessageResult { id: id.clone(), status: status.into() };
@@ -219,102 +218,6 @@ async fn deliver_inbound(
 fn masked(err: impl std::fmt::Display) -> String {
     tracing::warn!(target: "mare::rpc", "peer message delivery failed: {err}");
     "internal error (details are in the log)".to_string()
-}
-
-/// IDs identify resources within a connection; they cannot address another connection's set.
-fn valid_subscription_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-pub(super) async fn subscribe_idle(
-    conn: &Rc<Conn>,
-    params: proto::PeerIdleSubscribeParams,
-) -> Result<J, (&'static str, String)> {
-    if !valid_subscription_id(&params.subscription_id) {
-        return Err((
-            "invalid_arguments",
-            "subscriptionId must contain 1..64 ASCII letters, digits, underscores or hyphens".into(),
-        ));
-    }
-    if conn.idle_retired.borrow().contains(&params.subscription_id) {
-        return Ok(serde_json::to_value(proto::PeerIdleSubscribeResult {
-            subscription_id: params.subscription_id,
-            existing: true,
-            active: false,
-        })
-        .unwrap());
-    }
-    let existing = {
-        let mut subscriptions = conn.idle_subscriptions.borrow_mut();
-        if !subscriptions.contains(&params.subscription_id)
-            && subscriptions.len() + conn.idle_retired.borrow().len() >= 128
-        {
-            return Err(("busy", "Connection idle subscription limit reached".into()));
-        }
-        !subscriptions.insert(params.subscription_id.clone())
-    };
-    if params.current_or_next && !existing {
-        match call_service(&conn.host, "status", "get", vec![]).await {
-            Ok(status) if status["state"] == "idle" => fire_subscription(conn, &params.subscription_id, "idle"),
-            Ok(_) => (),
-            Err(error) => {
-                conn.idle_subscriptions.borrow_mut().remove(&params.subscription_id);
-                conn.idle_retired.borrow_mut().insert(params.subscription_id.clone());
-                return Err(("internal", error.to_string()));
-            }
-        }
-    }
-    let active = conn.idle_subscriptions.borrow().contains(&params.subscription_id);
-    Ok(serde_json::to_value(proto::PeerIdleSubscribeResult {
-        subscription_id: params.subscription_id,
-        existing,
-        active,
-    })
-    .unwrap())
-}
-
-pub(super) fn unsubscribe_idle(
-    conn: &Conn,
-    params: proto::PeerIdleUnsubscribeParams,
-) -> Result<J, (&'static str, String)> {
-    if !valid_subscription_id(&params.subscription_id) {
-        return Err(("invalid_arguments", "Invalid subscriptionId".into()));
-    }
-    if !conn.idle_subscriptions.borrow().contains(&params.subscription_id)
-        && !conn.idle_retired.borrow().contains(&params.subscription_id)
-        && conn.idle_subscriptions.borrow().len() + conn.idle_retired.borrow().len() >= 128
-    {
-        return Err(("busy", "Connection idle subscription identity limit reached".into()));
-    }
-    let removed = conn.idle_subscriptions.borrow_mut().remove(&params.subscription_id);
-    // Retire even unknown ids: an unsubscribe overtaking subscribe cannot resurrect it.
-    conn.idle_retired.borrow_mut().insert(params.subscription_id.clone());
-    Ok(serde_json::to_value(proto::PeerIdleUnsubscribeResult { subscription_id: params.subscription_id, removed })
-        .unwrap())
-}
-
-fn idle_payload(state: &str, subscription_id: Option<String>) -> proto::PeerIdleParams {
-    let name = mare_binding::peers::self_entry().and_then(|e| e.get("name").and_then(J::as_str).map(str::to_string));
-    proto::PeerIdleParams { pid: std::process::id(), name, state: state.into(), subscription_id }
-}
-
-fn fire_subscription(conn: &Conn, id: &str, state: &str) {
-    if conn.idle_subscriptions.borrow_mut().remove(id) {
-        conn.idle_retired.borrow_mut().insert(id.to_string());
-        conn.notify(methods::PEER_IDLE, serde_json::to_value(idle_payload(state, Some(id.into()))).unwrap());
-    }
-}
-
-/// Legacy one-shot and independently owned subscriptions fire once on idle or exit.
-pub(super) fn fire_idle(conn: &Conn, state: &str) {
-    if conn.idle_waiters.replace(0) > 0 {
-        conn.notify(methods::PEER_IDLE, serde_json::to_value(idle_payload(state, None)).unwrap());
-    }
-    let subscriptions: Vec<_> = conn.idle_subscriptions.borrow_mut().drain().collect();
-    for id in subscriptions {
-        conn.idle_retired.borrow_mut().insert(id.clone());
-        conn.notify(methods::PEER_IDLE, serde_json::to_value(idle_payload(state, Some(id))).unwrap());
-    }
 }
 
 #[cfg(test)]

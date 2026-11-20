@@ -1,8 +1,8 @@
 //! Peer socket + registry (SPEC §5.11): `mare --rpc --peer` serves a least-privilege protocol on
 //! `<state>/peers/<pid>.sock` (0600, in a 0700 dir) and registers `<pid>.json` (0600, status).
 //! The socket admits only the same OS user (uid check); a peer may call only `peer.info`,
-//! `status.get`, `peer.message` and `peer.notify_when_idle` unless the session allows more
-//! (`peer = { allow = {...} }`), never takes over the UI, and the registry disappears on shutdown.
+//! `status.get`, `peer.message`, and `events.subscribe` (`status/changed`)
+//! unless the session allows more (`peer = { allow = {...} }`), never takes over the UI, and the registry disappears on shutdown.
 //! What a sender says about itself (name, policy) is display-only; every inbound message is held
 //! until the receiving user confirms (or a plugin takes it over) and reaches the agent inside a
 //! data boundary.
@@ -220,21 +220,6 @@ impl Session {
 
 fn err_code(r: &Value) -> i64 {
     r["error"]["code"].as_i64().unwrap_or_else(|| panic!("expected an error: {r}"))
-}
-
-/// Read until a `peer.idle` notification (or the response to `until_id`, returning None).
-fn next_idle(c: &mut Sock, until_id: Option<u64>) -> Option<Value> {
-    loop {
-        let m = c.read();
-        if m["method"] == "peer.idle" {
-            return Some(m["params"].clone());
-        }
-        if let Some(id) = until_id
-            && m["id"] == id
-        {
-            return None;
-        }
-    }
 }
 
 #[test]
@@ -788,30 +773,6 @@ fn a_peer_without_cells_grant_cannot_call_cells() {
 }
 
 #[test]
-fn notify_when_idle_fires_once_then_on_exit() {
-    let mut s = session(json!([{ "text": "one" }, { "text": "two" }]), "");
-    let mut c = s.peer();
-    c.call("peer.notify_when_idle", json!({}), |_| json!(null));
-    s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
-    let idle = next_idle(&mut c, None).expect("peer.idle after the turn");
-    assert_eq!(idle["state"], "idle");
-    assert_eq!(idle["pid"], s.child.id());
-
-    // one-shot: a second turn without re-arming sends nothing
-    s.primary.call("prompt", json!({ "text": "again", "wait": true }), |_| json!(null));
-    std::thread::sleep(Duration::from_millis(500));
-    let probe = c.request("peer.info", json!({}));
-    assert!(next_idle(&mut c, Some(probe)).is_none(), "peer.idle sent twice");
-
-    // armed again: the session exiting counts
-    c.call("peer.notify_when_idle", json!({}), |_| json!(null));
-    s.primary.request("shutdown", json!({}));
-    let exited = next_idle(&mut c, None).expect("peer.idle on exit");
-    assert_eq!(exited["state"], "exited");
-    let _ = s.child.wait();
-}
-
-#[test]
 fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
     let _wd = watchdog(s.child.id(), 45);
@@ -1014,7 +975,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
     for (method, params) in [
         ("peer.info", json!({})),
         ("status.get", json!({})),
-        ("peer.notify_when_idle", json!({})),
+        ("events.subscribe", json!({"include": ["status/changed"]})),
         ("prompt", json!({"text":"hi"})),
     ] {
         assert_eq!(err_code(&c.call(method, params, |_| json!(null))), -32600, "{method}");

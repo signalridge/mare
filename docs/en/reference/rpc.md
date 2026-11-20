@@ -765,97 +765,6 @@ Result: `OkResult`
 
 ### peer
 
-#### `peer.client_close`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_connect`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `target` | `PeerTarget` | yes |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_info`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_list`
-
-No parameters.
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_send`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `text` | `string` | yes |  |
-| `notifyWhenIdle` | `boolean` |  | (default `false`) |
-| `queueOnly` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_status`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_wait_idle`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.client_wait_message`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `id` | `string` | yes |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-Result: `PeerClientOutcome`
-
-#### `peer.idle_subscribe`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `subscriptionId` | `string` | yes |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-Result: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `subscriptionId` | `string` | yes |  |
-
-Result: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 No parameters.
@@ -875,17 +784,10 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | yes |  |
-| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
 | `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 Result: `PeerMessageResult`
-
-#### `peer.notify_when_idle`
-
-No parameters.
-
-Result: `OkResult`
 
 ### pkg
 
@@ -2067,17 +1969,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 |---|---|---|---|
 | `from_seq` | `integer ≥ 0` | yes |  |
 | `to_seq` | `integer ≥ 0` | yes |  |
-
-### `peer.idle`
-
-`peer.idle` notification (mare → peer).
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
-| `pid` | `integer ≥ 0` | yes |  |
-| `name` | `string \| null` |  |  |
-| `state` | `string` | yes | "idle" \| "exited" |
 
 ### `peer.message_status`
 

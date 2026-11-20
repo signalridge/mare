@@ -428,7 +428,7 @@ fn finish_session_switch(
     activations: &mut Vec<PendingActivation>,
 ) {
     track_active_session(conn, info);
-    if subscribe != Some(false) {
+    if subscribe != Some(false) && access::events_stream_allowed(conn) {
         let target: mare_kernel::SessionTarget = conn.session_id.borrow().clone().into();
         let (_, cur_epoch) = host.kernel.event_log().session_identity();
         let filter = conn.default_filter.borrow().clone();
@@ -460,9 +460,7 @@ fn handle_events_subscribe(
     ep: proto::EventsSubscribeParams,
     activations: &mut Vec<PendingActivation>,
 ) -> Result<proto::EventsSubscribeResult, proto::RpcError> {
-    if !conn.allowed(methods::EVENTS_SUBSCRIBE) {
-        return Err(proto::RpcError::coded("denied", "`events.subscribe` is not allowed on this connection"));
-    }
+    access::check_events_subscribe(conn, ep.include.as_deref(), &ep.exclude.clone().unwrap_or_default())?;
     let current_open = host.kernel.event_log().session_identity().0;
     if let Some(ref requested) = ep.session_id
         && current_open.as_deref() != Some(requested.as_str())
@@ -1118,14 +1116,6 @@ async fn handle(
             let removed = unregister_tools(conn, up.ids).await?;
             Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
-        methods::PEER_CLIENT_LIST
-        | methods::PEER_CLIENT_CONNECT
-        | methods::PEER_CLIENT_INFO
-        | methods::PEER_CLIENT_STATUS
-        | methods::PEER_CLIENT_SEND
-        | methods::PEER_CLIENT_WAIT_MESSAGE
-        | methods::PEER_CLIENT_WAIT_IDLE
-        | methods::PEER_CLIENT_CLOSE => peer_client::handle(conn, method, p).await,
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
@@ -1144,26 +1134,9 @@ async fn handle(
         }
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
-            let notify_when_idle = mp.notify_when_idle;
             let status =
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
-            // Invalid/refused messages must not leave an idle subscription behind.
-            if notify_when_idle {
-                conn.idle_waiters.set(conn.idle_waiters.get().saturating_add(1));
-            }
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
-        }
-        methods::PEER_IDLE_SUBSCRIBE => {
-            let params: proto::PeerIdleSubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::subscribe_idle(conn, params).await.map_err(|(code, message)| proto::RpcError::coded(code, message))
-        }
-        methods::PEER_IDLE_UNSUBSCRIBE => {
-            let params: proto::PeerIdleUnsubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::unsubscribe_idle(conn, params).map_err(|(code, message)| proto::RpcError::coded(code, message))
-        }
-        methods::PEER_NOTIFY_WHEN_IDLE => {
-            conn.idle_waiters.set(conn.idle_waiters.get() + 1);
-            Ok(ok())
         }
         methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
         methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),

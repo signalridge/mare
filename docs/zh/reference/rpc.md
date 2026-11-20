@@ -765,97 +765,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 ### peer
 
-#### `peer.client_close`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_connect`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `target` | `PeerTarget` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_info`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_list`
-
-无参数。
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_send`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `text` | `string` | 是 |  |
-| `notifyWhenIdle` | `boolean` |  | (default `false`) |
-| `queueOnly` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_status`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_wait_idle`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.client_wait_message`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `id` | `string` | 是 |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-结果: `PeerClientOutcome`
-
-#### `peer.idle_subscribe`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | 是 |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-结果: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | 是 |  |
-
-结果: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 无参数。
@@ -875,17 +784,10 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | 是 |  |
-| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
 | `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 结果: `PeerMessageResult`
-
-#### `peer.notify_when_idle`
-
-无参数。
-
-结果: `OkResult`
 
 ### pkg
 
@@ -2067,17 +1969,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 |---|---|---|---|
 | `from_seq` | `integer ≥ 0` | 是 |  |
 | `to_seq` | `integer ≥ 0` | 是 |  |
-
-### `peer.idle`
-
-`peer.idle` notification (mare → peer).
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
-| `pid` | `integer ≥ 0` | 是 |  |
-| `name` | `string \| null` |  |  |
-| `state` | `string` | 是 | "idle" \| "exited" |
 
 ### `peer.message_status`
 

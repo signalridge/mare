@@ -765,97 +765,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 ### peer
 
-#### `peer.client_close`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_connect`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `target` | `PeerTarget` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_info`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_list`
-
-パラメーターなし。
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_send`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `text` | `string` | はい |  |
-| `notifyWhenIdle` | `boolean` |  | (default `false`) |
-| `queueOnly` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_status`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_wait_idle`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.client_wait_message`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `handle` | `string` | はい |  |
-| `id` | `string` | はい |  |
-| `timeoutMs` | `PeerTimeout \| null` |  |  |
-
-結果: `PeerClientOutcome`
-
-#### `peer.idle_subscribe`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | はい |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-結果: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | はい |  |
-
-結果: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 パラメーターなし。
@@ -875,17 +784,10 @@ take it over via the `peer/inbound` event. Never an approval.
 |---|---|---|---|
 | `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
 | `text` | `string` | はい |  |
-| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
 | `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
 | `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
 
 結果: `PeerMessageResult`
-
-#### `peer.notify_when_idle`
-
-パラメーターなし。
-
-結果: `OkResult`
 
 ### pkg
 
@@ -2067,17 +1969,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 |---|---|---|---|
 | `from_seq` | `integer ≥ 0` | はい |  |
 | `to_seq` | `integer ≥ 0` | はい |  |
-
-### `peer.idle`
-
-`peer.idle` notification (mare → peer).
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
-| `pid` | `integer ≥ 0` | はい |  |
-| `name` | `string \| null` |  |  |
-| `state` | `string` | はい | "idle" \| "exited" |
 
 ### `peer.message_status`
 

@@ -67,11 +67,7 @@ pub use options::*;
 pub mod content;
 
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
-/// Outbound peer-client resources and idle subscriptions.
-pub mod peer_client;
 pub mod services;
-
-pub use peer_client::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
@@ -376,21 +372,9 @@ pub mod methods {
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
     /// peer socket (SPEC §5.11): who this session is
-    pub const PEER_CLIENT_LIST: &str = "peer.client_list";
-    pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
-    pub const PEER_CLIENT_INFO: &str = "peer.client_info";
-    pub const PEER_CLIENT_STATUS: &str = "peer.client_status";
-    pub const PEER_CLIENT_SEND: &str = "peer.client_send";
-    pub const PEER_CLIENT_WAIT_MESSAGE: &str = "peer.client_wait_message";
-    pub const PEER_CLIENT_WAIT_IDLE: &str = "peer.client_wait_idle";
-    pub const PEER_CLIENT_CLOSE: &str = "peer.client_close";
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
-    /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
-    pub const PEER_IDLE_SUBSCRIBE: &str = "peer.idle_subscribe";
-    pub const PEER_IDLE_UNSUBSCRIBE: &str = "peer.idle_unsubscribe";
-    pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
     /// policy-constrained filesystem watch operations
     pub const FS_WATCH: &str = "fs.watch";
     pub const FS_UNWATCH: &str = "fs.unwatch";
@@ -416,9 +400,6 @@ pub mod methods {
     pub const UI_STATUS: &str = "ui.status";
     /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
     pub const STATUS_CHANGED: &str = "status/changed";
-    /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
-    pub const PEER_IDLE: &str = "peer.idle";
-    /// peer socket: the receiving user's decision on a held `peer.message`
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
@@ -682,9 +663,6 @@ pub struct PeerMessageParams {
     #[serde(default)]
     pub from: PeerRef,
     pub text: String,
-    /// also send one `peer.idle` notification on this connection the next time the receiver goes idle
-    #[serde(default)]
-    pub notify_when_idle: bool,
     /// enqueue the message without waking an idle receiver
     #[serde(default)]
     pub queue_only: bool,
@@ -714,19 +692,6 @@ pub struct PeerMessageStatus {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-}
-
-/// `peer.idle` notification (mare → peer).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerIdleParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscription_id: Option<String>,
-    pub pid: u32,
-    #[serde(default)]
-    pub name: Option<String>,
-    /// "idle" | "exited"
-    pub state: String,
 }
 
 // ---------------------------------------------------------------------------

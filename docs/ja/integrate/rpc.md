@@ -123,7 +123,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | サービス | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`。コントラクトのリモートメソッドはすべて `service.method` として提供（`theme.*`、`llm.*`、`usage.get`。`mare rpc schema` を参照） |
 | 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.remove` |
 | ライフサイクル | `initialize`、`shutdown` |
-| ピア | `peer.info`、`peer.message`、`peer.notify_when_idle` ([ピアソケット](#ピアソケット) を参照) |
+| ピア | `peer.info`、`peer.message` ([ピアソケット](#ピアソケット) を参照) |
 
 ### プロンプト
 
@@ -206,11 +206,11 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 | `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | `mode = "baseline"` の `events.subscribe` 応答直後、またはカーソル追い出し時の `lagged` 直後に送られます。 |
 | `lagged` | `{from_seq, to_seq}` | 新しい `snapshot` を再作成する前の追い出し範囲。 |
-| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらず、すべての接続に送られます。最後に見たものより小さい `seq` は無視してください。 |
+| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` は `idle`、`working`、`blocked` のいずれか。`events.subscribe` にかかわらずすべての接続に送られ、`events.subscribe` で購読することもできます。最後に見たものより小さい `seq` は無視してください。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |
 | `$/cancelRequest` | `{id}` | コールバックが取り消されました。 |
-| `peer.idle`、`peer.message_status` | 後述 | ピアソケットのみ。 |
+| `peer.message_status` | 後述 | ピアソケットのみ。 |
 
 既定では、`event` は `mare --json` と同じ公開イベントを運びます ([JSON イベントストリーム](json-stream.md) を参照)。`public_events` オプションは、両方にプラグインのイベント名を追加します。`events.subscribe {include: [...]}` は、名前または `prefix*` で、さらに多くの JSON カーネルイベントを購読します。プロセスローカルのイベントとプロバイダー固有のイベントが配信されることはありません。
 
@@ -252,12 +252,12 @@ mare はコールバックがもうアクティブでなくなると、 `$/cance
 
 ## ピアソケット
 
-`peer.client_connect` で開いた送信用クライアントは RPC 接続に属し、セッションを切り替えても開いたままです。`peer.client_close` で閉じるか、RPC 接続の切断時に自動的に閉じます。各メッセージの `from.sessionId` には送信時のセッション ID が入ります。
+送信用のピアクライアントは Lua の `mare.peers` から作成します（`peers` プラグイン契約が所有し、アイドル待機には `status/changed` を使用します）。各メッセージの `from.sessionId` には送信時のセッション ID が入ります。
 
 対話型セッションは `<state>/peers/<pid>.sock` でもリッスンします。`--rpc` またはヘッドレスの実行も、`--peer` を付けて起動するとリッスンします。同じユーザーの他のプログラムが、これを通じて通信できます。ソケットは、このプロトコルの最小権限のサブセットを扱います。
 
 - ソケットは、モード 0700 のディレクトリ内のモード 0600 のファイルです。mare は接続してきたプロセスのユーザー ID を確認し、他のユーザーを切断します。Windows では、トランスポートは現在のユーザーが所有する名前付きパイプで、ランダムな名前がソケットのパスにあるエンドポイントファイルに書かれます。
-- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`peer.notify_when_idle`、`shutdown` (その接続だけを終了) です。それ以外は `-32601` で失敗します。
+- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（`status/changed` 明示指定のみ）、`shutdown` (その接続だけを終了) です。それ以外は `-32601`（またはより広い `events.subscribe` フィルタでは `denied`）で失敗します。
 - 許可を広げるには、`peer` オプションに、メソッド名または `prefix*` のエントリと、イベントストリーム用の `"events"` を列挙します。
 
 ```lua
@@ -274,8 +274,7 @@ mare.setup {
 |---|---|---|
 | `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | 統合された状態。`status/changed` と同じ形。 |
-| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` |
-| `peer.notify_when_idle` | `{}` | `{ok}`。その後、セッションが次にアイドルになるか終了したときに、`peer.idle {pid, name, state}` 通知が 1 回届きます。 |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, policy?}` | `{id, status}` |
 
 送信者が `from` と `policy` で自分について述べた内容は、受信側のユーザーに表示されるだけで、何の権限も与えません。`text` が空の場合は `-32602` で失敗します。メッセージは、受信側のユーザーが受け入れるか拒否するまで保留され、その結果は `delivered` または `rejected` を持つ `peer.message_status {id, status}` 通知として届きます。配信されたメッセージは、他のセッションからのものであることを示すデータ境界の中で、フォローアップとしてエージェントに届きます。
 

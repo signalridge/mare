@@ -1847,12 +1847,12 @@ end
 **核心需要提供的**：
 
 - **peer socket 只提供最小权限的协议**（不是完整 RPC）：每个交互式的 mare 会话在 `~/.local/state/mare/peers/<pid>.sock` 上监听，权限 0600。`0600` 只能保证连接方是同一个系统用户，**不能证明它是可信的 mare 会话**，所以这个 socket 上的方法逐个授权：
-  - **默认只开放**：`peer.info`（名字、目录、版本）、`status.get` 和 `status/changed` 订阅（只读状态）、`peer.message`（**外来消息的唯一入口**，带来源，进排队流程，见下面的“插件 `peers`”）、`peer.notify_when_idle`；
+  - **默认只开放**：`peer.info`（名字、目录、版本）、`status.get` 和 `events.subscribe`（仅限显式 `status/changed` 订阅，只读状态）、`peer.message`（**外来消息的唯一入口**，带来源，进排队流程，见下面的“插件 `peers`”）；
   - **默认拒绝**：`prompt`、`options.set`、`command.run`、`tools.register`、`hooks.subscribe`、`session.*` 的写操作、UI 回调；需要完整控制时用 `--rpc`（stdio）启动一个专门的会话，或者在被连接的会话里用 `mare.o.peer = { allow = { "prompt" } }` 显式放开，放开的方法在状态栏和 `/peers` 里标出来；
   - **socket 和目录**：socket 权限 0600，所在目录 0700；目录已经存在但是符号链接、或者属于别的用户时拒绝启动；chmod 失败就不监听（照 Codex 的 `uds/src/lib.rs:100-133`、Claude Code 2.1.232 对共享目录的加固；不学 jcode `server.rs:2410` 忽略 chmod 结果）；写登记文件之前同样检查目录（0700、属于当前用户、不是符号链接），不满足就不写；
   - **接受连接时只核对 uid**：Linux 用 `SO_PEERCRED`、macOS 用 `getpeereid`（tokio 的 `UnixStream::peer_cred`），uid 不一致就断开；Windows 的命名管道属主设为当前用户的 SID，DACL 只允许这个 SID 和 SYSTEM 连接（拒绝远程客户端；不用 `OW`：以管理员身份提权运行时对象的默认属主是 Administrators 组，`OW` 会放进所有提权的管理员进程、却挡住同一用户没提权的进程，而 token 里的用户 SID 提权与否都一样，对应 Unix 核对的 uid），连接方 pid 用 `GetNamedPipeClientProcessId` 取（照 Codex `windows-sandbox-rs/src/elevated/runner_pipe.rs:120`），和 Unix 一样用来核对 `from.pid`。**客户端也核对服务端**：管道名是全局的，别的本机用户可以抢先建同名管道（抢占），会话退出后的空档里 `mare peer send` 可能连到冒充者；所以连上之后检查管道属主必须是当前用户的 SID（只有本用户或带 SeRestorePrivilege 的管理员能建出属主是它的对象），否则拒绝并说明原因（Codex `tui/src/ide_context/windows_pipe.rs:263` 用服务端进程 token 的用户做同样的检查；我们查属主，因为没提权的客户端打不开提权服务端的 token）。Unix 的 socket 在 0700 目录里，不需要这一步。**管道名随机**（128 位），不从 socket 路径推出来，别的用户没法提前占住：名字写进 socket 路径上的端点文件（私有 DACL，原子替换），客户端（`mare peer send`、`mare.peers.list()` 的 `socket`、`mare.net.unix`）从这里读名字；单实例锁放在旁边的 `<路径>.lock`，端点文件因此一直可读，对应 Unix 上能直接按路径找到的 socket；建管道时名字已被占（`ERROR_ACCESS_DENIED` / `ERROR_PIPE_BUSY`）就换一个随机名重试，最多 8 次，都被占时本会话不监听，并明确提示（TUI 里一条警告，其他模式写 stderr），不会悄悄失效；旧版 mare 会锁住整个端点文件（读时 `ERROR_LOCK_VIOLATION`），新客户端这时退回旧的按路径哈希的名字，旧客户端连不上新会话（只是升级过程中新旧版本同时运行的那段时间）；**不再进一步确认对方是不是 mare 程序**：同一个用户的任何进程都能伪装成已登记的会话，而每条外来消息默认都要用户确认（见下面的“安全”），身份校验换不来额外的安全；
 - **socket 连接是次级连接**：socket 上的连接不接管会话的 UI 回调（`callbacks.ui = false`），弹窗、选择、确认仍然由会话自己的界面处理。对这种连接发 `shutdown`，只断开这一条连接，不退出对方会话，免得任意一个 peer 都能关掉别人的 TUI。连接断开时，它注册过的东西全部撤销；
-- **协议细节**：方法 `peer.info`、`status.get`、`peer.message`（返回 `{ id, status = held | delivered | handled }`，扣住的消息之后通知发送方）、`peer.notify_when_idle`（一次性的空闲通知）、`peer.idle_subscribe` / `peer.idle_unsubscribe`（按 connection 持有并回收的命名空闲订阅）；交给 agent 时用数据边界包起来、来源属性和正文统一转义 `& < > " '`，来源不再插入边界外的说明文字，走普通的排队消息（支持 `queueOnly`），开头的 `/` 不会被当成命令执行；方法不在默认集合时返回 `-32601`；其余错误码和大小限制见 `docs/rpc.md`；
+- **协议细节**：方法 `peer.info`、`status.get`、`peer.message`（返回 `{ id, status = held | delivered | handled }`，扣住的消息之后通知发送方）、`events.subscribe`（默认 peer 仅限显式 `include = ["status/changed"]`，用于观察状态变化与空闲）；交给 agent 时用数据边界包起来、来源属性和正文统一转义 `& < > " '`，来源不再插入边界外的说明文字，走普通的排队消息（支持 `queueOnly`），开头的 `/` 不会被当成命令执行；方法不在默认集合时返回 `-32601`；其余错误码和大小限制见 `docs/rpc.md`；
 - **开关**：TUI 会话默认登记；headless 和 `--rpc` 模式加 `--peer` 才登记。`mare.o.peer = false` 关闭，`mare.o.peer = { name = "..." }` 自定义名字；Lua 侧有 `mare.peers.list()`、`mare.peers.self()`、`mare.peers.dir()`、`mare.peers.publish()`、`mare.peers.connect(target, opts)`；
 - **本机逐行传输**：连接读写可并发；`read_line({timeout_ms=false})` 显式无期限等待（默认仍为 5 秒）；读超时或取消保留已读半帧，下一次读取继续。EOF 半帧报 `incomplete frame`，非法 UTF-8 报错，超长帧终止后续读取；`close` 唤醒等待并释放连接，重复 `close` 安全；
 - **`mare.net.unix` 增加监听**：`mare.net.unix.listen(path, handler)`，作为服务端接受连接；
@@ -1864,7 +1864,7 @@ end
 
 - **给模型的工具**：
   - `peer_list()`：列出本机其他 mare 会话，显示名字、工作目录、忙还是闲；
-  - `peer_send(to, message, notify_when_idle?)`：给另一个会话发消息；`notify_when_idle = true` 时，对方下一次变成空闲，就通知回来（一次性）。
+  - `peer_send(to, message)`：给另一个会话发消息（需要等待对方空闲时，用 `events.subscribe { include = { "status/changed" } }` / `wait_idle`）。
 - **收到消息时**：作为一条排队消息交给 agent，明确标出“来自会话 X”。对方正忙时先排队，等它空下来再处理；**这类消息只是参考信息，不能代替用户批准任何操作**（照 Claude Code 的规则）。
 - **安全**（照 Claude Code 的 `crossSessionInbound`：accept、hold、refuse 三种处理，权限模式不同时扣住等确认）：
   - **来源**显示对方自报的名字，登记表里没有时标注“不在会话登记表里”；只是提示，不作为放行依据；**对方的权限策略无法跨进程验证**（参考项目都没有做到：jcode 信任客户端报的 `from_session`，Kimi 的收件箱信任文件里写的 `from`），所以对方报的策略只用来显示，不用来做放行决定；
