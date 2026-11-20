@@ -14,13 +14,6 @@ pub struct WebBackendParams {
     pub session_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WebCallbackParams {
-    pub kind: super::WebKind,
-    pub id: String,
-    pub request: Value,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WebSource {
     pub url: String,
     pub title: Option<String>,
@@ -51,12 +44,7 @@ pub enum WebCallbackResult {
 }
 
 pub(super) fn extend_schema(schema: &mut Value) {
-    use super::{OkResult, methods::*, schema::s};
-    let method = |params, result| serde_json::json!({"params":params, "result":result});
-    let methods = serde_json::json!({
-        WEB_REGISTER: method(s::<WebBackendParams>(), s::<OkResult>()),
-        WEB_UNREGISTER: method(s::<WebBackendParams>(), s::<OkResult>()),
-    });
-    schema["methods"].as_object_mut().unwrap().extend(methods.as_object().unwrap().clone());
-    schema["callbacks"][WEB_CALL] = method(s::<WebCallbackParams>(), s::<WebCallbackResult>());
+    use super::{RegistrationResult, methods::*, schema::s};
+    schema["methods"][WEB_REGISTER] =
+        serde_json::json!({"params": s::<WebBackendParams>(), "result": s::<RegistrationResult>()});
 }

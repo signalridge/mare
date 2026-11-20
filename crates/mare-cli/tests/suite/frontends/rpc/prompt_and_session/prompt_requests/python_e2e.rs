@@ -43,7 +43,7 @@ fn rpc_python_client_end_to_end() {
 
     // Uninitialized connection: shutdown works, business methods fail (-32600).
     let mut shut_only = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
-    assert_eq!(shut_only.call("shutdown", json!({}))["ok"], true);
+    assert_eq!(shut_only.call("shutdown", json!({})), json!({}));
     shut_only.wait_exit();
 
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
@@ -76,7 +76,7 @@ fn rpc_python_client_end_to_end() {
         json!({
             "protocolVersion": "3.0",
             "client": { "name": "rpc_client.rs" },
-            "capabilities": { "tools": true, "callbacks": true, "ui": true },
+            "capabilities": { "callbacks": true, "ui": true },
             "callbackTimeoutMs": 10000,
         }),
     );
@@ -167,25 +167,32 @@ fn rpc_python_client_end_to_end() {
 
     // 1. prompt: valid host tool, malformed host responses, hook-blocked bash, final answer.
     let mut malformed_iter = malformed_results().into_iter();
+    let slow_req_id = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+    let slow_req_id_cb = slow_req_id.clone();
     c.on_method = Some(Box::new(move |client, msg| {
-        if msg.get("method").and_then(Value::as_str) != Some("tool.call") {
+        if msg.get("method").and_then(Value::as_str) != Some("callback.call")
+            || msg["params"].get("callback").and_then(Value::as_str) != Some("execute")
+        {
             return false;
         }
-        let params = msg["params"].clone();
+        let params = msg["params"]["arguments"].clone();
         client.tool_calls.push(params.clone());
         let name = params["name"].as_str().unwrap();
         if name == "lookup" {
-            let call_id = params["callId"].as_str().unwrap();
-            client.tool_update(call_id, json!({ "output": "searching..." }));
-            client.tool_update("unknown-call-id", json!({ "output": "should-be-dropped" }));
-            client.send(json!({ "id": msg["id"], "result": { "content": "42" } }));
-            client.tool_update(call_id, json!({ "output": "late-after-result" }));
+            let cb_req_id = &msg["id"];
+            client.tool_update(cb_req_id, json!({ "output": "searching..." }));
+            client.tool_update(&json!("unknown-call-id"), json!({ "output": "should-be-dropped" }));
+            client.send(json!({ "id": cb_req_id, "result": { "content": "42" } }));
+            client.tool_update(cb_req_id, json!({ "output": "late-after-result" }));
             return true;
         }
         if name == "malformed" {
             let reply = malformed_iter.next().expect("extra malformed call");
             client.send(json!({ "id": msg["id"], "result": reply }));
             return true;
+        }
+        if name == "slow" {
+            *slow_req_id_cb.lock().unwrap() = Some(msg["id"].clone());
         }
         true
     }));
@@ -263,9 +270,8 @@ fn rpc_python_client_end_to_end() {
         let msg = c.read();
         c.dispatch(msg);
     }
-    let slow_call_id =
-        c.tool_calls.iter().find(|t| t["name"] == "slow").unwrap()["callId"].as_str().unwrap().to_string();
-    c.tool_update(&slow_call_id, json!({ "output": "working..." }));
+    let slow_cb_id = slow_req_id.lock().unwrap().clone().expect("slow callback request id");
+    c.tool_update(&slow_cb_id, json!({ "output": "working..." }));
     let live_update = loop {
         let ev = c.wait_event("item/delta");
         if ev["data"]["kind"] == "tool_output" {
@@ -276,7 +282,7 @@ fn rpc_python_client_end_to_end() {
     let err = c.call_err("session.new", json!({}));
     assert!(err.to_string().to_lowercase().contains("turn"), "{err}");
     assert_eq!(c.call("abort", json!({}))["ok"], true);
-    c.tool_update(&slow_call_id, json!({ "output": "late-after-cancel" }));
+    c.tool_update(&slow_cb_id, json!({ "output": "late-after-cancel" }));
     let end = c.wait_event("turn/completed");
     assert!(!end.to_string().contains("never reached"), "{end}");
     assert!(
@@ -593,7 +599,7 @@ fn rpc_python_client_end_to_end() {
             json!({
                 "protocolVersion": "3.0",
                 "client": { "name": "rpc_client.rs" },
-                "capabilities": { "tools": true },
+                "capabilities": { "callbacks": true },
                 "callbackTimeoutMs": 10000,
             }),
         );
@@ -777,7 +783,7 @@ mare.config_sensitive("plugins.probe.private_value")
             ("MARE_FAUX_SCRIPT".to_string(), s.display().to_string()),
         ]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &rpc_env, &work);
-        c.call("initialize", json!({ "capabilities": { "tools": true }, "callbackTimeoutMs": 10000 }));
+        c.call("initialize", json!({ "capabilities": { "callbacks": true }, "callbackTimeoutMs": 10000 }));
         c.call(
             "tools.register",
             json!({

@@ -391,7 +391,7 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
             let (id, req) = call("shutdown", json!({}));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
-            assert_eq!(msg["result"]["ok"], true, "{msg}");
+            assert_eq!(msg["result"], json!({}), "{msg}");
             server_task.await.unwrap();
             host.shutdown().await;
         })
@@ -622,7 +622,7 @@ async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
                     assert!(replies.is_empty(), "notice arrived after shutdown reply: {msg}");
                     notices.push(msg["params"]["data"]["text"].as_str().unwrap().to_string());
                 } else if msg.get("id").and_then(J::as_i64) == Some(2) {
-                    assert_eq!(msg["result"]["ok"], true, "{msg}");
+                    assert_eq!(msg["result"], json!({}), "{msg}");
                     replies.push(2);
                 }
             }
@@ -2061,7 +2061,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut p_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "callbacks": true } }),
+                json!({ "capabilities": { "callbacks": true } }),
             )
             .await;
             assert!(p_init["result"]["session"]["session_epoch"].as_str().is_some(), "{p_init}");
@@ -2073,7 +2073,7 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
                 &mut s_cw,
                 1,
                 "initialize",
-                json!({ "capabilities": { "tools": true, "callbacks": true } }),
+                json!({ "capabilities": { "callbacks": true } }),
             )
             .await;
             assert!(s_init["result"].get("generation").is_none(), "{s_init}");

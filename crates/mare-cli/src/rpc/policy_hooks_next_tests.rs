@@ -17,13 +17,6 @@ async fn request(
     }
 }
 
-fn start_request_build_waterfall(host: &Arc<Host>) -> tokio::task::JoinHandle<mlua::Result<mlua::Value>> {
-    let lua = host.lua().clone();
-    tokio::task::spawn_local(async move {
-        lua.load(r#"return rb_ctx:get("bus"):waterfall_checked("request/build", { model = "m" })"#).eval_async().await
-    })
-}
-
 async fn next_hook_call(cr: &mut Reader) -> J {
     loop {
         let msg = rpc_read(cr).await;
@@ -52,7 +45,7 @@ async fn granted_peer_provider_is_owned_by_connection(replace_first: bool) {
     let (pr, mut pw) = tokio::io::split(peer);
     let mut pr = BufReader::new(pr);
     let init =
-        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"providers": true}})).await;
+        request(&mut pr, &mut pw, "init", methods::INITIALIZE, json!({"capabilities": {"callbacks": true}})).await;
     assert!(init["error"].is_null(), "{init}");
     host.lua().load("WEAK_PROVIDERS = setmetatable({}, {__mode='v'})").exec().unwrap();
     for (index, model) in ["m1", "m2"].into_iter().enumerate() {
@@ -108,7 +101,7 @@ async fn rpc_primary_provider_disconnect_does_not_retain_its_table() {
             let _host_guard = HOST_LOCK.lock().await;
             let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
             let init = request(&mut cr, &mut cw, "init-providers", methods::INITIALIZE,
-                json!({"capabilities": {"providers": true}})).await;
+                json!({"capabilities": {"callbacks": true}})).await;
             assert!(init["error"].is_null(), "{init}");
             let effect_count = || -> i64 {
                 host.lua().load("local rpc = rb_ctx:get('rpc'); for _, c in pairs(rpc.contexts) do return #c.fiber._disposables:values() end").eval().unwrap()

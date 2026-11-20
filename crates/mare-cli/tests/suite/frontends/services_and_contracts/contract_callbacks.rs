@@ -214,7 +214,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
         }
     }
     assert!(cancelled_cb, "registrations.release must cancel in-flight callback.call");
-    assert_eq!(rel_res.unwrap()["result"]["removed"], json!(true));
+    assert_eq!(rel_res.unwrap()["result"], json!({}));
     assert_eq!(slow_res.unwrap()["result"], json!({ "ok": false, "code": "cancelled" }));
     assert_eq!(client.call("cb-demo.fire", json!({ "name": "stale" })), json!({ "ok": false, "err": "none" }));
 
@@ -280,7 +280,7 @@ fn contract_callbacks_use_callback_call_and_end_with_registration() {
     let withdraw_res = withdraw_res.unwrap_or_else(|| wait_until(&mut client, withdraw_init, &mut |_, _| false));
     assert_eq!(withdraw_res["result"]["capabilities"]["callbacks"]["callbacks"], json!(false));
     assert_eq!(w2_res["result"], json!({ "ok": false, "code": "unsupported" }));
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": reg2 }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": reg2 })), json!({}));
     let refused_after = client.call_err("cb-demo.watch", json!({ "prefix": "hi", "callbacks": ["greet"] }));
     assert_eq!(refused_after["data"]["code"], json!("unsupported"), "{refused_after}");
     client.shutdown_and_wait();
@@ -588,7 +588,7 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": peer_reg }))["removed"], json!(false));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": peer_reg })), json!({}));
 
     *mode.lock().unwrap() = "ok";
     seen_calls.lock().unwrap().clear();
@@ -611,8 +611,8 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
     assert_eq!(fire_res, json!({ "ok": true, "value": "from-peer" }));
 
     assert_eq!(
-        client.call("registrations.release", json!({ "registration_id": reg_id }))["removed"],
-        json!(true),
+        client.call("registrations.release", json!({ "registration_id": reg_id })),
+        json!({}),
         "client owns reg_id until released"
     );
     drop(peer);
@@ -620,7 +620,7 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
 }
 
 /// Non-web verification of `MethodSpec::confined`: any contract declaring `confined = true` has its
-/// direct RPC and `services.call` exports run inside `mare_binding::exec_ctx::run_host_query`
+/// direct RPC exports run inside `mare_binding::exec_ctx::run_host_query`
 /// (with `mare.exec.current()` populated), while `confined = false` does not.
 #[tokio::test]
 async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query() {
@@ -733,14 +733,6 @@ async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query(
 
         let direct = rpc_call(2, "confined_probe.confined_state", json!({})).await;
         assert_eq!(direct["result"], json!({ "active": true, "sandbox_level": "read-only" }), "{direct}");
-
-        let via_services = rpc_call(
-            3,
-            "services.call",
-            json!({ "service": "confined_probe", "method": "confined_state", "arguments": {} }),
-        )
-        .await;
-        assert_eq!(via_services["result"], json!({ "active": true, "sandbox_level": "read-only" }), "{via_services}");
 
         let open = rpc_call(4, "confined_probe.open_state", json!({})).await;
         assert_eq!(open["result"], json!({ "active": false, "sandbox_level": "none" }), "{open}");
@@ -890,8 +882,8 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     assert!(seen_build.load(std::sync::atomic::Ordering::SeqCst) >= 1, "waterfall hook did not receive callback.call");
 
     // Release both via registrations.release; subsequent prompt delivers zero callback.call frames.
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": status_reg }))["removed"], json!(true));
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": build_reg }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": status_reg })), json!({}));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": build_reg })), json!({}));
     let before_rel =
         (seen_status.load(std::sync::atomic::Ordering::SeqCst), seen_build.load(std::sync::atomic::Ordering::SeqCst));
     let _ = client.call("prompt", json!({ "text": "step 2", "wait": true }));
@@ -1283,7 +1275,7 @@ fn contract_callbacks_stream_partial_updates_via_callback_update() {
         client.dispatch(msg);
     };
     client.send(json!({ "jsonrpc": "2.0", "method": "callback.update", "params": { "id": inflight_cb["id"], "partial": "partial-before-release" } }));
-    assert_eq!(client.call("registrations.release", json!({ "registration_id": reg_id }))["removed"], json!(true));
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": reg_id })), json!({}));
     let rel_run_res = loop {
         let msg = client.read();
         if msg.get("id").and_then(Value::as_u64) == Some(rel_run_req) {

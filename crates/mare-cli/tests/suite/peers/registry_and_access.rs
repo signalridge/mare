@@ -170,7 +170,7 @@ fn a_peer_allowed_session_new_starts_a_session_and_nothing_else() {
 fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     let call = json!({ "tool_calls": [{ "name": "peer_tool", "arguments": { "q": 1 } }] });
     let mut s = session(json!([call, { "text": "one" }, call, { "text": "two" }]), r#"allow = { "tools.register" }"#);
-    let mut a = s.peer_with(json!({ "tools": true }));
+    let mut a = s.peer_with(json!({ "callbacks": true }));
     let reg = a.call_raw(
         "tools.register",
         json!({ "tools": [{ "name": "peer_tool", "description": "answers", "parameters": { "type": "object" } }] }),
@@ -182,7 +182,7 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     assert_eq!(err_code(&a.call_raw("options.get", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
     assert_eq!(err_code(&a.call_raw("config.describe", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
 
-    // the primary's prompt calls A's tool; A answers the tool.call over its socket
+    // the primary's prompt calls A's tool; A answers the callback.call over its socket
     let a_thread = std::thread::spawn(move || {
         let m = loop {
             let m = a.read();
@@ -190,7 +190,8 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
                 break m;
             }
         };
-        assert_eq!(m["method"], "tool.call", "{m}");
+        assert_eq!(m["method"], "callback.call", "{m}");
+        assert_eq!(m["params"]["callback"], "execute", "{m}");
         a.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": "from-peer" } }));
         a
     });
@@ -211,8 +212,8 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
 fn peer_tool_update_is_isolated_to_owning_connection() {
     let call = json!({ "tool_calls": [{ "name": "primary_tool", "arguments": {} }] });
     let mut s = session(json!([call, { "text": "done" }]), "");
-    // Re-initialize primary with tools capability enabled.
-    let init = s.primary.call_raw("initialize", json!({ "capabilities": { "tools": true } }), |_| json!(null));
+    // Re-initialize primary with callbacks capability enabled.
+    let init = s.primary.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
     let reg = s.primary.call_raw(
         "tools.register",
@@ -221,28 +222,29 @@ fn peer_tool_update_is_isolated_to_owning_connection() {
     );
     assert!(reg.get("error").is_none(), "{reg}");
 
-    let mut peer = s.peer_with(json!({ "tools": true }));
+    let mut peer = s.peer_with(json!({ "callbacks": true }));
     let prompt_id = s.primary.request("prompt", json!({ "text": "go", "wait": false }));
     let mut events = Vec::new();
     let call_msg = loop {
         let m = s.primary.read();
         if m["method"] == "event" {
             events.push(m["params"].clone());
-        } else if m["method"] == "tool.call" {
+        } else if m["method"] == "callback.call" {
+            assert_eq!(m["params"]["callback"], "execute", "{m}");
             break m;
         } else if m["id"] == prompt_id {
             assert_eq!(m["result"]["started"], true, "{m}");
         }
     };
-    let call_id = call_msg["params"]["callId"].as_str().unwrap().to_owned();
+    let cb_req_id = call_msg["id"].clone();
 
-    // A different connection MUST NOT be able to inject `tool.update` for primary's in-flight call.
-    peer.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "spoofed-by-peer" } }));
+    // A different connection MUST NOT be able to inject `callback.update` for primary's in-flight call.
+    peer.notify("callback.update", json!({ "id": cb_req_id, "partial": { "output": "spoofed-by-peer" } }));
     // Synchronize the peer socket so its notification has been processed by the server before primary updates.
     let info = peer.call_raw("peer.info", json!({}), |_| json!(null));
     assert!(info.get("error").is_none(), "{info}");
 
-    s.primary.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "from-primary" } }));
+    s.primary.notify("callback.update", json!({ "id": cb_req_id, "partial": { "output": "from-primary" } }));
     loop {
         let m = s.primary.read();
         if m["method"] == "event" {

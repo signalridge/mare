@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **2.3**
+Protocol version: **3.0**
 
 ## Methods (client → mare)
 
@@ -44,7 +44,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_remove`
 
@@ -82,12 +81,9 @@ Result: `{ data: any[], next_cursor?: string } \| { status: "stale" }`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cell_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `cancelled` | `boolean` | yes |  |
+Result: `object`
 
 #### `cells.catalog`
 
@@ -95,6 +91,7 @@ Result:
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -109,17 +106,20 @@ Result:
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | yes |  |
+| `data` | `{ cell_id: string, status: "running" \| "completed" \| "failed" \| "cancelled" }[]` | yes |  |
 | `next_cursor` | `string` |  |  |
 
 #### `cells.reset`
 
-No parameters.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
 
 Result: `object`
 
@@ -134,12 +134,15 @@ Result: `object`
 | `state_owner` | `string` |  |  |
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result: `mare.CellResult`
 
 #### `cells.status`
 
-No parameters.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -158,6 +161,7 @@ Result:
 | `max_output_tokens` | `integer` |  |  |
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result: `mare.CellResult`
 
@@ -180,7 +184,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
@@ -222,7 +225,7 @@ Result:
 | `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### config
 
@@ -246,7 +249,7 @@ Result: `ConfigDescribeResult`
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-Result: `OkResult`
+Result: `RegistrationResult`
 
 ### events
 
@@ -298,7 +301,7 @@ Result: `FlagsListResult`
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### fs
 
@@ -313,7 +316,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
 
@@ -346,24 +348,17 @@ Result:
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | yes |  |
 
-#### `fs.unwatch`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `watchId` | `string` | yes |  |
-
-Result: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `path` | `string` | yes |  |
 
-Result: `FsWatchResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
 
 #### `fs.write`
 
@@ -385,6 +380,8 @@ Result: `object`
 | `event` | `string` | yes |  |
 | `prepend` | `boolean` |  |  |
 | `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | yes |  |
 
@@ -400,7 +397,7 @@ Result:
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -412,29 +409,30 @@ Result: `InitializeResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `job_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
 Result: `object`
 
-#### `jobs.kill`
+#### `jobs.cancel`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `job_id` | `string` | yes |  |
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `killed` | `boolean` | yes |  |
+Result: `object`
 
 #### `jobs.list`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -447,8 +445,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `job_id` | `string` | yes |  |
 | `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -456,6 +456,7 @@ Result:
 |---|---|---|---|
 | `done` | `boolean` |  |  |
 | `dropped` | `integer` |  |  |
+| `next_offset` | `integer` |  |  |
 | `text` | `string` | yes |  |
 
 ### llm
@@ -502,7 +503,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
@@ -513,7 +513,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -597,7 +596,7 @@ Result:
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-Result: `MarkdownRegisterTransformResult`
+Result: `RegistrationResult`
 
 ### mcp
 
@@ -636,7 +635,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -650,7 +648,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | yes |  |
 
 #### `mcp.list_servers`
@@ -663,7 +660,6 @@ Result:
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | yes |  |
 | `errors` | `string[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -677,7 +673,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `object[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -721,7 +716,6 @@ Result:
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | yes |  |
-| `ok` | `boolean` | yes |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | yes |  |
 
@@ -734,7 +728,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ type: string }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -778,7 +771,7 @@ Result: `object`
 | `session_id` | `string \| null` |  |  |
 | `values` | `object` | yes | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### peer
 
@@ -856,23 +849,6 @@ Result: `PeerClientOutcome`
 
 Result: `PeerClientOutcome`
 
-#### `peer.idle_subscribe`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `subscriptionId` | `string` | yes |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-Result: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `subscriptionId` | `string` | yes |  |
-
-Result: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 No parameters.
@@ -902,7 +878,7 @@ Result: `PeerMessageResult`
 
 No parameters.
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### pkg
 
@@ -930,10 +906,10 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `data` | `object[]` | yes |  |
 | `dirs` | `{ dir: string, name: string }[]` | yes |  |
-| `packages` | `object[]` | yes |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1006,14 +982,6 @@ Result: `TryPromptResult`
 
 Result: `ProviderRegistration`
 
-#### `providers.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `ProviderUnregisterResult`
-
 ### query
 
 #### `query.call`
@@ -1028,7 +996,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1040,7 +1008,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 ### registrations
 
@@ -1055,16 +1022,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 Result: `ReleaseResult`
 
 ### services
-
-#### `services.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-Result: `any`
 
 #### `services.list`
 
@@ -1083,14 +1040,6 @@ Result: `Array_of_ServiceInfo`
 | `session_id` | `string \| null` |  |  |
 
 Result: `Registration`
-
-#### `services.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `UnregisterResult`
 
 ### session
 
@@ -1161,7 +1110,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `mare.Session[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.messages`
 
@@ -1322,9 +1270,18 @@ Result: `mare.Session`
 
 No parameters.
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### spill
+
+#### `spill.delete`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `spill_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
 
 #### `spill.list_backends`
 
@@ -1335,17 +1292,15 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ name: string, selected: boolean }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
 #### `spill.read`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | `integer` |  |  |
 | `encoding` | `"text" \| "base64"` |  |  |
-| `handle` | `string` | yes |  |
 | `limit` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `spill_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
 Result:
@@ -1354,18 +1309,8 @@ Result:
 |---|---|---|---|
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
-| `more` | `boolean` | yes |  |
-| `next_byte` | `integer` | yes |  |
+| `next_offset` | `integer` |  |  |
 | `size` | `integer` |  |  |
-
-#### `spill.remove`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `handle` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `object`
 
 #### `spill.save`
 
@@ -1380,8 +1325,8 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `handle` | `string` | yes |  |
 | `size` | `integer` | yes |  |
+| `spill_id` | `string` | yes |  |
 
 ### state
 
@@ -1437,7 +1382,7 @@ Result: `mare.Status`
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-Result: `OkResult`
+Result: `EmptyResult`
 
 ### subagent
 
@@ -1445,21 +1390,33 @@ Result: `OkResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `subagent_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `subagent.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subagent_id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cancelled` | `boolean` | yes |  |
-
-#### `subagent.get`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `session_id` | `string` | yes |  |
-
-Result: `mare.SubagentInfo`
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | yes |  |
+| `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1467,15 +1424,16 @@ Result: `mare.SubagentInfo`
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `mare.SubagentInfo[]` | yes |  |
+| `data` | `object[]` | yes |  |
 | `next_cursor` | `string` |  |  |
 
-#### `subagent.spawn`
+#### `subagent.start`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1497,30 +1455,53 @@ Result:
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
-
-Result: `mare.SubagentInfo`
-
-#### `subagent.steer`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
 | `session_id` | `string` | yes |  |
-| `text` | `string` | yes |  |
 
 Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `delivered` | `boolean` | yes |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | yes |  |
+| `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+
+#### `subagent.steer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subagent_id` | `string` | yes |  |
+| `text` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
 
 #### `subagent.wait`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `session_id` | `string` | yes |  |
+| `subagent_id` | `string` | yes |  |
 | `timeout_ms` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
-Result: `mare.SubagentWaitResult`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `error` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | yes |  |
+| `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
+| `text` | `string` |  |  |
+| `timed_out` | `boolean` | yes |  |
+| `usage` | `object` |  |  |
 
 ### terminal
 
@@ -1529,30 +1510,12 @@ Result: `mare.SubagentWaitResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
-| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | yes |  |
 
-Result:
+Result: `mare.TerminalSessionSnapshot`
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `exit_code` | `integer` |  |  |
-| `exit_signal` | `integer` |  |  |
-| `stop_unconfirmed` | `boolean` | yes |  |
-| `stopped` | `boolean` | yes |  |
-| `terminal_id` | `string` | yes |  |
-
-#### `terminal.list`
-
-No parameters.
-
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `data` | `mare.TerminalSessionSnapshot[]` | yes |  |
-| `next_cursor` | `string` |  |  |
-
-#### `terminal.open`
+#### `terminal.create`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1566,20 +1529,34 @@ Result:
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
+| `session_id` | `string` | yes |  |
 
 Result: `mare.TerminalSessionSnapshot`
+
+#### `terminal.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | yes |  |
 
 #### `terminal.read`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `count` | `integer` |  |  |
-| `cursor` | `integer` |  |  |
-| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
 | `offset` | `integer` |  |  |
+| `output_offset` | `integer` |  |  |
 | `screen` | `boolean` |  |  |
-| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -1588,18 +1565,18 @@ Result:
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | yes |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | yes |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `line_begin` | `integer` | yes |  |
 | `line_end` | `integer` | yes |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | yes |  |
+| `next_output_offset` | `integer` | yes |  |
+| `output_offset` | `integer` | yes |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | yes |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | yes |  |
 | `terminal_id` | `string` | yes |  |
 | `text` | `string` | yes |  |
 | `total_lines` | `integer` | yes |  |
@@ -1612,16 +1589,10 @@ Result:
 |---|---|---|---|
 | `cols` | `integer` | yes | Terminal columns (1..500, default 80). |
 | `rows` | `integer` | yes | Terminal rows (1..200, default 24). |
-| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | yes |  |
 
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `cols` | `integer` | yes |  |
-| `ok` | `boolean` | yes |  |
-| `rows` | `integer` | yes |  |
-| `terminal_id` | `string` | yes |  |
+Result: `object`
 
 #### `terminal.send`
 
@@ -1630,9 +1601,10 @@ Result:
 | `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`. |
 | `screen` | `boolean` |  |  |
 | `submit` | `boolean` |  |  |
-| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | yes |  |
 
 Result:
 
@@ -1641,17 +1613,17 @@ Result:
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | yes |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | yes |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | yes |  |
+| `next_output_offset` | `integer` | yes |  |
 | `output` | `string` | yes |  |
+| `output_offset` | `integer` | yes |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | yes |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | yes |  |
 | `terminal_id` | `string` | yes |  |
 | `timed_out` | `boolean` | yes |  |
 | `truncated` | `boolean` | yes |  |
@@ -1662,16 +1634,10 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
-| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | yes |  |
 
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `delivered` | `boolean` | yes |  |
-| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | yes |  |
-| `target_pgid` | `integer` | yes |  |
-| `terminal_id` | `string` | yes |  |
+Result: `object`
 
 ### theme
 
@@ -1696,20 +1662,6 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
-
-#### `theme.override`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
-
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registration_id` | `string` | yes |  |
 
 #### `theme.preview`
 
@@ -1731,12 +1683,25 @@ Result:
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
 
+#### `theme.register_override`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `layer_id` | `string` | yes |  |
+| `styles` | `map&lt;string, object&gt;` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
 #### `theme.select`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | `string` | yes |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | yes |  |
 
 Result: `mare.ThemeSnapshot`
 
@@ -1754,17 +1719,34 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 Result: `ToolsRegisterResult`
 
-#### `tools.unregister`
+### ui
 
-`tools.unregister` (host → mare)
+#### `ui.cancel_markdown`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `ids` | `string[]` | yes |  |
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
 
-Result: `ToolsUnregisterResult`
+Result: `object`
 
-### ui
+#### `ui.delete_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `ui.get_markdown`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.MarkdownSnapshot`
 
 #### `ui.list_markdown_presenters`
 
@@ -1775,44 +1757,16 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | yes |  |
-| `next_cursor` | `string` |  |  |
 
-#### `ui.markdown_cancel`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `object`
-
-#### `ui.markdown_document`
+#### `ui.render_markdown`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `base_node` | `mare.Node` |  |  |
-| `id` | `string` | yes |  |
+| `document_id` | `string` | yes |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | yes |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | yes |  |
-
-Result: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `session_id` | `string` | yes |  |
-
-Result: `object`
-
-#### `ui.markdown_snapshot`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
 | `session_id` | `string` | yes |  |
 
 Result: `mare.MarkdownSnapshot`
@@ -1895,7 +1849,7 @@ Result:
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-Result: `OkResult`
+Result: `RegistrationResult`
 
 #### `web.search`
 
@@ -1905,17 +1859,6 @@ Result: `OkResult`
 | `timeout_ms` | `integer` |  |  |
 
 Result: `mare.WebSearchResult`
-
-#### `web.unregister`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `WebKind` | yes |  |
-| `id` | `string` | yes |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-Result: `OkResult`
 
 ### workspace
 
@@ -1996,7 +1939,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
 | `pid` | `integer ≥ 0` | yes |  |
 | `name` | `string \| null` |  |  |
 | `state` | `string` | yes | "idle" \| "exited" |
@@ -2054,7 +1996,7 @@ An event stream is incomplete and this connection will close.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes |  |
+| `documentId` | `string` | yes |  |
 | `source` | `string` | yes |  |
 | `revision` | `integer ≥ 0` | yes |  |
 | `generation` | `integer ≥ 0` | yes |  |
@@ -2127,22 +2069,6 @@ An event stream is incomplete and this connection will close.
 | `id` | `RequestId` | yes |  |
 | `partial` | `any` | yes |  |
 
-### `provider.stream_delta`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `streamId` | `string` | yes |  |
-| `event` | `any` | yes |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `callId` | `string` | yes | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | yes | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
-
 ## Callbacks (mare → client requests)
 
 ### `approval.request`
@@ -2183,33 +2109,10 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | yes |  |
 
 Result: `any`
-
-### `entry.render`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string` | yes |  |
-| `entry` | `any` | yes |  |
-| `expanded` | `boolean` | yes |  |
-
-Result: `RenderCallbackResult`
-
-### `markdown.transform_call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `text` | `string` | yes |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-Result: `MarkdownTransformResult`
 
 ### `mcp.elicitation`
 
@@ -2227,44 +2130,6 @@ Result: `MarkdownTransformResult`
 | `_meta` | `any` |  |  |
 
 Result: `McpElicitationResult`
-
-### `provider.stream`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registrationId` | `string` | yes |  |
-| `provider` | `string` | yes |  |
-| `streamId` | `string` | yes |  |
-| `request` | `any` | yes |  |
-
-Result: `object`
-
-### `service.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `registration_id` | `string` | yes |  |
-| `service` | `string` | yes |  |
-| `method` | `string` | yes |  |
-| `arguments` | `any` | yes |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-Result: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-| `callId` | `string` | yes |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-Result: `ToolCallResult`
 
 ### `ui.confirm`
 
@@ -2323,16 +2188,6 @@ Result: `UiQuestionsResult`
 | `hasHighlight` | `boolean \| null` |  |  |
 
 Result: `UiSelectResult`
-
-### `web.call`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `WebKind` | yes |  |
-| `id` | `string` | yes |  |
-| `request` | `any` | yes |  |
-
-Result: `WebCallbackResult`
 
 ## Error codes
 

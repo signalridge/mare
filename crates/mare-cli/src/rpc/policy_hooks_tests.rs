@@ -235,7 +235,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"tools":true,"callbacks":true}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"callbacks":true}}}),
             )
             .await;
             while rpc_read(&mut cr).await["id"] != 1 {}
@@ -270,7 +270,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
             assert_eq!(msg["error"]["code"], codes::INVALID_PARAMS, "{msg}");
             assert!(!has_tool("atomic_t1"), "atomic_t1 must be rolled back when atomic_t2 fails");
 
-            // Valid batch registration returns revocable IDs, and tools.unregister removes them idempotently.
+            // Valid batch registration returns revocable IDs, and registrations.release removes them idempotently.
             rpc_send(
                 &mut cw,
                 json!({
@@ -298,7 +298,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc": "2.0", "id": 4, "method": "tools.unregister", "params": {"ids": [tool_ids[0].clone(), "nonexistent"]}}),
+                json!({"jsonrpc": "2.0", "id": 4, "method": "registrations.release", "params": {"registration_id": tool_ids[0].clone()}}),
             )
             .await;
             let unreg = loop {
@@ -307,9 +307,21 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     break m;
                 }
             };
-            assert_eq!(unreg["result"]["removed"], json!([tool_ids[0]]), "{unreg}");
+            assert_eq!(unreg["result"], json!({}), "{unreg}");
             assert!(!has_tool("rev_t1"), "rev_t1 must be removed");
             assert!(has_tool("rev_t2"), "rev_t2 must remain registered");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 40, "method": "tools.unregister", "params": {"ids": [tool_ids[1].clone()]}}),
+            )
+            .await;
+            let removed_unreg = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 40 {
+                    break m;
+                }
+            };
+            assert_eq!(removed_unreg["error"]["code"], codes::METHOD_NOT_FOUND, "{removed_unreg}");
 
             // Process-only events cannot be subscribed remotely.
             let before_count = host.kernel.listener_count("queue/changed");
@@ -369,7 +381,7 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
                     break m;
                 }
             };
-            assert_eq!(h_unsub["result"]["removed"], json!(true), "{h_unsub}");
+            assert_eq!(h_unsub["result"], json!({}), "{h_unsub}");
             assert_eq!(host.kernel.listener_count("queue/changed"), before_count);
             assert_eq!(host.kernel.listener_count("status/changed"), status_before + 1);
 

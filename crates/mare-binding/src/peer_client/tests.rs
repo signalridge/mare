@@ -10,7 +10,7 @@ async fn pair()
         tokio::join!(crate::net_unix::connect(socket.to_str().unwrap(), Duration::from_secs(1)), listener.accept());
     let (read, write) = tokio::io::split(accepted.unwrap().0);
     let mut client = PeerClient::from_connection(conn.unwrap(), socket.to_string_lossy().into(), Default::default());
-    client.info = json!({"allowed":["peer.idle_subscribe","peer.idle_unsubscribe"]});
+    client.info = json!({"pid": 1, "name": "peer", "allowed": ["peer.notify_when_idle", "status.get"]});
     (client, BufReader::new(read), write)
 }
 async fn read(read: &mut BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>) -> Value {
@@ -110,11 +110,9 @@ async fn idle_notification_before_ack_is_observed_and_close_wakes_waiters() {
             let idle = client.wait_idle(false, WaitOptions::default());
             let server = async {
                 let call = read(&mut r).await;
-                write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"exited","pid":42,"subscriptionId":call["params"]["subscriptionId"]}})).await;
-                write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{"subscriptionId":call["params"]["subscriptionId"],"existing":false,"active":false}})).await;
-                let unsubscribe = read(&mut r).await;
-                assert_eq!(unsubscribe["method"],"peer.idle_unsubscribe");
-                write(&mut w,json!({"jsonrpc":"2.0","id":unsubscribe["id"],"result":{"subscriptionId":unsubscribe["params"]["subscriptionId"],"removed":false}})).await;
+                assert_eq!(call["method"], "peer.notify_when_idle");
+                write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"exited","pid":42}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","id":call["id"],"result":{}})).await;
             };
             let (idle, ()) = tokio::join!(idle, server);
             assert_eq!(idle.unwrap()["state"], "exited");
@@ -208,60 +206,57 @@ async fn reused_message_ids_are_unknown_instead_of_reusing_an_old_receipt() {
 }
 
 #[tokio::test]
-async fn idle_cancel_unsubscribes_and_late_notification_cannot_satisfy_next_wait() {
-    tokio::task::LocalSet::new().run_until(async {
-        let (client,mut r,mut w) = pair().await;
-        let cancel = CancellationToken::new();
-        let first = client.wait_idle(false,WaitOptions { timeout:None,cancel:cancel.clone() });
-        let server = async {
-            let subscribe = read(&mut r).await;
-            let id = subscribe["params"]["subscriptionId"].clone();
-            write(&mut w,json!({"jsonrpc":"2.0","id":subscribe["id"],"result":{"subscriptionId":id,"existing":false,"active":true}})).await;
-            cancel.cancel();
-            let unsubscribe = read(&mut r).await;
-            assert_eq!(unsubscribe["method"],"peer.idle_unsubscribe");
-            assert_eq!(unsubscribe["params"]["subscriptionId"],id);
-            write(&mut w,json!({"jsonrpc":"2.0","id":unsubscribe["id"],"result":{"subscriptionId":id,"removed":true}})).await;
-            id
-        };
-        let (cancelled,old_id) = tokio::join!(first,server);
-        assert_eq!(cancelled.unwrap_err().code,"cancelled");
-        let next = client.wait_idle(false,WaitOptions::default());
-        let server = async {
-            let subscribe = read(&mut r).await;
-            let id = subscribe["params"]["subscriptionId"].clone();
-            assert_ne!(id,old_id);
-            write(&mut w,json!({"jsonrpc":"2.0","method":"peer.idle","params":{"subscriptionId":old_id,"state":"idle","pid":1}})).await;
-            write(&mut w,json!({"jsonrpc":"2.0","id":subscribe["id"],"result":{"subscriptionId":id,"existing":false,"active":true}})).await;
-            write(&mut w,json!({"jsonrpc":"2.0","method":"peer.idle","params":{"subscriptionId":id,"state":"idle","pid":2}})).await;
-            let unsubscribe = read(&mut r).await;
-            write(&mut w,json!({"jsonrpc":"2.0","id":unsubscribe["id"],"result":{"subscriptionId":id,"removed":false}})).await;
-        };
-        let (next,()) = tokio::join!(next,server);
-        assert_eq!(next.unwrap()["pid"],2);
-        client.close().await;
-    }).await;
+async fn idle_cancel_and_prior_notification_cannot_satisfy_next_wait() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (client, mut r, mut w) = pair().await;
+            let cancel = CancellationToken::new();
+            let first = client.wait_idle(false, WaitOptions { timeout: None, cancel: cancel.clone() });
+            let server = async {
+                let sub = read(&mut r).await;
+                assert_eq!(sub["method"], "peer.notify_when_idle");
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
+                cancel.cancel();
+            };
+            let (cancelled, ()) = tokio::join!(first, server);
+            assert_eq!(cancelled.unwrap_err().code, "cancelled");
+            write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"idle","pid":1}})).await;
+            tokio::task::yield_now().await;
+            let next = client.wait_idle(false, WaitOptions::default());
+            let server = async {
+                let sub = read(&mut r).await;
+                assert_eq!(sub["method"], "peer.notify_when_idle");
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
+                write(&mut w, json!({"jsonrpc":"2.0","method":"peer.idle","params":{"state":"idle","pid":2}})).await;
+            };
+            let (next, ()) = tokio::join!(next, server);
+            assert_eq!(next.unwrap()["pid"], 2);
+            client.close().await;
+        })
+        .await;
 }
 
 #[tokio::test]
-async fn dropped_idle_future_unsubscribes_and_cleanup_disconnect_closes_client() {
-    tokio::task::LocalSet::new().run_until(async {
-        let (client,mut r,mut w) = pair().await;
-        let dropped = tokio::time::timeout(Duration::from_millis(20),client.wait_idle(false,WaitOptions {timeout:None,..Default::default()}));
-        let server = async {
-            let subscribe = read(&mut r).await;
-            let id = subscribe["params"]["subscriptionId"].clone();
-            write(&mut w,json!({"jsonrpc":"2.0","id":subscribe["id"],"result":{"subscriptionId":id,"existing":false,"active":true}})).await;
-            let unsubscribe = read(&mut r).await;
-            assert_eq!(unsubscribe["method"],"peer.idle_unsubscribe");
-            drop(w);
-        };
-        let (dropped,()) = tokio::join!(dropped,server);
-        assert!(dropped.is_err());
-        client.close().await;
-        assert!(client.is_closed());
-        assert!(client.inner.state.lock().unwrap().idle.is_empty());
-    }).await;
+async fn dropped_idle_future_and_disconnect_closes_client() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (client, mut r, mut w) = pair().await;
+            let dropped = tokio::time::timeout(
+                Duration::from_millis(20),
+                client.wait_idle(false, WaitOptions { timeout: None, ..Default::default() }),
+            );
+            let server = async {
+                let sub = read(&mut r).await;
+                assert_eq!(sub["method"], "peer.notify_when_idle");
+                write(&mut w, json!({"jsonrpc":"2.0","id":sub["id"],"result":{}})).await;
+                drop(w);
+            };
+            let (dropped, ()) = tokio::join!(dropped, server);
+            assert!(dropped.is_err());
+            client.close().await;
+            assert!(client.is_closed());
+        })
+        .await;
 }
 
 #[tokio::test]

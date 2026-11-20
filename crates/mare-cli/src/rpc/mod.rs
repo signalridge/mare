@@ -3,7 +3,7 @@
 //!
 //! * host → mare requests are handled concurrently (each in its own local task), so a long
 //!   `prompt {wait: true}` never blocks the responses to mare's own callbacks;
-//! * mare → host callbacks (`tool.call`, `callback.call`, `ui.*`) are JSON-RPC requests with ids
+//! * mare → host callbacks (`callback.call`, `ui.*`) are JSON-RPC requests with ids
 //!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s, max 600s).
 //!   Human approvals have no deadline unless `approvalTimeoutMs` is explicitly set;
 //! * everything the host registers (tools, hooks, UI forwarding) belongs to one connection ctx
@@ -44,7 +44,6 @@ mod dispatch;
 mod envelope;
 mod forward_approvals;
 mod forward_ui;
-mod fs_rpc;
 mod history;
 mod host_tools;
 mod inbound;
@@ -108,7 +107,6 @@ pub(super) fn request_cancel() -> tokio_util::sync::CancellationToken {
 
 struct PendingRequest {
     method: String,
-    tool_call_id: Option<String>,
     params: J,
     update_tx: Option<mpsc::Sender<J>>,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
@@ -138,13 +136,8 @@ struct PendingGuard<'a> {
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        if let Some(request) = self.conn.pending.borrow_mut().remove(&self.id) {
-            if let Some(call_id) = &request.tool_call_id {
-                self.conn.active_tool_calls.borrow_mut().remove(call_id);
-            }
-            if !self.conn.closed.get() {
-                self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
-            }
+        if self.conn.pending.borrow_mut().remove(&self.id).is_some() && !self.conn.closed.get() {
+            self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
         }
     }
 }
@@ -174,11 +167,6 @@ struct Conn {
     /// connection-wide cancellation token (child of host root token); cancelled on disconnect
     conn_cancel: tokio_util::sync::CancellationToken,
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
-    service_registrations: RefCell<HashMap<String, services::Registration>>,
-    provider_registrations: RefCell<HashMap<String, providers::Registration>>,
-    active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
-    owned_disposers: RefCell<HashMap<String, Function>>,
-    tool_registrations: RefCell<HashMap<String, Function>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -220,17 +208,9 @@ struct Conn {
     peer_pid: Option<u32>,
     /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
     idle_waiters: Cell<u32>,
-    idle_subscriptions: RefCell<std::collections::HashSet<String>>,
-    idle_retired: RefCell<std::collections::HashSet<String>>,
     peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
     /// current session id tracked by request handlers (`initialize`, `session.new`, `session.resume`)
     session_id: RefCell<Option<String>>,
-    /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
-    active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
-    /// active filesystem watches owned by this connection
-    fs_watches: RefCell<HashMap<String, tokio::task::JoinHandle<()>>>,
-    fs_watches_reserved: Cell<usize>,
-    watch_wake: tokio::sync::Notify,
 }
 
 #[derive(Clone, Default)]
@@ -589,9 +569,6 @@ impl Conn {
             ids.into_iter().filter_map(|id| map.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
         };
         for (id, p) in pending {
-            if let Some(call_id) = &p.tool_call_id {
-                self.active_tool_calls.borrow_mut().remove(call_id);
-            }
             if !self.closed.get() {
                 self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
             }
@@ -600,16 +577,12 @@ impl Conn {
     }
 
     async fn call(&self, method: &str, params: J) -> Option<J> {
-        self.call_with_timeout_tagged(method, None, params, Some(self.timeout.get())).await
-    }
-
-    async fn call_tool(&self, method: &str, call_id: String, params: J) -> Option<J> {
-        self.call_with_timeout_tagged(method, Some(call_id), params, Some(self.timeout.get())).await
+        self.call_with_timeout(method, params, Some(self.timeout.get())).await
     }
 
     /// Human approval has no default timeout; disconnect and cancellation still end the wait.
     async fn call_with_timeout(&self, method: &str, params: J, timeout: Option<Duration>) -> Option<J> {
-        self.call_with_timeout_tagged(method, None, params, timeout).await
+        self.call_result(method, params, timeout).await.ok()
     }
 
     async fn call_result(
@@ -618,7 +591,7 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_tagged(method, None, None, params, timeout).await
+        self.call_result_with_updates(method, params, timeout, None).await
     }
 
     async fn call_result_with_updates(
@@ -627,27 +600,6 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
         update_tx: Option<mpsc::Sender<J>>,
-    ) -> Result<J, mare_kernel::ServiceCallError> {
-        self.call_result_tagged(method, None, update_tx, params, timeout).await
-    }
-
-    async fn call_with_timeout_tagged(
-        &self,
-        method: &str,
-        tool_call_id: Option<String>,
-        params: J,
-        timeout: Option<Duration>,
-    ) -> Option<J> {
-        self.call_result_tagged(method, tool_call_id, None, params, timeout).await.ok()
-    }
-
-    async fn call_result_tagged(
-        &self,
-        method: &str,
-        tool_call_id: Option<String>,
-        update_tx: Option<mpsc::Sender<J>>,
-        params: J,
-        timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
         if method == methods::CALLBACK_CALL
             && let Some(proj) = mare_shared::wire_projection::active_projector(self.host.lua())
@@ -662,10 +614,9 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending.borrow_mut().insert(
-            id.clone(),
-            PendingRequest { method: method.into(), tool_call_id, params: params.clone(), update_tx, reply: tx },
-        );
+        self.pending
+            .borrow_mut()
+            .insert(id.clone(), PendingRequest { method: method.into(), params: params.clone(), update_tx, reply: tx });
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {
@@ -981,7 +932,7 @@ pub(crate) async fn committed_session_info(host: &Host) -> Result<J, proto::RpcE
 }
 
 fn ok() -> J {
-    json!({ "ok": true })
+    json!({})
 }
 
 fn new_turn_id() -> String {

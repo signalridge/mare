@@ -563,7 +563,7 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
         .spawn()
         .unwrap();
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    c.call_raw("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
+    c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
 
     // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task
     // and must be rejected because 1.0e-9223372036854775808 cannot be represented losslessly in Lua.

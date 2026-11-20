@@ -21,12 +21,21 @@ fn checked_result(kind: &proto::WebKind, result: J) -> Result<J> {
     Ok(result)
 }
 
-pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -> Result<()> {
-    anyhow::ensure!(conn.caps.borrow().web, "capabilities.web is required");
+pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -> Result<String> {
+    anyhow::ensure!(conn.caps.borrow().callbacks, "capabilities.callbacks is required");
     anyhow::ensure!(params.id.len() <= 64, "backend id exceeds 64 bytes");
-    anyhow::ensure!(conn.owned_disposers.borrow().len() < 64, "connection registration limit exceeded");
-    let key = format!("web:{}:{}", kind_name(&params.kind), params.id);
-    anyhow::ensure!(!conn.owned_disposers.borrow().contains_key(&key), "WEB_DUPLICATE_PROVIDER");
+    anyhow::ensure!(
+        conn.host.kernel.owner_registrations_matching(conn.ctx_id, "web:").len() < 64,
+        "connection registration limit exceeded"
+    );
+    let prefix = format!("web:{}:{}:", kind_name(&params.kind), params.id);
+    anyhow::ensure!(
+        conn.host.kernel.owner_registrations_matching(conn.ctx_id, &prefix).is_empty(),
+        "WEB_DUPLICATE_PROVIDER"
+    );
+    let n = conn.next_id.get();
+    conn.next_id.set(n + 1);
+    let reg_id = format!("{prefix}{n}");
     let lua = conn.host.lua();
     let definition = lua.create_table()?;
     definition.set("id", params.id.clone())?;
@@ -36,33 +45,45 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
     definition.set(
         "available",
         lua.create_function(move |_, _: Value| {
-            Ok(available.upgrade().is_some_and(|c| !c.closed.get() && c.caps.borrow().web))
+            Ok(available.upgrade().is_some_and(|c| !c.closed.get() && c.caps.borrow().callbacks))
         })?,
     )?;
     let weak = Rc::downgrade(conn);
     let kind = params.kind.clone();
     let id = params.id;
+    let reg_id_cb = reg_id.clone();
     definition.set(
         kind_name(&params.kind),
         lua.create_async_function(move |lua, (request, context): (Value, Table)| {
             let weak = weak.clone();
             let kind = kind.clone();
             let id = id.clone();
+            let reg_id = reg_id_cb.clone();
             async move {
                 let conn = weak.upgrade().ok_or_else(|| mlua::Error::runtime("WEB_DISCONNECTED"))?;
-                if !conn.caps.borrow().web {
-                    return Err(mlua::Error::runtime("capabilities.web is required"));
+                if !conn.caps.borrow().callbacks {
+                    return Err(mlua::Error::runtime("capabilities.callbacks is required"));
                 }
                 let token = context.get::<AnyUserData>("cancel")?.borrow::<mare_binding::task::Token>()?.0.clone();
-                let params = serde_json::to_value(proto::WebCallbackParams {
-                    kind: kind.clone(),
-                    id,
-                    request: mare_shared::lua::strict_lua_to_json(&lua, request)?,
+                let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
+                let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+                let cb_params = serde_json::to_value(proto::CallbackCallParams {
+                    registration_id: reg_id,
+                    callback: kind_name(&kind).into(),
+                    session_id,
+                    turn_id,
+                    call_id: None,
+                    caller_id: None,
+                    arguments: json!({
+                        "kind": kind.clone(),
+                        "id": id,
+                        "request": mare_shared::lua::strict_lua_to_json(&lua, request)?,
+                    }),
                 })
                 .map_err(mlua::Error::external)?;
                 let result = tokio::select! {
                     _ = token.cancelled() => return Err(mlua::Error::external(web_cancelled())),
-                    response = conn.call_result(methods::WEB_CALL, params, Some(conn.timeout.get())) => {
+                    response = conn.call_result(methods::CALLBACK_CALL, cb_params, Some(conn.timeout.get())) => {
                         response.map_err(|e| {
                             let code = match e {
                                 mare_kernel::ServiceCallError::CallbackDisconnected => "DISCONNECTED",
@@ -88,17 +109,13 @@ pub(super) async fn register(conn: &Rc<Conn>, params: proto::WebBackendParams) -
     let out: mlua::Value =
         mare_shared::authority::act_for(None, tree_hooks::connection_call(conn, "web", &method, definition)).await?;
     let dispose = tree_hooks::release_fn(conn.host.lua(), out)?;
-    conn.owned_disposers.borrow_mut().insert(key, dispose);
-    Ok(())
-}
-
-pub(super) async fn unregister(conn: &Rc<Conn>, params: proto::WebBackendParams) -> Result<()> {
-    let key = format!("web:{}:{}", kind_name(&params.kind), params.id);
-    let dispose = conn.owned_disposers.borrow_mut().remove(&key);
-    if let Some(dispose) = dispose {
-        dispose.call_async::<()>(()).await?;
-    }
-    Ok(())
+    conn.host.kernel.insert_connection_registration(
+        conn.ctx_id,
+        Some(reg_id.clone()),
+        Value::Function(dispose),
+        None,
+    )?;
+    Ok(reg_id)
 }
 
 /// A web call cancelled by its parent: `cancelled` for every caller.

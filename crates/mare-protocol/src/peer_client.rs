@@ -84,8 +84,6 @@ pub(super) fn schema_methods() -> serde_json::Map<String, Value> {
     use super::{methods::*, schema::s};
     let m = |params: Value, result: Value| serde_json::json!({"params":params,"result":result});
     serde_json::json!({
-        PEER_IDLE_SUBSCRIBE: m(s::<PeerIdleSubscribeParams>(),s::<PeerIdleSubscribeResult>()),
-        PEER_IDLE_UNSUBSCRIBE: m(s::<PeerIdleUnsubscribeParams>(),s::<PeerIdleUnsubscribeResult>()),
         PEER_CLIENT_LIST: m(s::<super::EmptyParams>(), s::<PeerClientOutcome>()),
             PEER_CLIENT_CONNECT: m(s::<PeerConnectParams>(), s::<PeerClientOutcome>()),
             PEER_CLIENT_INFO: m(s::<PeerHandleParams>(), s::<PeerClientOutcome>()),
@@ -98,30 +96,4 @@ pub(super) fn schema_methods() -> serde_json::Map<String, Value> {
     .as_object()
     .unwrap()
     .clone()
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PeerIdleSubscribeParams {
-    pub subscription_id: String,
-    #[serde(default)]
-    pub current_or_next: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PeerIdleUnsubscribeParams {
-    pub subscription_id: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerIdleSubscribeResult {
-    pub subscription_id: String,
-    pub existing: bool,
-    pub active: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerIdleUnsubscribeResult {
-    pub subscription_id: String,
-    pub removed: bool,
 }

@@ -137,69 +137,13 @@ end }"#,
 }
 
 #[test]
-fn named_idle_subscriptions_are_owned_idempotent_and_retired_against_late_rearming() {
-    let mut s = session(json!([{ "text":"one" }, { "text":"two" }]), "");
-    let mut first = s.peer();
-    let mut second = s.peer();
-    let subscribe = |id: &str| json!({"subscriptionId":id});
-    let opened = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
-    assert_eq!(opened["result"]["active"], true, "{opened}");
-    let duplicate = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
-    assert_eq!(duplicate["result"]["existing"], true);
-    assert_eq!(
-        second.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"],
-        false
-    );
-    assert_eq!(first.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"], true);
-    assert_eq!(
-        first.call_raw("peer.idle_unsubscribe", subscribe("owned"), |_| json!(null))["result"]["removed"],
-        false
-    );
-    let late = first.call_raw("peer.idle_subscribe", subscribe("owned"), |_| json!(null));
-    assert_eq!(late["result"]["active"], false, "retired id cannot be rearmed: {late}");
-    first.call_raw("peer.idle_subscribe", subscribe("live"), |_| json!(null));
-    s.primary.call_raw("prompt", json!({"text":"go","wait":true}), |_| json!(null));
-    let idle = next_idle(&mut first, None).unwrap();
-    assert_eq!(idle["subscriptionId"], "live");
-    let barrier = first.request("peer.info", json!({}));
-    assert!(next_idle(&mut first, Some(barrier)).is_none(), "cancelled or duplicate id fired");
-    let terminal = first.call_raw("peer.idle_subscribe", subscribe("live"), |_| json!(null));
-    assert_eq!(terminal["result"]["active"], false);
-    // current-or-next is atomic with registration, and current idle is a single event.
-    let request = first.request("peer.idle_subscribe", json!({"subscriptionId":"current","currentOrNext":true}));
-    let mut event = None;
-    loop {
-        let message = first.read();
-        if message["method"] == "peer.idle" {
-            event = Some(message["params"].clone());
-        }
-        if message["id"] == request {
-            assert_eq!(message["result"]["active"], false);
-            break;
-        }
-    }
-    assert_eq!(event.unwrap()["subscriptionId"], "current");
-    let bad = first.call_raw("peer.idle_subscribe", json!({"subscriptionId":"bad/id"}), |_| json!(null));
-    assert_eq!(err_code(&bad), -32602);
-    s.shutdown();
-}
-
-#[test]
-fn named_idle_identity_limit_is_bounded_and_disconnect_releases_the_namespace() {
+fn legacy_idle_subscribe_methods_are_removed() {
     let s = session(json!([]), "");
     let mut c = s.peer();
-    for index in 0..128 {
-        let response =
-            c.call_raw("peer.idle_subscribe", json!({"subscriptionId":format!("sub-{index}")}), |_| json!(null));
-        assert_eq!(response["result"]["active"], true, "{response}");
+    for m in ["peer.idle_subscribe", "peer.idle_unsubscribe"] {
+        let resp = c.call_raw(m, json!({}), |_| json!(null));
+        assert_eq!(err_code(&resp), -32601, "{m} must be method_not_found: {resp}");
     }
-    let overflow = c.call_raw("peer.idle_subscribe", json!({"subscriptionId":"overflow"}), |_| json!(null));
-    assert_eq!(overflow["error"]["data"]["code"], "busy", "{overflow}");
-    drop(c);
-    let mut fresh = s.peer();
-    let response = fresh.call_raw("peer.idle_subscribe", json!({"subscriptionId":"sub-0"}), |_| json!(null));
-    assert_eq!(response["result"]["existing"], false);
-    assert_eq!(response["result"]["active"], true);
     s.shutdown();
 }
 

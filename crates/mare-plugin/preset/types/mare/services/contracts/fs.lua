@@ -21,6 +21,17 @@ return {
 	["fs"] = {
 		doc = "Policy-constrained filesystem read, write, directory list and stat.",
 		events = {
+			["watch-event"] = {
+				doc = "Internal watch delta emitted to the owning RPC connection (forwarded as `fs/changed`).",
+				mode = "emit",
+				expose = "spi",
+				data = object({
+					owner = integer,
+					watch_id = string,
+					changed_paths = { type = "array", items = string },
+					truncated = boolean,
+				}, { "owner", "watch_id", "changed_paths" }, true),
+			},
 			["changes-inexact"] = {
 				doc = "A file edit tool could not establish exact diff line bounds.",
 				mode = "emit",
@@ -103,6 +114,14 @@ return {
 				order = { "path" },
 				result = stat_result,
 				errors = { "not_found", "io_failed" },
+			},
+			watch = {
+				doc = "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+				expose = "both",
+				access = "primary",
+				registration = true,
+				params = object({ path = string }, { "path" }),
+				order = { "path" },
 			},
 		},
 	},

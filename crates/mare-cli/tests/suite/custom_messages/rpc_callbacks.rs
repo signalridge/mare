@@ -267,7 +267,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
             json!({
                 "protocolVersion": "3.0",
                 "client": { "name": "c10-client-parity" },
-                "capabilities": { "callbacks": true, "renderers": true }
+                "capabilities": { "callbacks": true }
             }),
             |_| json!(null),
         );
@@ -277,7 +277,6 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
             assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
         }
         assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true, "{init}");
-        assert_eq!(init["result"]["capabilities"]["callbacks"]["renderers"], true, "{init}");
 
         let sess = rpc.call_raw("session.new", json!({}), |_| json!(null));
         let sid = sess["result"]["id"].as_str().unwrap().to_string();
@@ -328,35 +327,35 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
 
         // Releasing the registration removes the custom message type cleanly.
         let rel = rpc.call_raw("registrations.release", json!({ "registration_id": reg_id }), |_| json!(null));
-        assert_eq!(rel["result"]["removed"], true, "{rel}");
+        assert_eq!(rel["result"], json!({}), "{rel}");
         let after_rel = rpc.call_raw("message.list_types", json!({}), |_| json!(null));
         assert_eq!(after_rel["result"]["data"], json!([]), "{after_rel}");
 
         let reg_entry = rpc.call_raw("entry.renderer", json!({ "kind": "client/entry" }), |_| json!(null));
-        assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
+        assert!(reg_entry["result"]["registration_id"].is_string(), "{reg_entry}");
 
         let reg_xform =
             rpc.call_raw("markdown.register_transform", json!({ "messageTypes": ["custom"] }), |_| json!(null));
-        assert_eq!(reg_xform["result"]["ok"], true, "{reg_xform}");
-        let xform_id = reg_xform["result"]["id"].as_str().unwrap().to_string();
+        assert!(reg_xform["result"]["registration_id"].is_string(), "{reg_xform}");
+        let xform_id = reg_xform["result"]["registration_id"].as_str().unwrap().to_string();
 
         let mut xform_calls = vec![];
         let xformed =
             rpc.call_raw("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "custom" }), |cb| {
-                if cb["method"] == "markdown.transform_call" {
+                if cb["method"] == "callback.call" && cb["params"]["callback"] == "markdown.transform" {
                     xform_calls.push(cb.clone());
-                    let text = cb["params"]["text"].as_str().unwrap_or("");
+                    let text = cb["params"]["arguments"]["text"].as_str().unwrap_or("");
                     return json!({ "text": text.replace("RAW", "CLIENT_TRANSFORMED") });
                 }
                 json!(null)
             });
         assert_eq!(xformed["result"]["text"], "hello CLIENT_TRANSFORMED", "{xformed}");
         assert_eq!(xform_calls.len(), 1, "{xform_calls:?}");
-        assert_eq!(xform_calls[0]["params"]["id"], xform_id);
+        assert_eq!(xform_calls[0]["params"]["arguments"]["id"], xform_id);
 
         let untouched =
             rpc.call_raw("ui.transform_markdown", json!({ "text": "hello RAW", "message_type": "user" }), |cb| {
-                if cb["method"] == "markdown.transform_call" {
+                if cb["method"] == "callback.call" && cb["params"]["callback"] == "markdown.transform" {
                     xform_calls.push(cb.clone());
                 }
                 json!(null)
@@ -525,7 +524,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             10,
             "initialize",
-            json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true, "renderers": true } }),
+            json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }),
             &mut |_| json!(null),
         )
         .await;
@@ -543,10 +542,10 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             let reg = call_with(&mut cr, &mut cw, id, method, params, &mut |_| json!(null)).await;
             assert!(reg["result"]["registration_id"].is_string(), "{reg}");
         }
-        assert_eq!(
+        assert!(
             call_with(&mut cr, &mut cw, 14, "entry.renderer", json!({ "kind": "badentry/malformed" }), &mut |_| json!(null))
-                .await["result"]["ok"],
-            true
+                .await["result"]["registration_id"]
+                .is_string()
         );
 
         drain_cmds(&mut rx);

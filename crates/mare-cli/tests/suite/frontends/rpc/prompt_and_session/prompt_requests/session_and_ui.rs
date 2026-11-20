@@ -193,7 +193,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
 }
 
 #[test]
-fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
+fn rpc_compact_with_nothing_to_summarize_returns_empty_result() {
     let home = tempfile::tempdir().unwrap();
     let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
@@ -207,7 +207,7 @@ fn rpc_compact_with_nothing_to_summarize_returns_ok_false() {
     let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let res = c.call_raw("compact", json!({}), |_| json!(null));
-    assert_eq!(res["result"], json!({ "ok": false }), "{res}");
+    assert_eq!(res["result"], json!({}), "{res}");
     c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

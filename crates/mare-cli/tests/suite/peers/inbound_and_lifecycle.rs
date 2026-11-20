@@ -387,7 +387,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
     // Shutdown is allowed before initialize and ends only the peer connection.
     let mut pre_shutdown = s.client();
     let shut = pre_shutdown.call_raw("shutdown", json!({}), |_| json!(null));
-    assert_eq!(shut["result"]["ok"], true, "{shut}");
+    assert_eq!(shut["result"], json!({}), "{shut}");
     drop(pre_shutdown);
 
     let mut c = s.client();

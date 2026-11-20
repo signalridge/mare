@@ -5,10 +5,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn object() -> Value {
-    serde_json::json!({})
-}
-
 /// A method of a registered service. For a service that already has a contract, omit
 /// parameters, result and param_order: the remote implements the declared interface.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -75,22 +71,9 @@ pub struct ReleaseParams {
     pub registration_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReleaseResult {
-    /// this connection held the registration and it is withdrawn now (false for an unknown,
-    /// foreign or already released id)
-    pub removed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CallParams {
-    pub service: String,
-    pub method: String,
-    #[serde(default = "object")]
-    pub arguments: Value,
-}
+pub struct ReleaseResult {}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,31 +93,4 @@ pub struct RegisterParams {
 pub struct Registration {
     pub id: String,
     pub name: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UnregisterParams {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UnregisterResult {
-    pub removed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CallbackParams {
-    pub registration_id: String,
-    pub service: String,
-    pub method: String,
-    pub arguments: Value,
-    /// Server-derived correlation only; not a permission grant or a client-supplied id.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub caller_id: Option<String>,
-    /// The session a session-scoped call is bound to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
 }

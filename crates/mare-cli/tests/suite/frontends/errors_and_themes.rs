@@ -120,7 +120,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     let mut client =
         crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
     client.on_method = Some(Box::new(|c, msg| {
-        if msg.get("method").and_then(Value::as_str) == Some("service.call") {
+        if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
             let kind = msg["params"]["arguments"]["kind"].as_str().unwrap_or("");
             let error = if kind == "coded" {
                 json!({ "code": -32000, "message": "backend is down", "data": { "code": "unavailable" } })
@@ -134,20 +134,13 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     }));
 
     let call_error = |c: &mut crate::common::rpc::RpcClient, service: &str, method: &str, arguments: Value| -> Value {
-        c.call_err("services.call", json!({ "service": service, "method": method, "arguments": arguments }))
+        c.call_err(&format!("{service}.{method}"), arguments)
     };
     let lua = |c: &mut crate::common::rpc::RpcClient, kind: &str, method: &str, how: &str| -> Value {
-        c.call(
-            "services.call",
-            json!({
-                "service": "err-caller",
-                "method": "catch",
-                "arguments": { "kind": kind, "method": method, "how": how },
-            }),
-        )
+        c.call("err-caller.catch", json!({ "kind": kind, "method": method, "how": how }))
     };
     let set_mode = |c: &mut crate::common::rpc::RpcClient, value: &str| {
-        c.call("services.call", json!({ "service": "err-llm", "method": "mode", "arguments": { "mode": value } }));
+        c.call("err-llm.mode", json!({ "mode": value }));
     };
     let hidden = |error: &Value, label: &str| {
         assert!(error["code"] == -32603 && error["data"] == json!({ "code": "internal" }), "{label}: {error}");
@@ -155,7 +148,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
         assert!(!error.to_string().contains("s3cret"), "{label}: {error}");
     };
 
-    let initialized = client.call("initialize", json!({ "capabilities": { "services": true } }));
+    let initialized = client.call("initialize", json!({ "capabilities": { "callbacks": true } }));
     let session = initialized["session_id"].as_str().unwrap().to_string();
     let listed = client
         .call("services.list", json!({}))
@@ -279,7 +272,9 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
 
     let error = client.call_err("no.such_method", json!({}));
     assert!(error["code"] == -32601 && error["data"]["code"] == "method_not_found", "{error}");
-    let error = client.call_err("services.call", json!({ "service": "err-probe" }));
+    let removed_sc = client.call_err("services.call", json!({ "service": "err-probe" }));
+    assert!(removed_sc["code"] == -32601 && removed_sc["data"]["code"] == "method_not_found", "{removed_sc}");
+    let error = client.call_err("err-probe.raise", json!({}));
     assert!(error["code"] == -32602 && error["data"]["code"] == "invalid_arguments", "{error}");
 
     let out = std::process::Command::new(mare_bin()).args(["--clean", "rpc", "schema"]).output().unwrap();
@@ -342,9 +337,7 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
             && listed[0]["methods"].get("inspect").is_none(),
         "lua-only methods stay local"
     );
-    assert!(
-        client.call("services.call", json!({ "service": "theme", "method": "get" }))["revision"].as_i64().unwrap() >= 0
-    );
+    assert!(client.call("theme.get", json!({}))["revision"].as_i64().unwrap() >= 0);
     assert!(client.call("theme.list", json!({}))["data"].is_array());
     let before = client.call("theme.get", json!({}));
     assert!(before["syntax"].as_str().unwrap().contains("<plist"), "frontends receive effective syntax document");
@@ -427,15 +420,11 @@ fn theme_rpc_lifecycle_and_faux_continuity() {
         json!({ "layer_id": "layer", "styles": { "RpcOverrideOnly": { "fg": "#abcdef" } } }),
     );
     assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_some());
-    // CK-2 §14.x: `removed` says whether this caller's registration existed (CK-2 audit B4 #8)
-    assert_eq!(
-        client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })),
-        json!({ "removed": true })
-    );
+    assert_eq!(client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })), json!({}));
     assert!(client.call("theme.get", json!({}))["styles"].get("RpcOverrideOnly").is_none());
     assert_eq!(
         client.call("registrations.release", json!({ "registration_id": layer["registration_id"] })),
-        json!({ "removed": false }),
+        json!({}),
         "release is idempotent"
     );
 

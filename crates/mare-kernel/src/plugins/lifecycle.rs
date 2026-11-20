@@ -117,9 +117,12 @@ impl Kernel {
             c.cancel.cancel();
             let held = std::mem::take(&mut c.registrations);
             let plugin = c.plugin.clone();
-            // their callbacks were children of this ctx's token, cancelled above
+            // their callbacks were children of this ctx's token, cancelled above; cancel any
+            // explicit registration token stored in callback_lifetimes too
             for reg_id in held.keys() {
-                st.callback_lifetimes.remove(reg_id);
+                if let Some(token) = st.callback_lifetimes.remove(reg_id) {
+                    token.cancel();
+                }
             }
             st.callback_channels.remove(&id);
             let r: Vec<_> = held.into_values().collect();

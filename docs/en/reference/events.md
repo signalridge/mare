@@ -4,7 +4,7 @@ Every built-in public event declared in `protocol_events!` (`crates/mare-protoco
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **2.3**
+Protocol version: **3.0**
 
 ## turn
 
@@ -16,13 +16,7 @@ Agent turn started.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string` | yes |  |
-| `trigger` | `string` | yes |  |
-| `input_item_ids` | `string[] \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `source` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -41,17 +35,7 @@ Agent turn completed after run-end durability confirmation.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string` | yes |  |
-| `status` | `TurnStatus` | yes |  |
-| `termination_reason` | `AgentTerminationReason \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `structured` | `any` |  |  |
-| `usage` | `object \| null` |  |  |
-| `error` | `string \| null` |  |  |
-| `error_kind` | `string \| null` |  |  |
-| `not_sent` | `boolean \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -73,13 +57,7 @@ Model step started within a turn.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string` | yes |  |
-| `step_id` | `string` | yes |  |
-| `turn` | `integer \| null` |  |  |
-| `model` | `any` |  |  |
-| `attempt` | `integer \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -100,19 +78,7 @@ Model step finished (completed, failed, or retrying).
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string` | yes |  |
-| `step_id` | `string` | yes |  |
-| `status` | `StepStatus` | yes |  |
-| `stop_reason` | `string \| null` |  |  |
-| `usage` | `any` |  |  |
-| `error` | `string \| null` |  |  |
-| `kind` | `string \| null` |  |  |
-| `will_retry` | `boolean \| null` |  |  |
-| `attempt` | `integer \| null` |  |  |
-| `delay_ms` | `number \| null` |  |  |
-| `reset` | `boolean \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -135,12 +101,7 @@ Semantic item (message, tool call, custom record, or compaction) started.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string \| null` |  |  |
-| `item_id` | `string` | yes |  |
-| `step_id` | `string \| null` |  |  |
-| `item` | `Item` | yes |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -163,16 +124,7 @@ Append-only incremental delta for an in-flight item.
 |---|---|---|---|---|
 | `emit` | `required` | yes | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string` | yes |  |
-| `item_id` | `string` | yes |  |
-| `kind` | `ItemDeltaKind` | yes |  |
-| `delta` | `string` | yes |  |
-| `offset` | `integer ≥ 0` | yes |  |
-| `call_id` | `string \| null` |  |  |
-| `partial` | `any` |  |  |
-| `event` | `any` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -194,13 +146,7 @@ Authoritative completed item (or item_omitted when oversized).
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `turn_id` | `string \| null` |  |  |
-| `item_id` | `string` | yes |  |
-| `status` | `ItemStatus` | yes |  |
-| `item` | `Item \| null` |  |  |
-| `item_omitted` | `boolean \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -242,12 +188,7 @@ Agent steer/follow-up queue snapshot changed.
 |---|---|---|---|---|
 | `emit` | `lossy` | no | yes | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `items` | `QueueItem[]` | yes |  |
-| `steer` | `any[] \| null` |  |  |
-| `follow` | `any[] \| null` |  |  |
-| `action` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -275,11 +216,7 @@ Informational or warning notice from the agent or host.
 |---|---|---|---|---|
 | `emit` | `lossy` | yes | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `level` | `string` | yes |  |
-| `text` | `string` | yes |  |
-| `message` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -300,19 +237,7 @@ Subagent run started.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `integer ≥ 0` | yes |  |
-| `agent_id` | `string \| null` |  |  |
-| `name` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `run_id` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
-| `task` | `string \| null` |  |  |
-| `parent_session_id` | `string \| null` |  |  |
-| `parent_session` | `string \| null` |  |  |
-| `parent_generation` | `string \| null` |  |  |
-| `child_session_id` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -332,22 +257,7 @@ Subagent run completed.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `integer ≥ 0` | yes |  |
-| `agent_id` | `string \| null` |  |  |
-| `name` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `status` | `string` | yes |  |
-| `run_id` | `string \| null` |  |  |
-| `seq` | `integer \| null` |  |  |
-| `parent_session_id` | `string \| null` |  |  |
-| `parent_session` | `string \| null` |  |  |
-| `parent_generation` | `string \| null` |  |  |
-| `child_session_id` | `string \| null` |  |  |
-| `text` | `string \| null` |  |  |
-| `error` | `string \| null` |  |  |
-| `usage` | `any` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -370,13 +280,7 @@ Approval prompt opened or requested for an action.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `approval_id` | `string` | yes |  |
-| `category` | `string` | yes |  |
-| `call_id` | `string \| null` |  |  |
-| `snapshot` | `any` |  |  |
-| `child_approval_id` | `integer \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -397,12 +301,7 @@ Approval prompt resolved with its decision outcome.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `approval_id` | `string` | yes |  |
-| `category` | `string` | yes |  |
-| `call_id` | `string \| null` |  |  |
-| `result` | `ApprovalResult` | yes |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -422,112 +321,6 @@ Approval prompt resolved with its decision outcome.
 }
 ```
 
-### `approval/changed`
-
-Approval policy or revision changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `policy` | `any` | yes |  |
-| `revision` | `integer ≥ 0` | yes |  |
-
-**Example**
-
-```json
-{
-  "policy": "ask",
-  "revision": 1
-}
-```
-
-### `approval/review-result`
-
-Automated approval reviewer outcome.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `required` | no | no | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `category` | `string` | yes |  |
-| `result` | `ApprovalResult` | yes |  |
-
-**Example**
-
-```json
-{
-  "category": "exec",
-  "result": {
-    "call": {
-      "id": "c-1",
-      "name": "exec"
-    },
-    "decision": "allow",
-    "source": "reviewer"
-  }
-}
-```
-
-## compact
-
-### `compact/stage`
-
-Best-effort compaction pipeline stage diagnostic.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | yes | no | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `stage` | `string` | yes |  |
-| `phase` | `string` | yes |  |
-| `tokens` | `number \| null` |  |  |
-| `changed` | `boolean \| null` |  |  |
-| `tokens_before` | `number \| null` |  |  |
-| `tokens_after` | `number \| null` |  |  |
-| `reason` | `string \| null` |  |  |
-
-**Example**
-
-```json
-{
-  "stage": "prune",
-  "phase": "before",
-  "tokens": 100.0
-}
-```
-
-## jobs
-
-### `jobs/changed`
-
-Background job state changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `job` | `object` | yes |  |
-
-**Example**
-
-```json
-{
-  "job": {
-    "id": "j-1",
-    "status": "running"
-  }
-}
-```
-
 ## status
 
 ### `status/changed`
@@ -538,12 +331,7 @@ Unified agent status changed.
 |---|---|---|---|---|
 | `emit` | `lossy` | no | yes | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `state` | `string` | yes |  |
-| `message` | `string` | yes |  |
-| `session` | `object` | yes |  |
-| `seq` | `integer ≥ 0` | yes |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -553,147 +341,6 @@ Unified agent status changed.
   "message": "ready",
   "session": {},
   "seq": 1
-}
-```
-
-## permission
-
-### `permission/changed`
-
-Active permission preset or policy state changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `preset` | `string \| null` |  |  |
-| `label` | `string \| null` |  |  |
-| `partial` | `boolean \| null` |  |  |
-
-**Example**
-
-```json
-{
-  "preset": "default",
-  "label": "DEFAULT"
-}
-```
-
-## session
-
-### `session/changed`
-
-Active session created, resumed, or forked.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `required` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-| `path` | `string \| null` |  |  |
-| `reason` | `string` | yes |  |
-
-**Example**
-
-```json
-{
-  "id": "s-1",
-  "path": null,
-  "reason": "start"
-}
-```
-
-## model
-
-### `model/changed`
-
-Active model selection changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `provider` | `string` | yes |  |
-| `id` | `string` | yes |  |
-| `ref` | `string` | yes |  |
-
-**Example**
-
-```json
-{
-  "ref": "openai/gpt-5",
-  "provider": "openai",
-  "id": "gpt-5"
-}
-```
-
-## usage
-
-### `usage/changed`
-
-Session token usage and cost totals changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `input` | `number` | yes |  |
-| `output` | `number` | yes |  |
-| `cache_read` | `number` | yes |  |
-| `cache_write` | `number` | yes |  |
-| `cache_write_1h` | `number \| null` |  |  |
-| `cost` | `number` | yes |  |
-| `cost_unknown` | `boolean \| null` |  |  |
-| `requests` | `number` | yes |  |
-| `subscription_requests` | `number` | yes |  |
-| `side_requests` | `number` | yes |  |
-| `last_context` | `number` | yes |  |
-| `last_cache_read` | `number` | yes |  |
-
-**Example**
-
-```json
-{
-  "input": 1.0,
-  "output": 2.0,
-  "cache_read": 0.0,
-  "cache_write": 0.0,
-  "cost": 0.01,
-  "requests": 1.0,
-  "subscription_requests": 0.0,
-  "side_requests": 0.0,
-  "last_context": 10.0,
-  "last_cache_read": 0.0
-}
-```
-
-## web
-
-### `web/providers-changed`
-
-Registered web search or fetch providers changed.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | no | yes | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `string` | yes |  |
-
-**Example**
-
-```json
-{
-  "kind": "added"
 }
 ```
 
@@ -707,12 +354,7 @@ Interactive prompt opened and waiting for a responder.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `interaction_id` | `string` | yes |  |
-| `kind` | `InteractionKind` | yes |  |
-| `title` | `string \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -732,13 +374,7 @@ Interactive prompt finished with answered, cancelled, or unavailable.
 |---|---|---|---|---|
 | `emit` | `required` | no | no | `continue` |
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `interaction_id` | `string` | yes |  |
-| `kind` | `InteractionKind` | yes |  |
-| `outcome` | `InteractionOutcome` | yes |  |
-| `title` | `string \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
+Open JSON payload (provider/extension-defined fields).
 
 **Example**
 
@@ -747,61 +383,5 @@ Interactive prompt finished with answered, cancelled, or unavailable.
   "interaction_id": "int-1",
   "kind": "select",
   "outcome": "answered"
-}
-```
-
-## ui
-
-### `ui/print`
-
-Ephemeral UI print output outside the durable session log.
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `lossy` | yes | no | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `text` | `string` | yes |  |
-| `lines` | `string[] \| null` |  |  |
-
-**Example**
-
-```json
-{
-  "text": "hello",
-  "lines": [
-    "hello"
-  ]
-}
-```
-
-### `ui/card`
-
-UI card emitted via ui.card (persistent cards are also written to session records).
-
-| Mode | Delivery | Ignorable | Retain | On error |
-|---|---|---|---|---|
-| `emit` | `required` | no | no | `continue` |
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string \| null` |  |  |
-| `block_id` | `integer \| null` |  |  |
-| `title` | `string` | yes |  |
-| `markdown` | `string` | yes |  |
-| `kind` | `string` | yes |  |
-| `persistent` | `boolean` | yes |  |
-| `after_entry_id` | `string \| null` |  |  |
-| `meta` | `any` |  |  |
-
-**Example**
-
-```json
-{
-  "title": "Note",
-  "markdown": "**hi**",
-  "kind": "info",
-  "persistent": false
 }
 ```

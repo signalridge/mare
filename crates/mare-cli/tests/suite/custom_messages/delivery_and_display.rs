@@ -389,7 +389,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
             .spawn()
             .unwrap();
         let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "tools": true } }), |_| {
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }), |_| {
             json!(null)
         });
         assert!(init["error"].is_null(), "{init}");
@@ -404,7 +404,9 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
         let prompt_id = json!(rpc.request("prompt", json!({ "text": "go", "wait": true })));
         let tool_cb = loop {
             let m = rpc.read();
-            if m.get("method").and_then(Value::as_str) == Some("tool.call") {
+            if m.get("method").and_then(Value::as_str) == Some("callback.call")
+                && m["params"].get("callback").and_then(Value::as_str) == Some("execute")
+            {
                 break m;
             }
         };

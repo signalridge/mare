@@ -280,11 +280,9 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call_raw(
-        "initialize",
-        json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}),
-        |_| panic!("unexpected callback"),
-    );
+    let init = rpc.call_raw("initialize", json!({"capabilities": {"approvals": true, "callbacks": true}}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(init.get("error").is_none(), "{init}");
     let reg = rpc.call_raw(
         "tools.register",
@@ -319,17 +317,21 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                 continue;
             };
             let result = match method {
-                "callback.call" => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                "callback.call" => match m["params"]["callback"].as_str() {
+                    Some("handle") => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                    Some("execute") => {
+                        let args = &m["params"]["arguments"];
+                        tool_call_id = args["callId"].as_str().map(str::to_string);
+                        tool_idempotency_key = args["idempotencyKey"].as_str().map(str::to_string);
+                        tool_cwd = args["cwd"].as_str().map(str::to_string);
+                        tool_transport_id = m.get("id").cloned();
+                        json!({"content": "from-host"})
+                    }
+                    other => panic!("unexpected callback {other:?}: {m}"),
+                },
                 "approval.request" => {
                     approval_call_id = m["params"]["callId"].as_str().map(str::to_string);
                     json!({"decision": "allow"})
-                }
-                "tool.call" => {
-                    tool_call_id = m["params"]["callId"].as_str().map(str::to_string);
-                    tool_idempotency_key = m["params"]["idempotencyKey"].as_str().map(str::to_string);
-                    tool_cwd = m["params"]["cwd"].as_str().map(str::to_string);
-                    tool_transport_id = m.get("id").cloned();
-                    json!({"content": "from-host"})
                 }
                 other => panic!("unexpected callback {other}: {m}"),
             };

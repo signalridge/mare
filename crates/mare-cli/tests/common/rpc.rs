@@ -323,8 +323,8 @@ impl RpcClient {
         self.send(json!({ "method": method, "params": params }));
     }
 
-    pub fn tool_update(&mut self, call_id: &str, partial: Value) {
-        self.notify("tool.update", json!({ "callId": call_id, "partial": partial }));
+    pub fn tool_update(&mut self, request_id: &Value, partial: Value) {
+        self.notify("callback.update", json!({ "id": request_id, "partial": partial }));
     }
 
     pub fn read_optional(&mut self) -> std::io::Result<Option<Value>> {
@@ -466,26 +466,37 @@ impl RpcClient {
                 self.events.push(params);
             }
             "ui.notify" => self.notices.push(params),
-            "tool.call" => {
-                self.tool_calls.push(params);
-                let result =
-                    if let Some(cb) = self.on_tool.as_mut() { cb(&msg) } else { Some(json!({ "content": "ok" })) };
-                if let Some(result) = result {
-                    self.send(json!({ "id": msg["id"], "result": result }));
-                }
-            }
             "callback.call" => {
-                let arguments = params["arguments"].clone();
-                self.hook_calls.push(arguments.clone());
-                let call = &arguments["args"][0];
-                let value = if let Some(cb) = self.on_hook.as_mut() {
-                    cb(&arguments)
-                } else if call.get("name").and_then(Value::as_str) == Some("bash") {
-                    json!({ "decision": "deny", "reason": "denied by host" })
+                if params.get("callback").and_then(Value::as_str) == Some("execute") {
+                    let arguments = params["arguments"].clone();
+                    self.tool_calls.push(arguments.clone());
+                    let synthetic = json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "method": "callback.call",
+                        "params": arguments,
+                    });
+                    let result = if let Some(cb) = self.on_tool.as_mut() {
+                        cb(&synthetic)
+                    } else {
+                        Some(json!({ "content": "ok" }))
+                    };
+                    if let Some(result) = result {
+                        self.send(json!({ "id": msg["id"], "result": result }));
+                    }
                 } else {
-                    Value::Null
-                };
-                self.send(json!({ "id": msg["id"], "result": { "value": value } }));
+                    let arguments = params["arguments"].clone();
+                    self.hook_calls.push(arguments.clone());
+                    let call = &arguments["args"][0];
+                    let value = if let Some(cb) = self.on_hook.as_mut() {
+                        cb(&arguments)
+                    } else if call.get("name").and_then(Value::as_str) == Some("bash") {
+                        json!({ "decision": "deny", "reason": "denied by host" })
+                    } else {
+                        Value::Null
+                    };
+                    self.send(json!({ "id": msg["id"], "result": { "value": value } }));
+                }
             }
             "approval.request" => {
                 self.approvals.push(params.clone());

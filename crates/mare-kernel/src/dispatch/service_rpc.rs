@@ -355,7 +355,14 @@ fn guard(
                     // a cordis EffectDisposer is a callable table: normalized here, once, to the
                     // function every later consumer (the Lua release, the JSON hold) expects. A Lua
                     // closure, so a cleanup that waits (I/O) can yield through it
+                    let bind_id = match &value {
+                        Value::Table(table) => table.get::<Option<Function>>("_bind_id").ok().flatten(),
+                        _ => None,
+                    };
                     let value = normalize_callable(lua, value)?;
+                    if let (Some(bind_id), Value::Function(func)) = (bind_id, &value) {
+                        store_bind_id(lua, func, bind_id)?;
+                    }
                     return match value {
                         Value::Function(_) => Ok((value, Value::Nil)),
                         _ => Ok((
@@ -743,12 +750,27 @@ impl Kernel {
         value: Value,
         id: Option<String>,
     ) -> Result<Json, ServiceCallError> {
+        let mut bind_id: Option<Function> = match &value {
+            Value::Table(table) => table.get("_bind_id").ok().flatten(),
+            _ => None,
+        };
         let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
+        if bind_id.is_none() {
+            bind_id = take_bind_id(self.lua(), &dispose).ok().flatten();
+        }
         match self.insert_registration(caller, id, dispose.clone()) {
-            Ok(id) => Ok(json!({ "registration_id": id })),
+            Ok(id) => {
+                if let Some(bind) = bind_id
+                    && let Err(bind_err) = bind.call_async::<()>(id.clone()).await
+                {
+                    let _ = self.release_registration(caller, &id).await;
+                    return Err(ServiceCallError::Result(bind_err.to_string()));
+                }
+                Ok(json!({ "registration_id": id }))
+            }
             Err(err) => {
                 if let Err(release_err) = release_disposer(self.lua(), dispose).await {
                     self.notify_error(plugin, "registration release", &release_err.to_string());
@@ -756,6 +778,38 @@ impl Kernel {
                 Err(err)
             }
         }
+    }
+
+    /// Register a connection-owned disposer in the kernel's unified registration table so
+    /// `registrations.release { registration_id }` and `dispose_ctx` release it uniformly.
+    pub fn insert_connection_registration(
+        &self,
+        caller: u64,
+        id: Option<String>,
+        dispose: Value,
+        cancel: Option<CancellationToken>,
+    ) -> Result<String, ServiceCallError> {
+        let value = normalize_callable(self.lua(), dispose).map_err(|e| ServiceCallError::Result(e.to_string()))?;
+        let Value::Function(dispose) = value else {
+            return Err(ServiceCallError::Result("registration did not return a disposer".into()));
+        };
+        let id = self.insert_registration(caller, id, dispose)?;
+        if let Some(token) = cancel {
+            self.st().callback_lifetimes.insert(id.clone(), token);
+        }
+        Ok(id)
+    }
+
+    /// IDs of registrations currently held for `caller`'s owner matching `prefix`.
+    pub fn owner_registrations_matching(&self, caller: u64, prefix: &str) -> Vec<String> {
+        let Ok((owner, _)) = self.service_caller(caller) else {
+            return Vec::new();
+        };
+        self.st()
+            .ctxs
+            .get(&owner)
+            .map(|ctx| ctx.registrations.keys().filter(|k| k.starts_with(prefix)).cloned().collect())
+            .unwrap_or_default()
     }
 
     fn insert_registration(
@@ -855,6 +909,30 @@ fn forward_callable(lua: &Lua) -> mlua::Result<Function> {
         .eval()?;
     lua.set_named_registry_value(KEY, &f)?;
     Ok(f)
+}
+
+fn bind_id_table(lua: &Lua) -> mlua::Result<Table> {
+    const KEY: &str = "mare.registration_bind_ids";
+    if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
+        return Ok(t);
+    }
+    let t = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.set("__mode", "k")?;
+    t.set_metatable(Some(mt))?;
+    lua.set_named_registry_value(KEY, &t)?;
+    Ok(t)
+}
+
+fn store_bind_id(lua: &Lua, dispose: &Function, bind_id: Function) -> mlua::Result<()> {
+    bind_id_table(lua)?.set(dispose.clone(), bind_id)
+}
+
+fn take_bind_id(lua: &Lua, dispose: &Function) -> mlua::Result<Option<Function>> {
+    let t = bind_id_table(lua)?;
+    let bind: Option<Function> = t.get(dispose.clone())?;
+    t.set(dispose.clone(), Value::Nil)?;
+    Ok(bind)
 }
 
 /// Cancels a callbacks lifetime unless forgotten when the registration is held.

@@ -415,14 +415,14 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
             rpc_disconnect(&host, "conn-err").await;
             assert_eq!(mare_binding::proc::active_proc_count(), 0);
 
-            // 3. Over remote RPC: `services.call` for `proc.spawn` is denied (`method_not_found`),
+            // 3. Over remote RPC: `services.call` is removed (`method_not_found`), `proc.spawn` is denied,
             // and `services.register { name = "proc", replace = true }` is rejected.
             let (client, server) = tokio::io::duplex(65536);
             let (sr, sw) = tokio::io::split(server);
             let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
-            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {"services": true}})).await;
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {"callbacks": true}})).await;
             assert!(init.get("error").is_none(), "{init}");
 
             let svc_call = call_rpc(

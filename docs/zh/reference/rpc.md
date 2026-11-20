@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **2.3**
+协议版本: **3.0**
 
 ## 方法（客户端 → mare）
 
@@ -44,7 +44,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ content?: object[], delivery: "steer" \| "follow_up", id: string, images: { mime: string, path?: string, size?: integer }[], text: string }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `agent.queue_remove`
 
@@ -82,12 +81,9 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `cell_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `cancelled` | `boolean` | 是 |  |
+结果: `object`
 
 #### `cells.catalog`
 
@@ -95,6 +91,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -109,17 +106,20 @@ Interrupt the active turn and cancel any pending `tool.call`.
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ cell_id: string, status: "running" \| "completed" }[]` | 是 |  |
+| `data` | `{ cell_id: string, status: "running" \| "completed" \| "failed" \| "cancelled" }[]` | 是 |  |
 | `next_cursor` | `string` |  |  |
 
 #### `cells.reset`
 
-无参数。
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
 
 结果: `object`
 
@@ -134,12 +134,15 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `state_owner` | `string` |  |  |
 | `timeout_ms` | `integer \| false` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果: `mare.CellResult`
 
 #### `cells.status`
 
-无参数。
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -158,6 +161,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `max_output_tokens` | `integer` |  |  |
 | `terminate` | `boolean` |  |  |
 | `yield_time_ms` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果: `mare.CellResult`
 
@@ -180,7 +184,6 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `commands.register`
 
@@ -222,7 +225,7 @@ Interrupt the active turn and cancel any pending `tool.call`.
 | `session_id` | `string \| null` |  |  |
 | `instructions` | `string \| null` |  |  |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### config
 
@@ -246,7 +249,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-结果: `OkResult`
+结果: `RegistrationResult`
 
 ### events
 
@@ -298,7 +301,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### fs
 
@@ -313,7 +316,6 @@ Return redacted config metadata, provenance, and redacted warnings.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ file_name: string, is_directory: boolean, is_file: boolean }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `fs.read`
 
@@ -346,24 +348,17 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `nlink` | `integer` |  |  |
 | `size` | `integer` | 是 |  |
 
-#### `fs.unwatch`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `watchId` | `string` | 是 |  |
-
-结果: `FsUnwatchResult`
-
 #### `fs.watch`
-
-Connection-scoped policy-filtered file/tree watch (emits `fs/changed` notifications; cleaned up on disconnect).
-Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `path` | `string` | 是 |  |
 
-结果: `FsWatchResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
 
 #### `fs.write`
 
@@ -385,6 +380,8 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `event` | `string` | 是 |  |
 | `prepend` | `boolean` |  |  |
 | `priority` | `integer` |  |  |
+| `scope` | `"all" \| "session"` |  |  |
+| `session_id` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"handle"[]` | 是 |  |
 
@@ -400,7 +397,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
 | `client` | `ClientInfo \| null` |  |  |
-| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "callbacks": false, "providers": false, "tools": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "renderers": false}`) |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"callbacks": false, "ui": false, "approvals": false, "elicitation": false}`) |
 | `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host in milliseconds (default 30000, clamped to 1..=3600000). |
 | `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
 
@@ -412,29 +409,30 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `job_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
 结果: `object`
 
-#### `jobs.kill`
+#### `jobs.cancel`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `job_id` | `string` | 是 |  |
 | `reason` | `string` |  |  |
 | `silent` | `boolean` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `killed` | `boolean` | 是 |  |
+结果: `object`
 
 #### `jobs.list`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `cursor` | `string` |  |  |
+| `limit` | `integer` |  |  |
 | `owner` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -447,8 +445,10 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `job_id` | `string` | 是 |  |
 | `max_bytes` | `integer` |  |  |
+| `offset` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -456,6 +456,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `done` | `boolean` |  |  |
 | `dropped` | `integer` |  |  |
+| `next_offset` | `integer` |  |  |
 | `text` | `string` | 是 |  |
 
 ### llm
@@ -502,7 +503,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.list_providers`
 
@@ -513,7 +513,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `llm.login`
 
@@ -597,7 +596,7 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-结果: `MarkdownRegisterTransformResult`
+结果: `RegistrationResult`
 
 ### mcp
 
@@ -636,7 +635,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_resources`
 
@@ -650,7 +648,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 | `resource_templates` | `object[]` | 是 |  |
 
 #### `mcp.list_servers`
@@ -663,7 +660,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `data` | `mare.McpServerStatus[]` | 是 |  |
 | `errors` | `string[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.list_tools`
 
@@ -677,7 +673,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `object[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `mcp.read_resource`
 
@@ -721,7 +716,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
 | `message` | `object` | 是 |  |
-| `ok` | `boolean` | 是 |  |
 | `result` | `object` |  |  |
 | `status` | `"appended" \| "queued" \| "deferred" \| "triggered"` | 是 |  |
 
@@ -734,7 +728,6 @@ Snapshot sets `truncated: true` if >8192 readable entries; includes `.git` unles
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ type: string }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `message.register_type`
 
@@ -778,7 +771,7 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 | `session_id` | `string \| null` |  |  |
 | `values` | `object` | 是 | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### peer
 
@@ -856,23 +849,6 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 结果: `PeerClientOutcome`
 
-#### `peer.idle_subscribe`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | 是 |  |
-| `currentOrNext` | `boolean` |  | (default `false`) |
-
-结果: `PeerIdleSubscribeResult`
-
-#### `peer.idle_unsubscribe`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `subscriptionId` | `string` | 是 |  |
-
-结果: `PeerIdleUnsubscribeResult`
-
 #### `peer.info`
 
 无参数。
@@ -902,7 +878,7 @@ take it over via the `peer/inbound` event. Never an approval.
 
 无参数。
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### pkg
 
@@ -930,10 +906,10 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `data` | `object[]` | 是 |  |
 | `dirs` | `{ dir: string, name: string }[]` | 是 |  |
-| `packages` | `object[]` | 是 |  |
 
-#### `pkg.remove`
+#### `pkg.uninstall`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1006,14 +982,6 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 结果: `ProviderRegistration`
 
-#### `providers.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `ProviderUnregisterResult`
-
 ### query
 
 #### `query.call`
@@ -1028,7 +996,7 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cursor` | `string` |  |  |
+| `next_cursor` | `string` |  |  |
 | `provider` | `string` |  |  |
 
 #### `query.providers`
@@ -1040,7 +1008,6 @@ Conditional whole-run idle admission. Never queues when the agent is busy.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ generation: string, name: string, operations: string[], priority: integer, source: { capability: "in-process" \| "opaque" } }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 ### registrations
 
@@ -1055,16 +1022,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 结果: `ReleaseResult`
 
 ### services
-
-#### `services.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` |  | (default `{}`) |
-
-结果: `any`
 
 #### `services.list`
 
@@ -1083,14 +1040,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `session_id` | `string \| null` |  |  |
 
 结果: `Registration`
-
-#### `services.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `UnregisterResult`
 
 ### session
 
@@ -1161,7 +1110,6 @@ Optional `session_id` parameter for session-scoped queries/actions that otherwis
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `mare.Session[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `session.messages`
 
@@ -1322,9 +1270,18 @@ Read custom records of `kind` for the expected session owner.
 
 无参数。
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### spill
+
+#### `spill.delete`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `spill_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
 
 #### `spill.list_backends`
 
@@ -1335,17 +1292,15 @@ Read custom records of `kind` for the expected session owner.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ name: string, selected: boolean }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
 #### `spill.read`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cursor` | `integer` |  |  |
 | `encoding` | `"text" \| "base64"` |  |  |
-| `handle` | `string` | 是 |  |
 | `limit` | `integer` |  |  |
 | `offset` | `integer` |  |  |
+| `spill_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
 结果:
@@ -1354,18 +1309,8 @@ Read custom records of `kind` for the expected session owner.
 |---|---|---|---|
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
-| `more` | `boolean` | 是 |  |
-| `next_byte` | `integer` | 是 |  |
+| `next_offset` | `integer` |  |  |
 | `size` | `integer` |  |  |
-
-#### `spill.remove`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `handle` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `object`
 
 #### `spill.save`
 
@@ -1380,8 +1325,8 @@ Read custom records of `kind` for the expected session owner.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `handle` | `string` | 是 |  |
 | `size` | `integer` | 是 |  |
+| `spill_id` | `string` | 是 |  |
 
 ### state
 
@@ -1437,7 +1382,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 
-结果: `OkResult`
+结果: `EmptyResult`
 
 ### subagent
 
@@ -1445,21 +1390,33 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `subagent_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `subagent.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subagent_id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `cancelled` | `boolean` | 是 |  |
-
-#### `subagent.get`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `session_id` | `string` | 是 |  |
-
-结果: `mare.SubagentInfo`
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | 是 |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1467,15 +1424,16 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `cursor` | `string` |  |  |
 | `limit` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `mare.SubagentInfo[]` | 是 |  |
+| `data` | `object[]` | 是 |  |
 | `next_cursor` | `string` |  |  |
 
-#### `subagent.spawn`
+#### `subagent.start`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1497,30 +1455,53 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
-
-结果: `mare.SubagentInfo`
-
-#### `subagent.steer`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
 | `session_id` | `string` | 是 |  |
-| `text` | `string` | 是 |  |
 
 结果:
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `delivered` | `boolean` | 是 |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | 是 |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+
+#### `subagent.steer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subagent_id` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
 
 #### `subagent.wait`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `session_id` | `string` | 是 |  |
+| `subagent_id` | `string` | 是 |  |
 | `timeout_ms` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `mare.SubagentWaitResult`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `error` | `string` |  |  |
+| `messages` | `object[]` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | 是 |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
+| `text` | `string` |  |  |
+| `timed_out` | `boolean` | 是 |  |
+| `usage` | `object` |  |  |
 
 ### terminal
 
@@ -1529,30 +1510,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
-| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | 是 |  |
 
-结果:
+结果: `mare.TerminalSessionSnapshot`
 
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `exit_code` | `integer` |  |  |
-| `exit_signal` | `integer` |  |  |
-| `stop_unconfirmed` | `boolean` | 是 |  |
-| `stopped` | `boolean` | 是 |  |
-| `terminal_id` | `string` | 是 |  |
-
-#### `terminal.list`
-
-无参数。
-
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | `mare.TerminalSessionSnapshot[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
-
-#### `terminal.open`
+#### `terminal.create`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1566,20 +1529,34 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
+| `session_id` | `string` | 是 |  |
 
 结果: `mare.TerminalSessionSnapshot`
+
+#### `terminal.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.TerminalSessionSnapshot[]` | 是 |  |
 
 #### `terminal.read`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `count` | `integer` |  |  |
-| `cursor` | `integer` |  |  |
-| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `cursor` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
+| `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Applies to both incremental `output_offset` slicing (UTF-8 safe, floor one char) and VT page mode as well as `screen`; sets `truncated` true when capped. |
 | `offset` | `integer` |  |  |
+| `output_offset` | `integer` |  |  |
 | `screen` | `boolean` |  |  |
-| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -1588,18 +1565,18 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | 是 |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | 是 |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `line_begin` | `integer` | 是 |  |
 | `line_end` | `integer` | 是 |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | 是 |  |
+| `next_output_offset` | `integer` | 是 |  |
+| `output_offset` | `integer` | 是 |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | 是 |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | 是 |  |
 | `terminal_id` | `string` | 是 |  |
 | `text` | `string` | 是 |  |
 | `total_lines` | `integer` | 是 |  |
@@ -1612,16 +1589,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `cols` | `integer` | 是 | Terminal columns (1..500, default 80). |
 | `rows` | `integer` | 是 | Terminal rows (1..200, default 24). |
-| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | 是 |  |
 
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `cols` | `integer` | 是 |  |
-| `ok` | `boolean` | 是 |  |
-| `rows` | `integer` | 是 |  |
-| `terminal_id` | `string` | 是 |  |
+结果: `object`
 
 #### `terminal.send`
 
@@ -1630,9 +1601,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `max_bytes` | `integer` |  | Maximum output bytes to return (1..4194304, default 262144). Output is truncated at a UTF-8 boundary (always returning at least one character if non-empty) and sets `truncated` true; when `screen` is true, rendered screen is head-trimmed to fit and sets `view_truncated`. |
 | `screen` | `boolean` |  |  |
 | `submit` | `boolean` |  |  |
-| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
 | `text` | `string` |  |  |
 | `wait_ms` | `integer` |  | Optional bounded wait in milliseconds (0..60000). |
+| `session_id` | `string` | 是 |  |
 
 结果:
 
@@ -1641,17 +1613,17 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `alternate_screen` | `boolean` |  |  |
 | `cols` | `integer` | 是 |  |
 | `command_exit_code` | `integer` |  |  |
-| `cursor` | `integer` | 是 |  |
 | `exit_code` | `integer` |  |  |
 | `exit_signal` | `integer` |  |  |
 | `name` | `string` |  |  |
-| `next_cursor` | `integer` | 是 |  |
+| `next_output_offset` | `integer` | 是 |  |
 | `output` | `string` | 是 |  |
+| `output_offset` | `integer` | 是 |  |
 | `pid` | `integer` |  |  |
 | `prompt_generation` | `integer` |  |  |
 | `rows` | `integer` | 是 |  |
 | `screen` | `string` |  |  |
-| `status` | `"running" \| "exited"` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled"` | 是 |  |
 | `terminal_id` | `string` | 是 |  |
 | `timed_out` | `boolean` | 是 |  |
 | `truncated` | `boolean` | 是 |  |
@@ -1662,16 +1634,10 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
-| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.open`. |
+| `terminal_id` | `string` | 是 | Owned terminal identifier returned by `terminal.create`. |
+| `session_id` | `string` | 是 |  |
 
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `delivered` | `boolean` | 是 |  |
-| `signal` | `"SIGINT" \| "SIGTERM" \| "SIGKILL" \| "SIGTSTP" \| "SIGHUP"` | 是 |  |
-| `target_pgid` | `integer` | 是 |  |
-| `terminal_id` | `string` | 是 |  |
+结果: `object`
 
 ### theme
 
@@ -1696,20 +1662,6 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ label: string, name: string, origin: string, variants: "dark" \| "light"[] }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
-
-#### `theme.override`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
-
-结果:
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registration_id` | `string` | 是 |  |
 
 #### `theme.preview`
 
@@ -1731,12 +1683,25 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
 
+#### `theme.register_override`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `layer_id` | `string` | 是 |  |
+| `styles` | `map&lt;string, object&gt;` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
 #### `theme.select`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `name` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
+| `theme` | `string` | 是 |  |
 
 结果: `mare.ThemeSnapshot`
 
@@ -1754,17 +1719,34 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 
 结果: `ToolsRegisterResult`
 
-#### `tools.unregister`
+### ui
 
-`tools.unregister` (host → mare)
+#### `ui.cancel_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `ids` | `string[]` | 是 |  |
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
 
-结果: `ToolsUnregisterResult`
+结果: `object`
 
-### ui
+#### `ui.delete_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `ui.get_markdown`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `document_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.MarkdownSnapshot`
 
 #### `ui.list_markdown_presenters`
 
@@ -1775,44 +1757,16 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `data` | `{ language: string, preview: boolean, requires_artifact_images: boolean, timeout_ms: integer }[]` | 是 |  |
-| `next_cursor` | `string` |  |  |
 
-#### `ui.markdown_cancel`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `object`
-
-#### `ui.markdown_document`
+#### `ui.render_markdown`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `base_node` | `mare.Node` |  |  |
-| `id` | `string` | 是 |  |
+| `document_id` | `string` | 是 |  |
 | `replay` | `boolean` |  |  |
 | `source` | `string` | 是 |  |
 | `viewport` | `{ height?: integer, supports_artifact_images?: boolean, supports_images?: boolean, width?: integer }` |  |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `mare.MarkdownSnapshot`
-
-#### `ui.markdown_forget`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `session_id` | `string` | 是 |  |
-
-结果: `object`
-
-#### `ui.markdown_snapshot`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
 | `session_id` | `string` | 是 |  |
 
 结果: `mare.MarkdownSnapshot`
@@ -1895,7 +1849,7 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
-结果: `OkResult`
+结果: `RegistrationResult`
 
 #### `web.search`
 
@@ -1905,17 +1859,6 @@ Atomically register a batch of host tools alongside built-ins (removed on discon
 | `timeout_ms` | `integer` |  |  |
 
 结果: `mare.WebSearchResult`
-
-#### `web.unregister`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `kind` | `WebKind` | 是 |  |
-| `id` | `string` | 是 |  |
-| `scope` | `RegistrationScopeKind \| null` |  |  |
-| `session_id` | `string \| null` |  |  |
-
-结果: `OkResult`
 
 ### workspace
 
@@ -1996,7 +1939,6 @@ Sequence range omitted when an ordinary consumer cursor fell behind the bounded 
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `subscriptionId` | `string \| null` |  |  |
 | `pid` | `integer ≥ 0` | 是 |  |
 | `name` | `string \| null` |  |  |
 | `state` | `string` | 是 | "idle" \| "exited" |
@@ -2054,7 +1996,7 @@ An event stream is incomplete and this connection will close.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `string` | 是 |  |
+| `documentId` | `string` | 是 |  |
 | `source` | `string` | 是 |  |
 | `revision` | `integer ≥ 0` | 是 |  |
 | `generation` | `integer ≥ 0` | 是 |  |
@@ -2127,22 +2069,6 @@ An event stream is incomplete and this connection will close.
 | `id` | `RequestId` | 是 |  |
 | `partial` | `any` | 是 |  |
 
-### `provider.stream_delta`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `streamId` | `string` | 是 |  |
-| `event` | `any` | 是 |  |
-
-### `tool.update`
-
-`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `callId` | `string` | 是 | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
-| `partial` | `ToolUpdatePartial` | 是 | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
-
 ## 回调（mare → 客户端的请求）
 
 ### `approval.request`
@@ -2183,33 +2109,10 @@ checked against its result schema.
 | `session_id` | `string \| null` |  |  |
 | `turn_id` | `string \| null` |  |  |
 | `call_id` | `string \| null` |  |  |
+| `caller_id` | `string \| null` |  |  |
 | `arguments` | `any` | 是 |  |
 
 结果: `any`
-
-### `entry.render`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `kind` | `string` | 是 |  |
-| `entry` | `any` | 是 |  |
-| `expanded` | `boolean` | 是 |  |
-
-结果: `RenderCallbackResult`
-
-### `markdown.transform_call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-| `text` | `string` | 是 |  |
-| `messageType` | `MarkdownMessageType \| null` |  |  |
-| `isStreaming` | `boolean \| null` |  |  |
-| `availableWidth` | `integer \| null` |  |  |
-| `messageId` | `string \| null` |  |  |
-| `timestamp` | `integer \| null` |  |  |
-
-结果: `MarkdownTransformResult`
 
 ### `mcp.elicitation`
 
@@ -2227,44 +2130,6 @@ checked against its result schema.
 | `_meta` | `any` |  |  |
 
 结果: `McpElicitationResult`
-
-### `provider.stream`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registrationId` | `string` | 是 |  |
-| `provider` | `string` | 是 |  |
-| `streamId` | `string` | 是 |  |
-| `request` | `any` | 是 |  |
-
-结果: `object`
-
-### `service.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `registration_id` | `string` | 是 |  |
-| `service` | `string` | 是 |  |
-| `method` | `string` | 是 |  |
-| `arguments` | `any` | 是 |  |
-| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
-| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
-
-结果: `any`
-
-### `tool.call`
-
-`tool.call` (mare → host)
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-| `callId` | `string` | 是 |  |
-| `arguments` | `any` |  |  |
-| `idempotencyKey` | `string \| null` |  |  |
-| `cwd` | `string \| null` |  |  |
-
-结果: `ToolCallResult`
 
 ### `ui.confirm`
 
@@ -2323,16 +2188,6 @@ checked against its result schema.
 | `hasHighlight` | `boolean \| null` |  |  |
 
 结果: `UiSelectResult`
-
-### `web.call`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `kind` | `WebKind` | 是 |  |
-| `id` | `string` | 是 |  |
-| `request` | `any` | 是 |  |
-
-结果: `WebCallbackResult`
 
 ## 错误码
 

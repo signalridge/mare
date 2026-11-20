@@ -21,6 +21,11 @@ function M:read(path, opts) end
 ---@return {created_at_ms: integer, is_directory: boolean, is_file: boolean, mode?: integer, modified_at_ms: integer, nlink?: integer, size: integer}
 function M:stat(path) end
 
+--- Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).
+---@param path string
+---@return fun() dispose releases this registration
+function M:watch(path) end
+
 --- Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.
 ---@param path string
 ---@param data_base64 string

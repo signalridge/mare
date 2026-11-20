@@ -253,26 +253,24 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call_raw("initialize", json!({ "capabilities": { "web": true } }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
-    for m in ["web.list_providers", "web.search", "web.fetch", "web.register", "web.unregister"] {
+    for m in ["web.list_providers", "web.search", "web.fetch", "web.register"] {
         assert!(methods.iter().any(|v| v == m), "missing {m}: {methods:?}");
     }
-    assert_eq!(init["result"]["capabilities"]["callbacks"]["web"], true);
+    assert!(!methods.iter().any(|v| v == "web.unregister"), "web.unregister must be removed: {methods:?}");
+    assert_eq!(init["result"]["capabilities"]["callbacks"]["callbacks"], true);
 
     assert_eq!(
         rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"],
         json!({ "data": [], "reason": "unavailable" })
     );
 
-    assert_eq!(
-        rpc.call_raw("web.register", json!({ "kind": "fetch", "id": "rpc-fetch" }), |_| json!(null))["result"]["ok"],
-        true
-    );
-    assert_eq!(
-        rpc.call_raw("web.register", json!({ "kind": "search", "id": "rpc-search" }), |_| json!(null))["result"]["ok"],
-        true
-    );
+    let fetch_reg = rpc.call_raw("web.register", json!({ "kind": "fetch", "id": "rpc-fetch" }), |_| json!(null));
+    let fetch_reg_id = fetch_reg["result"]["registration_id"].as_str().expect("registration_id").to_string();
+    let search_reg = rpc.call_raw("web.register", json!({ "kind": "search", "id": "rpc-search" }), |_| json!(null));
+    let search_reg_id = search_reg["result"]["registration_id"].as_str().expect("registration_id").to_string();
+    assert!(!search_reg_id.is_empty());
 
     let providers = rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
     assert_eq!(
@@ -281,11 +279,14 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     );
 
     let fetched = rpc.call_raw("web.fetch", json!({ "url": "https://example.test/page" }), |req| {
-        assert_eq!(req["method"], "web.call");
-        assert_eq!(req["params"]["kind"], "fetch");
-        assert_eq!(req["params"]["id"], "rpc-fetch");
+        assert_eq!(req["method"], "callback.call");
+        assert_eq!(req["params"]["callback"], "fetch");
+        assert_eq!(req["params"]["registration_id"], fetch_reg_id);
+        let args = &req["params"]["arguments"];
+        assert_eq!(args["kind"], "fetch");
+        assert_eq!(args["id"], "rpc-fetch");
         json!({
-            "requested_url": req["params"]["request"]["url"],
+            "requested_url": args["request"]["url"],
             "url": "https://example.test/final",
             "status": 200,
             "content": "hello from rpc"
@@ -295,17 +296,19 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(fetched["result"]["url"], "https://example.test/final");
 
     let searched = rpc.call_raw("web.search", json!({ "queries": ["rust", "lua"] }), |req| {
-        assert_eq!(req["method"], "web.call");
-        let q = req["params"]["request"]["queries"][0].as_str().unwrap();
+        assert_eq!(req["method"], "callback.call");
+        assert_eq!(req["params"]["callback"], "search");
+        assert_eq!(req["params"]["registration_id"], search_reg_id);
+        let q = req["params"]["arguments"]["request"]["queries"][0].as_str().unwrap();
         json!({ "sources": [{ "url": format!("https://example.test/{q}"), "title": q }] })
     });
     assert_eq!(searched["result"]["sources"].as_array().unwrap().len(), 2);
 
-    // $/cancelRequest aborts an inflight web.fetch and cancels the pending web.call callback.
+    // $/cancelRequest aborts an inflight web.fetch and cancels the pending callback.call callback.
     let slow_id = rpc.request("web.fetch", json!({ "url": "https://example.test/slow" }));
     let cb_id = loop {
         let msg = rpc.read();
-        if msg["method"] == "web.call" {
+        if msg["method"] == "callback.call" {
             break msg["id"].clone();
         }
     };
@@ -323,15 +326,15 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     assert_eq!(cancel_reply["error"]["data"]["code"], json!("cancelled"), "{cancel_reply}");
 
     assert_eq!(
-        rpc.call_raw("web.unregister", json!({ "kind": "fetch", "id": "rpc-fetch" }), |_| json!(null))["result"]["ok"],
-        true
+        rpc.call_raw("registrations.release", json!({ "registration_id": fetch_reg_id }), |_| json!(null))["result"],
+        json!({})
     );
     assert_eq!(
         rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"]["data"],
         json!([])
     );
 
-    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
@@ -493,7 +496,7 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     let err_msg = blocked["error"]["message"].as_str().unwrap_or("");
     assert!(err_msg.contains("WEB_BLOCKED_URL"), "{blocked}");
 
-    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+    assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
@@ -612,7 +615,7 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
         std::fs::create_dir_all(peer_home.join("config/plugins/web-err-probe")).unwrap();
         std::fs::write(
             peer_home.join("config/init.lua"),
-            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "services.call" } } }"#,
+            r#"mare.setup { model = "faux/echo", peer = { allow = { "web.*", "registrations.release" } } }"#,
         )
         .unwrap();
         std::fs::write(
@@ -660,11 +663,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "WEB_INVALID_RESULT must map to invalid_result: {inv_res}"
         );
 
-        let svc_err = host.call_err(
-            "services.call",
-            json!({ "service": "web", "method": "fetch", "arguments": { "url": "http://93.184.216.34/plain" } }),
-        );
-        assert_eq!(host.approvals.len(), 1, "services.call web.fetch must ask primary approval: {svc_err}");
+        let svc_err = host.call_err("web.fetch", json!({ "url": "http://93.184.216.34/plain" }));
+        assert_eq!(host.approvals.len(), 1, "web.fetch must ask primary approval: {svc_err}");
         assert!(svc_err["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{svc_err}");
 
         let mut peer = crate::common::rpc::PeerClient::connect(&peer_home, host.pid());
@@ -672,20 +672,21 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
             "initialize",
             json!({
                 "protocolVersion": init_host["protocolVersion"],
-                "capabilities": { "web": true },
+                "capabilities": { "callbacks": true },
             }),
         );
         assert!(pinit.get("result").is_some(), "peer initialize failed: {pinit}");
 
         let reg = peer.call("web.register", json!({ "kind": "fetch", "id": "peer-owned" }));
         assert!(reg.get("error").is_none(), "permitted peer must be allowed to web.register: {reg}");
+        let peer_reg_id = reg["result"]["registration_id"].as_str().unwrap().to_string();
         let listed = peer.call("web.list_providers", json!({ "kind": "fetch" }));
         assert!(
             listed["result"]["data"].as_array().is_some_and(|d| d.iter().any(|p| p["id"] == "peer-owned")),
             "peer registration missing from web.list_providers: {listed}"
         );
-        let unreg = peer.call("web.unregister", json!({ "kind": "fetch", "id": "peer-owned" }));
-        assert!(unreg.get("error").is_none(), "permitted peer must unregister its provider: {unreg}");
+        let unreg = peer.call("registrations.release", json!({ "registration_id": peer_reg_id }));
+        assert_eq!(unreg["result"], json!({}), "permitted peer must release its provider: {unreg}");
 
         let peer_ro_local = peer.call("web.fetch", json!({ "url": "http://127.0.0.1:1/plain" }));
         assert!(

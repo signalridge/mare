@@ -297,7 +297,7 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(p2.get("error").is_none(), "{p2}");
         assert_eq!(tool_approvals, 1);
 
-        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
         drop(rpc);
         assert!(child.wait().unwrap().success());
     }
@@ -395,7 +395,7 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
         assert!(redir_rpc["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{redir_rpc}");
         assert_eq!(server.count("/steal"), 0);
 
-        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
         drop(rpc);
         assert!(child.wait().unwrap().success());
     }

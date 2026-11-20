@@ -9,10 +9,10 @@
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
-//! * host → mare notifications: `tool.update` ([`ToolUpdateParams`])
+//! * host → mare notifications: `callback.update` ([`CallbackUpdateParams`])
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
-//! * mare → host requests (callbacks): `callback.call`, `tool.call`, `approval.request`,
+//! * mare → host requests (callbacks): `callback.call`, `approval.request`,
 //!   `ui.select`, `ui.input`, `ui.confirm` — only sent when the host declared the capability in
 //!   `initialize`.
 
@@ -56,8 +56,8 @@ pub mod tools;
 pub use registrations::*;
 
 pub use tools::{
-    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
-    ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
+    ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdatePartial, ToolsRegisterParams,
+    ToolsRegisterResult,
 };
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
@@ -82,7 +82,7 @@ pub use history::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
-pub use fs_proc::{FsChangedNotification, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult};
+pub use fs_proc::FsChangedNotification;
 
 /// Structured agent run outcomes.
 pub mod outcome;
@@ -354,10 +354,7 @@ impl Message {
 pub mod methods {
     pub const INITIALIZE: &str = "initialize";
     pub const SERVICES_LIST: &str = "services.list";
-    pub const SERVICES_CALL: &str = "services.call";
     pub const SERVICES_REGISTER: &str = "services.register";
-    pub const SERVICES_UNREGISTER: &str = "services.unregister";
-    pub const SERVICE_CALL: &str = "service.call";
     /// Release one registration returned to this connection (`{registration_id}`).
     pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
     /// server → client: invoke one contract callback the client implements (D11, SPEC 5.8.1 "回调")
@@ -365,9 +362,6 @@ pub mod methods {
     /// client → server notification: partial update for an in-flight `callback.call` (A7-1a, SPEC 5.8.1)
     pub const CALLBACK_UPDATE: &str = "callback.update";
     pub const PROVIDERS_REGISTER: &str = "providers.register";
-    pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
-    pub const PROVIDER_STREAM: &str = "provider.stream";
-    pub const PROVIDER_STREAM_DELTA: &str = "provider.stream_delta";
     pub const SESSION_NEW: &str = "session.new";
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
@@ -396,7 +390,6 @@ pub mod methods {
     pub const EVENTS_LIST: &str = "events.list";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
-    pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     /// read the conversation of the current session (pi `get_messages`)
     pub const SESSION_MESSAGES: &str = "session.messages";
     /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
@@ -412,8 +405,6 @@ pub mod methods {
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
     pub const WEB_REGISTER: &str = "web.register";
-    pub const WEB_UNREGISTER: &str = "web.unregister";
-    pub const WEB_CALL: &str = "web.call";
     /// register a host renderer for a display-only custom entry kind
     pub const ENTRY_RENDERER: &str = "entry.renderer";
     /// register a host Markdown transformer for selected UI surfaces
@@ -431,16 +422,10 @@ pub mod methods {
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
-    pub const PEER_IDLE_SUBSCRIBE: &str = "peer.idle_subscribe";
-    pub const PEER_IDLE_UNSUBSCRIBE: &str = "peer.idle_unsubscribe";
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
-    /// policy-constrained filesystem watch operations
-    pub const FS_WATCH: &str = "fs.watch";
-    pub const FS_UNWATCH: &str = "fs.unwatch";
     pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
-    pub const TOOL_UPDATE: &str = "tool.update";
     pub const MARKDOWN_CHANGED: &str = "ui.markdown_changed";
 
     /// mare → host notifications
@@ -460,13 +445,11 @@ pub mod methods {
     /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
     pub const PEER_IDLE: &str = "peer.idle";
     /// peer socket: the receiving user's decision on a held `peer.message`
-    /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
 
     /// mare → host requests (callbacks)
-    pub const TOOL_CALL: &str = "tool.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
     /// MCP server elicitation request (primary connection only)
@@ -478,10 +461,6 @@ pub mod methods {
     pub const UI_CONFIRM: &str = "ui.confirm";
     pub const UI_EDITOR: &str = "ui.editor";
     pub const UI_QUESTIONS: &str = "ui.questions";
-    /// render a custom session entry registered via `entry.renderer`
-    pub const ENTRY_RENDER: &str = "entry.render";
-    /// invoke a Markdown transformer registered via `markdown.register_transform`
-    pub const MARKDOWN_TRANSFORM_CALL: &str = "markdown.transform_call";
 }
 
 // ---------------------------------------------------------------------------
@@ -518,18 +497,9 @@ pub struct ClientInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
-    /// host answers `service.call` for explicitly registered JSON service providers
-    #[serde(default)]
-    pub services: bool,
-    /// host answers `callback.call` for contract callbacks it implements
+    /// host answers `callback.call` for contract callbacks, providers, tools, services, web, and renderers it registers
     #[serde(default)]
     pub callbacks: bool,
-    /// host answers `provider.stream` for providers it registers
-    #[serde(default)]
-    pub providers: bool,
-    /// host answers `tool.call` for tools it registers
-    #[serde(default)]
-    pub tools: bool,
     /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
     #[serde(default)]
     pub ui: bool,
@@ -540,12 +510,6 @@ pub struct ClientCapabilities {
     /// host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only
     #[serde(default)]
     pub elicitation: bool,
-    /// host answers `web.call` for web search/fetch backends it registers
-    #[serde(default)]
-    pub web: bool,
-    /// host answers `entry.render` and `markdown.transform_call` for renderers/transforms it registers
-    #[serde(default)]
-    pub renderers: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -776,12 +740,15 @@ pub struct AbortParams {
     pub request_id: Option<String>,
 }
 
+/// Empty object result for side-effect methods with no resource payload (`{}`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OkResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
+pub struct EmptyResult {}
+
+/// Uniform registration result (`{ registration_id }`) for `registrations.release`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationResult {
+    pub registration_id: String,
 }
 
 /// Complete durable input transferred back to an RPC caller by cancellation.
@@ -888,8 +855,6 @@ pub struct PeerMessageStatus {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerIdleParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscription_id: Option<String>,
     pub pid: u32,
     #[serde(default)]
     pub name: Option<String>,

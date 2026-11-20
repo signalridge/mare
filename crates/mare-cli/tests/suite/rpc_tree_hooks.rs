@@ -38,7 +38,7 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
     let ok = subscribe(&mut rpc, "queue/changed");
     let id = ok["result"]["registration_id"].as_str().unwrap_or_else(|| panic!("{ok}")).to_owned();
     let gone = rpc.call_raw("registrations.release", json!({ "registration_id": id }), |_| json!(null));
-    assert_eq!(gone["result"]["removed"], json!(true), "{gone}");
+    assert_eq!(gone["result"], json!({}), "{gone}");
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }

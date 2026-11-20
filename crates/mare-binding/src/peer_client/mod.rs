@@ -63,7 +63,8 @@ struct State {
     receipts: HashMap<String, String>,
     receipt_details: HashMap<String, Value>,
     issued: HashSet<String>,
-    idle: HashMap<String, Option<Value>>,
+    idle_epoch: u64,
+    last_idle: Option<Value>,
     error: Option<ClientError>,
 }
 struct Inner {
@@ -182,7 +183,8 @@ impl PeerClient {
                 receipts: HashMap::new(),
                 receipt_details: HashMap::new(),
                 issued: HashSet::new(),
-                idle: HashMap::new(),
+                idle_epoch: 0,
+                last_idle: None,
                 error: None,
             }),
             reader: tokio::sync::Mutex::new(None),
@@ -301,72 +303,44 @@ impl PeerClient {
         .await?
     }
 
-    /// Subscribe to an independently owned next idle transition (or current idle snapshot).
+    /// Wait for the next idle/exited transition (or current idle snapshot when `current_or_next`).
     pub async fn wait_idle(&self, current_or_next: bool, opts: WaitOptions) -> Result<Value> {
-        let supported = self.info["allowed"].as_array().is_some_and(|methods| {
-            methods.iter().any(|m| m == "peer.idle_subscribe") && methods.iter().any(|m| m == "peer.idle_unsubscribe")
-        });
+        let supported =
+            self.info["allowed"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.notify_when_idle"));
         if !supported {
-            return Err(ClientError::new(
-                "unsupported",
-                "Peer does not advertise independently cancellable idle subscriptions",
-            ));
+            return Err(ClientError::new("unsupported", "Peer does not advertise peer.notify_when_idle"));
         }
         if opts.cancel.is_cancelled() {
             return Err(ClientError::new("cancelled", "Cancelled before subscribing"));
         }
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        {
-            let mut state = self.inner.state.lock().unwrap();
-            if state.idle.len() >= MAX_PENDING {
-                return Err(ClientError::new("capacity", "Too many concurrent idle waits"));
-            }
-            state.idle.insert(id.clone(), None);
-        }
-        let lease = IdleLease { client: self.clone(), id: id.clone(), cleaned: false };
+        let start_epoch = self.inner.state.lock().unwrap().idle_epoch;
         let mut changed = self.inner.changed.subscribe();
         let operation = async {
-            let response = self
-                .request("peer.idle_subscribe", json!({"subscriptionId":id,"currentOrNext":current_or_next}), &opts)
-                .await?;
-            if response["subscriptionId"] != id {
-                return Err(ClientError::new("protocol_error", "Peer returned a mismatched subscription id"));
+            self.request("peer.notify_when_idle", json!({}), &opts).await?;
+            if current_or_next {
+                let status = self.status(opts.clone()).await?;
+                if matches!(status["state"].as_str(), Some("idle" | "exited")) {
+                    return Ok(json!({
+                        "pid": self.info["pid"],
+                        "name": self.info["name"],
+                        "state": status["state"],
+                    }));
+                }
             }
             loop {
                 {
                     let state = self.inner.state.lock().unwrap();
-                    if let Some(Some(event)) = state.idle.get(&id) {
-                        return Ok(event.clone());
+                    if state.idle_epoch > start_epoch {
+                        return Ok(state.last_idle.clone().unwrap_or_else(|| json!({ "state": "idle" })));
                     }
                     if let Some(error) = &state.error {
                         return Err(error.clone());
-                    }
-                    if response["active"] != true {
-                        return Err(ClientError::new(
-                            "protocol_error",
-                            "Peer completed subscription without its matching event",
-                        ));
                     }
                 }
                 changed.changed().await.map_err(|_| ClientError::new("closed", "Client closed"))?;
             }
         };
-        let result = wait(&opts, operation).await.and_then(|result| result);
-        lease.cleanup().await;
-        result
-    }
-
-    async fn unsubscribe_idle(&self, id: &str) {
-        self.inner.state.lock().unwrap().idle.remove(id);
-        if self.is_closed() {
-            self.close().await;
-            return;
-        }
-        let result = self.request("peer.idle_unsubscribe", json!({"subscriptionId":id}), &WaitOptions::default()).await;
-        if !matches!(result,Ok(ref reply) if reply["subscriptionId"] == id && reply["removed"].is_boolean()) {
-            // Closing the connection releases every remotely owned subscription if an ack is lost.
-            self.close().await;
-        }
+        wait(&opts, operation).await.and_then(|result| result)
     }
 
     async fn request(&self, method: &str, params: Value, opts: &WaitOptions) -> Result<Value> {
@@ -422,29 +396,6 @@ impl PeerClient {
             })
         } else {
             result
-        }
-    }
-}
-
-struct IdleLease {
-    client: PeerClient,
-    id: String,
-    cleaned: bool,
-}
-impl IdleLease {
-    async fn cleanup(mut self) {
-        self.client.unsubscribe_idle(&self.id).await;
-        self.cleaned = true;
-    }
-}
-impl Drop for IdleLease {
-    fn drop(&mut self) {
-        if !self.cleaned {
-            let client = self.client.clone();
-            let id = self.id.clone();
-            mare_shared::authority::spawn_local(async move {
-                client.unsubscribe_idle(&id).await;
-            });
         }
     }
 }
@@ -546,15 +497,8 @@ impl Inner {
                 if !matches!(value["params"]["state"].as_str(), Some("idle" | "exited")) {
                     return Err(ClientError::new("protocol_error", "Invalid idle state"));
                 }
-                if let Some(id) = value["params"]["subscriptionId"].as_str()
-                    && let Some(event) = state.idle.get_mut(id)
-                {
-                    if event.is_some() {
-                        return Err(ClientError::new("protocol_error", "Duplicate terminal idle notification"));
-                    }
-                    *event = Some(value["params"].clone());
-                }
-                // Unknown, legacy, cancelled, or late subscription ids never satisfy a new wait.
+                state.idle_epoch += 1;
+                state.last_idle = Some(value["params"].clone());
             }
             Some(_) if value.get("id").is_none() => return Ok(()),
             _ => return Err(ClientError::new("protocol_error", "Unexpected peer envelope")),

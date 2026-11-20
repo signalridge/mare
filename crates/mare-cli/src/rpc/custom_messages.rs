@@ -12,7 +12,8 @@ fn internal_err(e: mlua::Error) -> proto::RpcError {
 async fn invoke_render_callback(
     lua: mlua::Lua,
     weak: std::rc::Weak<Conn>,
-    method: &'static str,
+    reg_id: String,
+    callback: &'static str,
     payload: J,
     label: String,
 ) -> mlua::Result<Value> {
@@ -22,16 +23,28 @@ async fn invoke_render_callback(
     if conn.closed.get() {
         return Ok(Value::Nil);
     }
-    if !conn.caps.borrow().renderers {
+    if !conn.caps.borrow().callbacks {
         return Err(mlua::Error::runtime(format!(
-            "the RPC host does not handle {method} callbacks (capabilities.renderers)"
+            "the RPC host does not handle callback.call ({callback}) callbacks (capabilities.callbacks)"
         )));
     }
-    let Some(v) = conn.call(method, payload).await else {
-        return Err(mlua::Error::runtime(format!("host {method} callback `{label}` did not respond")));
+    let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
+    let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+    let cb_params = serde_json::to_value(proto::CallbackCallParams {
+        registration_id: reg_id,
+        callback: callback.into(),
+        session_id,
+        turn_id,
+        call_id: None,
+        caller_id: None,
+        arguments: payload,
+    })
+    .unwrap_or(J::Null);
+    let Some(v) = conn.call(methods::CALLBACK_CALL, cb_params).await else {
+        return Err(mlua::Error::runtime(format!("host {callback} callback `{label}` did not respond")));
     };
     let r: proto::RenderCallbackResult = serde_json::from_value(v)
-        .map_err(|e| mlua::Error::runtime(format!("RPC host {method} `{label}` returned an invalid result: {e}")))?;
+        .map_err(|e| mlua::Error::runtime(format!("RPC host {callback} `{label}` returned an invalid result: {e}")))?;
     match r.node {
         None | Some(J::Null) => Ok(Value::Nil),
         Some(node) => json_to_lua(&lua, &node),
@@ -42,32 +55,40 @@ async fn invoke_render_callback(
 pub(super) async fn register_entry_renderer(
     conn: &Rc<Conn>,
     p: proto::EntryRendererParams,
-) -> Result<(), proto::RpcError> {
+) -> Result<String, proto::RpcError> {
     if p.kind.trim().is_empty() {
         return Err(proto::RpcError::core(proto::ErrorCode::InvalidArguments, "entry kind must be a non-empty string"));
     }
     validate_registration_scope(conn, p.scope, p.session_id.as_deref()).await?;
     let host = &conn.host;
     let lua = host.lua();
+    let n = conn.next_id.get();
+    conn.next_id.set(n + 1);
+    let reg_id = format!("entry-renderer-{n}");
     let kind = p.kind.clone();
     let weak = Rc::downgrade(conn);
+    let cb_reg_id = reg_id.clone();
     let render_fn = lua
         .create_async_function(move |lua, (entry, opts): (Value, Option<Table>)| {
             let weak = weak.clone();
             let kind = kind.clone();
+            let cb_reg_id = cb_reg_id.clone();
             async move {
                 let expanded = opts.and_then(|t| t.get::<Option<bool>>("expanded").ok().flatten()).unwrap_or(false);
                 let entry_json = lua_to_json(&lua, entry).unwrap_or(J::Null);
-                let params =
-                    serde_json::to_value(proto::EntryRenderParams { kind: kind.clone(), entry: entry_json, expanded })
-                        .unwrap_or(J::Null);
-                invoke_render_callback(lua, weak, methods::ENTRY_RENDER, params, kind).await
+                let params = json!({ "kind": kind.clone(), "entry": entry_json, "expanded": expanded });
+                invoke_render_callback(lua, weak, cb_reg_id, "entry.render", params, kind).await
             }
         })
         .map_err(internal_err)?;
 
-    connection_call::<Value>(conn, "ui", "entry_renderer", (p.kind, render_fn)).await.map_err(internal_err)?;
-    Ok(())
+    let dispose: Value =
+        connection_call(conn, "ui", "entry_renderer", (p.kind, render_fn)).await.map_err(internal_err)?;
+    conn.host
+        .kernel
+        .insert_connection_registration(conn.ctx_id, Some(reg_id.clone()), dispose, None)
+        .map_err(super::services::error)?;
+    Ok(reg_id)
 }
 
 /// Register a Markdown transformer through the `ui` service, owned by the connection's fiber (CK-3).
@@ -106,9 +127,9 @@ pub(super) async fn register_markdown_transform(
                 if conn.closed.get() {
                     return Ok(Value::String(lua.create_string(&text)?));
                 }
-                if !conn.caps.borrow().renderers {
+                if !conn.caps.borrow().callbacks {
                     return Err(mlua::Error::runtime(
-                        "the RPC host does not handle markdown.transform_call callbacks (capabilities.renderers)",
+                        "the RPC host does not handle markdown.transform callbacks (capabilities.callbacks)",
                     ));
                 }
                 let mut params = json!({
@@ -132,17 +153,34 @@ pub(super) async fn register_markdown_transform(
                         params["timestamp"] = json!(ts);
                     }
                 }
-                let Some(v) = conn.call(methods::MARKDOWN_TRANSFORM_CALL, params).await else {
+                let session_id = super::services::open_session(&conn).await.map(|(sid, _)| sid);
+                let turn_id = conn.host.state().await.get("turn_id").and_then(J::as_str).map(str::to_string);
+                let cb_params = serde_json::to_value(proto::CallbackCallParams {
+                    registration_id: cb_id.clone(),
+                    callback: "markdown.transform".into(),
+                    session_id,
+                    turn_id,
+                    call_id: None,
+                    caller_id: None,
+                    arguments: params,
+                })
+                .unwrap_or(J::Null);
+                let Some(v) = conn.call(methods::CALLBACK_CALL, cb_params).await else {
                     return Err(mlua::Error::runtime(format!("host markdown transform `{cb_id}` did not respond")));
                 };
                 let r: proto::MarkdownTransformResult = serde_json::from_value(v).map_err(|e| {
-                    mlua::Error::runtime(format!("RPC host markdown.transform_call `{cb_id}` invalid result: {e}"))
+                    mlua::Error::runtime(format!("RPC host markdown.transform `{cb_id}` invalid result: {e}"))
                 })?;
                 Ok(Value::String(lua.create_string(&r.text)?))
             }
         })
         .map_err(internal_err)?;
 
-    connection_call::<Value>(conn, "ui", "markdown_transform", (xform_fn, opts_val)).await.map_err(internal_err)?;
+    let dispose: Value =
+        connection_call(conn, "ui", "markdown_transform", (xform_fn, opts_val)).await.map_err(internal_err)?;
+    conn.host
+        .kernel
+        .insert_connection_registration(conn.ctx_id, Some(id.clone()), dispose, None)
+        .map_err(super::services::error)?;
     Ok(id)
 }

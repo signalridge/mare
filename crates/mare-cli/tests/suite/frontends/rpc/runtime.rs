@@ -822,11 +822,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     assert!(init.get("error").is_none(), "{init}");
     assert!(rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null)).get("error").is_none());
 
-    let svc_res = rpc.call_raw(
-        "services.call",
-        json!({ "service": "secret_probe", "method": "raw", "arguments": { "msg": "rpc-leak" } }),
-        |_| panic!("unexpected callback"),
-    );
+    let svc_res = rpc.call_raw("secret_probe.raw", json!({ "msg": "rpc-leak" }), |_| panic!("unexpected callback"));
     if svc_res.get("error").is_some() {
         let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         let _ = rpc_child.wait();
@@ -995,30 +991,19 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
     let mut rpc = RpcClient::new(BufReader::new(rpc_child.stdout.take().unwrap()), rpc_child.stdin.take().unwrap());
     assert!(rpc.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null)).get("error").is_none());
 
-    let boom =
-        rpc.call_raw("services.call", json!({ "service": "err_probe", "method": "boom", "arguments": {} }), |_| {
-            json!(null)
-        });
+    let boom = rpc.call_raw("err_probe.boom", json!({}), |_| json!(null));
     let boom_str = boom.to_string();
     assert!(boom.get("error").is_some(), "expected error response: {boom}");
     assert!(!boom_str.contains(ERR_SEC), "RPC error leaked plaintext: {boom}");
     assert!(boom_str.contains("[[mare-value:"), "expected projection placeholder in RPC error: {boom}");
 
     let py = "import sys\nsys.stdout.write('marker-0123456789abcdef SPLIT_SEC_')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdout.write('RET_22 done\\n')\nsys.stdout.flush()\n";
-    let spawn_res = rpc.call_raw(
-        "services.call",
-        json!({ "service": "err_probe", "method": "spawn_split", "arguments": { "command": ["python3", "-c", py] } }),
-        |_| json!(null),
-    );
+    let spawn_res = rpc.call_raw("err_probe.spawn_split", json!({ "command": ["python3", "-c", py] }), |_| json!(null));
     assert!(spawn_res.get("error").is_none(), "{spawn_res}");
     let mut combined = String::new();
     let mut wrote = false;
     loop {
-        let ev = rpc.call_raw(
-            "services.call",
-            json!({ "service": "err_probe", "method": "next_split", "arguments": {} }),
-            |_| json!(null),
-        );
+        let ev = rpc.call_raw("err_probe.next_split", json!({}), |_| json!(null));
         assert!(ev.get("error").is_none(), "next_split failed: {ev}");
         let res = &ev["result"];
         if res["kind"] == "delta" {
@@ -1028,13 +1013,9 @@ fn core_projection_fallback_redacts_error_split_process_plain_text_and_resume_er
             combined.push_str(&decoded);
             if !wrote && combined.contains("marker-") {
                 let wr = rpc.call_raw(
-                    "services.call",
+                    "err_probe.write_split",
                     json!({
-                        "service": "err_probe",
-                        "method": "write_split",
-                        "arguments": {
-                            "data_base64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
-                        },
+                        "data_base64": base64::engine::general_purpose::STANDARD.encode(b"go\n"),
                     }),
                     |_| json!(null),
                 );
