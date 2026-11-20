@@ -68,12 +68,13 @@ return function(D)
 	local function ws_pool_key(ev, wire)
 		local prov_name = tostring(ev.provider or "")
 		local proxy_part = effective_proxy(ev.provider, ev.proxy, wire)
-		local cred_part = (type(ev.credential_id) == "string" and ev.credential_id ~= "") and ev.credential_id
-			or ("auth:" .. mare.crypto.sha256(tostring(wire.headers and wire.headers["authorization"] or "")))
+		local cred_part = (type(ev.credential_id) == "string" and ev.credential_id ~= "") and ev.credential_id or ""
+		local auth_part = "auth:" .. mare.crypto.sha256(tostring(wire.headers and wire.headers["authorization"] or ""))
 		return mare.json.encode_strict({
 			tostring(ev.session_id or ""),
 			prov_name,
 			cred_part,
+			auth_part,
 			proxy_part,
 			tostring(wire.url or ""),
 		})
@@ -213,6 +214,18 @@ return function(D)
 		local r, why = ws_response(ev)
 		if r then
 			return r
+		end
+		if type(why) == "string" and why:match("HTTP 401") then
+			return {
+				ok = false,
+				status = 401,
+				headers = {},
+				transport = "websocket",
+				text = function()
+					return why
+				end,
+				close = function() end,
+			}
 		end
 		-- can't connect / not supported: HTTP streaming for the rest of the session
 		-- (Codex responses_retry.rs falls back to HTTPS the same way)

@@ -525,6 +525,9 @@ function M.new_parser(sink, on_error, opts)
 		if type(d) ~= "table" then
 			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
 		end
+		if type(d.id) == "string" and d.id ~= "" and not P.record_id then
+			P.record_id = d.id
+		end
 		if d.error then
 			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
 			return true
@@ -617,8 +620,28 @@ function M.new_parser(sink, on_error, opts)
 					local src = (opts and opts.id_source) or M.id_source
 					if type(src) == "function" then
 						cur.id = src({ record_id = d.id, name = cur.name, index = tc.index, seq = missing_id_seq })
+					elseif P.record_id then
+						-- Deterministic across replays of the same response, <= 40 chars (Chat Completions limit)
+						local id
+						repeat
+							local seed = ("%s:%s:%s:%d"):format(
+								P.record_id,
+								tostring(cur.name or ""),
+								tostring(tc.index or ""),
+								missing_id_seq
+							)
+							id = "call_" .. mare.crypto.sha256(seed):sub(1, 32)
+							if P.by_id[id] then
+								missing_id_seq = missing_id_seq + 1
+							end
+						until not P.by_id[id]
+						cur.id = id
 					else
-						cur.id = "call_" .. mare.crypto.random_hex(8)
+						local id
+						repeat
+							id = "call_" .. mare.crypto.random_hex(8)
+						until not P.by_id[id]
+						cur.id = id
 					end
 					P.by_id[cur.id] = cur
 				end
@@ -1015,6 +1038,7 @@ return {
 			endpoints[name] = ep
 		end
 		local BUILTIN = { openai = true, ["opencode-go"] = true, anthropic = true, google = true, faux = true }
+		local from_config = {}
 		for name, pc in pairs(mare.config.providers or {}) do
 			if
 				type(pc) == "table"
@@ -1024,13 +1048,18 @@ return {
 				and (pc.wire_api == nil or pc.wire_api == "chat")
 			then
 				endpoints[name] = pc
+				from_config[name] = true
 			end
 		end
 
 		for name, ep in pairs(endpoints) do
 			local envs = ep.api_key_env and { ep.api_key_env } or {}
+			-- Config-defined `mare.config.providers` entries may carry secret specs (`{ cmd = ... }`,
+			-- `{ env = ... }`, `{ file = ... }`), so route them through `llm:api_key` / `D.credential_scope`.
+			local raw_key = not from_config[name] and type(ep.api_key) == "string" and ep.api_key ~= "" and ep.api_key
+				or nil
 			local function api_key()
-				return ep.api_key or llm:api_key(name, envs)
+				return raw_key or llm:api_key(name, envs)
 			end
 
 			local function endpoint(_req)
@@ -1212,7 +1241,7 @@ return {
 				-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters (OpenAI's limit)
 				tool_id_policy = { max = 40 },
 				is_configured = function()
-					return ep.no_key or ep.api_key ~= nil or llm:has_api_key(name, envs)
+					return ep.no_key or raw_key ~= nil or llm:has_api_key(name, envs)
 				end,
 				errors = {
 					codes = COMPAT_CODES,
@@ -1227,8 +1256,8 @@ return {
 						headers = { cfg = cfg.headers, ep = ep.headers },
 					}
 				end or nil,
-				catalog_scope = (ep.list_models ~= false and ep.api_key and ep.api_key ~= "") and function()
-					return "api_key:" .. mare.crypto.sha256(ep.api_key)
+				catalog_scope = (ep.list_models ~= false and raw_key ~= nil) and function()
+					return "api_key:" .. mare.crypto.sha256(raw_key)
 				end or nil,
 				-- model catalogue (SPEC §4): declarative GET {base}/models fetched via llm catalog.fetch
 				catalog = ep.list_models ~= false and function(for_fetch)

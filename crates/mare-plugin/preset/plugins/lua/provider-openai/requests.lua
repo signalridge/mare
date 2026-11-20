@@ -241,14 +241,22 @@ return function(D)
 			local o = oauth()
 			if o then
 				local a = fresh_oauth()
-				local cred_id = type(o) == "table" and (o.id or o.account_id or o.email) or nil
+				local cred_parts = {}
+				if type(a) == "table" then
+					for _, k in ipairs({ "id", "account_id", "email" }) do
+						if a[k] ~= nil and tostring(a[k]) ~= "" then
+							cred_parts[#cred_parts + 1] = tostring(a[k])
+						end
+					end
+				end
+				local cred_id = #cred_parts > 0 and table.concat(cred_parts, ":") or nil
 				return {
 					provider = "openai",
 					label = "OpenAI",
 					url = cfg.codex_base_url .. "/codex/responses",
 					auth = "bearer",
 					key = a.access,
-					credential_id = cred_id and ("oauth:" .. tostring(cred_id)) or nil,
+					credential_id = cred_id and ("oauth:" .. cred_id) or nil,
 					headers = merge_cfg_headers({
 						["chatgpt-account-id"] = a.account_id or "",
 						["openai-beta"] = "responses=experimental",

@@ -304,24 +304,6 @@ async fn tool_call_id_missing_id_is_deterministic_across_replays() {
         server.route("/google", vec![Resp::sse(google_rec_42.clone()), Resp::sse(google_rec_43), Resp::sse(google_rec_42)]);
 
         let h = provider_host(&mut env, &server, json!({})).await;
-        for name in ["provider-openai-compat", "provider-google"] {
-            let def = h.kernel.def(name).unwrap();
-            let m_tbl = def.table.get::<mlua::Table>("M").unwrap();
-            let det_fn = h
-                .lua()
-                .load(
-                    r#"return function(info)
-                        return ("%s:%s:%d"):format(
-                            tostring(info.record_id or "none"),
-                            tostring(info.name or "call"),
-                            tonumber(info.seq) or 0
-                        )
-                    end"#,
-                )
-                .eval::<mlua::Function>()
-                .unwrap();
-            m_tbl.set("id_source", det_fn).unwrap();
-        }
 
         let tool_ids = |msg: &Value| -> Vec<String> {
             msg["content"]

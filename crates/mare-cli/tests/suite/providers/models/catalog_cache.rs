@@ -1034,6 +1034,55 @@ return type(r.anthropic) == "number" and m ~= nil and m.listed == true
     .await
 }
 
+/// M10-S1 Must-Fix #3: custom compat `mare.config.providers` with `api_key = { cmd = ... }`
+/// must not crash `provider-openai-compat` startup (`sha256(table)`) and must not run `cmd` at startup.
+#[tokio::test]
+async fn s1_custom_compat_cmd_credential_does_not_crash_startup() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/vllm/models", vec![Resp::status(200, r#"{"data":[{"id":"llama-live","name":"Llama Live"}]}"#)]);
+        let run_flag = env.cwd.join("vllm-cmd-ran.txt");
+        let cmd_script = format!("printf '1' >> '{}'; printf 'sk-vllm-cmd-ok'", run_flag.display());
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "vllm": {
+                        "base_url": format!("{}/vllm", server.base),
+                        "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 },
+                        "models": [{ "id": "llama-seed", "name": "Llama Seed" }]
+                    }
+                },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 }
+                }
+            }),
+        )
+        .await;
+        assert!(h.kernel.problems().is_empty(), "startup plugin problems: {:?}", h.kernel.problems());
+        assert!(!run_flag.exists(), "compat custom cmd credential must not run at startup");
+        let seed_ok: bool = eval(&h, r#"return LLM:resolve("vllm/llama-seed") ~= nil"#).await;
+        assert!(seed_ok, "custom compat provider must register its models on startup");
+
+        let refreshed_ok: bool = eval(
+            &h,
+            r#"
+local r = LLM:refresh_catalog({ name = "vllm", force = true })
+local m = LLM:resolve("vllm/llama-live")
+return type(r.vllm) == "number" and m ~= nil and m.listed == true
+"#,
+        )
+        .await;
+        assert!(refreshed_ok, "explicit refresh on custom compat provider must resolve cmd key and list live model");
+        assert!(run_flag.exists(), "refresh_catalog should resolve key command");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// M10-S1: A child agent VM (`mare.mode == "child"`) reads cached catalogs on startup when
 /// resolved, never initiates network refresh calls (`refresh_catalog` / `refresh_models` / `ui/ready`),
 /// and never writes catalog files to disk.
