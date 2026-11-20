@@ -5,7 +5,7 @@ use crate::common::*;
 use serde_json::json;
 
 /// b1-1520 ADMIT #4: `agent.prompt` runs the turn (`finish_prompt`) in its own task. Aborting the
-/// waiting caller while the turn is parked inside an `agent/start` listener must not strand
+/// waiting caller while the turn is parked inside a `turn/started` listener must not strand
 /// `busy`: the turn still ends and the agent accepts the next prompt. Without the separate task
 /// the abort drops the turn mid-listener and `busy` stays true forever.
 /// Reference tests: Kimi packages/agent-core-v2/test/agent/loop/loop.test.ts:1551 (the waiter of
@@ -33,12 +33,12 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
         "#,
         )
         .await;
-        wait_until(10, "turn parked in agent/start", || {
+        wait_until(10, "turn parked in turn/started", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return ENTERED").await }
         })
         .await;
-        // The caller is gone before the turn leaves agent/start.
+        // The caller is gone before the turn leaves turn/started.
         exec(&h, "CALLER:abort(); pcall(CALLER.wait, CALLER)").await;
         assert!(eval::<bool>(&h, "return CALLER:done() and RES == nil").await, "caller must have been aborted");
         assert!(eval::<bool>(&h, "return A:busy()").await, "the turn is still owned while parked");
@@ -250,20 +250,18 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
     .unwrap();
     let faux = home.path().join("script.json");
     std::fs::write(&faux, json!([{ "text": "slow turn ".repeat(5000), "delay_ms": 20 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", faux)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    use super::agent_admission::{Inbox, KillOnDrop, TimedLines};
-    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
-    let mut rpc = RpcClient::new(std::io::BufReader::new(std::io::empty()), child.stdin.take().unwrap());
-    let mut child = KillOnDrop(Some(child));
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    use super::agent_admission::{Inbox, TimedLines};
+    let mut lines = TimedLines::spawn(child.0.stdout.take().unwrap());
+    let mut rpc = RpcClient::new(std::io::BufReader::new(std::io::empty()), child.0.stdin.take().unwrap());
     let mut inbox = Inbox::default();
     let mut call = |rpc: &mut RpcClient, method: &str, params: serde_json::Value| {
         let id = rpc.request(method, params);
@@ -284,5 +282,6 @@ fn rpc_prompt_queue_write_failure_is_masked_internal() {
     assert!(!whole.contains("SECRET-MARKER") && !whole.contains("/secret/"), "{whole}");
     call(&mut rpc, "abort", json!({}));
     call(&mut rpc, "shutdown", json!({}));
-    child.exit_ok(std::time::Duration::from_secs(30));
+    let status = child.wait_timeout(std::time::Duration::from_secs(30));
+    assert!(status.success(), "child failed: {status}");
 }

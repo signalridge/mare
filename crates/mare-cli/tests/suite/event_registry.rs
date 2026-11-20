@@ -7,6 +7,7 @@
 //! - Dynamic emit sites are enumerated explicitly with reasons.
 //! - Generated `docs/{en,ja,zh}/reference/events.md` documents every registered public event.
 
+use crate::common::ChildCommandExt;
 use mare_protocol::event_registry::PROTOCOL_EVENTS;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -725,7 +726,7 @@ fn contract_events_luals_components_and_live_events_list() {
     assert_ne!(a, b, "C6: changing contract event payload must change generated LuaLS");
 
     // 3. `mare rpc schema` includes `events` section.
-    let schema_out = crate::common::mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    let schema_out = crate::common::mare_cmd().args(["rpc", "schema"]).run_output();
     assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
     let schema: serde_json::Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     let schema_events = schema["events"].as_object().expect("schema must contain top-level `events`");
@@ -894,8 +895,7 @@ fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let catalog = mare_protocol::schema();

@@ -2,7 +2,6 @@
 //! RPC `session.record`/`session.records`, and explicit `termination_reason` parity.
 use crate::common::*;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 
 fn msg(id: &str, parent: Option<&str>, role: &str, text: &str) -> Value {
@@ -136,71 +135,50 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "rpc ok" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut w = child.stdin.take().unwrap();
-    let mut r = BufReader::new(child.stdout.take().unwrap());
-    let mut id = 0;
-    let mut notifications = Vec::new();
-    let mut request = |method: &str, params: Value, notes: &mut Vec<Value>| {
-        id += 1;
-        writeln!(w, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
-        loop {
-            let mut line = String::new();
-            assert!(r.read_line(&mut line).unwrap() > 0);
-            let value: Value = serde_json::from_str(&line).unwrap();
-            if value["id"] == id {
-                break value;
-            }
-            notes.push(value);
-        }
-    };
-    let init = request("initialize", json!({ "protocolVersion": "3.0" }), &mut notifications);
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     assert!(methods.contains(&json!("session.add_record")), "{init}");
     assert!(methods.contains(&json!("session.list_records")), "{init}");
 
-    let session = request("session.create", json!({}), &mut notifications)["result"].clone();
+    let session = rpc.call_raw("session.create", json!({}), |_| json!(null))["result"].clone();
     assert!(session.get("generation").is_none(), "{session}");
     let s1_id = session["session_id"].as_str().unwrap().to_owned();
     let owner = json!({"kind": "probe", "session_id": s1_id});
     let mut write = owner.clone();
     write["data"] = json!({"revision": 1});
     write["sync"] = json!(true);
-    let result = request("session.add_record", write.clone(), &mut notifications);
+    let result = rpc.call_raw("session.add_record", write.clone(), |_| json!(null));
     assert_eq!(result["result"]["durable"], true, "{result}");
-    let read = request("session.list_records", owner.clone(), &mut notifications);
+    let read = rpc.call_raw("session.list_records", owner.clone(), |_| json!(null));
     assert_eq!(read["result"]["data"][0]["revision"], 1, "{read}");
     for reserved in ["permission/preset", "sandbox/mode", "agent/queue", "session/transition-initial"] {
         let mut forged = owner.clone();
         forged["kind"] = json!(reserved);
         forged["data"] = json!({"preset": "full-access"});
-        let resp = request("session.add_record", forged, &mut notifications);
+        let resp = rpc.call_raw("session.add_record", forged, |_| json!(null));
         assert!(resp.get("error").is_some(), "RPC session.add_record must reject reserved kind {reserved}: {resp}");
     }
-    let _s2 = request("session.create", json!({}), &mut notifications);
-    assert_eq!(request("session.add_record", write, &mut notifications)["error"]["data"]["code"], "unknown_session");
-    assert_eq!(request("session.list_records", owner, &mut notifications)["error"]["data"]["code"], "unknown_session");
+    let _s2 = rpc.call_raw("session.create", json!({}), |_| json!(null));
+    assert_eq!(rpc.call_raw("session.add_record", write, |_| json!(null))["error"]["data"]["code"], "unknown_session");
+    assert_eq!(
+        rpc.call_raw("session.list_records", owner, |_| json!(null))["error"]["data"]["code"],
+        "unknown_session"
+    );
 
-    let prompt_res = request("prompt", json!({ "text": "hello", "wait": true }), &mut notifications);
-    assert_eq!(prompt_res["result"]["result"]["termination_reason"], "completed", "{prompt_res}");
-    let end = notifications
-        .iter()
-        .find(|n| n["method"] == "event" && n["params"]["type"] == "turn/completed")
-        .expect("missing turn/completed notification");
-    assert_eq!(end["params"]["data"]["termination_reason"], "completed", "{end}");
-    mare_protocol::events::validate_protocol("turn/completed", &end["params"]["data"]).unwrap();
+    let prompt_res = rpc.call_raw("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
+    assert_eq!(prompt_res["result"]["termination_reason"], "completed", "{prompt_res}");
+    let end = rpc.wait_event("turn/completed");
+    assert_eq!(end["data"]["termination_reason"], "completed", "{end}");
+    mare_protocol::events::validate_protocol("turn/completed", &end["data"]).unwrap();
 
-    request("shutdown", json!({}), &mut notifications);
-    assert!(child.wait().unwrap().success());
+    rpc.shutdown_and_wait();
 }
 
 #[tokio::test]
@@ -300,8 +278,7 @@ fn headless_settled_carries_structured_termination_reason() {
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(home.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         assert_eq!(out.status.code(), Some(expected_code), "{}", String::from_utf8_lossy(&out.stderr));
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();

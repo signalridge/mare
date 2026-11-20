@@ -464,7 +464,7 @@ fn multi_session_subscription_and_replace_keep_sessions_isolated() {
     assert!(t2.iter().all(|(_, v)| v["params"]["session_id"] == s2_id));
 
     // Switch back to s1 with `subscribe: false`: s1's own narrow `["turn/completed"]` cursor must remain intact
-    // (unaffected by subscribing to s2) and emit only `agent/end` for turn 3.
+    // (unaffected by subscribing to s2) and emit only `turn/completed` for turn 3.
     let res_s1 = rpc.call("session.load", json!({ "session_id": s1_id, "subscribe": false }));
     assert!(res_s1.get("error").is_none(), "{res_s1}");
     assert!(rpc.call("prompt", json!({ "text": "three", "wait": true })).get("error").is_none());
@@ -718,7 +718,7 @@ fn rpc_narrow_include_then_widen_and_inflight_concurrent_replay() {
         mid_raw_all.push(raw);
     }
     // Live peer received turns 1, 2, and 3 (plus interleaved status/changed) up to turn 3's
-    // `agent/end`; mid-turn replay->live peer must match byte-for-byte.
+    // `turn/completed`; mid-turn replay->live peer must match byte-for-byte.
     let mut live_raw_all = Vec::new();
     let mut agent_ends = 0;
     while agent_ends < 3 {
@@ -822,7 +822,7 @@ fn a_reconnecting_client_rebuilds_the_same_prefix_as_a_live_client() {
         .collect();
     assert_eq!(msg_texts, vec!["one", "one", "two", "two"], "cut entries must match pre-turn-3 prefix: {entries:?}");
 
-    // Drain post-S turn-3 events until agent/end -> strictly contiguous starting at snap_seq + 1.
+    // Drain post-S turn-3 events until `turn/completed` -> strictly contiguous starting at snap_seq + 1.
     while !buffered.iter().any(|v| v["method"] == "event" && v["params"]["type"] == "turn/completed") {
         let mut l = String::new();
         assert!(rc_r.read_line(&mut l).unwrap() > 0);

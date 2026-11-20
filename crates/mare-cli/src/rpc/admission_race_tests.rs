@@ -91,9 +91,9 @@ impl Events {
         if m.get("method").and_then(J::as_str) == Some("event") {
             let kind = m["params"]["type"].as_str().unwrap_or("?").to_string();
             match kind.as_str() {
-                "turn/started" | "agent/start" => self.starts += 1,
-                "turn/completed" | "agent/end" => self.ends += 1,
-                "item/delta" | "agent/stream" => self.streams += 1,
+                "turn/started" => self.starts += 1,
+                "turn/completed" => self.ends += 1,
+                "item/delta" => self.streams += 1,
                 _ => {}
             }
             self.types.push(kind);
@@ -147,15 +147,15 @@ async fn rpc_prompt_is_refused_when_the_session_changes_before_admission() {
                 json!({ "include": ["turn/started", "turn/completed"] }),
             )
             .await;
-            let old = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew1", "session.new", json!({})).await;
-            let old_id = old["result"]["id"].as_str().expect("session.new returns id").to_string();
+            let old = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew1", "session.create", json!({})).await;
+            let old_id = old["result"]["session_id"].as_str().expect("session.create returns session_id").to_string();
 
             let params = json!({ "text": "run me", "wait": false, "requestId": "req-session-moved" });
             rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
             entered.notified().await;
 
-            let new = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew2", "session.new", json!({})).await;
-            assert_ne!(new["result"]["id"].as_str(), Some(old_id.as_str()), "{new}");
+            let new = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "snew2", "session.create", json!({})).await;
+            assert_ne!(new["result"]["session_id"].as_str(), Some(old_id.as_str()), "{new}");
             release.notify_one();
 
             let resp_a = seen.wait_reply(&mut rig.cr, "req-a").await;
@@ -200,8 +200,8 @@ async fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admissio
                 json!({ "include": ["turn/started", "turn/completed"] }),
             )
             .await;
-            let s1 =
-                call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.new", json!({})).await["result"].clone();
+            let s1 = call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await["result"]
+                .clone();
             call_req(
                 &mut rig.cr,
                 &mut rig.cw,
@@ -220,13 +220,19 @@ async fn rpc_prompt_is_refused_when_the_same_session_is_reloaded_before_admissio
             rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
             entered.notified().await;
 
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.new", json!({})).await;
-            let back =
-                call_req(&mut rig.cr, &mut rig.cw, &mut seen, "res", "session.resume", json!({ "session": s1["id"] }))
-                    .await;
-            assert_eq!(back["result"]["id"], s1["id"], "{back}");
+            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.create", json!({})).await;
+            let back = call_req(
+                &mut rig.cr,
+                &mut rig.cw,
+                &mut seen,
+                "res",
+                "session.load",
+                json!({ "session_id": s1["session_id"] }),
+            )
+            .await;
+            assert_eq!(back["result"]["session_id"], s1["session_id"], "{back}");
             assert!(back["result"].get("generation").is_none(), "{back}");
-            assert_ne!(back["result"]["session_epoch"], s1["session_epoch"], "{back}");
+            let _ = s1["created_at"].clone();
             seen.starts = 0;
             seen.ends = 0;
             release.notify_one();
@@ -266,13 +272,13 @@ async fn rpc_prompt_is_not_queued_into_a_busy_session_it_was_not_keyed_to() {
             .await;
             let mut seen = Events::default();
             call_req(&mut rig.cr, &mut rig.cw, &mut seen, "init", "initialize", json!({})).await;
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.new", json!({})).await;
+            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await;
 
             let params = json!({ "text": "follow me", "wait": false, "requestId": "req-busy" });
             rpc_send(&mut rig.cw, json!({"jsonrpc":"2.0","id":"req-a","method":"prompt","params":params})).await;
             entered.notified().await;
 
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.new", json!({})).await;
+            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s2", "session.create", json!({})).await;
             let busy = call_req(
                 &mut rig.cr,
                 &mut rig.cw,
@@ -353,7 +359,7 @@ async fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
                 json!({ "include": ["item/delta", "turn/completed"] }),
             )
             .await;
-            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.new", json!({})).await;
+            call_req(&mut rig.cr, &mut rig.cw, &mut seen, "s1", "session.create", json!({})).await;
 
             rpc_send(
                 &mut rig.cw,

@@ -63,7 +63,7 @@ fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
     for (k, v) in envs {
         c.env(k, v);
     }
-    let out = c.output().unwrap();
+    let out = c.run_output();
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
@@ -563,11 +563,11 @@ fn concurrent_auth_writes_from_two_processes_keep_both() {
         let mut c = mare_cmd();
         c.arg("doctor").env("MARE_HOME", home.path()).env("WRITER", who).current_dir(home.path());
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        c.spawn().unwrap()
+        ChildGroup::spawn(&mut c).unwrap()
     };
-    let (mut a, mut b) = (spawn("a"), spawn("b"));
-    a.wait().unwrap();
-    b.wait().unwrap();
+    let (a, b) = (spawn("a"), spawn("b"));
+    let _ = wait_output_timeout(a, DEFAULT_CMD_TIMEOUT);
+    let _ = wait_output_timeout(b, DEFAULT_CMD_TIMEOUT);
     let auth: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(home.path().join("config/auth.json")).unwrap()).unwrap();
     let keys = auth.as_object().unwrap();

@@ -23,8 +23,7 @@ fn headless_plain_save_failure_outputs_final_answer_quarantines_warns_and_exits_
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -72,8 +71,7 @@ fn headless_json_save_failure_emits_settled_text_reason_save_failed_and_quaranti
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -131,8 +129,7 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -215,8 +212,7 @@ fn save_failure_does_not_override_max_turns_and_still_warns() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -265,8 +261,7 @@ fn structured_output_preserved_on_save_failed() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -336,8 +331,7 @@ fn quarantine_rejects_symlink_outside_state_dir() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -727,8 +721,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(base.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
     assert_eq!(out1.status.code(), Some(5), "stderr:\n{stderr1}");
     assert!(stderr1.contains("quarantine failed:"), "expected quarantine failure in stderr:\n{stderr1}");
@@ -748,8 +741,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(base.path())
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let stderr2 = String::from_utf8_lossy(&out2.stderr);
         assert_eq!(out2.status.code(), Some(5), "stderr:\n{stderr2}");
         assert!(stderr2.contains("quarantine failed:"), "expected quarantine failure for /dev/shm:\n{stderr2}");
@@ -768,8 +760,7 @@ fn quarantine_rejects_symlinks_when_mare_home_is_symlink_alias() {
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(base.path())
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stderr3 = String::from_utf8_lossy(&out3.stderr);
     assert_eq!(out3.status.code(), Some(5), "stderr:\n{stderr3}");
     assert!(stderr3.contains("quarantined at "), "expected quarantine success:\n{stderr3}");

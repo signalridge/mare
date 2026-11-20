@@ -84,7 +84,7 @@ fn a_client_finds_the_random_pipe_through_the_endpoint_file() {
     assert_ne!(name, mare_binding::platform::pipe_name(&s.sock), "derived from the path");
     assert!(mare_binding::platform::pipe::lock_path(&s.sock).exists());
     let info = peer_info_via_mare_client(&s.sock);
-    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    assert_eq!(info["result"]["pid"], s.pid(), "{info}");
     s.shutdown();
 }
 
@@ -105,7 +105,7 @@ fn a_squatted_pipe_name_does_not_keep_the_session_from_listening() {
     let name = std::fs::read_to_string(&s.sock).unwrap();
     assert!(name.starts_with(r"\\.\pipe\mare-") && name != squatted, "{name}");
     let info = peer_info_via_mare_client(&s.sock);
-    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    assert_eq!(info["result"]["pid"], s.pid(), "{info}");
     s.shutdown();
     drop(squat);
 }
@@ -139,7 +139,7 @@ fn peer_gets_only_the_default_methods() {
     let info = c.call_raw("peer.info", json!({}), |_| json!(null));
     let allowed: Vec<&str> = info["result"]["allowed"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(allowed.contains(&"peer.message") && !allowed.contains(&"prompt"), "{info}");
-    assert_eq!(info["result"]["pid"], s.child.id());
+    assert_eq!(info["result"]["pid"], s.pid());
     let st = c.call_raw("status.get", json!({}), |_| json!(null));
     assert!(st["result"]["state"].is_string(), "{st}");
     s.shutdown();

@@ -686,16 +686,15 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
         let env = TestEnv::new().await;
         let slow = env.cwd.join("slow.json");
         std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .args(["--yolo", "--model", "faux/echo", "-p", "go"])
+        let mut cmd = mare_cmd();
+        cmd.args(["--yolo", "--model", "faux/echo", "-p", "go"])
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &slow)
             .current_dir(&env.cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::null());
+        let mut child = ChildGroup::spawn(&mut cmd).unwrap();
         // wait until the request marker is on disk and the crash guard marks it in flight
         let guard = env.home.path().join("state/crash-guard.json");
         let t0 = std::time::Instant::now();
@@ -705,14 +704,13 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
             {
                 break g[i + 5..].split('"').next().unwrap().to_string();
             }
-            assert!(child.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
+            assert!(child.0.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
             // a ceiling only (a debug build starting under a loaded machine takes tens of seconds);
             // the marker is the condition
             assert!(t0.elapsed() < std::time::Duration::from_secs(100), "the request never got in flight");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        child.kill().unwrap(); // SIGKILL mid-request: no cleanup
-        child.wait().unwrap();
+        drop(child); // SIGKILL mid-request: no cleanup
 
         let h = env.host().faux(json!([{ "text": "recovered" }])).resume().build().await;
         expose(&h);

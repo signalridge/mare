@@ -321,8 +321,7 @@ fn a_replaced_system_prompt_is_announced_once_on_stderr() {
             .env("HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     assert!(!run().contains("system prompt replaced"), "no SYSTEM.md, no notice");

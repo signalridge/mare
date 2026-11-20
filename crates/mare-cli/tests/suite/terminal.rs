@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use serde_json::{Value as J, json};
@@ -260,18 +259,14 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
 
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
@@ -392,9 +387,7 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
     assert!(pid_alive(pid3));
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);
-    drop(rpc);
-    let status = child.wait().unwrap();
-    assert!(status.success(), "{status:?}");
+    rpc.wait_exit();
     assert!(!pid_alive(pid2));
     assert!(!pid_alive(pid3), "RPC shutdown/disconnect must stop owner-bound terminal processes");
 }
@@ -406,18 +399,14 @@ fn rpc_terminal_disconnect_closes_pty_without_orphan_process() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
 
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -433,9 +422,7 @@ fn rpc_terminal_disconnect_closes_pty_without_orphan_process() {
     assert!(pid_alive(pid), "opened PTY process must be alive");
 
     // Disconnect immediately via stdin EOF without calling terminal.close or shutdown.
-    drop(rpc);
-    let status = child.wait().unwrap();
-    assert!(status.success(), "{status:?}");
+    rpc.wait_exit();
     assert!(!pid_alive(pid), "PTY process must be closed when connection disconnects without leaving an orphan");
 }
 
@@ -508,18 +495,14 @@ fn rpc_terminal_truncates_output_by_max_bytes() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
 
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -588,8 +571,7 @@ fn rpc_terminal_truncates_output_by_max_bytes() {
 
     let _ = rpc.call_raw("terminal.close", json!({ "session_id": session_id, "terminal_id": tid2 }), |_| J::Null);
     let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
@@ -599,18 +581,14 @@ fn rpc_terminal_defaults_max_bytes_to_262144_without_param() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
 
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -683,8 +661,7 @@ fn rpc_terminal_defaults_max_bytes_to_262144_without_param() {
 
     let _ = rpc.call_raw("terminal.close", json!({ "session_id": session_id, "terminal_id": tid2 }), |_| J::Null);
     let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]
@@ -752,18 +729,14 @@ fn rpc_terminal_rejects_negative_and_out_of_range_params_with_invalid_arguments(
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
 
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| J::Null);
     let session_id = init["result"]["session_id"].as_str().unwrap().to_string();
 
@@ -836,8 +809,7 @@ fn rpc_terminal_rejects_negative_and_out_of_range_params_with_invalid_arguments(
     assert_eq!(closed["result"]["status"], "cancelled", "{closed}");
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);
-    drop(rpc);
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[test]

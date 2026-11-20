@@ -218,8 +218,7 @@ mare.plugin("provider-openai", {{
         .current_dir(work.path())
         .args(["login", "openai", "--device-auth"])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let login_out = String::from_utf8_lossy(&login.stdout);
     let login_err = String::from_utf8_lossy(&login.stderr);
     assert!(login.status.success(), "mare login failed:\n{login_err}\n{login_out}");
@@ -231,8 +230,7 @@ mare.plugin("provider-openai", {{
         .current_dir(work.path())
         .args(["login", "status"])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(
         status.status.success() && status_out.contains("openai: ChatGPT ("),
@@ -252,8 +250,7 @@ mare.plugin("provider-openai", {{
         .current_dir(work.path())
         .args(["-p", "--json", "--model", "openai/gpt-6.1-terra", "--set", "plugins.onboarding.extras=false", "hi"])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(
         refreshed_run.status.success(),
         "mare -p failed during auto-refresh:\n{}\n{}",
@@ -290,8 +287,7 @@ mare.plugin("provider-openai", {{
             "Reply with only: AUTH_ISOLATION_OK",
         ])
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     assert!(
         live_out.status.success(),
         "opencode-go live check failed:\n{}",

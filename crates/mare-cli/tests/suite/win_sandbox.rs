@@ -410,8 +410,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
             .env("TMP", &temp)
             .current_dir(&ws)
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         (o.status.code().unwrap_or(-1), text)
     };
@@ -420,7 +419,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     // The enhanced helper cannot start in an SSH/service window station. Verify the
     // explicit pre-launch refusal for both transports; this does not exercise enhanced
     // confinement and must never satisfy the dedicated interactive-session CI step.
-    let status = mare_cmd().args(["sandbox", "status", "--require-full"]).output().unwrap();
+    let status = mare_cmd().args(["sandbox", "status", "--require-full"]).run_output();
     let status_text = format!("{}{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
     // Run the production binary's gate: this test harness has a different executable hash.
     // A passed self-test still cannot satisfy --require-full while per-call network is partial.

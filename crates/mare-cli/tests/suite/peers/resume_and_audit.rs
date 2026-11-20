@@ -164,7 +164,7 @@ fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
         }
     "#;
     let mut s = session_env(json!([]), "", true, &[], &[("poison_on_ready.lua", poison)]);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
@@ -215,7 +215,7 @@ fn primary_and_readonly_peer_audits_never_expose_rewrite_only_execution_data() {
         &[],
         true,
     );
-    let _wd = watchdog(session.child.id(), 45);
+    let _wd = watchdog(session.pid(), 45);
     let mut peer = session.peer();
     peer.call_raw("events.subscribe",json!({"include":["tool/before","tool/approval","approval/requested","approval/resolved","item/started","item/completed"]}),|_|json!(null));
     let id = session.primary.request("prompt", json!({"text":"go","wait":true}));
@@ -300,7 +300,7 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
         ctx.policy:voter("session/commit-ready", function() return { decision = "deny", reason = "refused by test" } end)
     end }"#;
     let mut s = session_env(json!([]), "", true, &[], &[("refuse-follow-up.lua", refuse)]);
-    let _wd = watchdog(s.child.id(), 60);
+    let _wd = watchdog(s.pid(), 60);
     let status = deliver_confirmed(&mut s, "queue this", true);
     assert_eq!(status["status"], "rejected", "{status}");
     // the refusal's own text stays in the log: an internal delivery failure reaches the sender
@@ -312,7 +312,7 @@ fn an_inbound_message_the_agent_refuses_is_not_reported_delivered() {
 #[test]
 fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
     let mut s = session_ui(json!([{ "text": "ok" }, { "text": "ok" }]), "", true);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut c = s.peer();
     for queue_only in [false, true] {
         let mut msg = message("trusted-admin");
@@ -371,7 +371,7 @@ fn inbound_message_across_session_switch_is_discarded_and_not_delivered() {
 #[test]
 fn events_list_peer_requires_grant_and_matches_primary() {
     let denied_session = session(json!([]), "");
-    let _wd = watchdog(denied_session.child.id(), 45);
+    let _wd = watchdog(denied_session.pid(), 45);
     let mut ungranted_peer = denied_session.peer();
     let denied = ungranted_peer.request("events.list", json!({}));
     let denied_msg = loop {
@@ -385,7 +385,7 @@ fn events_list_peer_requires_grant_and_matches_primary() {
     denied_session.shutdown();
 
     let mut allowed_session = session(json!([]), "allow = { 'events.list' }");
-    let _wd2 = watchdog(allowed_session.child.id(), 45);
+    let _wd2 = watchdog(allowed_session.pid(), 45);
     let primary_list = allowed_session.primary.call_raw("events.list", json!({}), |_| json!(null));
     assert!(primary_list.get("error").is_none(), "{primary_list}");
     let mut peer = allowed_session.peer();
@@ -399,7 +399,7 @@ fn events_list_peer_requires_grant_and_matches_primary() {
 #[test]
 fn peer_session_list_and_primary_session_mutations() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let p_res = s.primary.call_raw("prompt", json!({ "text": "hello-peer", "wait": true }), |_| json!(null));
     assert!(p_res.get("error").is_none(), "{p_res}");
 
@@ -448,7 +448,7 @@ fn peer_session_list_and_primary_session_mutations() {
 #[test]
 fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     let mut s = session_persisted(json!([]), r#"allow = { "session.*" }"#);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let p_res = s.primary.call_raw("prompt", json!({ "text": "host-proj", "wait": true }), |_| json!(null));
     assert!(p_res.get("error").is_none(), "{p_res}");
 
@@ -458,18 +458,14 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     let other_dir = dunce::canonicalize(&other_dir).unwrap();
     let other_faux = s._home.path().join("other-faux.json");
     std::fs::write(&other_faux, "[]").unwrap();
-    let mut other_child = mare_cmd()
+    let mut other_cmd = mare_cmd();
+    other_cmd
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", s._home.path())
         .env("MARE_FAUX_SCRIPT", &other_faux)
         .current_dir(&other_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut other_rpc =
-        RpcClient::new(BufReader::new(other_child.stdout.take().unwrap()), other_child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut other_rpc = RpcClient::spawn_cmd(&mut other_cmd);
     assert!(other_rpc.call_raw("initialize", json!({}), |_| json!(null)).get("error").is_none());
     assert!(
         other_rpc
@@ -479,9 +475,7 @@ fn peer_session_list_is_scoped_to_current_project_and_rejects_escape() {
     );
     let other_listed = other_rpc.call_raw("session.list", json!({}), |_| json!(null));
     let other_sid = other_listed["result"]["data"][0]["session_id"].as_str().unwrap().to_string();
-    let _ = other_rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    drop(other_rpc);
-    assert!(other_child.wait().unwrap().success());
+    other_rpc.shutdown_and_wait();
 
     let primary_all = s.primary.call_raw("session.list", json!({ "all": true }), |_| json!(null));
     let all_rows = primary_all["result"]["data"].as_array().unwrap();
@@ -605,7 +599,7 @@ return {
         { "text": "unreachable" }
     ]);
     let mut s = session_env_args(script, "", true, &[], &[("rpc_poison_trigger.lua", poison_plugin)], false, false);
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
 
     let ok_turn = s.primary.call_raw("prompt", json!({ "text": "hello healthy", "wait": true }), |_| json!(null));
     assert!(ok_turn.get("error").is_none(), "{ok_turn}");

@@ -3,15 +3,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{ensure_test_offline, mare_bin};
+use super::{ChildGroup, ensure_test_offline, mare_bin};
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+const RPC_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Bound messages retained while a test waits for something else, as in the admission inbox.
 pub const RPC_MAX_KEPT: usize = 100_000;
@@ -200,7 +200,7 @@ fn parse_rpc_line(line: &str, enforce_jsonrpc: bool) -> Value {
 /// Unified JSON-RPC 2.0 test client supporting subprocesses, raw streams (sync or threaded with
 /// real deadlines), auto-dispatched handlers, and raw envelope/buffer inspection.
 pub struct RpcClient {
-    pub child: Option<Child>,
+    pub child: Option<ChildGroup>,
     reader: WireReader,
     writer: Option<Box<dyn Write + Send>>,
     enforce_jsonrpc: bool,
@@ -222,7 +222,7 @@ pub struct RpcClient {
 
 impl RpcClient {
     fn with_transport(
-        child: Option<Child>,
+        child: Option<ChildGroup>,
         reader: WireReader,
         writer: Box<dyn Write + Send>,
         enforce_jsonrpc: bool,
@@ -269,7 +269,7 @@ impl RpcClient {
     pub fn spawn_with_env_removed(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path, removed: &[&str]) -> Self {
         ensure_test_offline();
         let mut cmd = Command::new(mare_bin());
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).current_dir(cwd);
+        cmd.args(args).current_dir(cwd);
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -279,12 +279,22 @@ impl RpcClient {
         if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
             cmd.env("MARE_TEST_OFFLINE", "1");
         }
-        Self::from_child(cmd.spawn().expect("spawn mare --rpc"))
+        Self::spawn_cmd(&mut cmd)
     }
 
-    pub fn from_child(mut child: Child) -> Self {
-        let stdin = child.stdin.take().expect("take stdin");
-        let stdout = child.stdout.take().expect("take stdout");
+    /// Spawn `cmd` in an isolated [`ChildGroup`] with piped stdin/stdout and a timed reader.
+    pub fn spawn_cmd(cmd: &mut Command) -> Self {
+        ensure_test_offline();
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            cmd.env("MARE_TEST_OFFLINE", "1");
+        }
+        Self::from_child(ChildGroup::spawn(cmd).expect("spawn child process"))
+    }
+
+    pub fn from_child(mut child: ChildGroup) -> Self {
+        let stdin = child.0.stdin.take().expect("take stdin");
+        let stdout = child.0.stdout.take().expect("take stdout");
         Self::with_transport(Some(child), WireReader::Threaded(spawn_line_reader(stdout)), Box::new(stdin), true)
     }
 
@@ -433,13 +443,44 @@ impl RpcClient {
         self.writer.take();
         let mut kept = std::mem::take(&mut self.kept);
         let mut reader = std::mem::replace(&mut self.reader, WireReader::Closed);
+        let _child = self.child.take();
         let enforce = self.enforce_jsonrpc;
         std::iter::from_fn(move || {
+            let _keep_alive = &_child;
             if let Some(msg) = kept.pop() {
                 return Some(msg);
             }
             reader.read_optional(enforce).unwrap()
         })
+    }
+
+    /// Close writer, drain remaining wire messages up to [`RPC_TIMEOUT`], and verify clean child exit.
+    pub fn drain_and_wait(mut self) -> Vec<Value> {
+        self.writer.take();
+        let mut out = Vec::new();
+        while let Some(msg) = self.kept.pop() {
+            out.push(msg);
+        }
+        let deadline = Instant::now() + RPC_TIMEOUT;
+        loop {
+            match &self.reader {
+                WireReader::Threaded(_) => match self.read_stream_deadline(deadline) {
+                    Ok(msg) => out.push(msg),
+                    Err(e) if e == "connection closed (EOF)" => break,
+                    Err(e) => {
+                        self.kill_and_wait();
+                        panic!("drain_and_wait failed: {e}");
+                    }
+                },
+                WireReader::Sync(_) => match self.reader.read_optional(self.enforce_jsonrpc).unwrap() {
+                    Some(msg) => out.push(msg),
+                    None => break,
+                },
+                WireReader::Closed => break,
+            }
+        }
+        self.wait_exit();
+        out
     }
 
     pub fn dispatch(&mut self, msg: Value) -> Option<Value> {
@@ -673,18 +714,19 @@ impl RpcClient {
         self.wait_timeout_inner(id, timeout, None)
     }
 
-    /// Close stdin and wait up to 20s for the process to exit cleanly with status 0.
-    pub fn wait_exit(&mut self) {
+    /// Close stdin and wait up to [`RPC_TIMEOUT`] for the process to exit, returning its status.
+    pub fn wait_exit_status(&mut self) -> Option<std::process::ExitStatus> {
         self.writer.take();
         let deadline = Instant::now() + RPC_TIMEOUT;
-        let Some(child) = self.child.as_mut() else {
-            return;
-        };
         loop {
-            match child.try_wait().expect("try_wait mare --rpc") {
+            let status = {
+                let child = self.child.as_mut()?;
+                child.0.try_wait().expect("try_wait child process")
+            };
+            match status {
                 Some(status) => {
-                    assert!(status.success(), "mare exited with {status}");
-                    return;
+                    drop(self.child.take());
+                    return Some(status);
                 }
                 None if Instant::now() < deadline => {
                     // sleep-ok: bounded poll waiting for child exit after RPC shutdown
@@ -698,18 +740,22 @@ impl RpcClient {
         }
     }
 
-    /// Send `shutdown`, close stdin, and wait up to 20s for exit status 0.
+    /// Close stdin and wait up to [`RPC_TIMEOUT`] for the process to exit cleanly with status 0.
+    pub fn wait_exit(&mut self) {
+        if let Some(status) = self.wait_exit_status() {
+            assert!(status.success(), "mare exited with {status}");
+        }
+    }
+
+    /// Send `shutdown`, close stdin, and wait up to [`RPC_TIMEOUT`] for exit status 0.
     pub fn shutdown_and_wait(&mut self) {
         self.call("shutdown", json!({}));
         self.wait_exit();
     }
 
-    /// Close stdin/stdout and kill the process (for crash-recovery and timeout cleanup).
+    /// Close stdin/stdout and kill the process tree (for crash-recovery and timeout cleanup).
     pub fn kill_and_wait(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(self.child.take());
         self.writer.take();
         self.reader = WireReader::Closed;
     }
@@ -717,12 +763,7 @@ impl RpcClient {
 
 impl Drop for RpcClient {
     fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut()
-            && let Ok(None) = child.try_wait()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(self.child.take());
     }
 }
 
@@ -865,8 +906,9 @@ mod tests {
         let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"started":true}}"#;
         let (first, second) = if event_first { (event, reply) } else { (reply, event) };
         let script = format!("IFS= read -r request; printf '%s\\n' '{first}' '{second}'");
-        let child =
-            Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let child = ChildGroup::spawn(&mut cmd).unwrap();
         let mut client = RpcClient::from_child(child);
         assert_eq!(client.call("prompt", json!({}))["started"], true);
         assert_eq!(client.wait_event("item/started")["type"], "item/started");

@@ -233,7 +233,12 @@ async fn subscribe_cursor_handles_evicted_boundary_and_cross_session_tail() {
 
     // Evict all remaining s1 entries while `evicted` still anchors `epoch` as an alive cursor.
     for n in 7..=9 {
-        log.admit_json("agent/turn-end", serde_json::json!({"n": n})).await.unwrap();
+        log.admit_json(
+            "step/completed",
+            serde_json::json!({"turn_id": "t1", "step_id": format!("s{n}"), "status": "completed", "n": n}),
+        )
+        .await
+        .unwrap();
     }
     assert!(log.lock().entries.iter().all(|e| e.session_id.as_deref() == Some("s2")));
 

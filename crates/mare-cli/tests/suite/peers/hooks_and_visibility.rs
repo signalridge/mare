@@ -7,7 +7,7 @@ use super::*;
 #[test]
 fn a_peer_include_or_hook_never_reaches_non_public_events() {
     let mut s = session(json!([{ "text": "primary done" }]), "allow = { 'events.subscribe', 'hooks.subscribe' }");
-    let _wd = watchdog(s.child.id(), 45);
+    let _wd = watchdog(s.pid(), 45);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub = peer.call_raw(
         "events.subscribe",
@@ -104,7 +104,7 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
         &[],
         &[("relay.lua", RELAY_PLUGIN)],
     );
-    let _wd = watchdog(s.child.id(), 90);
+    let _wd = watchdog(s.pid(), 90);
     let p = &mut s.primary;
     let login =
         p.call_raw("llm.login", json!({ "provider": "openai", "method": "api_key", "key": "sk-relay" }), |_| {
@@ -201,7 +201,7 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
 }"#;
     let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }]);
     let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("wfprobe.lua", wf_plugin)]);
-    let _wd = watchdog(s.child.id(), 90);
+    let _wd = watchdog(s.pid(), 90);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
         peer.call_raw("hooks.subscribe", json!({ "event": "wfprobe/pass", "callbacks": ["handle"] }), |_| json!(null));
@@ -271,7 +271,7 @@ fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
     let call = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] });
     let turns = json!([call, { "text": "1" }, call, { "text": "2" }]);
     let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("gate.lua", gate_plugin)]);
-    let _wd = watchdog(s.child.id(), 90);
+    let _wd = watchdog(s.pid(), 90);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
         peer.call_raw("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }), |_| json!(null));
@@ -308,7 +308,7 @@ fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
 fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
     let turns = json!([{ "text": "1" }, { "text": "2" }]);
     let mut s = session(turns, r#"allow = { "hooks.subscribe" }"#);
-    let _wd = watchdog(s.child.id(), 90);
+    let _wd = watchdog(s.pid(), 90);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub = peer
         .call_raw("hooks.subscribe", json!({ "event": "status/changed", "callbacks": ["handle"] }), |_| json!(null));
@@ -370,7 +370,7 @@ end }"#;
         &[],
         &[("leaker.lua", leaker)],
     );
-    let _wd = watchdog(s.child.id(), 60);
+    let _wd = watchdog(s.pid(), 60);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub = peer.call_raw(
         "events.subscribe",

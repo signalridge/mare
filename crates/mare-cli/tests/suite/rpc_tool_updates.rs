@@ -1,7 +1,4 @@
-//! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `agent/tool-update`).
-
-use std::io::BufReader;
-use std::process::{Child, Stdio};
+//! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `item/delta` `tool_output`).
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -9,7 +6,6 @@ use serde_json::{Value, json};
 type Rpc = RpcClient;
 
 struct RpcProc {
-    child: Child,
     rpc: Rpc,
     _home: tempfile::TempDir,
 }
@@ -20,18 +16,14 @@ fn spawn_rpc(script: Value) -> RpcProc {
     std::fs::create_dir_all(&work).unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, script.to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    RpcProc { child, rpc, _home: home }
+        .stderr(std::process::Stdio::null());
+    let rpc = RpcClient::spawn_cmd(&mut cmd);
+    RpcProc { rpc, _home: home }
 }
 
 fn read_until_method(rpc: &mut Rpc, method: &str, events: &mut Vec<Value>) -> Value {
@@ -127,12 +119,11 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     p.rpc.notify("callback.update", json!({ "id": cb_req_id, "partial": { "output": "late-after-end" } }));
     let _ = p.rpc.call_raw("shutdown", json!({}), |_| json!(null));
     // Drain remaining events until stdout closes.
-    for msg in p.rpc.into_messages() {
+    for msg in p.rpc.drain_and_wait() {
         if msg["method"] == "event" {
             events.push(msg["params"].clone());
         }
     }
-    assert!(p.child.wait().unwrap().success());
 
     let tool_updates: Vec<_> =
         events.iter().filter(|e| e["type"] == "item/delta" && e["data"]["kind"] == "tool_output").collect();
@@ -229,12 +220,11 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     read_until_event(&mut p.rpc, "turn/completed", &mut events);
 
     let _ = p.rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    for msg in p.rpc.into_messages() {
+    for msg in p.rpc.drain_and_wait() {
         if msg["method"] == "event" {
             events.push(msg["params"].clone());
         }
     }
-    assert!(p.child.wait().unwrap().success());
 
     let outputs: Vec<_> = events
         .iter()

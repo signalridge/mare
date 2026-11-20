@@ -308,9 +308,6 @@ pub(super) async fn serve_inner<R, W>(
                     ev_conn.fail_stream();
                     return false;
                 }
-                if ev.name == methods::STATUS_CHANGED && !selected {
-                    ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
-                }
                 if selected {
                     ev_conn.send_raw_event(&ev.wire_json);
                 }

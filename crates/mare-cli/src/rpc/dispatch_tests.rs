@@ -65,13 +65,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
 
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = std::sync::Mutex::new(release_rx);
-
-    *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = Some(isolated_sessions.clone());
-    *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = Some(Box::new(move || {
-        let _ = entered_tx.send(());
-        let _ = release_rx.lock().unwrap().recv();
-    }));
+    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
 
     local.block_on(&rt, async move {
         let host = Host::new(mare_host::HostOptions {
@@ -85,6 +79,34 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         })
         .await
         .unwrap();
+
+        {
+            let lua = host.lua();
+            let store: mlua::Table = lua.globals().get::<mlua::Table>("mare").unwrap().get("store").unwrap();
+            let orig_read: mlua::Function = store.get("index_read").unwrap();
+            let gate_entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wrapper = lua
+                .create_async_function(move |lua, args: mlua::MultiValue| {
+                    let orig = orig_read.clone();
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    let first = !gate_entered.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        let _ = &lua;
+                        if first {
+                            tokio::task::spawn_blocking(move || {
+                                let _ = entered_tx.send(());
+                                let _ = release_rx.lock().unwrap().recv();
+                            })
+                            .await
+                            .unwrap();
+                        }
+                        orig.call_async::<mlua::MultiValue>(args).await
+                    }
+                })
+                .unwrap();
+            store.set("index_read", wrapper).unwrap();
+        }
 
         let (crate::rpc::rpc_harness::TestRpc { server: server_task, mut cr, mut cw, .. }, shutdown_tx) =
             crate::rpc::rpc_harness::TestRpc::connect_with_shutdown(host.clone(), true);
@@ -106,10 +128,10 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                     .expect("initialize timeout")
                     .unwrap();
 
-                // Start session.resume; it must enter spawn_blocking(load_index_for_query)
+                // Start session.load; it must enter spawn_blocking(load_index_for_query)
                 // against the isolated session root.
                 cw.write_all(
-                    br#"{"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session":"isolated-target"}}"#,
+                    br#"{"jsonrpc":"2.0","id":2,"method":"session.load","params":{"session_id":"isolated-target"}}"#,
                 )
                 .await
                 .unwrap();
@@ -118,9 +140,9 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
 
                 entered_rx
                     .recv_timeout(std::time::Duration::from_secs(5))
-                    .expect("session.resume did not enter index work");
+                    .expect("session.load did not enter index work");
 
-                // While session.resume's index work is held, options.get must still respond.
+                // While session.load's index work is held, options.get must still respond.
                 cw.write_all(br#"{"jsonrpc":"2.0","id":3,"method":"options.get","params":{}}"#).await.unwrap();
                 cw.write_all(b"\n").await.unwrap();
                 cw.flush().await.unwrap();
@@ -128,20 +150,20 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                 line.clear();
                 tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
                     .await
-                    .expect("options.get blocked while session.resume index work was held")
+                    .expect("options.get blocked while session.load index work was held")
                     .unwrap();
                 let opt_resp: J = serde_json::from_str(&line).unwrap();
                 assert_eq!(opt_resp["id"], 3, "{opt_resp}");
                 assert!(opt_resp["result"].is_object(), "{opt_resp}");
 
-                // Release session.resume and verify it actually indexed and resolved the
+                // Release session.load and verify it actually indexed and resolved the
                 // isolated session (skipping any session/switch-complete event notifications).
                 release_tx.send(()).unwrap();
                 let res_resp: J = loop {
                     line.clear();
                     tokio::time::timeout(std::time::Duration::from_secs(2), cr.read_line(&mut line))
                         .await
-                        .expect("session.resume did not finish after release")
+                        .expect("session.load did not finish after release")
                         .unwrap();
                     let v: J = serde_json::from_str(&line).unwrap();
                     if v.get("id").is_some() {
@@ -149,7 +171,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
                     }
                 };
                 assert_eq!(res_resp["id"], 2, "{res_resp}");
-                assert_eq!(res_resp["result"]["id"], iso_id, "{res_resp}");
+                assert_eq!(res_resp["result"]["session_id"], iso_id, "{res_resp}");
             });
         });
 
@@ -163,9 +185,6 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
         server_task.await.unwrap();
         host.shutdown().await;
     });
-
-    *crate::session_addr::TEST_INDEX_HOOK.lock().unwrap() = None;
-    *crate::session_addr::TEST_SESSIONS_ROOT.lock().unwrap() = None;
 }
 
 /// b1-1520 ADMIT #1: a cancel that reaches the `prompt` handler after it registered its

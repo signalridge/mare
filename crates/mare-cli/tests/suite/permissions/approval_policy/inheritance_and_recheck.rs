@@ -129,7 +129,7 @@ async fn child_local_allow_and_custom_approve_cannot_bypass_parent_live_policy()
             &std::fs::read_to_string(env.cwd.join("child-local-allow-probe.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(probe["ok"], true, "child agent/start probe failed: {probe}");
+        assert_eq!(probe["ok"], true, "child turn/started probe failed: {probe}");
         assert_eq!(
             probe["custom_called"], false,
             "child tool/approval-host must preempt child custom opts.approve: {probe}"

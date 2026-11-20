@@ -189,8 +189,7 @@ end)
         .env("OPENCODE_API_KEY", &live.key)
         .env_remove(KEY_ENV)
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let elapsed = t0.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
@@ -406,8 +405,7 @@ fn replay_corpus_live_smoke_skips_without_key() {
         .env("MARE_HOME", home.path())
         .env("OPENCODE_API_KEY", key)
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .run_output();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = redact(&String::from_utf8_lossy(&out.stderr), key);
     assert!(out.status.success(), "mare -p failed (status={}):\nstderr:\n{stderr}\nstdout:\n{stdout}", out.status);

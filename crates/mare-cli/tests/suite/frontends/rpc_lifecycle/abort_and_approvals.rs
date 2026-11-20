@@ -43,16 +43,12 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
     let cfg = home.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false } } }\n").unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({}), |_| json!(null));
     let result = c.call_raw("prompt", json!({"text":"go"}), |_| json!(null));
     assert!(result["error"]["message"].as_str().unwrap_or("").contains("turn-scoped cancellation"), "{result}");
@@ -62,7 +58,7 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
         "commands.run must refuse /continue without agent: {cont}"
     );
     c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.wait_exit();
 }
 
 #[test]
@@ -74,17 +70,16 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
     c.request("prompt", json!({"text":"go"}));
     loop {
@@ -96,12 +91,11 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
     c.send(json!({"id":99, "method":"status.get", "params":{}}));
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
-        if child.try_wait().unwrap().is_some() {
+        if child.0.try_wait().unwrap().is_some() {
             break true;
         }
         if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -118,17 +112,13 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
     std::fs::write(&script, json!([
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]}
     ]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
     c.request("prompt", json!({"text":"go"}));
     let ask = loop {
@@ -150,23 +140,21 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
             answered = true;
         }
     }
-    drop(c);
-    let _ = child.wait();
+    c.wait_exit();
     assert!(!home.path().join("should-not-run").exists());
 }
 
 fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut rpc = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     rpc.call_holding("prompt", json!({"text":"held","wait":false}));
@@ -188,12 +176,11 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         // Keep the output reader alive: only stdin EOF may trigger this disconnect.
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            if child.try_wait().unwrap().is_some() {
+            if child.0.try_wait().unwrap().is_some() {
                 break;
             }
             if std::time::Instant::now() >= end {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child);
                 panic!("stdin EOF did not cancel the primary connection");
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -202,19 +189,15 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     } else {
         rpc.close_reader(); // output is gone while the provider is still held at an explicit policy gate
         rpc.send(json!({"id":99,"method":"state.get","params":{}}));
-        let _ = child.wait().unwrap();
+        let _ = child.wait_timeout(std::time::Duration::from_secs(10));
         drop(rpc);
     }
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--resume", &path])
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["--rpc", "--model", "faux/echo", "--resume", &path])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd2);
     rpc.call_raw("initialize", json!({}), |_| json!(null));
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 1, "disconnect must retain the accepted durable input: {state}");
@@ -227,7 +210,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     let state = rpc.call_raw("state.get", json!({}), |_| json!(null));
     assert_eq!(state["result"]["queued"], 0, "{state}");
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    rpc.wait_exit();
 }
 
 #[test]
@@ -245,16 +228,12 @@ fn rpc_stdin_eof_keeps_acknowledged_images_for_restart() {
 #[test]
 fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     // holding: a callback.call that arrives before the prompt's reply is kept for the loop below, not
@@ -286,5 +265,5 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     assert_eq!(cancelled["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{cancelled}");
     rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":{"value":{"decision":"allow"}}}));
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }

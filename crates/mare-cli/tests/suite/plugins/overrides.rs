@@ -93,8 +93,7 @@ fn doctor_shows_overrides_and_refused_collisions() {
             .env("NO_COLOR", "1")
             .current_dir(home.path())
             .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .run_output();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let text = run("override = true,");

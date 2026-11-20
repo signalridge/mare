@@ -194,43 +194,65 @@ fn rpc_declared_contract_replacement_missing_a_required_method_keeps_the_old_ser
 fn rpc_rate_limits_are_pushed_with_usage_changed() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let sse_body = crate::common::sse_events(&[
+        json!({ "type": "response.created", "response": { "id": "resp-rl", "status": "in_progress" } }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "ok" }]
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": { "id": "resp-rl", "status": "completed", "usage": { "input_tokens": 5, "output_tokens": 2 } }
+        }),
+    ]);
+    let resp = crate::common::Resp::sse(sse_body)
+        .header("x-codex-primary-used-percent", "42")
+        .header("x-codex-primary-window-minutes", "300")
+        .header("x-codex-primary-reset-at", "1700000000");
+
+    let (base_tx, base_rx) = std::sync::mpsc::channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let server = crate::common::MockServer::start().await;
+            server.route("/v1/responses", vec![resp]);
+            let _ = base_tx.send(server.base.clone());
+            let _ = stop_rx.await;
+            drop(server);
+        });
+    });
+    let base = base_rx.recv().unwrap();
     std::fs::write(
-        home.join("config/plugins/push_limits.lua"),
-        r#"return {
-    name = "push_limits",
-    inject = { "bus", "commands" },
-    apply = function(ctx)
-        ctx.commands:register("push-limits", {
-            description = "emit llm/rate-limits for test",
-            run = function()
-                ctx.bus:emit("llm/rate-limits", {
-                    provider = "openai",
-                    limits = {
-                        primary = { used_percent = 42, window_minutes = 300, reset_at = 1700000000 },
-                    },
-                })
-                return "ok"
-            end,
-        })
-    end,
-}
-"#,
+        home.join("config/init.lua"),
+        format!(
+            "mare.setup {{\n  model = \"openai/gpt-6.1-terra\",\n  plugins = {{\n    [\"provider-openai\"] = {{ base_url = \"{base}/v1\", transport = \"http\" }},\n  }},\n}}\n"
+        ),
     )
     .unwrap();
-    let faux = root.path().join("faux.json");
-    std::fs::write(&faux, "[]").unwrap();
     let env = std::collections::BTreeMap::from([
         ("MARE_HOME".to_string(), home.display().to_string()),
-        ("MARE_FAUX_SCRIPT".to_string(), faux.display().to_string()),
+        ("OPENAI_API_KEY".to_string(), "test-openai".to_string()),
     ]);
-    let mut client =
-        crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, root.path());
+    let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo"], &env, root.path());
     let init = client.call("initialize", json!({}));
     let session = init["session_id"].as_str().expect("session_id").to_string();
     client.call("events.subscribe", json!({ "include": ["usage/changed"] }));
-    client.call("commands.run", json!({ "line": "/push-limits" }));
-    let ev = client.wait_event("usage/changed");
+    let pr = client.call("prompt", json!({ "text": "rate limit headers", "wait": true }));
+    assert_eq!(pr["result"]["termination_reason"], "completed", "prompt failed: {pr}");
+    let ev = loop {
+        let candidate = client.wait_event("usage/changed");
+        if candidate["data"]["rate_limits"]["openai"].is_object() {
+            break candidate;
+        }
+    };
     let pushed = &ev["data"]["rate_limits"]["openai"];
     assert_eq!(pushed["primary"]["used_percent"], 42, "{ev}");
     assert_eq!(pushed["primary"]["window_minutes"], 300, "{ev}");
@@ -240,6 +262,8 @@ fn rpc_rate_limits_are_pushed_with_usage_changed() {
     let usage = client.call("usage.get", json!({ "session_id": session }));
     assert_eq!(usage["rate_limits"]["openai"], *pushed, "{usage}");
     client.shutdown_and_wait();
+    let _ = stop_tx.send(());
+    let _ = server_thread.join();
 }
 
 #[test]

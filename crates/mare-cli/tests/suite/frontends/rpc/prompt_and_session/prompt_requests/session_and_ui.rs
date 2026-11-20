@@ -8,17 +8,13 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "answered" }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "-c"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "-c"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let refused = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
@@ -26,8 +22,7 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
     c.call_raw("session.create", json!({}), |_| json!(null));
     let ok = c.call_raw("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
     assert!(ok["result"]["turnId"].is_string(), "{ok}");
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 /// The RPC session methods are a contract with the `session` *service*, not the built-in plugin
@@ -149,16 +144,12 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
 }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     let init = c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     assert!(init["result"]["protocolVersion"].is_string(), "{init}");
     let new = c.call_raw("session.create", json!({}), |_| json!(null));
@@ -171,11 +162,11 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     assert_eq!(resumed["result"]["session_id"], "stub-1", "{resumed}");
     let forked = c.call_raw("session.fork", json!({ "session_id": "stub-1" }), |_| json!(null));
     assert_eq!(forked["result"]["session_id"], "fork-3", "{forked}");
-    let entries = c.call_raw("session.list_items", json!({ "session_id": "fork-3" }), |_| json!(null));
+    let entries =
+        c.call_raw("session.list_items", json!({ "session_id": init["result"]["session_id"] }), |_| json!(null));
     assert_eq!(entries["result"]["leaf_id"], "e1", "{entries}");
     assert_eq!(entries["result"]["data"][0]["from"], "fork-3", "{entries}");
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -193,16 +184,12 @@ fn rpc_select_forwards_string_and_list_bodies() {
     end }"#,
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
     let mut bodies = Vec::new();
     let r = c.call_raw("commands.run", json!({"line": "/select-body"}), |m| {
@@ -215,26 +202,20 @@ fn rpc_select_forwards_string_and_list_bodies() {
     });
     assert!(r.get("error").is_none(), "{r}");
     assert_eq!(bodies, vec![json!(["line one", "line two"]), json!(["third", "fourth"])]);
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
 fn rpc_compact_with_nothing_to_summarize_returns_empty_result() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let res = c.call_raw("compact", json!({}), |_| json!(null));
     assert_eq!(res["result"], json!({}), "{res}");
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }

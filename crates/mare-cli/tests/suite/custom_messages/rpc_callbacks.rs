@@ -35,18 +35,13 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut rpc =
-            RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::piped());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         let init = rpc.call_raw(
             "initialize",
@@ -224,7 +219,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let shut = rpc_call_collecting(&mut rpc, "shutdown", json!({}), &mut events);
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }
@@ -235,18 +230,13 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let env = TestEnv::new().await;
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut rpc =
-            RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::piped());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         // Missing capabilities.callbacks refuses remote callback registration with `unsupported`.
         let init_no_cb = rpc.call_raw(
@@ -392,7 +382,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
 
         let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }
@@ -405,18 +395,13 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
         let env = TestEnv::new().await;
         let script_path = env.home.path().join("faux_c10_neg.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = mare_cmd()
-            .env("MARE_HOME", env.home.path())
+        let mut cmd = mare_cmd();
+        cmd.env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
             .args(["--rpc", "--model", "faux/echo", "--no-session"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut rpc =
-            RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
 
         // Initialize WITHOUT capabilities.callbacks.
         let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": {} }), |_| json!(null));
@@ -457,7 +442,7 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
 
         let shut = rpc.call_raw("shutdown", json!({}), |_| json!(null));
         assert!(shut["error"].is_null(), "{shut}");
-        let _ = child.wait();
+        rpc.wait_exit();
     })
     .await;
 }

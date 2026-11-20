@@ -277,7 +277,7 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     let error = client.call_err("err-probe.raise", json!({}));
     assert!(error["code"] == -32602 && error["data"]["code"] == "invalid_arguments", "{error}");
 
-    let out = std::process::Command::new(mare_bin()).args(["--clean", "rpc", "schema"]).output().unwrap();
+    let out = mare_cmd().args(["--clean", "rpc", "schema"]).run_output();
     assert!(out.status.success(), "mare --clean rpc schema failed");
     let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
     let numbers: BTreeSet<i64> =

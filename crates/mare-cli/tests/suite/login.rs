@@ -539,13 +539,13 @@ async fn login_subcommands() {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        let mut sin = child.stdin.take().unwrap();
+        let mut child = ChildGroup::spawn(&mut c).unwrap();
+        let mut sin = child.0.stdin.take().unwrap();
         if let Some(s) = stdin {
             sin.write_all(s.as_bytes()).unwrap();
         }
         drop(sin);
-        let o = child.wait_with_output().unwrap();
+        let o = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let (code, out) = run(&["login", "anthropic", "--with-api-key"], Some("sk-ant-cli-0123456789\n"));
@@ -598,7 +598,7 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let o = c.output().unwrap();
+        let o = c.run_output();
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let (code, out) = run(&["login", "acme"]);

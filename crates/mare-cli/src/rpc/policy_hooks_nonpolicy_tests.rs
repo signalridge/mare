@@ -540,7 +540,7 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
                             if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "tool/result" {
                                 saw_tool_result = true;
                                 let args = msg["params"]["arguments"]["args"].as_array().unwrap();
-                                let retention = &args[2];
+                                let retention = &args[0]["operation"];
                                 assert!(retention.get("cancel").is_none(), "cancel leaked: {retention}");
                                 assert!(retention.get("run_cancel").is_none(), "run_cancel leaked: {retention}");
                                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":args[0]}})).await;

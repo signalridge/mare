@@ -37,7 +37,7 @@ fn contracts() -> BTreeMap<String, mare_kernel::ServiceContract> {
 }
 
 fn rpc_schema() -> Value {
-    let out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
+    let out = mare_cmd().args(["rpc", "schema"]).run_output();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap()
 }

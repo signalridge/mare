@@ -1,7 +1,6 @@
 //! Structured final output (`--output-schema`, RPC `prompt { outputSchema }`, Lua `LlmRequest` /
 //! `agent:prompt`, and provider request wire forwarding).
 
-use std::io::BufReader;
 use std::process::Stdio;
 
 use crate::common::*;
@@ -38,7 +37,7 @@ fn run_cli(
         cmd.env("MARE_FAUX_SCRIPT", &path);
         path
     });
-    let out = cmd.output().unwrap();
+    let out = cmd.run_output();
     drop(script_file);
     (
         out.status.code(),
@@ -216,17 +215,13 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
 
     // Invalid schema is rejected with INVALID_PARAMS (-32602).
@@ -271,8 +266,7 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
     assert!(fres["structured"].is_null(), "{failed}");
     assert!(fres["error"].as_str().unwrap().contains("output schema validation failed"), "{failed}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }
 
 #[test]
@@ -281,18 +275,13 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
     // A slow faux turn keeps the agent busy while we issue a second prompt with outputSchema.
     let faux_script = home.path().join("faux-busy.json");
     std::fs::write(&faux_script, json!([{ "text": "done", "delay_ms": 400 }]).to_string()).unwrap();
-    let mut held = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-
-    let mut c2 = RpcClient::new(BufReader::new(held.stdout.take().unwrap()), held.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c2 = RpcClient::spawn_cmd(&mut cmd);
     c2.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let first = c2.call_raw("prompt", json!({ "text": "first", "wait": false }), |_| json!(null));
     assert_eq!(first["result"]["started"], true, "{first}");
@@ -303,8 +292,7 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
     assert_eq!(busy["error"]["code"], -32602, "{busy}");
     assert!(busy["error"]["message"].as_str().unwrap().contains("busy"), "{busy}");
     c2.call_raw("abort", json!({}), |_| json!(null));
-    c2.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = held.wait();
+    c2.shutdown_and_wait();
 }
 
 #[tokio::test]
@@ -552,17 +540,13 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     let faux_script = home.path().join("faux.json");
     std::fs::write(&faux_script, json!([{ "text": r#"{"x":0}"# }]).to_string()).unwrap();
 
-    let mut child = mare_cmd()
-        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut c = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
     c.call_raw("initialize", json!({ "capabilities": { "callbacks": true } }), |_| json!(null));
 
     // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task
@@ -628,6 +612,5 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     let list = c.call_raw("services.list", json!({}), |_| json!(null));
     assert!(list.get("error").is_none(), "{list}");
 
-    c.call_raw("shutdown", json!({}), |_| json!(null));
-    let _ = child.wait();
+    c.shutdown_and_wait();
 }

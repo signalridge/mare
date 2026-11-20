@@ -149,39 +149,32 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
 
 #[test]
 fn rpc_idle_admission_has_matching_identity_and_busy_results() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "slow ".repeat(1000), "delay_ms": 10 }]).to_string()).unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
     let init = rpc.call_raw("initialize", json!({}), |_| json!(null));
     assert!(init["result"]["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "prompt.try"));
-    let info = rpc.call_raw("session.create", json!({}), |_| json!(null));
-    let owner = &info["result"];
-    assert!(owner.get("generation").is_none(), "{info}");
-    assert!(owner["session_epoch"].is_string(), "{info}");
-    let stale = rpc.call_raw(
-        "prompt.try",
-        json!({"text":"old","sessionId":owner["session_id"],"expected_epoch":"old"}),
-        |_| json!(null),
-    );
+    let owner = &init["result"]["session"];
+    assert!(init["result"].get("generation").is_none() && owner.get("generation").is_none(), "{init}");
+    assert!(owner["session_epoch"].is_string(), "{init}");
+    let stale =
+        rpc.call_raw("prompt.try", json!({"text":"old","sessionId":owner["id"],"expected_epoch":"old"}), |_| {
+            json!(null)
+        });
     assert_eq!(stale["result"]["status"], "stale");
     let invalid_opt = rpc.call_raw(
         "prompt.try",
         json!({
             "text": "bad opt",
-            "sessionId": owner["session_id"],
+            "sessionId": owner["id"],
             "expected_epoch": owner["session_epoch"],
             "options": { "turnId": "forged" }
         }),
@@ -190,7 +183,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert_eq!(invalid_opt["error"]["code"], -32602, "{invalid_opt}");
     let params = json!({
         "text": "start",
-        "sessionId": owner["session_id"],
+        "sessionId": owner["id"],
         "expected_epoch": owner["session_epoch"],
         "options": { "source": "rpc-test", "system": "be brief" }
     });
@@ -201,7 +194,7 @@ fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     assert_eq!(busy["result"]["status"], "busy", "{busy}");
     rpc.call_raw("abort", json!({}), |_| json!(null));
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
-    assert!(child.wait().unwrap().success());
+    rpc.wait_exit();
 }
 
 #[tokio::test]
@@ -532,7 +525,6 @@ async fn agent_abort_cancels_in_progress_compaction() {
 /// compaction cancellation.
 #[test]
 fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
-    use std::io::BufReader;
     use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
@@ -560,34 +552,31 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
         .to_string(),
     )
     .unwrap();
-    let mut child = mare_cmd()
-        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
     // writes through RpcClient; reads through a bounded reader thread, and the child is killed if
     // the test ends early (panics included)
-    let mut lines = TimedLines::spawn(child.stdout.take().unwrap());
-    let mut rpc = RpcClient::new(BufReader::new(std::io::empty()), child.stdin.take().unwrap());
-    let mut child = KillOnDrop(Some(child));
+    let mut lines = TimedLines::spawn(child.0.stdout.take().unwrap());
+    let mut rpc = RpcClient::new(std::io::BufReader::new(std::io::empty()), child.0.stdin.take().unwrap());
     // Every message is kept until asked for: a reply or event that arrives while another reply is
     // awaited is never dropped (b11 ADMIT #2: `call`/`wait` discarded them and the test could hang).
     let mut inbox = Inbox::default();
     let id = rpc.request("initialize", json!({}));
-    inbox.reply(&mut lines, id);
+    let init = inbox.reply(&mut lines, id);
+    let init_sess = init["result"]["session"].clone();
     let id = rpc.request(
         "events.subscribe",
         json!({ "include": ["item/delta", "turn/completed", "compact/started", "compact/completed"] }),
     );
     inbox.reply(&mut lines, id);
-    let id = rpc.request("session.create", json!({}));
-    let info = inbox.reply(&mut lines, id);
-    let owner = info["result"].clone();
+    let owner = init_sess;
 
     // Build enough history for compaction.
     for text in ["msg 1", "msg 2", "msg 3"] {
@@ -628,7 +617,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     );
     let id = rpc.request(
         "prompt.try",
-        json!({ "text": "during compact", "sessionId": owner["session_id"], "expected_epoch": owner["session_epoch"] }),
+        json!({ "text": "during compact", "sessionId": owner["id"], "expected_epoch": owner["session_epoch"] }),
     );
     let try_during_compact = inbox.reply(&mut lines, id);
     assert_eq!(
@@ -640,9 +629,10 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let abort_res = inbox.reply(&mut lines, abort_id);
     assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
     let compact_res = inbox.reply(&mut lines, compact_id);
-    assert_eq!(compact_res["result"]["ok"], false, "aborted compaction must return ok=false: {compact_res}");
+    assert_eq!(compact_res["result"], json!({}), "compact must settle with {{}}: {compact_res}");
 
     let id = rpc.request("shutdown", json!({}));
     inbox.reply(&mut lines, id);
-    child.exit_ok(std::time::Duration::from_secs(30));
+    let status = child.wait_timeout(std::time::Duration::from_secs(30));
+    assert!(status.success(), "child failed: {status}");
 }

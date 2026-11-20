@@ -1283,7 +1283,7 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let ctx = host.kernel.host_ctx().unwrap();
         let owner = host.kernel.host_owner().unwrap();
 
-        // Hold a real running turn (`A.busy == true`) at `agent/start` once.
+        // Hold a real running turn (`A.busy == true`) at `turn/started` once.
         let te = turn_entered.clone();
         let tr = turn_release.clone();
         let gated = Arc::new(AtomicBool::new(false));
@@ -1379,7 +1379,7 @@ async fn start_busy_turn(g: &GatedHost) -> tokio::task::JoinHandle<anyhow::Resul
     let task = tokio::task::spawn_local(async move { h.prompt("initial-turn", json!({})).await });
     tokio::time::timeout(Duration::from_secs(5), g.turn_entered.notified())
         .await
-        .expect("initial turn did not reach agent/start");
+        .expect("initial turn did not reach turn/started");
     assert!(g.host.is_busy().await, "real turn must set A.busy = true");
     task
 }
@@ -2084,28 +2084,24 @@ async fn rpc_p4_session_epoch_parameter_addressing_scope_and_workspace_trust() {
             let sid = p_init["result"]["session"]["id"].as_str().unwrap().to_string();
             let epoch = p_init["result"]["session"]["session_epoch"].as_str().unwrap().to_string();
 
-            let addressed = call(
-                &mut p_cr,
-                &mut p_cw,
-                3,
-                "session.records",
-                json!({ "kind": "probe", "session_id": sid, "expected_epoch": epoch }),
-            )
-            .await;
+            let addressed = call(&mut p_cr, &mut p_cw, 3, "session.list_records", json!({ "kind": "probe", "session_id": sid })).await;
             assert!(addressed.get("result").is_some(), "{addressed}");
 
             let stale = call(
                 &mut p_cr,
                 &mut p_cw,
                 4,
-                "session.records",
-                json!({ "kind": "probe", "session_id": sid, "expected_epoch": "wrong-epoch" }),
+                "prompt.try",
+                json!({ "text": "stale", "session_id": sid, "expected_epoch": "wrong-epoch" }),
             )
             .await;
-            assert_eq!(stale["error"]["data"]["code"], "stale_session", "{stale}");
+            assert_eq!(stale["result"]["status"], "stale", "{stale}");
+
+            let matched = call(&mut p_cr, &mut p_cw, 5, "prompt.try", json!({ "text": "ok", "session_id": sid, "expected_epoch": epoch })).await;
+            assert_ne!(matched["result"]["status"], "stale", "{matched}");
 
             for (idx, (method, params)) in [
-                ("session.records", json!({ "kind": "probe", "session_id": "missing-session" })),
+                ("session.list_records", json!({ "kind": "probe", "session_id": "missing-session" })),
                 ("session.update", json!({ "name": "nope", "session_id": "missing-session" })),
                 (
                     "events.subscribe",
