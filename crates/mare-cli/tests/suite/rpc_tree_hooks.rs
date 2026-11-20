@@ -60,7 +60,8 @@ fn request_build_requires_an_explicit_waterfall_reply() {
         let mut rpc = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
         let init = rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true}}), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
-        let sub = rpc.call_raw("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
+        let sub =
+            rpc.call_raw("hooks.subscribe", json!({"event":"request/build","callbacks":["handle"]}), |_| json!(null));
         assert!(sub["error"].is_null(), "{sub}");
         let mut called = false;
         let prompt = rpc.call_raw("prompt", json!({"text":"hello", "wait":true}), |call| {

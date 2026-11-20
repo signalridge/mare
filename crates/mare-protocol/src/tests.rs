@@ -51,28 +51,28 @@ fn envelopes_roundtrip() {
     assert_eq!(m.id, Some(RequestId::Number(7)));
     let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
     assert_eq!(p.text, "hi");
-    assert!(compatible("2.0") && compatible("2.1") && !compatible("1.6"));
+    assert!(compatible("3.0") && compatible("3.1") && !compatible("2.0"));
 }
 
 #[test]
 fn protocol_version_requires_strict_major_minor() {
-    assert_eq!(parse_version("2.0"), Some((2, 0)));
-    assert_eq!(parse_version("2.12"), Some((2, 12)));
-    assert!(compatible("2.0"));
-    assert!(compatible("2.5"));
+    assert_eq!(parse_version("3.0"), Some((3, 0)));
+    assert_eq!(parse_version("3.12"), Some((3, 12)));
+    assert!(compatible("3.0"));
+    assert!(compatible("3.5"));
     for bad in [
         "1.7",
-        "3.0",
-        "2",
-        "2.",
+        "2.0",
+        "3",
+        "3.",
         ".0",
-        "2.invalid",
-        "2.0.1",
+        "3.invalid",
+        "3.0.1",
         "",
         " ",
-        " 2.0",
-        "2.0 ",
-        "2. 0",
+        " 3.0",
+        "3.0 ",
+        "3. 0",
         "+2.0",
         "-2.0",
         "2.-1",

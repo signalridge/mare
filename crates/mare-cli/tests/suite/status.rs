@@ -316,7 +316,7 @@ fn rpc_frontends_receive_status_changes_in_order() {
     });
     let mut rpc = RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init =
-        rpc.call_raw("initialize", json!({ "protocolVersion": "2.0", "client": { "name": "test" } }), |_| json!(null));
+        rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "client": { "name": "test" } }), |_| json!(null));
     assert!(init["error"].is_null(), "{init}");
     let id = rpc.request("prompt", json!({ "text": "go" }));
     let (mut states, mut seqs, mut done) = (vec![], vec![], false);

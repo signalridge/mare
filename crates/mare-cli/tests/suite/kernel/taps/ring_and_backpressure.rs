@@ -578,8 +578,9 @@ async fn large_png_read_turn_succeeds_with_and_without_stream_consumers() {
                 { "text": "seen" }
             ]);
             let h = env.host().faux(script).no_session().build().await;
-            let mut cursor =
-                h.kernel.open_cursor(std::sync::Arc::new(|name| Some(mare_protocol::headless::is_public(name))));
+            let mut cursor = h
+                .kernel
+                .open_cursor(std::sync::Arc::new(|name| Some(mare_protocol::event_registry::is_protocol_event(name))));
             let res = h.prompt("inspect image", serde_json::json!({})).await.unwrap();
             assert!(res["error"].is_null(), "turn with consumer must succeed: {res}");
             assert_eq!(res["text"], "seen", "{res}");

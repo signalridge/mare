@@ -344,6 +344,7 @@ impl Kernel {
             Self::rebuild_event_catalog_locked(state);
         }
         crate::dispatch::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
         self.sync_plugin_flags();
         refused
     }
@@ -363,6 +364,7 @@ impl Kernel {
             (replaced, refused)
         };
         crate::dispatch::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
         self.sync_plugin_flags();
         (replaced, refused)
     }

@@ -464,7 +464,7 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         ("MARE_FAUX_SCRIPT".to_string(), script.display().to_string()),
     ]);
     let mut client = crate::common::rpc::RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo"], &env, &work);
-    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    client.call("initialize", json!({ "protocolVersion": "3.0" }));
     client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
     assert_eq!(
         client.call("spill.list_backends", json!({})),
@@ -678,7 +678,7 @@ fn spawn_spill_rpc(
     let mut args = vec!["--rpc", "--yolo", "--model", "faux/echo"];
     args.extend_from_slice(extra_args);
     let mut client = crate::common::rpc::RpcClient::spawn(&args, &env, &work);
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "services": true } }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "services": true } }));
     client.call("prompt", json!({ "text": "create persistent session", "wait": true }));
     (tmp, home, client, init)
 }

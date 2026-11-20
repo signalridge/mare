@@ -60,6 +60,7 @@ impl Kernel {
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort).
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        self.validate_event_dispatch("emit_checked", event, None)?;
         record_event(event);
         let ev = self.tap_event(event, &args).await;
         self.tree_emit_checked(event, &ev, args).await
@@ -90,6 +91,9 @@ impl Kernel {
         extra: MultiValue,
         checked: bool,
     ) -> mlua::Result<Value> {
+        if checked {
+            self.validate_event_dispatch("waterfall_checked", event, None)?;
+        }
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());

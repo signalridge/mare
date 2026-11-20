@@ -67,7 +67,7 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
     ]));
     let init = p.rpc.call_raw(
         "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
+        json!({ "protocolVersion": "3.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
         |_| json!(null),
     );
     assert!(init.get("error").is_none(), "{init}");
@@ -155,7 +155,7 @@ fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal
     ]));
     p.rpc.call_raw(
         "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
+        json!({ "protocolVersion": "3.0", "capabilities": { "tools": true }, "callbackTimeoutMs": 10_000 }),
         |_| json!(null),
     );
     p.rpc.call_raw(

@@ -147,6 +147,26 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     if !allowed(conn, service, method, spec.access_name()) {
         return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
     }
+    if service == "hooks" && method == "subscribe" {
+        let obj = arguments.as_object().ok_or_else(|| invalid("arguments must be an object"))?;
+        let scope = obj
+            .get("scope")
+            .map(|v| {
+                v.as_str()
+                    .and_then(|s| match s {
+                        "all" => Some(proto::RegistrationScopeKind::All),
+                        "session" => Some(proto::RegistrationScopeKind::Session),
+                        _ => None,
+                    })
+                    .ok_or_else(|| invalid("scope must be `all` or `session`"))
+            })
+            .transpose()?;
+        let session_id = match obj.get("session_id") {
+            Some(v) => Some(v.as_str().ok_or_else(|| invalid("session_id must be a string"))?.to_owned()),
+            None => None,
+        };
+        validate_registration_scope(conn, scope, session_id.as_deref()).await?;
+    }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     match spec.scope {
         mare_kernel::contracts::Scope::Host => {

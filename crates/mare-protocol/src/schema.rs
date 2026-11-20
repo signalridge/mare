@@ -132,11 +132,11 @@ pub fn protocol_components() -> Value {
     })
 }
 
-/// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
+/// A discriminator-bound schema: extensions stay open but cannot match an invalid protocol event.
 fn event_line_schema(headless: bool) -> Value {
-    let mut builtin = s::<events::BuiltinEvent>();
+    let mut builtin = s::<events::ProtocolEvent>();
     let mut variants = builtin.get_mut("oneOf").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
-    let mut excluded: Vec<&str> = headless::PUBLIC_EVENTS.to_vec();
+    let mut excluded: Vec<&str> = crate::event_registry::PROTOCOL_EVENT_NAMES.to_vec();
     if headless {
         excluded.extend(["session", "turn.failed", "settled", "lagged", "dropped"]);
         for (name, data) in [
@@ -273,13 +273,13 @@ pub fn schema() -> Value {
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
             "line": event_line_schema(true),
-            "builtinEvent": s::<events::BuiltinEvent>(),
+            "protocolEvent": s::<events::ProtocolEvent>(),
             "session": s::<headless::SessionRecord>(),
             "turnFailed": s::<headless::TurnFailed>(),
             "lagged": s::<headless::Lagged>(),
             "dropped": s::<headless::Dropped>(),
             "settled": s::<headless::Settled>(),
-            "publicEvents": headless::PUBLIC_EVENTS,
+            "protocolEvents": crate::event_registry::PROTOCOL_EVENT_NAMES,
         },
         "errors": crate::errors::CORE
             .iter()
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn tool_result_schema_matches_shared_positive_and_negative_cases() {
         let catalog = schema();
-        let targets = ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"];
+        let targets = ["#/notifications/event", "#/headless/line", "#/headless/protocolEvent"];
         for (label, payload) in valid_tool_result_cases() {
             let envelope = serde_json::json!({
                 "type": "item/completed",

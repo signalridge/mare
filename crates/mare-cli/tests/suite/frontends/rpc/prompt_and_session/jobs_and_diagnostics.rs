@@ -38,9 +38,7 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
     let mut child = cmd.spawn().unwrap();
     let mut c = RpcClient::timed(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
-    c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "agent/error", "turn/started"] }), |_| {
-        json!(null)
-    });
+    c.call_raw("events.subscribe", json!({ "include": ["turn/completed", "notice", "turn/started"] }), |_| json!(null));
 
     let p1 = c.call_raw("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");

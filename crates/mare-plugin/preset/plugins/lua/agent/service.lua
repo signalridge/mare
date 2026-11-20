@@ -485,7 +485,7 @@ local function agent_abort(s, _, _, opts)
 		end
 		if claim.status == "replayed" then
 			local result = claim.receipt and claim.receipt.result
-			return (result and result.cancelled) or {}, nil, false, true
+			return (result and mare.json.array(result.cancelled or {})) or mare.json.array(), nil, false, true
 		end
 	end
 	local release_guard <close> = setmetatable({}, {
@@ -509,7 +509,7 @@ local function agent_abort(s, _, _, opts)
 		pcall(compact.abort, compact)
 	end
 	if opts and opts.keep_inbox then
-		return {}
+		return mare.json.array()
 	end
 	local queued = s.D.inputs.mutate(function(q)
 		local all = s.D.inputs.drain_entries(q)
@@ -551,7 +551,7 @@ local function agent_abort(s, _, _, opts)
 	if #queued > 0 and mare.ui.connected() then
 		mare.ui.set_editor(table.concat(texts, "\n\n"), { prepend = true, images = images, image_markers = markers })
 	end
-	return queued
+	return mare.json.array(queued)
 end
 
 return function(D)

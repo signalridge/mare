@@ -92,7 +92,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
         "plugins.provider-openai.transport=http",
     ];
     let mut client = RpcClient::spawn(&args, &env, &work);
-    client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    client.call("initialize", json!({ "protocolVersion": "3.0" }));
     assert_eq!(client.call("prompt", json!({ "text": "hold turn" }))["started"], true);
     let _first = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
@@ -163,9 +163,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
     let held_hook: std::sync::Arc<std::sync::Mutex<Option<Value>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
     let held_slot = std::sync::Arc::clone(&held_hook);
     rpc.on_method = Some(Box::new(move |_c, msg| {
-        if msg["method"] == "callback.call"
-            && msg["params"]["arguments"]["event"] == "request/ready"
-        {
+        if msg["method"] == "callback.call" && msg["params"]["arguments"]["event"] == "request/ready" {
             let mut slot = held_slot.lock().unwrap();
             if slot.is_none() {
                 *slot = Some(msg["id"].clone());

@@ -207,7 +207,7 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     w.write_all(
         format!(
             "{}\n",
-            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2.0" } })
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "3.0" } })
         )
         .as_bytes(),
     )
@@ -692,7 +692,7 @@ return {
                 }
             }
         };
-        let init = rpc_call(1, "initialize", json!({ "protocolVersion": "2.0" }));
+        let init = rpc_call(1, "initialize", json!({ "protocolVersion": "3.0" }));
         assert!(init.get("result").is_some(), "{init}");
         let res = rpc_call(2, "flags.get", json!({ "name": "plugin-bool" }));
         assert_eq!(res["result"]["registered"], true, "{res}");

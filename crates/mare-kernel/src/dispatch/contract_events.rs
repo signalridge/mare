@@ -18,7 +18,7 @@ use super::contracts::Expose;
 /// `subagent`, etc.) are reserved against third-party contracts and conflicting event names, while
 /// their owner service may declare non-conflicting events under its own root.
 pub const CORE_ONLY_EVENT_ROOTS: &[&str] =
-    &["turn", "step", "item", "queue", "approval", "interaction", "hook", "app", "option", "trust", "plugin", "reload"];
+    &["turn", "step", "item", "queue", "interaction", "hook", "app", "option", "trust", "plugin", "reload"];
 
 pub use mare_protocol::EventScope;
 
@@ -50,6 +50,7 @@ pub struct EventSpec {
     pub join_ask_reasons: bool,
     pub example: Option<Json>,
     pub result: Option<Json>,
+    pub emitters: Vec<String>,
 }
 
 impl EventSpec {
@@ -348,6 +349,7 @@ pub(crate) fn parse_events(
                     | "join_ask_reasons"
                     | "example"
                     | "result"
+                    | "emitters"
             ) {
                 return Err(err(root, format!("`{full_name}` has unknown field `{field}`")));
             }
@@ -438,6 +440,24 @@ pub(crate) fn parse_events(
                 Some(schema)
             }
         };
+        let emitters = match entry.get::<Value>("emitters")? {
+            Value::Nil => Vec::new(),
+            Value::Table(t) => {
+                let mut list = Vec::new();
+                for pair in t.sequence_values::<Value>() {
+                    let Value::String(s) = pair? else {
+                        return Err(err(root, format!("`{full_name}` `emitters` entries must be strings")));
+                    };
+                    let text = s.to_str()?.trim().to_owned();
+                    if text.is_empty() {
+                        return Err(err(root, format!("`{full_name}` `emitters` entries cannot be empty")));
+                    }
+                    list.push(text);
+                }
+                list
+            }
+            _ => return Err(err(root, format!("`{full_name}` `emitters` must be a list of strings"))),
+        };
         out.insert(
             short.clone(),
             EventSpec {
@@ -459,6 +479,7 @@ pub(crate) fn parse_events(
                 join_ask_reasons,
                 example,
                 result,
+                emitters,
             },
         );
     }

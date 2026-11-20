@@ -154,20 +154,25 @@ end }"#;
 fn a_peers_sandbox_reset_leaves_the_primarys_cells() {
     let mut s = session(json!([]), r#"allow = { "cells.reset", "cells.list", "cells.wait", "cells.cancel" }"#);
     let _wd = watchdog(s.child.id(), 60);
+    let st = s.primary.call_raw("status.get", json!({}), |_| json!(null));
+    let sid = st["result"]["session"]["session_id"].as_str().expect("session_id").to_owned();
     let started = s.primary.call_raw(
         "cells.start",
-        json!({ "cell_id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yield_time_ms": 1000 }),
+        json!({ "session_id": sid, "cell_id": "cell-a", "code": "yield_control(); sleep(20000); return 'done'", "yield_time_ms": 1000 }),
         |_| json!(null),
     );
     assert_eq!(started["result"]["status"], "running", "{started}");
     let mut b = s.peer_with(json!({}));
-    let peer_wait = b.call_raw("cells.wait", json!({ "cell_id": "cell-a", "yield_time_ms": 200 }), |_| json!(null));
+    let peer_wait =
+        b.call_raw("cells.wait", json!({ "session_id": sid, "cell_id": "cell-a", "yield_time_ms": 200 }), |_| {
+            json!(null)
+        });
     assert_eq!(peer_wait["error"]["data"]["code"], "cells.unknown_cell", "{peer_wait}");
-    let peer_cancel = b.call_raw("cells.cancel", json!({ "cell_id": "cell-a" }), |_| json!(null));
+    let peer_cancel = b.call_raw("cells.cancel", json!({ "session_id": sid, "cell_id": "cell-a" }), |_| json!(null));
     assert_eq!(peer_cancel["error"]["data"]["code"], "cells.unknown_cell", "{peer_cancel}");
-    let reset = b.call_raw("cells.reset", json!({}), |_| json!(null));
+    let reset = b.call_raw("cells.reset", json!({ "session_id": sid }), |_| json!(null));
     assert!(reset.get("error").is_none(), "{reset}");
-    let listed = s.primary.call_raw("cells.list", json!({}), |_| json!(null));
+    let listed = s.primary.call_raw("cells.list", json!({ "session_id": sid }), |_| json!(null));
     let cells = listed["result"]["data"].as_array().cloned().unwrap_or_default();
     assert!(
         cells.iter().any(|c| c["cell_id"] == "cell-a" && c["status"] == "running"),
@@ -399,7 +404,7 @@ fn peer_requires_successful_initialize_before_business_methods() {
         assert_eq!(refused["error"]["data"]["code"], "unsupported_version", "{bad}: {refused}");
         assert_eq!(err_code(&c.call_raw("peer.info", json!({}), |_| json!(null))), -32600, "after {bad}");
     }
-    let ok = c.call_raw("initialize", json!({"protocolVersion": "2.0"}), |_| json!(null));
+    let ok = c.call_raw("initialize", json!({"protocolVersion": "3.0"}), |_| json!(null));
     assert!(ok.get("result").is_some(), "{ok}");
     let info = c.call_raw("peer.info", json!({}), |_| json!(null));
     assert_eq!(info["result"]["pid"], s.child.id(), "{info}");

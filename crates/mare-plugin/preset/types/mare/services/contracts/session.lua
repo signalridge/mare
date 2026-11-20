@@ -59,6 +59,26 @@ return {
 				expose = "lua",
 				data = object({ path = string, skipped = integer, fork = boolean }, { "path", "skipped" }),
 			},
+			["changed"] = {
+				doc = "Active session created, resumed, or forked.",
+				mode = "emit",
+				expose = "both",
+				delivery = "required",
+				ignorable = false,
+				retain = "last",
+				data = object({
+					id = string,
+					path = string,
+					reason = { type = "string", enum = { "resume", "new", "fork" } },
+				}, { "id", "reason" }, true),
+				example = { id = "s-1", reason = "new" },
+			},
+			["deleted"] = {
+				doc = "A saved session was permanently deleted.",
+				mode = "emit",
+				expose = "spi",
+				data = object({ session_id = string, path = string }, { "session_id" }, true),
+			},
 			["loaded"] = {
 				doc = "Session contents were loaded or restored into memory.",
 				mode = "emit",

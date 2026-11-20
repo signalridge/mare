@@ -270,10 +270,9 @@ return {name="err-llm",inject={"llm"},provide={"err-llm"},contracts={["err-llm"]
     set_mode(&mut client, "crash");
     hidden(&client.call_err("llm.login", json!({ "provider": "errp", "key": "k" })), "llm.login");
 
-    for (method, params) in [
-        ("theme.select", json!({ "theme": "no-such-theme" })),
-        ("theme.preview", json!({ "name": "no-such-theme" })),
-    ] {
+    for (method, params) in
+        [("theme.select", json!({ "theme": "no-such-theme" })), ("theme.preview", json!({ "name": "no-such-theme" }))]
+    {
         let error = client.call_err(method, params);
         assert_eq!(error["data"], json!({ "code": "theme.unknown_theme" }), "{method}: {error}");
     }

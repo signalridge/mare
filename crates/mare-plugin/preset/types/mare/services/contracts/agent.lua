@@ -109,6 +109,7 @@ return {
 					namespace = string,
 					kind = { type = "string", enum = { "registered", "removed" } },
 				}, { "namespace", "kind" }),
+				example = { namespace = "tools", kind = "registered" },
 			},
 			["approval-dialog"] = {
 				doc = "Interactive parent approval dialog request for a child subagent action.",
@@ -159,6 +160,7 @@ return {
 				doc = "The active conversation message array was replaced.",
 				mode = "emit",
 				expose = "spi",
+				emitters = { "session", "compact" },
 				data = object({
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 				}, { "messages" }),

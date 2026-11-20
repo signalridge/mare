@@ -1,7 +1,7 @@
 //! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use mare_protocol::EventParams;
 use serde_json::Value;
@@ -50,9 +50,18 @@ pub(super) struct PendingRetained {
     pub(super) encoded_bytes: usize,
 }
 
+/// Contract-declared tap delivery metadata synced from loaded service contracts.
+#[derive(Clone, Copy, Debug)]
+pub struct ContractTapMeta {
+    pub expose_both: bool,
+    pub scope: mare_protocol::EventScope,
+    pub delivery: mare_protocol::EventDelivery,
+    pub ignorable: bool,
+    pub retain: bool,
+}
+
 pub(super) struct EventLogState {
     pub(super) limits: EventLogLimits,
-    pub(super) public_extra: Vec<String>,
     pub(super) wire_projector: mare_shared::wire_projection::WireProjectorSlot,
     pub(super) epoch_nonce: String,
     pub(super) epoch_counter: u64,
@@ -88,7 +97,6 @@ impl Default for EventLogState {
         let session_epoch = format_session_epoch(None, &epoch_nonce, 1);
         Self {
             limits: EventLogLimits::default(),
-            public_extra: Vec::new(),
             wire_projector: mare_shared::wire_projection::WireProjectorSlot::default(),
             epoch_nonce,
             epoch_counter: 1,
@@ -108,8 +116,15 @@ impl Default for EventLogState {
     }
 }
 
+pub(super) fn is_external_in_map(contract_events: &HashMap<String, ContractTapMeta>, event: &str) -> bool {
+    !mare_protocol::headless::is_process_only(event)
+        && (mare_protocol::event_registry::is_protocol_event(event)
+            || contract_events.get(event).is_some_and(|m| m.expose_both))
+}
+
 pub(super) struct EventLogInner {
     pub(super) state: Mutex<EventLogState>,
+    pub(super) contract_events: RwLock<HashMap<String, ContractTapMeta>>,
     pub(super) required_gate: tokio::sync::Mutex<()>,
     pub(super) space_wake: Arc<Notify>,
 }

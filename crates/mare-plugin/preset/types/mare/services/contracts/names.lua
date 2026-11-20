@@ -69,6 +69,23 @@ return {
 				expose = "lua",
 				data = object({}),
 			},
+			["stage"] = {
+				doc = "Best-effort compaction pipeline stage diagnostic.",
+				mode = "emit",
+				expose = "both",
+				delivery = "lossy",
+				ignorable = true,
+				data = object({
+					stage = string,
+					phase = string,
+					tokens = { type = "number" },
+					changed = boolean,
+					tokens_before = { type = "number" },
+					tokens_after = { type = "number" },
+					reason = string,
+				}, { "stage", "phase" }, true),
+				example = { stage = "prune", phase = "before", tokens = 100.0 },
+			},
 			["summary-error"] = {
 				doc = "Compaction summarization failed; listeners may supply an alternate summary.",
 				mode = "waterfall",
@@ -171,6 +188,7 @@ return {
 				doc = "Transform outbound message history before each LLM request.",
 				mode = "waterfall",
 				expose = "spi",
+				emitters = { "agent" },
 				data = object({
 					messages = { type = "array", items = open_object },
 					model = open_object,

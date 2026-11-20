@@ -325,7 +325,8 @@ fn rpc_c9_ui_select_close_cancel_and_missing_capability_fail_closed() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut nocap = RpcClient::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
+    let mut nocap =
+        RpcClient::new(BufReader::new(child_nocap.stdout.take().unwrap()), child_nocap.stdin.take().unwrap());
     nocap.call_raw("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let nocap_res = nocap.call_raw("commands.run", json!({ "line": "/c9-nocap" }), |cb| {
         panic!("unexpected UI callback without capabilities.ui: {cb}")
@@ -571,11 +572,12 @@ fn rpc_c9_ui_select_close_and_cancel_token_send_cancel_request() {
     drive(&mut c, "/c9-cancel-token", true, false, "cancel-token:ok");
 
     // Dismissing ui.select / ui.input / ui.editor with null must yield (nil, "cancelled").
-    let dismiss_res = c.call_raw("commands.run", json!({"line": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
-        Some("ui.select") => json!({"index": null}),
-        Some("ui.input" | "ui.editor") => json!({"text": null}),
-        other => panic!("unexpected server call: {other:?}: {req}"),
-    });
+    let dismiss_res =
+        c.call_raw("commands.run", json!({"line": "/c9-dismiss-null"}), |req| match req["method"].as_str() {
+            Some("ui.select") => json!({"index": null}),
+            Some("ui.input" | "ui.editor") => json!({"text": null}),
+            other => panic!("unexpected server call: {other:?}: {req}"),
+        });
     assert!(dismiss_res.get("error").is_none(), "dismiss error: {dismiss_res}");
 
     c.call_raw("shutdown", json!({}), |_| json!(null));

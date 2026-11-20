@@ -541,19 +541,21 @@ fn persistent_sandbox_worker_is_closed_on_worker_limit_and_timeout() {
         |_| json!(null),
     );
     assert_eq!(script_err["result"]["status"], "failed", "{script_err}");
-    let after_err =
-        rpc.call_raw("cells.start", json!({ "session_id": sid, "cell_id": "after-err", "code": "return inc()" }), |_| {
-            json!(null)
-        });
+    let after_err = rpc.call_raw(
+        "cells.start",
+        json!({ "session_id": sid, "cell_id": "after-err", "code": "return inc()" }),
+        |_| json!(null),
+    );
     assert_eq!(after_err["result"]["result"], 10, "{after_err}");
     assert_eq!(retained_worker_pids(mare_pid), initial_pids, "normal Lua error should keep the same worker");
 
     // Worker hits instruction limit long before host's 60s timeout and sends Done{error}:
     // host must close/reap the persistent worker rather than leaving it alive.
-    let limit_abort =
-        rpc.call_raw("cells.start", json!({ "session_id": sid, "cell_id": "limit", "code": "while true do end" }), |_| {
-            json!(null)
-        });
+    let limit_abort = rpc.call_raw(
+        "cells.start",
+        json!({ "session_id": sid, "cell_id": "limit", "code": "while true do end" }),
+        |_| json!(null),
+    );
     assert_eq!(limit_abort["result"]["status"], "failed", "{limit_abort}");
     for pid in &initial_pids {
         assert!(!pid_alive(*pid), "aborted persistent worker pid {pid} survived limit abort");

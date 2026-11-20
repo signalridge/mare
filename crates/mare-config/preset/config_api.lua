@@ -164,10 +164,6 @@ mare.options = mare.options
 			},
 			desc = 'network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)',
 		},
-		public_events = {
-			type = "table",
-			desc = "extra event names (or prefix*) added to the public headless/RPC event stream",
-		},
 		reduce_motion = {
 			type = "boolean",
 			default = false,

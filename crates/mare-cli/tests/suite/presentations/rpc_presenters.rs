@@ -30,7 +30,7 @@ fn spawn_rpc_markdown_client(
         }
         false
     }));
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
     let session_id = init["session_id"].as_str().expect("initialize must include session_id").to_string();
     (temp, client, session_id, notifications)
 }
@@ -100,7 +100,7 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
     let lua = format!(
         "return {{name='presentation-fixture',inject={{'ui','session'}},apply=function(ctx)\n\
         ctx:on('ui/caps',function(c, next) local p=mare.env('PRESENTATION_CAPS_REPORT'); if p then mare.fs.write(p,mare.json.encode({{mode=mare.mode,caps=c}})) end; return next(c) end)\n\
-        ctx:on('agent/end',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
+        ctx:on('turn/completed',function() local p=mare.env('PRESENTATION_SESSION_REPORT'); if p then mare.fs.write(p,mare.json.encode(ctx.session:info())) end end)\n\
         local slow_done_tx, slow_done_rx = mare.task.channel()\n\
         ctx.ui:markdown_presenter('drawing',{{render=function(r)\n\
         if r.source:find('rpc-cancel',1,true) then r.cancel:wait(); slow_done_tx:send(true) elseif r.source:find('slow-cancel',1,true) then r.cancel:wait() elseif r.source:find('fence',1,true) then slow_done_rx:recv() elseif r.source:find('slow',1,true) then mare.task.sleep(200) end\n\
@@ -123,7 +123,13 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
                 break;
             };
             c.dispatch(msg);
-            if presentations.lock().unwrap().iter().rev().any(|note| note["document_id"] == identity && is_settled(note)) {
+            if presentations
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .any(|note| note["document_id"] == identity && is_settled(note))
+            {
                 return c.call("ui.get_markdown", json!({ "session_id": session_id, "document_id": identity }));
             }
         }
@@ -172,7 +178,11 @@ fn real_rpc_frontend_consumes_native_positions_and_png_descriptions() {
             && document.contains("after")
     );
     assert!(
-        presentations.lock().unwrap().last().is_some_and(|p| p["document_id"] == "document" && p["session_id"] == session_id),
+        presentations
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|p| p["document_id"] == "document" && p["session_id"] == session_id),
         "ui.markdown_changed must carry session_id: {:?}",
         presentations.lock().unwrap().last()
     );

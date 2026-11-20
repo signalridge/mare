@@ -163,7 +163,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
             notes.push(value);
         }
     };
-    let init = request("initialize", json!({ "protocolVersion": "2.0" }), &mut notifications);
+    let init = request("initialize", json!({ "protocolVersion": "3.0" }), &mut notifications);
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     assert!(methods.contains(&json!("session.record")), "{init}");
     assert!(methods.contains(&json!("session.records")), "{init}");
@@ -198,7 +198,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
         .find(|n| n["method"] == "event" && n["params"]["type"] == "turn/completed")
         .expect("missing turn/completed notification");
     assert_eq!(end["params"]["data"]["termination_reason"], "completed", "{end}");
-    mare_protocol::events::validate_builtin("turn/completed", &end["params"]["data"]).unwrap();
+    mare_protocol::events::validate_protocol("turn/completed", &end["params"]["data"]).unwrap();
 
     request("shutdown", json!({}), &mut notifications);
     assert!(child.wait().unwrap().success());
@@ -228,7 +228,7 @@ async fn final_termination_reason_uses_structured_outcome() {
             let end_json: String = eval(&h, "return mare.json.encode(FINAL_END)").await;
             let end: Value = serde_json::from_str(&end_json).unwrap();
             assert_eq!(end["termination_reason"], reason, "{end}");
-            mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
+            mare_protocol::events::validate_protocol("turn/completed", &end).unwrap();
             h.shutdown().await;
         }
 

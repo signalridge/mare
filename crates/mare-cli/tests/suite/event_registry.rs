@@ -238,122 +238,24 @@ fn scan_rust_emit_sites(root: &Path, out: &mut ScanResult) {
 /// `ServiceContract.events`. New emit sites must NOT be added casually; register public events in
 /// `crates/mare-protocol/src/event_registry.rs` (`protocol_events!`).
 const INTERNAL_EMITTED_EVENTS: &[&str] = &[
-    "agent/activity-changed",
-    "agent/approval-queue",
-    "agent/child-approval",
-    "agent/commit",
-    "agent/messages-replaced",
-    "agent/request-resumed",
     "agent/run-end",
-    "agent/settled",
-    "agent/step-committed",
-    "agent/turn-stopping",
     "app/exit_requested",
     "app/ready",
     "app/shutdown",
-    "changes/rewound",
-    "compact/approaching",
-    "compact/before",
-    "compact/idle",
-    "compact/summary-error",
-    "context/report",
-    "context/system",
-    "context/transform",
     "copy/done",
-    "copy/request",
     "doctor",
-    "fs/changes-inexact",
-    "fs/observed",
-    "input/queue-cancel",
-    "input/submit",
-    "input/transform",
-    "jobs/internal-changed",
     "kernel/error",
     "kernel/reloaded",
     "key/interrupt",
-    "llm/crash-limit",
-    "llm/fallback",
-    "llm/login",
-    "llm/logout",
-    "llm/model-changed",
-    "llm/model-changing",
-    "llm/params-adjusted",
-    "llm/params-changed",
-    "llm/providers-changed",
-    "llm/rate-limits",
-    "llm/usage",
-    "login/cli",
-    "mcp/changed",
-    "mcp/cli",
-    "mcp/codemode",
-    "mcp/error",
-    "mcp/ready",
     "option/apply",
     "option/changed",
     "option/current",
-    "peer/held",
-    "peer/message",
-    "peer/rejected",
-    "peer/released",
-    "permission/parse",
-    "pipeline/approval-decided",
-    "pipeline/approval-reviewed",
-    "pipeline/tool-dispatching",
-    "pkg/completed",
-    "pkg/extra",
-    "profile/tools-changed",
-    "projection/changed",
-    "provider/request",
-    "provider/transport",
-    "query/changed",
     "reload/done",
-    "repeat-guard/reminder",
-    "request/build",
-    "request/prepare",
-    "review/completed",
-    "sandbox/changed",
-    "session/damaged",
-    "session/loaded",
-    "session/named",
-    "session/new",
-    "session/deleted",
-    "session/retry",
-    "session/started",
-    "session/switch-complete",
-    "session/transition-committed",
-    "session/transition-failed",
-    "session/transition-completed",
-    "spill/backends-changed",
-    "status/exit",
-    "status/session",
-    "theme/changed",
-    "theme/palette",
-    "tool/after",
-    "tool/authorized",
-    "tool/program-result",
-    "tool/snapshot-void",
-    "tools/executors-changed",
-    "tools/loaded",
     "trust/changed",
     "trust/resolve",
-    "ui/background",
-    "ui/caps",
-    "ui/caps-changed",
     "ui/commit:after",
     "ui/commit:before",
     "ui/external_output",
-    // PROCESS_ONLY (`crates/mare-protocol/src/headless.rs`): carries internal `owner` fiber uid;
-    // `rpc/serve.rs` forwards projected `methods::MARKDOWN_CHANGED` per connection.
-    "ui/markdown-changed",
-    "ui/presentation-render-completed",
-    "ui/presenter-changed",
-    "ui/ready",
-    "ui/reflow",
-    "ui/resize",
-    "ui/resume",
-    "update-check/available",
-    "working-directory/change",
-    "workspace/changed",
 ];
 
 /// Dynamic emit calls where the event name is computed at runtime rather than a literal.
@@ -424,22 +326,26 @@ fn event_registry_emitters_match_declarations() {
     scan_lua_bus_sites(&root, &mut scan);
     scan_rust_emit_sites(&root, &mut scan);
 
-    let mut registry_names: BTreeSet<&str> = PROTOCOL_EVENTS.iter().map(|d| d.name).collect();
-    // Domain contract events migrated prior to A7-3 C3/C5 full contract-emit validation.
-    for contracted in ["compact/started", "compact/completed"] {
-        registry_names.insert(contracted);
+    let mut registry_names: BTreeSet<String> = PROTOCOL_EVENTS.iter().map(|d| d.name.to_string()).collect();
+    let lua = mlua::Lua::new();
+    let contracts_val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+    let parsed_contracts = mare_kernel::contracts::parse_contracts(&lua, contracts_val).unwrap();
+    for contract in parsed_contracts.values() {
+        for spec in contract.events.values() {
+            registry_names.insert(spec.name.clone());
+        }
     }
-    let internal_names: BTreeSet<&str> = INTERNAL_EMITTED_EVENTS.iter().copied().collect();
+    let internal_names: BTreeSet<String> = INTERNAL_EMITTED_EVENTS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         internal_names.len(),
         INTERNAL_EMITTED_EVENTS.len(),
         "INTERNAL_EMITTED_EVENTS contains duplicate entries"
     );
 
-    let overlap: Vec<&str> = registry_names.intersection(&internal_names).copied().collect();
-    assert!(overlap.is_empty(), "events in both protocol_events! and INTERNAL_EMITTED_EVENTS: {overlap:?}");
+    let overlap: Vec<String> = registry_names.intersection(&internal_names).cloned().collect();
+    assert!(overlap.is_empty(), "events in both registry and INTERNAL_EMITTED_EVENTS: {overlap:?}");
 
-    // Check (a): every emitted literal event must be declared in protocol_events! (or explicitly internal).
+    // Check (a): every emitted literal event must be declared in protocol_events! or contracts (or explicitly internal).
     let mut undeclared = Vec::new();
     for (name, sites) in &scan.literals {
         if !registry_names.contains(name.as_str()) && !internal_names.contains(name.as_str()) {
@@ -448,12 +354,12 @@ fn event_registry_emitters_match_declarations() {
     }
     assert!(
         undeclared.is_empty(),
-        "emitted event(s) neither declared in protocol_events! nor listed in INTERNAL_EMITTED_EVENTS: {undeclared:?}"
+        "emitted event(s) neither declared nor listed in INTERNAL_EMITTED_EVENTS: {undeclared:?}"
     );
 
     // Keep INTERNAL_EMITTED_EVENTS free of stale names that no longer have any emit site.
-    let stale_internal: Vec<&str> =
-        internal_names.iter().copied().filter(|name| !scan.literals.contains_key(*name)).collect();
+    let stale_internal: Vec<String> =
+        internal_names.iter().filter(|name| !scan.literals.contains_key(name.as_str())).cloned().collect();
     assert!(
         stale_internal.is_empty(),
         "INTERNAL_EMITTED_EVENTS has stale name(s) with no emit site: {stale_internal:?}"
@@ -871,13 +777,69 @@ fn contract_events_luals_components_and_live_events_list() {
     client.shutdown_and_wait();
 }
 
-/// C8 (M4-R6): exhaustive match over every `BuiltinEvent` (`ProtocolEvent`) variant (no `_` wildcard)
+/// C3: runtime dispatch gate rejects undeclared events under a registered root, verb/mode
+/// mismatches, and Lua dispatches from non-owner plugins.
+#[tokio::test]
+async fn contract_events_c3_runtime_dispatch_gate() {
+    crate::common::local(async {
+        let env = crate::common::TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/c3_owner.lua"),
+            r#"return {
+                name = "c3-owner",
+                provide = { "c3_svc" },
+                contracts = {
+                    c3_svc = {
+                        methods = {},
+                        events = {
+                            pinged = { doc = "emit event", mode = "emit", expose = "lua" },
+                            gated = { doc = "policy point", mode = "policy", expose = "lua" },
+                        },
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/c3_impostor.lua"),
+            r#"return {
+                name = "c3-impostor",
+                inject = { "bus" },
+                apply = function(ctx)
+                    local ok_undec, err_undec = pcall(function() ctx.bus:emit("c3_svc/undeclared", {}) end)
+                    local ok_verb, err_verb = pcall(function() ctx.bus:emit("c3_svc/gated", {}) end)
+                    local ok_owner, err_owner = pcall(function() ctx.bus:emit("c3_svc/pinged", {}) end)
+                    mare._c3_probe = {
+                        ok_undec = ok_undec, err_undec = tostring(err_undec),
+                        ok_verb = ok_verb, err_verb = tostring(err_verb),
+                        ok_owner = ok_owner, err_owner = tostring(err_owner),
+                    }
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        let raw: String = crate::common::eval(&h, "return mare.json.encode(mare._c3_probe)").await;
+        let probe: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(probe["ok_undec"], false, "{probe}");
+        assert!(probe["err_undec"].as_str().unwrap_or("").contains("undeclared"), "{probe}");
+        assert_eq!(probe["ok_verb"], false, "{probe}");
+        assert!(probe["err_verb"].as_str().unwrap_or("").contains("mode"), "{probe}");
+        assert_eq!(probe["ok_owner"], false, "{probe}");
+        assert!(probe["err_owner"].as_str().unwrap_or("").contains("c3-impostor"), "{probe}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// C8 (M4-R6): exhaustive match over every `ProtocolEvent` variant (no `_` wildcard)
 /// paired with a live headless `--json --stream-deltas` faux run asserting every protocol event decodes
 /// and validates against `schema.json`.
 #[test]
 fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
-    fn tag_of(ev: &mare_protocol::events::BuiltinEvent) -> &'static str {
-        use mare_protocol::events::BuiltinEvent::*;
+    fn tag_of(ev: &mare_protocol::events::ProtocolEvent) -> &'static str {
+        use mare_protocol::events::ProtocolEvent::*;
         match ev {
             TurnStarted(_) => "turn/started",
             TurnCompleted(_) => "turn/completed",
@@ -892,28 +854,17 @@ fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
             SubagentCompleted(_) => "subagent/completed",
             ApprovalRequested(_) => "approval/requested",
             ApprovalResolved(_) => "approval/resolved",
-            CompactStage(_) => "compact/stage",
-            JobsChanged(_) => "jobs/changed",
             StatusChanged(_) => "status/changed",
-            PermissionChanged(_) => "permission/changed",
-            ApprovalChanged(_) => "approval/changed",
-            ApprovalReviewResult(_) => "approval/review-result",
-            SessionChanged(_) => "session/changed",
-            ModelChanged(_) => "model/changed",
-            UsageChanged(_) => "usage/changed",
-            WebProvidersChanged(_) => "web/providers-changed",
             InteractionRequested(_) => "interaction/requested",
             InteractionResolved(_) => "interaction/resolved",
-            UiPrint(_) => "ui/print",
-            UiCard(_) => "ui/card",
         }
     }
 
-    // 1. Every declared protocol example round-trips through BuiltinEvent and exhaustive match.
+    // 1. Every declared protocol example round-trips through ProtocolEvent and exhaustive match.
     for def in PROTOCOL_EVENTS {
         let env = serde_json::json!({ "type": def.name, "data": (def.example)() });
-        let parsed: mare_protocol::events::BuiltinEvent =
-            serde_json::from_value(env).unwrap_or_else(|e| panic!("failed BuiltinEvent decode for {}: {e}", def.name));
+        let parsed: mare_protocol::events::ProtocolEvent =
+            serde_json::from_value(env).unwrap_or_else(|e| panic!("failed ProtocolEvent decode for {}: {e}", def.name));
         assert_eq!(tag_of(&parsed), def.name);
     }
 
@@ -950,9 +901,9 @@ fn c8_exhaustive_protocol_event_match_and_faux_roundtrip() {
         if PROTOCOL_EVENTS.iter().any(|d| d.name == kind) {
             mare_protocol::validate_schema_at(&catalog, "#/headless/line", &record)
                 .unwrap_or_else(|e| panic!("schema rejected headless line {record}: {e}"));
-            let parsed: mare_protocol::events::BuiltinEvent =
+            let parsed: mare_protocol::events::ProtocolEvent =
                 serde_json::from_value(serde_json::json!({ "type": kind, "data": record["data"] }))
-                    .unwrap_or_else(|e| panic!("BuiltinEvent rejected live {kind}: {e}\nline={record}"));
+                    .unwrap_or_else(|e| panic!("ProtocolEvent rejected live {kind}: {e}\nline={record}"));
             assert_eq!(tag_of(&parsed), kind);
         }
     }

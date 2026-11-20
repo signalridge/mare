@@ -40,6 +40,7 @@ impl Kernel {
 
     /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
     pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
+        self.validate_event_dispatch("policy", event, None)?;
         record_event(event);
         let metadata = self.policy_metadata(event);
         // a security vote is never dropped from a tap: the producer waits for room
@@ -72,6 +73,9 @@ impl Kernel {
     /// rewriter sees. An error, timeout or non-table result fails the whole rewrite (`Err`,
     /// the caller refuses the call) — a broken rewriter must not silently let the original run.
     pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
+        if let Err(err) = self.validate_event_dispatch("rewrite", event, None) {
+            return Ok(Err(err.to_string()));
+        }
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));

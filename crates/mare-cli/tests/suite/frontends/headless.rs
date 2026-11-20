@@ -323,50 +323,68 @@ fn headless_invalid_builtin_event_reports_failure() {
 
 #[test]
 fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
-    for (name, selection) in [
-        ("session", "session"),
-        ("turn.failed", "turn.failed"),
-        ("settled", "sett*"),
-        ("lagged", "lagged"),
-        ("dropped", "dropped"),
-    ] {
+    for name in ["session", "turn.failed", "settled", "lagged", "dropped"] {
         let home = tempfile::tempdir().unwrap();
         let plugins = home.path().join("config/plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
             plugins.join("collision.lua"),
             format!(
-                r#"return {{name="collision", inject = {{ "bus" }}, apply=function(ctx)
-                  ctx:on("request/prepare", function()
-                    ctx.bus:emit("example/event", {{ value = "kept" }})
-                    ctx.bus:emit("{name}", {{ value = "impostor" }})
-                  end)
-                end}}"#
+                r#"return {{
+                    name = "collision",
+                    inject = {{ "bus" }},
+                    contracts = {{
+                        collision = {{
+                            methods = {{}},
+                            events = {{
+                                event = {{
+                                    doc = "test public event",
+                                    mode = "emit",
+                                    expose = "both",
+                                    delivery = "required",
+                                    ignorable = false,
+                                    data = {{ type = "object" }},
+                                    example = {{ value = "kept" }},
+                                }},
+                            }},
+                        }},
+                    }},
+                    apply = function(ctx)
+                        ctx:on("request/prepare", function()
+                            ctx.bus:emit("collision/event", {{ value = "kept" }})
+                            ctx.bus:emit("{name}", {{ value = "impostor" }})
+                        end)
+                    end
+                }}"#
             ),
         )
         .unwrap();
         let script = home.path().join("script.json");
         std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-        let set = format!("public_events={}", json!(["example/event", selection]));
         let out = mare_cmd()
-            .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
+            .args(["--json", "--model", "faux/echo", "--no-session", "go"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
             .current_dir(home.path())
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert!(!out.status.success(), "{name}");
         let lines: Vec<Value> =
             String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert_eq!(lines[0]["type"], "session", "{name}: {lines:?}");
-        assert!(lines.iter().any(|line| line["type"] == "example/event" && line["data"]["value"] == "kept"));
+        assert!(lines.iter().any(|line| line["type"] == "collision/event" && line["data"]["value"] == "kept"));
         assert!(!lines.iter().any(|line| line["data"]["value"] == "impostor"));
         assert_eq!(lines.iter().filter(|line| line["type"] == "session").count(), 1);
-        assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
         assert_eq!(lines.iter().filter(|line| line["type"] == "settled").count(), 1);
         assert_eq!(lines.last().unwrap()["type"], "settled");
-        assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+        if name == "session" {
+            assert!(!out.status.success(), "{name}");
+            assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
+            assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+        } else {
+            assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(lines.last().unwrap()["data"]["exit_code"], 0);
+        }
     }
 }
 

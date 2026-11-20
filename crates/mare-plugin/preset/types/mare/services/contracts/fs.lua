@@ -20,36 +20,43 @@ local stat_result = object({
 return {
 	["fs"] = {
 		doc = "Policy-constrained filesystem read, write, directory list and stat.",
-		errors = {
-			not_found = { doc = "the target file or directory does not exist" },
-			already_exists = { doc = "the target path already exists when create_new is set" },
-			too_large = { doc = "the file size exceeds the requested max_bytes limit" },
-			io_failed = {
-				doc = "the filesystem operation could not be completed due to an I/O or decode error",
-			},
-		},
 		events = {
 			["changes-inexact"] = {
 				doc = "A file edit tool could not establish exact diff line bounds.",
 				mode = "emit",
 				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
 				data = object({ tool = string, paths = { type = "array", items = string } }, { "tool", "paths" }),
 			},
 			["edit-intent"] = {
 				doc = "Policy gate evaluated before editing an existing workspace file.",
 				mode = "policy",
 				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
 			},
 			["observed"] = {
 				doc = "A file path was observed (read or stat recorded).",
 				mode = "emit",
 				expose = "lua",
-				data = object({ path = string, observation = open_object }, { "path", "observation" }),
+				emitters = { "tools", "tools-apply-patch" },
+				data = object({ path = string, observation = { type = "object", additionalProperties = true } }, {
+					"path",
+					"observation",
+				}),
 			},
 			["write-intent"] = {
 				doc = "Policy gate evaluated before writing a workspace file.",
 				mode = "policy",
 				expose = "lua",
+				emitters = { "tools", "tools-apply-patch" },
+			},
+		},
+		errors = {
+			not_found = { doc = "the target file or directory does not exist" },
+			already_exists = { doc = "the target path already exists when create_new is set" },
+			too_large = { doc = "the file size exceeds the requested max_bytes limit" },
+			io_failed = {
+				doc = "the filesystem operation could not be completed due to an I/O or decode error",
 			},
 		},
 		methods = {

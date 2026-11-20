@@ -184,10 +184,11 @@ return {{
     let mut child = spawn(None);
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub1 = rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    let sub1 =
+        rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub1["error"].is_null(), "{sub1}");
-    let sub2 =
-        rpc.call_raw("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
+    let sub2 = rpc
+        .call_raw("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub2["error"].is_null(), "{sub2}");
     let _held = hold_turn_at_request_ready(&mut rpc, "hold before model", allow);
     let accepted = rpc.call_raw(
@@ -463,10 +464,11 @@ return {{
     let mut child = spawn(None, true);
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call_raw("initialize", json!({"capabilities":{"callbacks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    let sub1 = rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
+    let sub1 =
+        rpc.call_raw("hooks.subscribe", json!({"event":"request/ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub1["error"].is_null(), "{sub1}");
-    let sub2 =
-        rpc.call_raw("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
+    let sub2 = rpc
+        .call_raw("hooks.subscribe", json!({"event":"session/commit-ready","callbacks":["handle"]}), |_| json!(null));
     assert!(sub2["error"].is_null(), "{sub2}");
     let _held = hold_turn_at_request_ready(&mut rpc, "hold before abort", allow);
     let accepted = rpc.call_raw(

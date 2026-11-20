@@ -99,7 +99,7 @@ pub use web::*;
 pub mod mutation;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "2.3";
+pub const PROTOCOL_VERSION: &str = "3.0";
 /// Longest accepted `prompt` `requestId`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;

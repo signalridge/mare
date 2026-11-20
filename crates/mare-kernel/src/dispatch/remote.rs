@@ -1,7 +1,7 @@
 //! `prims.rpc` (CK-E / API6 B16, SPEC 5.8.3 parts four and seven): what the `rpc` and `hooks`
 //! host plugins need from Rust. The kernel does not know the transport: a frontend sets, per
-//! connection, its grant/capability probe channel, and the table of events a remote participant may
-//! attach to (mare-protocol `REMOTE_HOOKS`, one source for both faces).
+//! connection, its grant/capability probe channel, and remote hook eligibility comes from
+//! declared contracts + protocol event declarations (`Kernel::declared_remote_hook_mode`).
 //!
 //!   prims.rpc.remote_mode(event) -> mode | nil
 //!   prims.rpc.revoked(conn, event) -> reason | nil
@@ -42,7 +42,6 @@ pub trait RemoteChannel {
 #[derive(Default)]
 struct Remote {
     channels: HashMap<u64, std::rc::Rc<dyn RemoteChannel>>,
-    hooks: Vec<(String, String)>,
 }
 
 thread_local! {
@@ -81,21 +80,11 @@ impl Kernel {
         });
     }
 
-    /// Drop this kernel's channels and hook table (its shutdown): the table is keyed by the
+    /// Drop this kernel's channels (its shutdown): the table is keyed by the
     /// kernel's address, which a later kernel may reuse.
     pub(crate) fn forget_remote(&self) {
         let k = key(&self.weak());
         REMOTE.with(|remote| remote.borrow_mut().remove(&k));
-    }
-
-    /// The events a remote participant may attach to, with their modes (mare-protocol
-    /// `REMOTE_HOOKS`); set once by the host.
-    pub fn set_remote_hooks(&self, hooks: &[(&str, &str)]) {
-        let k = key(&self.weak());
-        REMOTE.with(|remote| {
-            remote.borrow_mut().entry(k).or_default().hooks =
-                hooks.iter().map(|(event, mode)| ((*event).to_owned(), (*mode).to_owned())).collect();
-        });
     }
 }
 
@@ -166,15 +155,6 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     t.set(
         "remote_mode",
         lua.create_function(move |_, event: String| {
-            let from_table = REMOTE.with(|remote| {
-                remote
-                    .borrow()
-                    .get(&key(&k))
-                    .and_then(|r| r.hooks.iter().find(|(name, _)| *name == event).map(|(_, mode)| mode.clone()))
-            });
-            if from_table.is_some() {
-                return Ok(from_table);
-            }
             Ok(Kernel::from_weak(&k).and_then(|kernel| kernel.declared_remote_hook_mode(&event)).map(str::to_owned))
         })?,
     )?;
@@ -197,14 +177,12 @@ mod tests {
     #[tokio::test]
     async fn a_kernels_remote_entry_goes_with_its_last_connection_and_its_shutdown() {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
-        k.set_remote_hooks(&[("queue/changed", "emit")]);
         k.set_remote_channel(1, Some(std::rc::Rc::new(Null)));
         k.set_remote_channel(2, Some(std::rc::Rc::new(Null)));
         k.set_remote_channel(1, None);
         assert!(entry(&k), "a connection is still open");
         k.set_remote_channel(2, None);
         assert!(!entry(&k), "the last connection was revoked");
-        k.set_remote_hooks(&[("queue/changed", "emit")]);
         k.set_remote_channel(3, Some(std::rc::Rc::new(Null)));
         k.shutdown().await;
         assert!(!entry(&k), "the kernel shut down");

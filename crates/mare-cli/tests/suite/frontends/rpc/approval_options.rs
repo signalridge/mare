@@ -245,10 +245,10 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
 #[test]
 fn g2_nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
-    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n\
+    let init = "mare.setup { model = 'faux/echo' }\n\
                 mare.plugin('vault', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })\n";
     let (child, mut rpc) = spawn(home.path(), init, false);
-    let sub = rpc.call_raw("events.subscribe", json!({}), |_| json!(null));
+    let sub = rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
     let id = rpc.request("options.set", json!({ "values": { "plugins.vault.srv.gh.tier": "b" } }));
     let mut frames: Vec<Value> = vec![];
@@ -316,9 +316,9 @@ fn g6_an_owner_error_is_redacted_for_the_caller() {
 #[test]
 fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     let home = tempfile::tempdir().unwrap();
-    let init = "mare.setup { model = 'faux/echo', public_events = { 'option/changed' } }\n";
+    let init = "mare.setup { model = 'faux/echo' }\n";
     let (child, mut rpc) = spawn(home.path(), init, false);
-    rpc.call_raw("events.subscribe", json!({}), |_| json!(null));
+    rpc.call_raw("events.subscribe", json!({ "include": ["*"] }), |_| json!(null));
     let id = rpc
         .request("options.set", json!({ "values": { "plugins.vault.srv": { "api.example.com": { "pin": "5678" } } } }));
     let mut frames: Vec<Value> = vec![];

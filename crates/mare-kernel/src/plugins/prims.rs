@@ -273,6 +273,13 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
         })?,
     )?;
     let w = weak.clone();
+    t.set(
+        "check_dispatch",
+        lua.create_function(move |_, (mode, event, bus_owner): (String, String, Option<u64>)| {
+            kernel(&w)?.validate_event_dispatch(&mode, &event, bus_owner)
+        })?,
+    )?;
+    let w = weak.clone();
     // dispatch(mode, event, ...): the bus host plugin's modes (emit, emit_checked, bail, waterfall,
     // waterfall_checked; the waterfall forms take the value first). A decision is the policy
     // service's (policy:voter, Kernel::policy*), never a dispatch. The emitter is the running

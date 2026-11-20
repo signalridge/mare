@@ -103,14 +103,15 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
             { "text": "done" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
-        let mut cursor =
-            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| {
+            (mare_protocol::event_registry::is_protocol_event(e) || e == "usage/changed").then_some(true)
+        }));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let catalog = mare_protocol::schema();
         let mut names = Vec::new();
         for ev in drain_cursor_no_loss(&mut cursor) {
-            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+            mare_protocol::events::validate_protocol(&ev.name, &ev.payload)
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
             if ev.name == "item/completed" && ev.payload["item"]["type"] == "tool_call" {
                 crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.payload["item"]);
@@ -164,14 +165,15 @@ async fn message_lifecycle_events_emit_in_order_and_listener_calls_are_timed() {
             "#,
         )
         .await;
-        let mut cursor =
-            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| {
+            (mare_protocol::event_registry::is_protocol_event(e) || e == "usage/changed").then_some(true)
+        }));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
 
         let tapped = drain_cursor_no_loss(&mut cursor);
         for ev in &tapped {
-            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+            mare_protocol::events::validate_protocol(&ev.name, &ev.payload)
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.name, ev.payload));
         }
 
@@ -261,7 +263,33 @@ async fn background_job_uses_private_handle_and_public_json_events() {
 async fn non_json_public_plugin_extension_fails_its_subscription() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().config(json!({ "public_events": ["myplugin/event"] })).no_session().build().await;
+        let plugin_dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("myplugin.lua"),
+            r#"return {
+                name = "myplugin",
+                contracts = {
+                    myplugin = {
+                        methods = {},
+                        events = {
+                            event = {
+                                doc = "public plugin event",
+                                mode = "emit",
+                                expose = "both",
+                                delivery = "required",
+                                ignorable = false,
+                                data = { type = "object", additionalProperties = true },
+                                example = { kept = "value" },
+                            },
+                        },
+                    },
+                },
+                apply = function() end,
+            }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
         expose(&h);
         let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)));
         exec(&h, r#"C.cordis:get("bus"):emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
@@ -318,7 +346,7 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
         let Some(mare_kernel::CursorRecord::Event { event, .. }) = cursor.recv().await else {
             panic!("expected model/changed event");
         };
-        mare_protocol::events::validate_builtin(&event.name, &event.payload).unwrap();
+        mare_protocol::events::validate_protocol(&event.name, &event.payload).unwrap();
         assert_eq!(event.payload["ref"], "map-probe/m");
         assert_eq!(event.payload["provider"], "map-probe");
         assert_eq!(event.payload["id"], "m");
@@ -344,7 +372,7 @@ async fn exception_fallback_has_an_empty_messages_array() {
             drain_cursor_no_loss(&mut cursor).into_iter().rfind(|ev| ev.name == "turn/completed").map(|ev| ev.payload);
         let end = end.expect("missing turn/completed");
         assert_eq!(end["status"], "failed", "{end}");
-        mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
+        mare_protocol::events::validate_protocol("turn/completed", &end).unwrap();
         h.shutdown().await;
     })
     .await;
@@ -363,8 +391,9 @@ async fn agent_start_projects_registered_secrets_inside_images() {
             "#,
         )
         .await;
-        let mut cursor =
-            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| {
+            (mare_protocol::event_registry::is_protocol_event(e) || e == "usage/changed").then_some(true)
+        }));
         let res = h
             .prompt(
                 "go",
@@ -382,7 +411,7 @@ async fn agent_start_projects_registered_secrets_inside_images() {
         let start =
             drain_cursor_no_loss(&mut cursor).into_iter().find(|ev| ev.name == "turn/started").map(|ev| ev.payload);
         let start = start.expect("missing turn/started");
-        mare_protocol::events::validate_builtin("turn/started", &start).unwrap();
+        mare_protocol::events::validate_protocol("turn/started", &start).unwrap();
         let serialized = start.to_string();
         assert!(!serialized.contains("IMG_SECRET_DATA_99"), "image data secret leaked: {serialized}");
         assert!(!serialized.contains("IMG_SECRET_MIME_99"), "image mime secret leaked: {serialized}");
@@ -398,8 +427,9 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
         exec(&h, r#"KEEP_FIELD_NAME_SECRET = mare.projection.register("turn_id")"#).await;
-        let mut cursor =
-            h.kernel.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+        let mut cursor = h.kernel.open_cursor(std::sync::Arc::new(|e| {
+            (mare_protocol::event_registry::is_protocol_event(e) || e == "usage/changed").then_some(true)
+        }));
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let events = drain_cursor_no_loss(&mut cursor);
@@ -407,8 +437,8 @@ async fn agent_start_preserves_turn_id_when_secret_matches_field_name() {
         let end = events.iter().find(|ev| ev.name == "turn/completed").map(|ev| ev.payload.clone());
         let start = start.expect("missing turn/started");
         let end = end.expect("missing turn/completed");
-        mare_protocol::events::validate_builtin("turn/started", &start).unwrap();
-        mare_protocol::events::validate_builtin("turn/completed", &end).unwrap();
+        mare_protocol::events::validate_protocol("turn/started", &start).unwrap();
+        mare_protocol::events::validate_protocol("turn/completed", &end).unwrap();
         assert!(res["turn_id"].as_str().is_some(), "missing turn_id in prompt result: {res}");
         assert_eq!(start["turn_id"], res["turn_id"], "turn/started turn_id must match prompt result: {start}");
         assert_eq!(end["turn_id"], res["turn_id"], "turn/completed turn_id must match prompt result: {end}");

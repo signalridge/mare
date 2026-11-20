@@ -582,7 +582,7 @@ fn contract_callbacks_project_secrets_enforce_strict_results_and_isolate_peers()
 
     // 6. Cross-connection isolation: primary cannot see, spoof-reply, or release peer's registration.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
-    let peer_init = peer.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true } }));
+    let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true } }));
     assert!(peer_init["error"].is_null(), "{peer_init}");
     let peer_reg = peer.call("cb-sec.watch", json!({ "callbacks": ["greet"] }))["result"]["registration_id"]
         .as_str()
@@ -762,10 +762,36 @@ async fn contract_confined_flag_wraps_non_web_service_exports_in_run_host_query(
 fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::create_dir_all(home.join("config/plugins")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { peer = { allow = { 'hooks.subscribe', 'prompt' } } }")
+        .unwrap();
     std::fs::write(
-        home.join("config/init.lua"),
-        "mare.setup { peer = { allow = { 'hooks.subscribe', 'prompt' } }, public_events = { 'tool/before' } }",
+        home.join("config/plugins/gate.lua"),
+        r#"return {
+    name = "gate",
+    inject = { "policy" },
+    contracts = {
+        gate = {
+            methods = {},
+            events = {
+                check = {
+                    doc = "public policy check",
+                    mode = "policy",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = false,
+                    data = { type = "object", properties = { tool = { type = "string" } } },
+                    example = { tool = "read" },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        ctx.policy:voter("tool/before", function(call)
+            return ctx.policy:decide("gate/check", { { tool = call.name } })
+        end)
+    end,
+}"#,
     )
     .unwrap();
     let faux = root.path().join("faux.json");
@@ -875,7 +901,7 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
         "released hooks must not receive callback.call"
     );
 
-    // Disconnecting a peer holding an in-flight `callback.call` on `tool/before` fails closed immediately (no hang).
+    // Disconnecting a peer holding an in-flight `callback.call` on `gate/check` fails closed immediately (no hang).
     client.events.clear();
     client.call("events.subscribe", json!({ "include": ["item/completed", "turn/completed"] }));
     let peer_prompt_req;
@@ -887,13 +913,13 @@ fn hooks_subscribe_uses_callback_call_and_ends_on_release_or_disconnect() {
             json!({ "protocolVersion": init1["protocolVersion"], "capabilities": { "callbacks": true } }),
         );
         assert!(p_init["error"].is_null(), "{p_init}");
-        let p_sub = peer.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
+        let p_sub = peer.call("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }));
         assert!(p_sub["result"]["registration_id"].is_string(), "{p_sub}");
         peer_prompt_req = client.request("prompt", json!({ "text": "step 3", "wait": true }));
         loop {
             let msg = peer.read();
             if msg.get("method").and_then(Value::as_str) == Some("callback.call") {
-                assert_eq!(msg["params"]["arguments"]["event"], json!("tool/before"), "{msg}");
+                assert_eq!(msg["params"]["arguments"]["event"], json!("gate/check"), "{msg}");
                 assert_eq!(msg["params"]["arguments"]["mode"], json!("policy"), "{msg}");
                 break;
             }

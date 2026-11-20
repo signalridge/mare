@@ -371,8 +371,8 @@ async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_h
                 assert_eq!(msg["error"]["code"], codes::INVALID_REQUEST, "after {bad_version}: {msg}");
             }
 
-            // A valid 2.0 handshake succeeds and unlocks business methods.
-            let (id, req) = call("initialize", json!({"protocolVersion": "2.0"}));
+            // A valid 3.0 handshake succeeds and unlocks business methods.
+            let (id, req) = call("initialize", json!({"protocolVersion": "3.0"}));
             rpc_send(&mut cw, req).await;
             let msg = read_reply(&mut cr, id).await;
             assert!(msg.get("result").is_some(), "{msg}");

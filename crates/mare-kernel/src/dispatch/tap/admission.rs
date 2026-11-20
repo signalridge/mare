@@ -9,7 +9,8 @@ use serde_json::Value;
 use super::EventLog;
 use super::log::{
     PendingRetained, commit_entry_locked, encode_wire_event, evict_unpinned, fail_next_blocking_fixed_consumer,
-    flush_retained_locked, has_room, payload_turn_id, record_drop_for_matching_locked, record_retained_locked,
+    flush_retained_locked, has_room, is_external_in_map, payload_turn_id, record_drop_for_matching_locked,
+    record_retained_locked,
 };
 
 impl EventLog {
@@ -46,17 +47,24 @@ impl EventLog {
         if headless::is_process_only(event) {
             return Ok(None);
         }
-        let resolved_scope =
-            scope.or_else(|| event_registry::scope_of(event)).unwrap_or(mare_protocol::EventScope::Session);
-        if resolved_scope == mare_protocol::EventScope::Turn
-            && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
-        {
-            self.record_refusal_drop(event);
-            return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
-        }
         let encoded = {
+            let contract_meta =
+                self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner()).get(event).copied();
+            let public = {
+                let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
+                is_external_in_map(&map, event)
+            };
             let mut st = self.lock();
-            let public = headless::is_public_with(event, &st.public_extra);
+            let resolved_scope = scope
+                .or_else(|| event_registry::scope_of(event))
+                .or_else(|| contract_meta.map(|m| m.scope))
+                .unwrap_or(mare_protocol::EventScope::Session);
+            if resolved_scope == mare_protocol::EventScope::Turn
+                && payload.get("turn_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+            {
+                record_drop_for_matching_locked(&mut st, event);
+                return Err(format!("turn-scoped event `{event}` requires non-empty string `turn_id`"));
+            }
             let mut filter_wants = false;
             let mut headless_required = false;
             for c in &st.consumers {
@@ -76,9 +84,12 @@ impl EventLog {
                 return Ok(None);
             }
             let def = event_registry::find(event);
-            let required = def.map(|d| d.delivery == EventDelivery::Required).unwrap_or(headless_required);
-            let retain = def.is_some_and(|d| d.retain);
-            let ignorable = def.is_some_and(|d| d.ignorable);
+            let required = def
+                .map(|d| d.delivery == EventDelivery::Required)
+                .or_else(|| contract_meta.map(|m| m.delivery == EventDelivery::Required))
+                .unwrap_or(headless_required);
+            let retain = def.map(|d| d.retain).or_else(|| contract_meta.map(|m| m.retain)).unwrap_or(false);
+            let ignorable = def.map(|d| d.ignorable).or_else(|| contract_meta.map(|m| m.ignorable)).unwrap_or(false);
             if let Some(proj) = st.wire_projector.active() {
                 proj.project_json(&mut payload);
             }

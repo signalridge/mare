@@ -349,8 +349,9 @@ async fn a_listener_failure_reaches_no_public_event() {
                 .unwrap();
             k.set_defs(vec![def]);
             k.start().await.unwrap();
-            let mut cursor =
-                k.open_cursor(std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)));
+            let mut cursor = k.open_cursor(std::sync::Arc::new(|e| {
+                mare_protocol::event_registry::is_protocol_event(e).then_some(true)
+            }));
             k.emit_json("test/leak", serde_json::json!({})).await;
             tokio::task::yield_now().await;
             assert!(cursor.failure().borrow().is_none());

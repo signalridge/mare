@@ -290,7 +290,7 @@ pub(super) async fn serve_inner<R, W>(
             }
             mare_kernel::CursorRecord::Event { event: ev, selected } => {
                 if (selected || ev.name == proto::event_registry::EVENT_STATUS_CHANGED)
-                    && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
+                    && let Err(error) = proto::events::validate_protocol(&ev.name, &ev.payload)
                 {
                     tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
                     ev_conn.fail_stream();

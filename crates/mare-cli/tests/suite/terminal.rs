@@ -344,10 +344,11 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
         |_| J::Null,
     );
     while sent["result"]["status"] == "running" {
-        sent =
-            rpc.call_raw("terminal.read", json!({ "session_id": session_id, "terminal_id": sid, "wait_ms": 5000 }), |_| {
-                J::Null
-            });
+        sent = rpc.call_raw(
+            "terminal.read",
+            json!({ "session_id": session_id, "terminal_id": sid, "wait_ms": 5000 }),
+            |_| J::Null,
+        );
     }
     assert_eq!(sent["result"]["status"], "failed", "{sent}");
     assert_eq!(sent["result"]["exit_code"], 42, "{sent}");
@@ -537,10 +538,11 @@ fn rpc_terminal_truncates_output_by_max_bytes() {
 
     let mut cur = open;
     while cur["result"]["status"] == "running" {
-        cur =
-            rpc.call_raw("terminal.read", json!({ "session_id": session_id, "terminal_id": tid, "wait_ms": 5000 }), |_| {
-                J::Null
-            });
+        cur = rpc.call_raw(
+            "terminal.read",
+            json!({ "session_id": session_id, "terminal_id": tid, "wait_ms": 5000 }),
+            |_| J::Null,
+        );
     }
     assert_eq!(cur["result"]["status"], "completed", "{cur}");
 
@@ -636,10 +638,11 @@ fn rpc_terminal_defaults_max_bytes_to_262144_without_param() {
     assert_eq!(cur["result"]["status"], "completed", "{cur}");
 
     // Without max_bytes, terminal.read must truncate at 262144 bytes and advance next_output_offset.
-    let first =
-        rpc.call_raw("terminal.read", json!({ "session_id": session_id, "terminal_id": tid, "output_offset": 0 }), |_| {
-            J::Null
-        });
+    let first = rpc.call_raw(
+        "terminal.read",
+        json!({ "session_id": session_id, "terminal_id": tid, "output_offset": 0 }),
+        |_| J::Null,
+    );
     assert_eq!(first["result"]["truncated"], true, "{first}");
     let head = first["result"]["text"].as_str().unwrap();
     assert_eq!(head.len(), 262_144, "default read max_bytes must be 262144");

@@ -535,7 +535,8 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
     let bad_fetch = c.call_raw("web.fetch", json!({ "url": "https://example.test", "extra": 1 }), |_| json!(null));
     assert_eq!(bad_fetch["error"]["data"]["code"], json!("invalid_arguments"), "{bad_fetch}");
 
-    let bad_timeout = c.call_raw("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
+    let bad_timeout =
+        c.call_raw("web.fetch", json!({ "url": "https://example.test", "timeout_ms": 0 }), |_| json!(null));
     assert_eq!(bad_timeout["error"]["data"]["code"], json!("invalid_arguments"), "{bad_timeout}");
 
     let bad_timeout_high =

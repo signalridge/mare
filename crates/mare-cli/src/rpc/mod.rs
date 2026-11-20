@@ -262,18 +262,19 @@ pub(super) enum PendingActivation {
 
 fn event_selected_for_config(
     tap_config: &Arc<std::sync::Mutex<J>>,
+    event_log: &mare_kernel::EventLog,
     primary: bool,
     filter: &Arc<std::sync::RwLock<EventFilter>>,
     name: &str,
 ) -> bool {
     let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
     let allowed = access::events_stream_allowed_in(primary, &cfg);
-    let extra = proto::headless::extract_public_extra(&cfg);
     drop(cfg);
-    // A peer's `include` narrows, never widens: it only ever selects public events.
+    // A peer's `include` narrows, never widens: it only ever selects external (protocol or
+    // `expose = "both"`) events.
     allowed
-        && (primary || proto::headless::is_public_with(name, &extra))
-        && filter.read().expect("event filter poisoned").wants(name, &extra)
+        && (primary || event_log.is_external_event(name))
+        && filter.read().expect("event filter poisoned").wants(event_log, name)
 }
 
 fn event_selected_for_rpc(
@@ -283,7 +284,7 @@ fn event_selected_for_rpc(
     name: &str,
 ) -> bool {
     let tap_config = Arc::clone(&host.kernel.shared_config());
-    event_selected_for_config(&tap_config, primary, filter, name)
+    event_selected_for_config(&tap_config, host.kernel.event_log(), primary, filter, name)
 }
 
 fn build_rpc_filter(
@@ -292,18 +293,19 @@ fn build_rpc_filter(
     filter: Arc<std::sync::RwLock<EventFilter>>,
 ) -> mare_kernel::ReliableFilter {
     let tap_config = Arc::downgrade(&host.kernel.shared_config());
+    let event_log = host.kernel.event_log().clone();
     Arc::new(move |name| {
         let tap_config = tap_config.upgrade()?;
-        event_selected_for_config(&tap_config, primary, &filter, name).then_some(true)
+        event_selected_for_config(&tap_config, &event_log, primary, &filter, name).then_some(true)
     })
 }
 impl EventFilter {
-    fn wants(&self, event: &str, extra: &[String]) -> bool {
+    fn wants(&self, event_log: &mare_kernel::EventLog, event: &str) -> bool {
         let matches = |pat: &String| access::matches_pattern(pat, event);
         !self.exclude.iter().any(matches)
             && match &self.include {
                 Some(include) => include.iter().any(matches),
-                None => proto::headless::is_public_with(event, extra),
+                None => event_log.is_external_event(event),
             }
     }
 }

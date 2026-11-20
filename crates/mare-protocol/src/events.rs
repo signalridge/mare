@@ -680,15 +680,16 @@ impl JsonSchema for StreamPayload {
     }
 }
 
-pub use crate::event_registry::BuiltinEvent;
+pub use crate::event_registry::ProtocolEvent;
 
-/// Validate built-in payloads before delivery. An extension name stays open, but cannot override
-/// the validation for a known event. Validation never reconstructs or strips unknown fields.
-pub fn validate_builtin(name: &str, data: &Value) -> Result<(), serde_json::Error> {
-    if !crate::headless::is_public(name) {
+/// Validate protocol event payloads before delivery. Domain/extension event names stay open here
+/// (validated against their owning service contract declarations). Validation never reconstructs or
+/// strips unknown fields.
+pub fn validate_protocol(name: &str, data: &Value) -> Result<(), serde_json::Error> {
+    if !crate::event_registry::is_protocol_event(name) {
         return Ok(());
     }
-    serde_json::from_value::<BuiltinEvent>(serde_json::json!({"type": name, "data": data})).map(|_| ())
+    serde_json::from_value::<ProtocolEvent>(serde_json::json!({"type": name, "data": data})).map(|_| ())
 }
 
 #[cfg(test)]
@@ -922,16 +923,16 @@ mod tests {
             "call_id": "call-1",
             "result": result
         });
-        assert!(validate_builtin("approval/resolved", &resolved).is_ok());
+        assert!(validate_protocol("approval/resolved", &resolved).is_ok());
         for field in ["arguments", "schema", "cwd", "snapshot", "origin"] {
             let mut invalid = resolved.clone();
             invalid["result"]["call"][field] = json!("private execution data");
-            assert!(validate_builtin("approval/resolved", &invalid).is_err(), "accepted result.call.{field}");
+            assert!(validate_protocol("approval/resolved", &invalid).is_err(), "accepted result.call.{field}");
         }
         for field in ["info", "permissions", "amendment", "reason", "human_approval"] {
             let mut invalid = resolved.clone();
             invalid["result"][field] = json!("private execution data");
-            assert!(validate_builtin("approval/resolved", &invalid).is_err(), "accepted result.{field}");
+            assert!(validate_protocol("approval/resolved", &invalid).is_err(), "accepted result.{field}");
         }
         let requested = json!({
             "approval_id": "ap-1",
@@ -939,10 +940,10 @@ mod tests {
             "call_id": "call-1",
             "snapshot": "sha256:abc"
         });
-        assert!(validate_builtin("approval/requested", &requested).is_ok());
+        assert!(validate_protocol("approval/requested", &requested).is_ok());
         let mut bad_req = requested.clone();
         bad_req["arguments"] = json!({"secret": "x"});
-        assert!(validate_builtin("approval/requested", &bad_req).is_err(), "accepted unexpected request field");
+        assert!(validate_protocol("approval/requested", &bad_req).is_err(), "accepted unexpected request field");
     }
 
     #[test]
@@ -957,16 +958,19 @@ mod tests {
                 "future": { "x": 1 }
             }
         });
-        let parsed: BuiltinEvent = serde_json::from_value(input.clone()).unwrap();
+        let parsed: ProtocolEvent = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), input);
-        assert!(validate_builtin("item/completed", &json!({"item_id": "m-1", "status": "completed"})).is_err());
+        assert!(validate_protocol("item/completed", &json!({"item_id": "m-1", "status": "completed"})).is_err());
         assert!(
-            validate_builtin("item/completed", &json!({"item_id": "m-1", "status": "completed", "item_omitted": true}))
-                .is_ok()
+            validate_protocol(
+                "item/completed",
+                &json!({"item_id": "m-1", "status": "completed", "item_omitted": true})
+            )
+            .is_ok()
         );
-        assert!(validate_builtin("plugin/future", &json!({"anything": [1, 2]})).is_ok());
+        assert!(validate_protocol("plugin/future", &json!({"anything": [1, 2]})).is_ok());
         assert!(
-            validate_builtin(
+            validate_protocol(
                 "item/delta",
                 &json!({"turn_id": "t-1", "item_id": "m-1", "kind": "text", "delta": 12, "offset": 0})
             )
@@ -977,7 +981,7 @@ mod tests {
     #[test]
     fn tool_result_enforces_nested_contract_and_id_correspondence() {
         for (label, payload) in valid_tool_result_cases() {
-            validate_builtin(
+            validate_protocol(
                 "item/completed",
                 &json!({
                     "turn_id": "t-1",
@@ -1005,7 +1009,7 @@ mod tests {
 
         for (label, payload, _) in invalid_tool_result_cases() {
             assert!(
-                validate_builtin(
+                validate_protocol(
                     "item/completed",
                     &json!({
                         "turn_id": "t-1",
@@ -1025,7 +1029,7 @@ mod tests {
                     })
                 )
                 .is_err(),
-                "{label} must be rejected by validate_builtin"
+                "{label} must be rejected by validate_protocol"
             );
             assert!(
                 serde_json::from_value::<ToolResult>(payload).is_err(),
@@ -1038,74 +1042,42 @@ mod tests {
     fn all_public_events_have_typed_builtin_contracts() {
         for def in crate::event_registry::PROTOCOL_EVENTS {
             let mut payload = (def.example)();
-            if !matches!(def.name, "approval/requested" | "approval/resolved" | "approval/review-result")
+            if !matches!(def.name, "approval/requested" | "approval/resolved")
                 && let Some(obj) = payload.as_object_mut()
             {
                 obj.insert("_ext".to_string(), json!(1));
             }
-            validate_builtin(def.name, &payload).unwrap_or_else(|e| panic!("{} must validate: {e}", def.name));
+            validate_protocol(def.name, &payload).unwrap_or_else(|e| panic!("{} must validate: {e}", def.name));
         }
 
         // Key negative contracts: missing required fields or wrong types must be rejected.
         for (name, bad) in [
-            ("model/changed", json!({"provider": "openai", "id": "gpt-5"})),
             ("turn/started", json!({"turn_id": "", "trigger": "prompt"})),
             ("turn/completed", json!({"turn_id": "t-1", "status": "unknown"})),
             ("step/started", json!({"turn_id": "t-1", "step_id": ""})),
             ("step/completed", json!({"turn_id": "t-1", "step_id": "s-1"})),
-            ("session/changed", json!({"id": "s-1"})),
             ("item/started", json!({"item_id": "m-1", "item": "not-an-object"})),
             ("item/delta", json!({"turn_id": "t-1", "item_id": "m-1", "kind": "text", "delta": 12, "offset": 0})),
             ("item/completed", json!({})),
             ("queue/changed", json!({})),
         ] {
-            assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
+            assert!(validate_protocol(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }
-    }
-
-    #[test]
-    fn usage_changed_roundtrips_cache_write_1h() {
-        let ev = BuiltinEvent::UsageChanged(UsageChanged {
-            input: 1.0,
-            output: 2.0,
-            cache_read: 3.0,
-            cache_write: 10.0,
-            cache_write_1h: Some(4.0),
-            cost: 0.5,
-            cost_unknown: Some(true),
-            requests: 1.0,
-            subscription_requests: 0.0,
-            side_requests: 0.0,
-            last_context: 16.0,
-            last_cache_read: 3.0,
-            extra: Default::default(),
-        });
-        let val = serde_json::to_value(&ev).unwrap();
-        assert_eq!(val["data"]["cache_write_1h"], 4.0);
-        assert_eq!(val["data"]["cost_unknown"], true);
     }
 
     #[test]
     fn c9_interaction_and_ui_event_payloads_enforce_closed_variants_and_fields() {
         assert!(
-            validate_builtin(
+            validate_protocol(
                 "interaction/requested",
                 &json!({"interaction_id": "int-1", "kind": "select", "title": "Pick"})
             )
             .is_ok()
         );
         assert!(
-            validate_builtin(
+            validate_protocol(
                 "interaction/resolved",
                 &json!({"interaction_id": "int-1", "kind": "confirm", "outcome": "answered"})
-            )
-            .is_ok()
-        );
-        assert!(validate_builtin("ui/print", &json!({"text": "hello", "lines": ["hello"]})).is_ok());
-        assert!(
-            validate_builtin(
-                "ui/card",
-                &json!({"title": "Note", "markdown": "**hi**", "kind": "info", "persistent": false})
             )
             .is_ok()
         );
@@ -1115,10 +1087,8 @@ mod tests {
             ("interaction/requested", json!({"interaction_id": "int-1", "kind": "bogus"})),
             ("interaction/resolved", json!({"interaction_id": "int-1", "kind": "select", "outcome": "unknown"})),
             ("interaction/resolved", json!({"interaction_id": "int-1", "kind": "select", "outcome": "disconnected"})),
-            ("ui/print", json!({})),
-            ("ui/card", json!({"title": "Note", "markdown": "hi", "kind": "info"})),
         ] {
-            assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
+            assert!(validate_protocol(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }
     }
 }

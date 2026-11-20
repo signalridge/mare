@@ -30,8 +30,10 @@ use crate::Kernel;
 use crate::dispatch::runtime_fields::project_tap_arg;
 
 pub use cursors::{EventCursor, HeadlessCursor, HeadlessTapHandle};
+pub use log::ContractTapMeta;
 use log::{
-    EventLogInner, EventLogState, format_session_epoch, latest_session_epoch_and_tail, payload_turn_id, rotate_epoch,
+    EventLogInner, EventLogState, format_session_epoch, is_external_in_map, latest_session_epoch_and_tail,
+    payload_turn_id, rotate_epoch,
 };
 
 /// Default maximum number of entries retained in a session's in-memory event log.
@@ -282,6 +284,7 @@ impl EventLog {
         Self {
             inner: Arc::new(EventLogInner {
                 state: Mutex::new(EventLogState { limits, ..EventLogState::default() }),
+                contract_events: std::sync::RwLock::new(std::collections::HashMap::new()),
                 required_gate: tokio::sync::Mutex::new(()),
                 space_wake: Arc::new(Notify::new()),
             }),
@@ -303,8 +306,27 @@ impl EventLog {
         self.lock().limits
     }
 
-    pub fn set_public_extra(&self, extra: Vec<String>) {
-        self.lock().public_extra = extra;
+    pub fn set_contract_events(&self, events: std::collections::HashMap<String, ContractTapMeta>) {
+        *self.inner.contract_events.write().unwrap_or_else(|e| e.into_inner()) = events;
+    }
+
+    pub fn is_external_event(&self, event: &str) -> bool {
+        let map = self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner());
+        is_external_in_map(&map, event)
+    }
+
+    pub fn event_delivery(&self, event: &str) -> Option<mare_protocol::EventDelivery> {
+        if let Some(def) = mare_protocol::event_registry::find(event) {
+            return Some(def.delivery);
+        }
+        self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner()).get(event).map(|m| m.delivery)
+    }
+
+    pub fn event_ignorable(&self, event: &str) -> bool {
+        if let Some(def) = mare_protocol::event_registry::find(event) {
+            return def.ignorable;
+        }
+        self.inner.contract_events.read().unwrap_or_else(|e| e.into_inner()).get(event).is_some_and(|m| m.ignorable)
     }
 
     /// Bind a VM-shared projector slot eagerly so pure-Rust `admit_json` calls also project.
@@ -388,11 +410,10 @@ impl EventLog {
         if headless::is_process_only(event) {
             return (false, false);
         }
-        let st = self.lock();
-        let is_public = headless::is_public_with(event, &st.public_extra);
-        if is_public {
+        if self.is_external_event(event) {
             return (true, true);
         }
+        let st = self.lock();
         let current_sid = st.session_id.as_deref();
         (
             st.consumers.iter().any(|c| c.alive && c.target.matches(current_sid) && c.filter.select(event).is_some()),

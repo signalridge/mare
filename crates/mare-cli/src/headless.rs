@@ -82,11 +82,6 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
     rec
 }
 
-/// extra public event names from the `public_events` option (SPEC §1 "能增补")
-pub(crate) fn public_extra(host: &Host) -> Vec<String> {
-    headless::extract_public_extra(&host.kernel.config())
-}
-
 /// How a headless run ended (SPEC §5.1 exit codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -192,15 +187,16 @@ pub(crate) async fn resume_error(host: &Host) -> Option<String> {
 }
 
 /// Whether a public event goes to the `--json` stream (`--stream-deltas` includes ignorable
-/// events from the protocol event registry; plain `--json` keeps only non-ignorable records).
-pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
-    headless::is_public_with(name, extra) && (stream_deltas || !mare_protocol::event_registry::is_ignorable(name))
+/// events from the protocol or contract event registry; plain `--json` keeps only non-ignorable
+/// records).
+pub(crate) fn json_event(log: &mare_kernel::EventLog, name: &str, stream_deltas: bool) -> bool {
+    log.is_external_event(name) && (stream_deltas || !log.event_ignorable(name))
 }
 
 /// These selected records define the transcript/result projection; delivery policy comes from the
-/// protocol event registry.
-fn required_event(name: &str) -> bool {
-    mare_protocol::event_registry::delivery_of(name) == Some(mare_protocol::event_registry::EventDelivery::Required)
+/// protocol or contract event registry.
+fn required_event(log: &mare_kernel::EventLog, name: &str) -> bool {
+    log.event_delivery(name) == Some(mare_protocol::event_registry::EventDelivery::Required)
 }
 
 /// The deadline covers output acknowledgement and final draining as well as agent work.
@@ -344,7 +340,7 @@ impl HeadlessRunState {
             if matches!(ev.name.as_str(), "session" | "turn.failed" | "settled" | "lagged" | "dropped") {
                 anyhow::bail!("plugin event {} conflicts with a headless lifecycle record", ev.name);
             }
-            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+            mare_protocol::events::validate_protocol(&ev.name, &ev.payload)
                 .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
             write_out(output, &ev.wire_json).await;
         }
@@ -391,14 +387,14 @@ fn setup_tap(
     stream_deltas: bool,
 ) -> (mare_kernel::HeadlessTapHandle, mare_kernel::HeadlessCursor) {
     // Even text mode observes approvals and usage; JSON mode also selects its public events.
-    let filter_extra = public_extra(host);
+    let event_log = host.kernel.event_log().clone();
     host.kernel.open_headless_cursor(Arc::new(move |name| {
-        let output = json && json_event(name, &filter_extra, stream_deltas);
+        let output = json && json_event(&event_log, name, stream_deltas);
         let tracking = matches!(name, "approval/resolved" | "usage/changed");
         let cache = name == "item/completed";
         (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
             selected: output,
-            required: tracking || (output && required_event(name)),
+            required: tracking || (output && required_event(&event_log, name)),
         })
     }))
 }
@@ -879,12 +875,13 @@ mod tests {
                    stack traceback:\n\t[C]: in local 'poll'\n\t...llm.lua:1153: in function <...>";
         assert_eq!(super::clean_error(raw), "transport: request failed: error sending request for url (https://x/v1)");
         assert_eq!(super::clean_error("max turns reached"), "max turns reached");
-        assert!(super::json_event("turn/started", &[], false));
-        assert!(super::json_event("item/started", &[], false));
-        assert!(super::json_event("item/completed", &[], false));
-        assert!(!super::json_event("item/delta", &[], false) && super::json_event("item/delta", &[], true));
+        let log = mare_kernel::EventLog::new();
+        assert!(super::json_event(&log, "turn/started", false));
+        assert!(super::json_event(&log, "item/started", false));
+        assert!(super::json_event(&log, "item/completed", false));
+        assert!(!super::json_event(&log, "item/delta", false) && super::json_event(&log, "item/delta", true));
         // per-listener hook/start / hook/end are not public on the cordis tree (cke-interface.md, A)
-        assert!(!super::json_event("hook/start", &[], false));
-        assert!(!super::json_event("hook/end", &[], false));
+        assert!(!super::json_event(&log, "hook/start", false));
+        assert!(!super::json_event(&log, "hook/end", false));
     }
 }

@@ -31,8 +31,32 @@ type Primary = RpcClient;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 
+struct KillOnDropChild(Child);
+
+impl std::ops::Deref for KillOnDropChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for KillOnDropChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for KillOnDropChild {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
 struct Session {
-    child: Child,
+    child: KillOnDropChild,
     primary: Primary,
     json_path: PathBuf,
     sock: PathBuf,
@@ -145,7 +169,7 @@ fn session_env_fixture(
     }
     let mut primary = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     primary.call_raw("initialize", json!({ "capabilities": { "ui": ui, "callbacks": true } }), |_| json!(null));
-    Session { child, primary, json_path, sock, _home: home }
+    Session { child: KillOnDropChild(child), primary, json_path, sock, _home: home }
 }
 
 /// Connect to the session's peer endpoint.

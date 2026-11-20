@@ -31,7 +31,6 @@ pub(super) async fn rig_with_peer_hooks(events: Option<serde_json::Value>, peer_
             "fallback_models": ["fallback/m"],
             "plugins": { "permissions": { "enabled": false } },
             "peer": { "allow": if peer_hooks { vec!["prompt", "hooks.subscribe"] } else { vec!["prompt"] } },
-            "public_events": if peer_hooks { vec!["request/build"] } else { vec![] },
         }),
         load_init: false,
         project_trusted: false,

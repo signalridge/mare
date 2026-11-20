@@ -609,9 +609,10 @@ return {
     let p1 = c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": {} }), |_| json!(null));
     assert!(p1["result"].get("cursor").is_none(), "query.call must return next_cursor, not cursor: {p1}");
     let next_cursor = p1["result"]["next_cursor"].as_str().unwrap_or_else(|| panic!("{p1}")).to_string();
-    let p2 = c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
-        json!(null)
-    });
+    let p2 =
+        c.call_raw("query.call", json!({ "operation": "probe.page", "arguments": { "cursor": next_cursor } }), |_| {
+            json!(null)
+        });
     assert_eq!(p2["result"]["data"], json!(["two"]), "{p2}");
     assert!(p2["result"].get("next_cursor").is_none(), "{p2}");
 

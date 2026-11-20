@@ -14,8 +14,8 @@ pub(crate) fn assert_valid_tool_result_payload(catalog: &Value, item: &Value) {
         "status": item["status"],
         "item": item,
     });
-    mare_protocol::events::validate_builtin("item/completed", &payload)
-        .unwrap_or_else(|e| panic!("validate_builtin rejected {payload}: {e}"));
+    mare_protocol::events::validate_protocol("item/completed", &payload)
+        .unwrap_or_else(|e| panic!("validate_protocol rejected {payload}: {e}"));
     let parsed: mare_protocol::events::ToolResult =
         serde_json::from_value(item.clone()).unwrap_or_else(|e| panic!("ToolResult::deserialize rejected {item}: {e}"));
     assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{item}");
@@ -23,7 +23,7 @@ pub(crate) fn assert_valid_tool_result_payload(catalog: &Value, item: &Value) {
     assert!(!parsed.call.name.is_empty(), "{item}");
 
     let envelope = json!({ "type": "item/completed", "data": payload });
-    for pointer in ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"] {
+    for pointer in ["#/notifications/event", "#/headless/line"] {
         mare_protocol::validate_schema_at(catalog, pointer, &envelope)
             .unwrap_or_else(|e| panic!("schema {pointer} rejected {envelope}: {e}"));
     }
@@ -159,8 +159,8 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
     let catalog = mare_protocol::schema();
     for (label, lua_payload, json_payload, schema_rejects) in cases {
         assert!(
-            mare_protocol::events::validate_builtin("item/completed", &json_payload).is_err(),
-            "{label} must fail validate_builtin"
+            mare_protocol::events::validate_protocol("item/completed", &json_payload).is_err(),
+            "{label} must fail validate_protocol"
         );
         if schema_rejects {
             assert!(

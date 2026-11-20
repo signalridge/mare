@@ -222,9 +222,12 @@ impl Host {
                 })
             } else {
                 let cancelled = mare_shared::lua::lua_to_json(self.lua(), first)?;
+                let Some(_) = cancelled.as_array() else {
+                    anyhow::bail!("agent.abort: missing cancelled inputs");
+                };
                 let mut obj = serde_json::json!({
                     "ok": true,
-                    "cancelled": if cancelled.is_array() { cancelled } else { serde_json::Value::Array(Vec::new()) },
+                    "cancelled": cancelled,
                 });
                 if matches!(replayed_val, Value::Boolean(true)) {
                     obj["replayed"] = serde_json::Value::Bool(true);

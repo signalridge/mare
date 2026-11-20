@@ -47,7 +47,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let init = rpc.call_raw(
             "initialize",
-            json!({ "protocolVersion": "2.1", "client": { "name": "c10-rpc-test" } }),
+            json!({ "protocolVersion": "3.0", "client": { "name": "c10-rpc-test" } }),
             |_| json!(null),
         );
         assert!(init["error"].is_null(), "{init}");
@@ -249,7 +249,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let init_no_cb = rpc.call_raw(
             "initialize",
             json!({
-                "protocolVersion": "2.1",
+                "protocolVersion": "3.0",
                 "client": { "name": "c10-client-parity" },
                 "capabilities": { "renderers": true }
             }),
@@ -265,7 +265,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let init = rpc.call_raw(
             "initialize",
             json!({
-                "protocolVersion": "2.1",
+                "protocolVersion": "3.0",
                 "client": { "name": "c10-client-parity" },
                 "capabilities": { "callbacks": true, "renderers": true }
             }),
@@ -393,7 +393,7 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
             RpcClient::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
         // Initialize WITHOUT capabilities.callbacks or capabilities.renderers.
-        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.1", "capabilities": {} }), |_| json!(null));
+        let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0", "capabilities": {} }), |_| json!(null));
         assert!(init["error"].is_null(), "{init}");
         let sid = init["result"]["session_id"].as_str().expect("session_id").to_string();
 
@@ -485,7 +485,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
                 &mut cw,
                 1,
                 "initialize",
-                json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": false, "renderers": false } }),
+                json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": false, "renderers": false } }),
                 &mut |_| json!(null),
             )
             .await;
@@ -525,7 +525,7 @@ async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_w
             &mut cw,
             10,
             "initialize",
-            json!({ "protocolVersion": "2.1", "capabilities": { "callbacks": true, "renderers": true } }),
+            json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true, "renderers": true } }),
             &mut |_| json!(null),
         )
         .await;

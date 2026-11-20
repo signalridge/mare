@@ -161,10 +161,6 @@ pub struct Kernel(pub Arc<KernelInner>);
 impl Kernel {
     pub fn new(lua: Lua, config: serde_json::Value) -> mlua::Result<Self> {
         let log = EventLog::new();
-        let extra = mare_protocol::headless::extract_public_extra(&config);
-        if !extra.is_empty() {
-            log.set_public_extra(extra);
-        }
         log.set_wire_projector_slot(mare_shared::wire_projection::hook_slot(&lua));
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
@@ -204,7 +200,6 @@ impl Kernel {
     }
 
     pub fn set_config(&self, t: serde_json::Value) {
-        self.0.event_log.set_public_extra(mare_protocol::headless::extract_public_extra(&t));
         *self.0.config.lock().unwrap() = t;
         self.taps_changed();
     }

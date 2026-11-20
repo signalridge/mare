@@ -50,7 +50,7 @@ mare.config_sensitive("plugins.probe.private_value")
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| panic!("unexpected callback"));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| panic!("unexpected callback"));
     let methods: Vec<&str> =
         init["result"]["capabilities"]["methods"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(methods.contains(&"options.get") && methods.contains(&"config.describe"), "{init}");
@@ -227,7 +227,7 @@ fn rpc_initialize_reports_no_media_capabilities() {
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     let caps = &init["result"]["capabilities"];
     for field in ["video", "realtime", "media"] {
         assert!(caps.get(field).is_none(), "initialize capabilities must not include {field}: {init}");
@@ -269,7 +269,7 @@ fn rpc_audio_and_video_input_is_refused_on_every_entry_and_form() {
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": "3.0" }), |_| json!(null));
     assert!(init.get("error").is_none(), "{init}");
 
     let cases = [

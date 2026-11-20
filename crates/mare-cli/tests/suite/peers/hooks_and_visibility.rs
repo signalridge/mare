@@ -167,18 +167,44 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
 }
 
 /// API2b r1: what the session grants is checked again on every delivery. A peer registers a hook
-/// on an event the owner made public (`request/build`, the whole request; a protocol waterfall,
-/// A3); once the owner
-/// withdraws its publicity, or withdraws `hooks.subscribe`, the still-registered hook receives
-/// nothing; granting again restores it.
+/// on a public waterfall (`wfprobe/pass`, declared `mode = "waterfall", expose = "both"`); once the
+/// owner withdraws `hooks.subscribe`, the still-registered hook receives nothing; granting again
+/// restores it.
 #[test]
 fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
-    let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }, { "text": "4" }]);
-    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "request/build""#);
+    let wf_plugin = r#"return {
+    name = "wfprobe",
+    inject = { "bus" },
+    contracts = {
+        wfprobe = {
+            methods = {},
+            events = {
+                pass = {
+                    doc = "public waterfall probe",
+                    mode = "waterfall",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = false,
+                    data = { type = "object", additionalProperties = true },
+                    result = { type = "object", additionalProperties = true },
+                    example = {},
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        ctx:on("request/build", function(req, ev)
+            ctx.bus:waterfall("wfprobe/pass", { ok = true })
+            return ev.next(req)
+        end)
+    end,
+}"#;
+    let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }]);
+    let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("wfprobe.lua", wf_plugin)]);
     let _wd = watchdog(s.child.id(), 90);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
-        peer.call_raw("hooks.subscribe", json!({ "event": "request/build", "callbacks": ["handle"] }), |_| json!(null));
+        peer.call_raw("hooks.subscribe", json!({ "event": "wfprobe/pass", "callbacks": ["handle"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
     // the peer answers every callback.call on its own thread and counts them
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -187,7 +213,6 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
         while let Some(m) = peer.read_optional().unwrap_or(None) {
             if m["method"] == "callback.call" {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                // pass on: the request goes ahead unchanged
                 peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "next": true } }));
             }
         }
@@ -203,35 +228,59 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
         assert!(r["error"].is_null(), "{r}");
     };
     assert!(turn(&mut s) > 0, "the granted hook is called");
-    set(&mut s, json!({ "public_events": [] }));
-    assert_eq!(turn(&mut s), 0, "a hook on an event no longer public");
-    set(&mut s, json!({ "public_events": ["request/build"] }));
-    assert!(turn(&mut s) > 0, "public again");
     set(&mut s, json!({ "peer": { "allow": [] } }));
     assert_eq!(turn(&mut s), 0, "a hook after hooks.subscribe was withdrawn");
+    set(&mut s, json!({ "peer": { "allow": ["hooks.subscribe"] } }));
+    assert!(turn(&mut s) > 0, "granted again");
     s.shutdown();
     answering.join().unwrap();
 }
 
-/// CK-2 audit B4 #3: a peer granted `hooks.subscribe` registers a remote voter on a decision point
-/// the owner made public (`tool/before`). The rpc layer registers it under its own identity (the
-/// peer's grant is checked by the protocol, not by the policy contract), the peer is asked on the
-/// model's tool call, and once the owner withdraws the grant it is asked no more.
+/// CK-2 audit B4 #3: a peer granted `hooks.subscribe` registers a remote voter on a public policy
+/// decision point (`gate/check`, declared `mode = "policy", expose = "both"`). The rpc layer
+/// registers it under its own identity (the peer's grant is checked by the protocol, not by the
+/// policy contract), the peer is asked on the model's tool call, and once the owner withdraws the
+/// grant it is asked no more.
 #[test]
 fn a_granted_peer_registers_a_remote_voter_and_a_withdrawn_grant_stops_it() {
+    let gate_plugin = r#"return {
+    name = "gate",
+    inject = { "policy" },
+    contracts = {
+        gate = {
+            methods = {},
+            events = {
+                check = {
+                    doc = "public policy check",
+                    mode = "policy",
+                    expose = "both",
+                    delivery = "required",
+                    ignorable = false,
+                    data = { type = "object", properties = { tool = { type = "string" } } },
+                    example = { tool = "read" },
+                },
+            },
+        },
+    },
+    apply = function(ctx)
+        ctx.policy:voter("tool/before", function(call)
+            return ctx.policy:decide("gate/check", { { tool = call.name } })
+        end)
+    end,
+}"#;
     let call = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] });
     let turns = json!([call, { "text": "1" }, call, { "text": "2" }]);
-    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "tool/before""#);
+    let mut s = session_env(turns, r#"allow = { "hooks.subscribe" }"#, false, &[], &[("gate.lua", gate_plugin)]);
     let _wd = watchdog(s.child.id(), 90);
     let mut peer = s.peer_with(json!({ "callbacks": true }));
     let sub =
-        peer.call_raw("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }), |_| json!(null));
+        peer.call_raw("hooks.subscribe", json!({ "event": "gate/check", "callbacks": ["handle"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "a granted peer's voter on a public point: {sub}");
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = asked.clone();
     let answering = std::thread::spawn(move || {
         while let Some(m) = peer.read_optional().unwrap_or(None) {
-            if m["method"] == "callback.call" && m["params"]["arguments"]["event"] == "tool/before" {
+            if m["method"] == "callback.call" && m["params"]["arguments"]["event"] == "gate/check" {
                 assert_eq!(m["params"]["arguments"]["mode"], "policy", "{m}");
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "value": { "decision": "allow" } } }));
@@ -309,14 +358,14 @@ fn a_withdrawn_grant_stops_an_already_registered_peer_notification() {
 fn process_only_events_never_reach_rpc_streams_or_remote_hooks() {
     let leaker = r#"return { name = "leaker", inject = { "bus" }, apply = function(ctx)
   ctx:on("turn/started", function()
-    ctx.bus:emit("pipeline/approval-decided", { secret = "synthetic-secret-1" })
-    ctx.bus:emit("provider/request", { headers = { authorization = "synthetic-secret-2" } })
+    pcall(ctx.bus.emit, ctx.bus, "pipeline/approval-decided", { secret = "synthetic-secret-1" })
+    pcall(ctx.bus.emit, ctx.bus, "provider/request", { headers = { authorization = "synthetic-secret-2" } })
     ctx.bus:emit("notice", { level = "info", text = "after the process-only events" })
   end)
 end }"#;
     let mut s = session_env(
         json!([{ "text": "done" }]),
-        r#"allow = { "events.subscribe", "hooks.subscribe" } }, public_events = { "pipeline/*", "provider/*""#,
+        r#"allow = { "events.subscribe", "hooks.subscribe" }"#,
         false,
         &[],
         &[("leaker.lua", leaker)],

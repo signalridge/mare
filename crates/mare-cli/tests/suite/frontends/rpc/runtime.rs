@@ -68,17 +68,19 @@ fn rpc_subagent_spawn_list_wait_and_child_events() {
     assert!(spawned["result"].get("numericId").is_none(), "{spawned}");
     assert!(spawned["result"].get("childSessionId").is_none(), "{spawned}");
 
-    let dup =
-        rpc.call_raw("subagent.start", json!({ "session_id": parent_sid, "prompt": "dup", "name": "worker-1" }), |_| {
-            json!(null)
-        });
+    let dup = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": parent_sid, "prompt": "dup", "name": "worker-1" }),
+        |_| json!(null),
+    );
     assert_eq!(dup["error"]["data"]["code"], "subagent.duplicate_name", "duplicate name should fail: {dup}");
 
     let listed = rpc.call_raw("subagent.list", json!({ "session_id": parent_sid }), |_| json!(null));
     let agents = listed["result"]["data"].as_array().unwrap();
     assert!(agents.iter().any(|a| a["subagent_id"] == session_id && a["name"] == "worker-1"), "{listed}");
 
-    let got = rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": "worker-1" }), |_| json!(null));
+    let got =
+        rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": "worker-1" }), |_| json!(null));
     assert_eq!(got["result"]["subagent_id"], session_id, "{got}");
 
     let wait_req = rpc.request("subagent.wait", json!({ "session_id": parent_sid, "subagent_id": session_id }));
@@ -184,7 +186,8 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
     assert_eq!(cancel_res["id"], wait_id, "{cancel_res}");
     assert_eq!(cancel_res["error"]["code"], -32800, "expected RequestCancelled (-32800): {cancel_res}");
 
-    let got = rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| json!(null));
+    let got =
+        rpc.call_raw("subagent.get", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| json!(null));
     assert_eq!(got["result"]["status"], "running", "child must still be running after wait cancel: {got}");
 
     let final_wait = rpc.call_raw(
@@ -205,7 +208,9 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
     );
     assert_eq!(steer_done["error"]["data"]["code"], "subagent.steer_rejected", "{steer_done}");
     let cancel_done =
-        rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| json!(null));
+        rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": session_id }), |_| {
+            json!(null)
+        });
     assert_eq!(cancel_done["result"], json!({}), "{cancel_done}");
     let neg_to = rpc.call_raw(
         "subagent.wait",
@@ -221,14 +226,17 @@ fn rpc_subagent_wait_cancel_does_not_cancel_child_and_reports_errors() {
         |_| json!(null),
     );
     let c_sid = c_spawn["result"]["subagent_id"].as_str().expect("c_sid").to_string();
-    let probe =
-        rpc.call_raw("subagent.wait", json!({ "session_id": parent_sid, "subagent_id": c_sid, "timeout_ms": 0 }), |_| {
-            json!(null)
-        });
+    let probe = rpc.call_raw(
+        "subagent.wait",
+        json!({ "session_id": parent_sid, "subagent_id": c_sid, "timeout_ms": 0 }),
+        |_| json!(null),
+    );
     assert!(probe.get("error").is_none(), "{probe}");
-    let c1 = rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
+    let c1 =
+        rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
     assert_eq!(c1["result"], json!({}), "{c1}");
-    let c2 = rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
+    let c2 =
+        rpc.call_raw("subagent.cancel", json!({ "session_id": parent_sid, "subagent_id": c_sid }), |_| json!(null));
     assert_eq!(c2["result"], json!({}), "second cancel must be idempotent {{}}: {c2}");
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
@@ -288,10 +296,11 @@ fn rpc_jobs_list_read_background_and_kill() {
         rpc.call_raw("jobs.read", json!({ "session_id": session_id, "job_id": job_id, "offset": 0 }), |_| json!(null));
     assert_eq!(read1["result"]["text"], read2["result"]["text"], "jobs.read must be non-consuming: {read2}");
 
-    let cancelled =
-        rpc.call_raw("jobs.cancel", json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }), |_| {
-            json!(null)
-        });
+    let cancelled = rpc.call_raw(
+        "jobs.cancel",
+        json!({ "session_id": session_id, "job_id": job_id, "reason": "rpc test" }),
+        |_| json!(null),
+    );
     assert_eq!(cancelled["result"], json!({}), "{cancelled}");
     // Idempotent second cancel returns {}
     let cancelled_again =
@@ -729,7 +738,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     let config = home.path().join("config");
     let plugins = config.join("plugins");
     std::fs::create_dir_all(&plugins).unwrap();
-    std::fs::write(config.join("init.lua"), "mare.setup { public_events = { 'probe/*' } }\n").unwrap();
+    std::fs::write(config.join("init.lua"), "").unwrap();
     std::fs::write(
         plugins.join("leak-probe.lua"),
         format!(
@@ -740,6 +749,17 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
                 provide = {{ "secret_probe" }},
                 contracts = {{
                     ["secret_probe"] = {{
+                        events = {{
+                            raw = {{
+                                doc = "raw probe event",
+                                mode = "emit",
+                                expose = "both",
+                                delivery = "required",
+                                ignorable = false,
+                                data = {{ type = "object", properties = {{ text = {{ type = "string" }} }}, required = {{ "text" }} }},
+                                example = {{ text = "probe" }},
+                            }},
+                        }},
                         methods = {{
                             raw = {{
                                 doc = "return unprojected secret directly",
@@ -774,7 +794,7 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
                     KEEP_CORE_FALLBACK_LEASE = mare.projection.register(SECRET)
                     ctx:plugin(Svc)
                     ctx:on("turn/started", function()
-                        ctx.bus:emit("probe/raw", {{ text = "event-leak:" .. SECRET }})
+                        ctx.bus:emit("secret_probe/raw", {{ text = "event-leak:" .. SECRET }})
                     end)
                 end,
             }}
@@ -825,9 +845,9 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
 
     let probe_ev = msgs
         .iter()
-        .find(|m| m["method"] == "event" && m["params"]["type"] == "probe/raw")
-        .unwrap_or_else(|| panic!("missing probe/raw RPC event in {msgs:?}"));
-    let ev_text = probe_ev["params"]["data"]["text"].as_str().expect("probe/raw text");
+        .find(|m| m["method"] == "event" && m["params"]["type"] == "secret_probe/raw")
+        .unwrap_or_else(|| panic!("missing secret_probe/raw RPC event in {msgs:?}"));
+    let ev_text = probe_ev["params"]["data"]["text"].as_str().expect("secret_probe/raw text");
     assert!(!ev_text.contains(SECRET), "RPC raw event leaked plaintext: {probe_ev}");
     assert!(ev_text.contains("[[mare-value:"), "expected projection placeholder in RPC event: {probe_ev}");
 
@@ -842,7 +862,10 @@ fn core_projection_fallback_redacts_raw_events_rpc_and_headless() {
     assert!(out.status.success(), "headless failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(!stdout.contains(SECRET), "headless --json leaked plaintext:\n{stdout}");
-    assert!(stdout.contains("\"type\":\"probe/raw\""), "expected probe/raw line in headless --json:\n{stdout}");
+    assert!(
+        stdout.contains("\"type\":\"secret_probe/raw\""),
+        "expected secret_probe/raw line in headless --json:\n{stdout}"
+    );
     assert!(stdout.contains("[[mare-value:"), "expected projection placeholder in headless --json:\n{stdout}");
 }
 

@@ -17,8 +17,33 @@
 -- is the calling plugin (prims.events.emitter), and the event's arguments pass through as they are
 -- (a contract has no variadic parameters).
 local cordis = require("cordis")
+local calls = require("mare_kernel.calls")
 
 local BusService = cordis.class("BusService", cordis.Service)
+
+local bus_owners = setmetatable({}, { __mode = "k" })
+
+local function resolve_bus_owner(bus_self)
+	if type(bus_self) ~= "table" then
+		return nil
+	end
+	local cached = bus_owners[bus_self]
+	if cached ~= nil then
+		return cached ~= false and cached or nil
+	end
+	local ctx = bus_self.ctx
+	local fiber = calls.caller_fiber(ctx)
+	local resolved = false
+	for f in calls.fibers_up(fiber) do
+		local owner = calls.owners[f]
+		if owner ~= nil then
+			resolved = owner
+			break
+		end
+	end
+	bus_owners[bus_self] = resolved
+	return resolved ~= false and resolved or nil
+end
 
 -- The modes whose dispatch to nobody is a plain no-op: nothing listens on the tree and no tap
 -- takes the event (bus.lua `bus.quiet`), so the call returns at once — an emit nothing, a
@@ -30,20 +55,22 @@ local FAST = { emit = true, waterfall = true, waterfall_checked = true }
 
 function BusService:constructor(ctx, config)
 	cordis.Service.constructor(self, ctx, "bus")
-	-- No shadow: a method takes no caller context (the emitter is the running owner,
-	-- prims.events.emitter), so reading one gives the closure itself and its result is not traced
-	-- again for the caller, as for the events service's emit / waterfall (cordis events.lua).
-	rawget(self, cordis.Service.tracker).noShadow = true
 	-- The five methods close over the bus's internals: the service shows plugins nothing else (no
-	-- listener query, §14.12 ④), and a method reads no field through its traced `self` (a shadow,
-	-- where every read costs).
-	local dispatch, quiet, emitter_live =
-		config.prims.events.dispatch, config.bus.quiet, config.prims.events.emitter_live
+	-- listener query, §14.12 ④), and each consumer receives its own shadow so C3 verifies the
+	-- injecting plugin's owner identity cleanly via cached `bus_owners[proxy]`.
+	local dispatch, check_dispatch, quiet, emitter_live =
+		config.prims.events.dispatch,
+		config.prims.events.check_dispatch,
+		config.bus.quiet,
+		config.prims.events.emitter_live
 	for _, mode in ipairs({ "emit", "emit_checked", "bail", "waterfall", "waterfall_checked" }) do
 		local fast = FAST[mode]
-		rawset(self, mode, function(_, event, ...)
+		rawset(self, mode, function(proxy, event, ...)
 			if type(event) ~= "string" then
 				error(("bus:%s: the event name must be a string"):format(mode), 2)
+			end
+			if check_dispatch then
+				check_dispatch(mode, event, resolve_bus_owner(proxy))
 			end
 			if fast and quiet(event) then
 				emitter_live()

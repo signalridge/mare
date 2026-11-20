@@ -280,10 +280,11 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .spawn()
         .unwrap();
     let mut rpc = RpcClient::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init =
-        rpc.call_raw("initialize", json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}), |_| {
-            panic!("unexpected callback")
-        });
+    let init = rpc.call_raw(
+        "initialize",
+        json!({"capabilities": {"tools": true, "approvals": true, "callbacks": true}}),
+        |_| panic!("unexpected callback"),
+    );
     assert!(init.get("error").is_none(), "{init}");
     let reg = rpc.call_raw(
         "tools.register",

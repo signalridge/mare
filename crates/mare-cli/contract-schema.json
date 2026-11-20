@@ -1126,6 +1126,16 @@
         "priority": {
           "type": "integer"
         },
+        "scope": {
+          "enum": [
+            "all",
+            "session"
+          ],
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
         "timeout_ms": {
           "minimum": 1,
           "type": "integer"

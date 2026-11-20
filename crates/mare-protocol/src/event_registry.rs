@@ -1,9 +1,10 @@
-//! Single source of truth for protocol built-in public events (SPEC §5.8.3).
+//! Single source of truth for core protocol built-in events (SPEC §5.8.3).
 //!
 //! Each entry in [`protocol_events!`] declares an event's wire name, payload type, dispatch
 //! mode, delivery category, client ignorability, retention, listener error handling, documentation,
-//! and a schema-validating example payload. [`PUBLIC_EVENTS`], [`BuiltinEvent`], [`PROTOCOL_EVENTS`],
-//! schema entries, tap backpressure classification, and `events.list` derive from this table.
+//! and a schema-validating example payload. [`PROTOCOL_EVENT_NAMES`], [`ProtocolEvent`],
+//! [`PROTOCOL_EVENTS`], schema entries, tap backpressure classification, and `events.list` derive
+//! from this table. Domain events live in each owning service contract's `events` section.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -209,14 +210,13 @@ macro_rules! protocol_events {
             }
         ),* $(,)?
     ) => {
-        /// Public built-in kernel event names forwarded to the headless/RPC event stream.
-        pub const PUBLIC_EVENTS: &[&str] = &[ $($name),* ];
+        /// Core built-in protocol event names.
+        pub const PROTOCOL_EVENT_NAMES: &[&str] = &[ $($name),* ];
 
-        /// Discriminated built-in public events. `agent/stream` remains open to provider-defined
-        /// variants; it is reliable and never assumed to be a safe-to-discard text delta.
+        /// Discriminated core built-in protocol events.
         #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
         #[serde(tag = "type", content = "data")]
-        pub enum BuiltinEvent {
+        pub enum ProtocolEvent {
             $(
                 #[serde(rename = $name)]
                 $variant($payload),
@@ -243,7 +243,7 @@ macro_rules! protocol_events {
             )*
         ];
 
-        const _: () = assert!(!has_duplicate_names(PUBLIC_EVENTS), "duplicate event name in protocol_events!");
+        const _: () = assert!(!has_duplicate_names(PROTOCOL_EVENT_NAMES), "duplicate event name in protocol_events!");
     };
 }
 
@@ -395,25 +395,6 @@ protocol_events! {
             "result": {"call": {"id": "c-1", "name": "write"}, "decision": "allow", "source": "user"},
         }),
     },
-    // Best-effort compaction stage diagnostic (`fable-content` §4.2).
-    "compact/stage" => CompactStage(events::CompactStage) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: true,
-        retain: false,
-        on_error: Continue,
-        doc: "Best-effort compaction pipeline stage diagnostic.",
-        example: json!({"stage": "prune", "phase": "before", "tokens": 100.0}),
-    },
-    "jobs/changed" => JobsChanged(events::JobsChanged) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Background job state changed.",
-        example: json!({"job": {"id": "j-1", "status": "running"}}),
-    },
     "status/changed" => StatusChanged(events::StatusChanged) {
         mode: Emit,
         scope: Host,
@@ -423,84 +404,6 @@ protocol_events! {
         on_error: Continue,
         doc: "Unified agent status changed.",
         example: json!({"state": "idle", "message": "ready", "session": {}, "seq": 1}),
-    },
-    "permission/changed" => PermissionChanged(events::PermissionChanged) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Active permission preset or policy state changed.",
-        example: json!({"preset": "default", "label": "DEFAULT"}),
-    },
-    "approval/changed" => ApprovalChanged(events::ApprovalChanged) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Approval policy or revision changed.",
-        example: json!({"policy": "ask", "revision": 1}),
-    },
-    "approval/review-result" => ApprovalReviewResult(events::ApprovalReviewResult) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "Automated approval reviewer outcome.",
-        example: json!({
-            "category": "exec",
-            "result": {"call": {"id": "c-1", "name": "exec"}, "decision": "allow", "source": "reviewer"},
-        }),
-    },
-    "session/changed" => SessionChanged(events::SessionChanged) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Active session created, resumed, or forked.",
-        example: json!({"id": "s-1", "path": null, "reason": "start"}),
-    },
-    "model/changed" => ModelChanged(events::ModelChanged) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Active model selection changed.",
-        example: json!({"ref": "openai/gpt-5", "provider": "openai", "id": "gpt-5"}),
-    },
-    "usage/changed" => UsageChanged(events::UsageChanged) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Session token usage and cost totals changed.",
-        example: json!({
-            "input": 1.0,
-            "output": 2.0,
-            "cache_read": 0.0,
-            "cache_write": 0.0,
-            "cost": 0.01,
-            "requests": 1.0,
-            "subscription_requests": 0.0,
-            "side_requests": 0.0,
-            "last_context": 10.0,
-            "last_cache_read": 0.0,
-        }),
-    },
-    "web/providers-changed" => WebProvidersChanged(events::WebProvidersChanged) {
-        mode: Emit,
-        scope: Host,
-        delivery: Lossy,
-        ignorable: false,
-        retain: true,
-        on_error: Continue,
-        doc: "Registered web search or fetch providers changed.",
-        example: json!({"kind": "added"}),
     },
     "interaction/requested" => InteractionRequested(events::InteractionRequested) {
         mode: Emit,
@@ -520,24 +423,6 @@ protocol_events! {
         doc: "Interactive prompt finished with answered, cancelled, or unavailable.",
         example: json!({"interaction_id": "int-1", "kind": "select", "outcome": "answered"}),
     },
-    "ui/print" => UiPrint(events::UiPrint) {
-        mode: Emit,
-        delivery: Lossy,
-        ignorable: true,
-        retain: false,
-        on_error: Continue,
-        doc: "Ephemeral UI print output outside the durable session log.",
-        example: json!({"text": "hello", "lines": ["hello"]}),
-    },
-    "ui/card" => UiCard(events::UiCard) {
-        mode: Emit,
-        delivery: Required,
-        ignorable: false,
-        retain: false,
-        on_error: Continue,
-        doc: "UI card emitted via ui.card (persistent cards are also written to session records).",
-        example: json!({"title": "Note", "markdown": "**hi**", "kind": "info", "persistent": false}),
-    },
 }
 
 /// Event wire name constant for unified process status changes (carried inside `event` envelope).
@@ -553,6 +438,11 @@ pub const EVENT_ITEM_DELTA: &str = "item/delta";
 pub const EVENT_ITEM_COMPLETED: &str = "item/completed";
 pub const EVENT_SUBAGENT_STARTED: &str = "subagent/started";
 pub const EVENT_SUBAGENT_COMPLETED: &str = "subagent/completed";
+
+/// Whether `name` is one of the static core protocol events in [`PROTOCOL_EVENTS`].
+pub fn is_protocol_event(name: &str) -> bool {
+    PROTOCOL_EVENT_NAMES.contains(&name)
+}
 
 /// Look up a built-in protocol event declaration by wire name.
 pub fn find(name: &str) -> Option<&'static EventDefinition> {
@@ -584,13 +474,13 @@ pub fn list_events() -> Vec<EventInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{events, headless, schema};
+    use crate::{events, schema};
     use std::collections::BTreeSet;
 
     #[test]
     fn duplicate_event_names_are_rejected() {
         assert!(has_duplicate_names(&["turn/started", "turn/completed", "turn/started"]));
-        assert!(!has_duplicate_names(PUBLIC_EVENTS));
+        assert!(!has_duplicate_names(PROTOCOL_EVENT_NAMES));
     }
 
     fn contains_schema_keyword(node: &Value, needle: &str) -> bool {
@@ -611,9 +501,9 @@ mod tests {
     #[test]
     fn every_public_event_has_one_declaration_with_schema_delivery_ignorable_and_example() {
         let catalog = schema::schema();
-        let schema_public: Vec<&str> = catalog["headless"]["publicEvents"]
+        let schema_public: Vec<&str> = catalog["headless"]["protocolEvents"]
             .as_array()
-            .expect("headless.publicEvents must be an array")
+            .expect("headless.protocolEvents must be an array")
             .iter()
             .filter_map(Value::as_str)
             .collect();
@@ -621,8 +511,8 @@ mod tests {
         let table_names: Vec<&str> = PROTOCOL_EVENTS.iter().map(|def| def.name).collect();
         let unique: BTreeSet<&str> = table_names.iter().copied().collect();
         assert_eq!(unique.len(), table_names.len(), "PROTOCOL_EVENTS must not contain duplicate names");
-        assert_eq!(table_names, headless::PUBLIC_EVENTS, "PROTOCOL_EVENTS must match headless::PUBLIC_EVENTS 1:1");
-        assert_eq!(schema_public, table_names, "schema headless.publicEvents must match PROTOCOL_EVENTS");
+        assert_eq!(table_names, PROTOCOL_EVENT_NAMES, "PROTOCOL_EVENTS must match PROTOCOL_EVENT_NAMES 1:1");
+        assert_eq!(schema_public, table_names, "schema headless.protocolEvents must match PROTOCOL_EVENTS");
 
         assert!(!table_names.contains(&"hook/start"), "hook/start must stay internal");
         assert!(!table_names.contains(&"hook/end"), "hook/end must stay internal");
@@ -655,8 +545,8 @@ mod tests {
             );
             let example = (def.example)();
             assert!(
-                events::validate_builtin(def.name, &example).is_ok(),
-                "{} example must pass validate_builtin",
+                events::validate_protocol(def.name, &example).is_ok(),
+                "{} example must pass validate_protocol",
                 def.name
             );
             assert!(
@@ -679,8 +569,8 @@ mod tests {
             }
             let builtin = json!({ "type": def.name, "data": (def.example)() });
             assert!(
-                schema::validate_schema_at(&catalog, "#/headless/builtinEvent", &builtin).is_ok(),
-                "{} example failed #/headless/builtinEvent",
+                schema::validate_schema_at(&catalog, "#/headless/protocolEvent", &builtin).is_ok(),
+                "{} example failed #/headless/protocolEvent",
                 def.name
             );
             assert!(contains_schema_keyword(&json!({"$ref": "#/$defs/X"}), "$ref"));
@@ -692,27 +582,14 @@ mod tests {
                     def.name
                 );
             }
-            let expected_delivery = if matches!(
-                def.name,
-                "compact/stage"
-                    | "notice"
-                    | "queue/changed"
-                    | "jobs/changed"
-                    | "status/changed"
-                    | "permission/changed"
-                    | "approval/changed"
-                    | "model/changed"
-                    | "usage/changed"
-                    | "web/providers-changed"
-                    | "ui/print"
-            ) {
+            let expected_delivery = if matches!(def.name, "notice" | "queue/changed" | "status/changed") {
                 EventDelivery::Lossy
             } else {
                 EventDelivery::Required
             };
             assert_eq!(def.delivery, expected_delivery, "{} delivery mismatch", def.name);
             assert_eq!(delivery_of(def.name), Some(expected_delivery));
-            let expected_ignorable = matches!(def.name, "item/delta" | "compact/stage" | "notice" | "ui/print");
+            let expected_ignorable = matches!(def.name, "item/delta" | "notice");
             assert_eq!(def.ignorable, expected_ignorable, "{} ignorable mismatch", def.name);
             assert_eq!(is_ignorable(def.name), expected_ignorable);
         }
@@ -729,15 +606,5 @@ mod tests {
         assert_eq!(res.mode, EventMode::Emit);
         assert_eq!(res.delivery, EventDelivery::Required);
         assert!(!res.ignorable);
-
-        let pr = find("ui/print").expect("ui/print must be registered");
-        assert_eq!(pr.mode, EventMode::Emit);
-        assert_eq!(pr.delivery, EventDelivery::Lossy);
-        assert!(pr.ignorable);
-
-        let card = find("ui/card").expect("ui/card must be registered");
-        assert_eq!(card.mode, EventMode::Emit);
-        assert_eq!(card.delivery, EventDelivery::Required);
-        assert!(!card.ignorable);
     }
 }

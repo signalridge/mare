@@ -274,6 +274,7 @@ return {
 				mode = "emit",
 				expose = "spi",
 				on_error = "abort",
+				emitters = { "session" },
 			},
 			["params-adjusted"] = {
 				doc = "A model parameter value was clamped or adjusted to satisfy constraints.",
@@ -303,10 +304,23 @@ return {
 				doc = "Updated subscription quota / rate-limit headers arrived from a provider.",
 				mode = "emit",
 				expose = "lua",
+				emitters = { "providers", "provider-*" },
 				data = object({
 					provider = string,
 					limits = S.rate_limit,
 				}, { "provider", "limits" }),
+			},
+			["retry"] = {
+				doc = "A model request error triggered a retry or reset attempt.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					attempt = integer,
+					delay_ms = integer,
+					error = string,
+					kind = string,
+					reset = boolean,
+				}, { "attempt", "delay_ms" }, true),
 			},
 			["usage"] = {
 				doc = "Token usage reported from a completed model request.",

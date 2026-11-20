@@ -35,6 +35,19 @@ return {
 	["web"] = {
 		doc = "Web search and URL retrieval service backed by registered providers.",
 		errors = {},
+		events = {
+			["providers-changed"] = {
+				doc = "Registered web search or fetch providers changed.",
+				mode = "emit",
+				expose = "both",
+				scope = "host",
+				delivery = "lossy",
+				ignorable = false,
+				retain = "last",
+				data = object({ kind = string, id = string, action = string }, { "kind" }, true),
+				example = { kind = "added" },
+			},
+		},
 		methods = {
 			register_search = {
 				doc = "Register a search backend owned by the caller; removed automatically on disposal.",

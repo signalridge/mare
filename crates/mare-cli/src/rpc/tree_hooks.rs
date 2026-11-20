@@ -40,9 +40,7 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         if !conn.allowed("hooks.subscribe") {
             return Some("hooks.subscribe is no longer granted to this peer".into());
         }
-        if !conn.host.kernel.is_public_declared_event(event)
-            && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host))
-        {
+        if !conn.host.kernel.is_public_declared_event(event) {
             return Some("the event is no longer public".into());
         }
         None
@@ -57,10 +55,7 @@ impl mare_kernel::RemoteChannel for ConnRemote {
         if conn.host.kernel.is_spi_event(event) {
             return Some(format!("`{event}` is `expose = \"spi\"` and cannot be subscribed remotely"));
         }
-        if !conn.is_owner()
-            && !conn.host.kernel.is_public_declared_event(event)
-            && !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host))
-        {
+        if !conn.is_owner() && !conn.host.kernel.is_public_declared_event(event) {
             return Some(format!("not a public event for a peer hook: {event}"));
         }
         None
@@ -70,7 +65,6 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 /// On the tree: the connection's fiber and its remote-hook probe. No-op on the Rust engine.
 pub(super) async fn connect(conn: &Rc<Conn>) {
     let kernel = &conn.host.kernel;
-    kernel.set_remote_hooks(proto::headless::REMOTE_HOOKS);
     kernel.set_remote_channel(conn.ctx_id, Some(Rc::new(ConnRemote(Rc::downgrade(conn)))));
     if let Some(rpc) = rpc_service(conn)
         && let Ok(invoke) = invoker(conn)

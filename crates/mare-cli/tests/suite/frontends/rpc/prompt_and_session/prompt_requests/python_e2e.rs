@@ -74,14 +74,14 @@ fn rpc_python_client_end_to_end() {
     let init = c.call(
         "initialize",
         json!({
-            "protocolVersion": "2.0",
+            "protocolVersion": "3.0",
             "client": { "name": "rpc_client.rs" },
             "capabilities": { "tools": true, "callbacks": true, "ui": true },
             "callbackTimeoutMs": 10000,
         }),
     );
     let methods = init["capabilities"]["methods"].as_array().unwrap();
-    assert!(init["protocolVersion"].as_str().unwrap().starts_with("2."), "{init}");
+    assert!(init["protocolVersion"].as_str().unwrap().starts_with("3."), "{init}");
     assert!(methods.iter().any(|m| m == "prompt"), "{init}");
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
         assert!(!methods.iter().any(|v| v == m), "unexpected {m}: {init}");
@@ -301,7 +301,7 @@ fn rpc_python_client_end_to_end() {
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     c.call(
         "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 60000 }),
+        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true }, "callbackTimeoutMs": 60000 }),
     );
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
     c.request("prompt", json!({ "text": "go" }));
@@ -330,7 +330,7 @@ fn rpc_python_client_end_to_end() {
     let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &env, &work);
     let init = c.call(
         "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "callbacks": true, "approvals": true } }),
+        json!({ "protocolVersion": "3.0", "capabilities": { "callbacks": true, "approvals": true } }),
     );
     assert_eq!(init["capabilities"]["callbacks"]["approvals"], true, "{init}");
     c.call("hooks.subscribe", json!({ "event": "tool/before", "callbacks": ["handle"] }));
@@ -381,7 +381,7 @@ fn rpc_python_client_end_to_end() {
     std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
     let mut c =
         RpcClient::spawn(&["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"], &env, &work);
-    c.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "approvals": true } }));
+    c.call("initialize", json!({ "protocolVersion": "3.0", "capabilities": { "approvals": true } }));
     let gd = grant_dir_str.clone();
     c.on_approval =
         Some(Box::new(move |_| json!({ "decision": "allow", "permissions": { "write": [gd] }, "scope": "session" })));
@@ -478,7 +478,7 @@ fn rpc_python_client_end_to_end() {
             base_args.push("--no-session");
         }
         let mut c = RpcClient::spawn(&base_args, &rpc_env, work);
-        c.call("initialize", json!({ "protocolVersion": "2.0" }));
+        c.call("initialize", json!({ "protocolVersion": "3.0" }));
         let started = c.call("prompt", json!({ "text": "first turn" }));
         assert!(started["started"] == true && started["queued"] != true, "{started}");
         let (_, first) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -506,7 +506,7 @@ fn rpc_python_client_end_to_end() {
             let mut cont_args = base_args.clone();
             cont_args.push("--continue");
             c = RpcClient::spawn(&cont_args, &rpc_env, work);
-            c.call("initialize", json!({ "protocolVersion": "2.0" }));
+            c.call("initialize", json!({ "protocolVersion": "3.0" }));
             assert!(c.call("commands.run", json!({ "line": "/continue" })).is_object());
             let (_, retry) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
             assert!(retry.to_string().contains("first turn"), "{retry}");
@@ -544,7 +544,7 @@ fn rpc_python_client_end_to_end() {
             let mut cont_args = base_args.clone();
             cont_args.push("--continue");
             let mut c2 = RpcClient::spawn(&cont_args, &rpc_env, work);
-            c2.call("initialize", json!({ "protocolVersion": "2.0" }));
+            c2.call("initialize", json!({ "protocolVersion": "3.0" }));
             let completed = c2.call("prompt", json!({ "text": "fresh turn", "wait": true }));
             assert!(completed["queued"] != true, "{completed}");
             let (_, replayed) = req_rx.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -591,7 +591,7 @@ fn rpc_python_client_end_to_end() {
         c.call(
             "initialize",
             json!({
-                "protocolVersion": "2.0",
+                "protocolVersion": "3.0",
                 "client": { "name": "rpc_client.rs" },
                 "capabilities": { "tools": true },
                 "callbackTimeoutMs": 10000,
@@ -702,7 +702,7 @@ mare.config_sensitive("plugins.probe.private_value")
         .unwrap();
         let opt_env = BTreeMap::from([("MARE_HOME".to_string(), home.path().display().to_string())]);
         let mut c = RpcClient::spawn(&["--rpc", "--yolo", "--model", "faux/echo", "--no-session"], &opt_env, &work);
-        let init = c.call("initialize", json!({ "protocolVersion": "2.0" }));
+        let init = c.call("initialize", json!({ "protocolVersion": "3.0" }));
         assert!(init["capabilities"]["methods"].as_array().unwrap().iter().any(|m| m == "config.describe"), "{init}");
         let sentinels = [
             "PY_RAW_TOKEN_1234567890abcdef",

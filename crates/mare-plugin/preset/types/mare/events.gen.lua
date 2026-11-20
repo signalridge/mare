@@ -109,7 +109,7 @@
 --- `approval/review-result` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.approval__review_result
 ---@field category string
----@field result {call: {id: string, name: string}, decision: "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable", source?: ("user"|"policy"|"reviewer"|"rule"|"approval-policy"|"cancelled"|"error"|"none"|"hook"|"host")|nil, outcome?: ("timeout"|"cancelled")|nil, child_approval_id?: integer|nil, scope?: ("turn"|"session")|nil}
+---@field result table<string, any>
 
 --- Workspace file changes were rewound to an earlier turn.
 --- `changes/rewound` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -158,13 +158,13 @@
 --- Best-effort compaction pipeline stage diagnostic.
 --- `compact/stage` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
 ---@class mare.event.compact__stage
----@field stage string
+---@field changed? boolean
 ---@field phase string
----@field tokens? number|nil
----@field changed? boolean|nil
----@field tokens_before? number|nil
----@field tokens_after? number|nil
----@field reason? string|nil
+---@field reason? string
+---@field stage string
+---@field tokens? number
+---@field tokens_after? number
+---@field tokens_before? number
 
 --- Context compaction started.
 --- `compact/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -323,7 +323,7 @@
 --- Internal job state update carrying the live in-process job handle.
 --- `jobs/internal-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.jobs__internal_changed
----@field job {background?: boolean, code?: integer, description?: string, ended?: integer, id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, signal?: integer, started: integer, status: "running"|"completed"|"failed"|"killed"|"interrupted", stop_unconfirmed?: boolean, [string]: any}
+---@field job {background?: boolean, description?: string, ended_at_ms?: integer, exit_code?: integer, exit_signal?: integer, job_id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_unconfirmed?: boolean, [string]: any}
 
 --- A repeated crash fingerprint reached the safety threshold and was released.
 --- `llm/crash-limit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -386,6 +386,15 @@
 ---@field limits {at: number, credits?: string, limit_name?: string, primary?: {reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}, reached?: string, secondary?: {reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}, [string]: any}
 ---@field provider string
 
+--- A model request error triggered a retry or reset attempt.
+--- `llm/retry` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.llm__retry
+---@field attempt integer
+---@field delay_ms integer
+---@field error? string
+---@field kind? string
+---@field reset? boolean
+
 --- Token usage reported from a completed model request.
 --- `llm/usage` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.llm__usage
@@ -437,8 +446,8 @@
 --- Active model selection changed.
 --- `model/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.model__changed
----@field provider string
 ---@field id string
+---@field provider string
 ---@field ref string
 
 --- Affirmative network access approval point.
@@ -479,9 +488,9 @@
 --- Active permission preset or policy state changed.
 --- `permission/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.permission__changed
----@field preset? string|nil
----@field label? string|nil
----@field partial? boolean|nil
+---@field label? string
+---@field partial? boolean
+---@field preset? string
 
 --- Tighten a parsed shell command AST before rule matching.
 --- `permission/parse` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -577,7 +586,7 @@
 ---@alias mare.event.request__build table<string, any>
 
 --- Abortable preflight check before building the model request.
---- `request/prepare` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = abort`)
+--- `request/prepare` (`mode = serial`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.request__prepare table<string, any>
 
 --- Policy gate evaluated before dispatching an LLM provider request.
@@ -613,8 +622,8 @@
 --- `session/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.session__changed
 ---@field id string
----@field path? string|nil
----@field reason string
+---@field path? string
+---@field reason "resume"|"new"|"fork"
 
 --- Fail-closed policy gate before committing queued input.
 --- `session/commit-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -626,6 +635,12 @@
 ---@field fork? boolean
 ---@field path string
 ---@field skipped integer
+
+--- A saved session was permanently deleted.
+--- `session/deleted` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.session__deleted
+---@field path? string
+---@field session_id string
 
 --- Session contents were loaded or restored into memory.
 --- `session/loaded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -724,7 +739,7 @@
 ---@field model? string
 ---@field pid integer
 ---@field seq integer
----@field session {id?: string, path?: string, resume?: string[]}
+---@field session {path?: string, resume?: string[], session_id?: string}
 ---@field state "idle"|"working"|"blocked"
 
 --- Active session metadata inside status updated.
@@ -735,7 +750,7 @@
 ---@field model? string
 ---@field pid integer
 ---@field seq integer
----@field session {id?: string, path?: string, resume?: string[]}
+---@field session {path?: string, resume?: string[], session_id?: string}
 ---@field state "idle"|"working"|"blocked"
 
 --- Model step finished (completed, failed, or retrying).
@@ -917,14 +932,24 @@
 --- UI card emitted via ui.card (persistent cards are also written to session records).
 --- `ui/card` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.ui__card
----@field id? string|nil
----@field block_id? integer|nil
----@field title string
----@field markdown string
+---@field after_entry_id? string
+---@field block_id? integer
+---@field id? string
 ---@field kind string
----@field persistent boolean
----@field after_entry_id? string|nil
+---@field markdown string
 ---@field meta? any
+---@field persistent boolean
+---@field title string
+
+--- Caller-owned Markdown document presentation updated asynchronously.
+--- `ui/markdown-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.ui__markdown_changed
+---@field owner integer
+---@field presentation table<string, any>
+
+--- Request owned markdown document recomputation after a display change.
+--- `ui/presentation-invalidate` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.ui__presentation_invalidate table<string, any>
 
 --- Async markdown presenter block render completed or failed.
 --- `ui/presentation-render-completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -946,8 +971,8 @@
 --- Ephemeral UI print output outside the durable session log.
 --- `ui/print` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
 ---@class mare.event.ui__print
+---@field lines? string[]
 ---@field text string
----@field lines? string[]|nil
 
 --- Interactive UI completed initial mount and first frame.
 --- `ui/ready` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -974,22 +999,24 @@
 --- Session token usage and cost totals changed.
 --- `usage/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.usage__changed
----@field input number
----@field output number
----@field cache_read number
----@field cache_write number
----@field cache_write_1h? number|nil
+---@field cache_read integer
+---@field cache_write integer
+---@field cache_write_1h? integer
 ---@field cost number
----@field cost_unknown? boolean|nil
----@field requests number
----@field subscription_requests number
----@field side_requests number
----@field last_context number
----@field last_cache_read number
+---@field cost_unknown? boolean
+---@field input integer
+---@field last_cache_read integer
+---@field last_context integer
+---@field output integer
+---@field requests integer
+---@field side_requests integer
+---@field subscription_requests integer
 
 --- Registered web search or fetch providers changed.
 --- `web/providers-changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.web__providers_changed
+---@field action? string
+---@field id? string
 ---@field kind string
 
 --- One workflow member finished.
@@ -1096,6 +1123,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "llm/params-changed", listener: (fun(data: mare.event.llm__params_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/providers-changed", listener: (fun(data: mare.event.llm__providers_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/rate-limits", listener: (fun(data: mare.event.llm__rate_limits, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "llm/retry", listener: (fun(data: mare.event.llm__retry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/usage", listener: (fun(data: mare.event.llm__usage, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "login/cli", listener: (fun(data: mare.event.login__cli, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "mcp/changed", listener: (fun(data: mare.event.mcp__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1132,6 +1160,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "sandbox/changed", listener: (fun(data: mare.event.sandbox__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/changed", listener: (fun(data: mare.event.session__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/damaged", listener: (fun(data: mare.event.session__damaged, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "session/deleted", listener: (fun(data: mare.event.session__deleted, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/loaded", listener: (fun(data: mare.event.session__loaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/named", listener: (fun(data: mare.event.session__named, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/new", listener: (fun(data: mare.event.session__new, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1164,6 +1193,8 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "ui/caps", listener: (fun(data: mare.event.ui__caps, ev: mare.EventEnvelope): (table<string, any>|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/caps-changed", listener: (fun(data: mare.event.ui__caps_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/card", listener: (fun(data: mare.event.ui__card, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/markdown-changed", listener: (fun(data: mare.event.ui__markdown_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/presentation-invalidate", listener: (fun(data: mare.event.ui__presentation_invalidate, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-render-completed", listener: (fun(data: mare.event.ui__presentation_render_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presenter-changed", listener: (fun(data: mare.event.ui__presenter_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/print", listener: (fun(data: mare.event.ui__print, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

@@ -18,7 +18,7 @@ fn spawn_pkg_rpc(home: &Path, extra_args: &[&str], extra_env: &[(&str, String)])
         env.insert((*k).to_string(), v.clone());
     }
     let mut client = RpcClient::spawn(&args, &env, home);
-    let init = client.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let init = client.call("initialize", json!({ "protocolVersion": "3.0" }));
     assert!(init.get("server").is_some(), "{init}");
     client
 }
@@ -374,7 +374,7 @@ fn rpc_pkg_peer_access_requires_grant() {
 
     let env = BTreeMap::from([("MARE_HOME".to_string(), home.path().to_string_lossy().into_owned())]);
     let mut primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
-    let initialized = primary.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let initialized = primary.call("initialize", json!({ "protocolVersion": "3.0" }));
     let advertised = initialized["capabilities"]["methods"].as_array().unwrap();
     for m in ["pkg.list", "pkg.install", "pkg.update", "pkg.uninstall"] {
         assert!(advertised.iter().any(|x| x == m), "{m} not advertised to primary in {initialized}");
@@ -382,7 +382,7 @@ fn rpc_pkg_peer_access_requires_grant() {
 
     {
         let mut peer = PeerClient::connect(home.path(), primary.pid());
-        let peer_init = peer.call("initialize", json!({ "protocolVersion": "2.0" }));
+        let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0" }));
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(!peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
 
@@ -397,11 +397,11 @@ fn rpc_pkg_peer_access_requires_grant() {
     std::fs::write(cfg.join("init.lua"), "mare.setup { model = 'faux/echo', peer = { allow = { 'pkg.*', '*' } } }\n")
         .unwrap();
     let mut granted_primary = RpcClient::spawn(&["--rpc", "--peer", "--no-session"], &env, home.path());
-    let _ = granted_primary.call("initialize", json!({ "protocolVersion": "2.0" }));
+    let _ = granted_primary.call("initialize", json!({ "protocolVersion": "3.0" }));
 
     {
         let mut peer = PeerClient::connect(home.path(), granted_primary.pid());
-        let peer_init = peer.call("initialize", json!({ "protocolVersion": "2.0" }));
+        let peer_init = peer.call("initialize", json!({ "protocolVersion": "3.0" }));
         let peer_methods = peer_init["result"]["capabilities"]["methods"].as_array().unwrap();
         assert!(peer_methods.iter().any(|x| x == "pkg.list"), "{peer_init}");
         for m in ["pkg.install", "pkg.update", "pkg.uninstall"] {
@@ -531,14 +531,14 @@ fn rpc_pkg_reload_gate_and_remote_failure_keep_disk_consistent() {
         &["--no-session"],
         &[("MARE_FAUX_SCRIPT", faux_script.to_string_lossy().into_owned())],
     );
-    let _ = rpc.call("events.subscribe", json!({ "events": ["agent/start", "agent/end"] }));
+    let _ = rpc.call("events.subscribe", json!({ "include": ["turn/started", "turn/completed"] }));
     // Remove checkout after startup so `pkg.install` performs a real disk install while the turn holds `reload_gate`.
     if checkout_dir.exists() {
         std::fs::remove_dir_all(&checkout_dir).unwrap();
     }
     let started = rpc.call("prompt", json!({ "text": "hold reload gate" }));
     assert_eq!(started["started"], true, "{started}");
-    let _ = rpc.wait_event("agent/start");
+    let _ = rpc.wait_event("turn/started");
 
     let busy_err = rpc.call_err("pkg.install", json!({ "name": "me/gate", "reload": true }));
     assert_eq!(busy_err["data"]["code"], "pkg.failed", "{busy_err}");
@@ -554,7 +554,7 @@ fn rpc_pkg_reload_gate_and_remote_failure_keep_disk_consistent() {
         checkout_dir.join("plugins/gate-demo/init.lua").is_file(),
         "disk install must remain intact even when reload fails"
     );
-    let _ = rpc.wait_event("agent/end");
+    let _ = rpc.wait_event("turn/completed");
 
     // Once the turn finishes, retrying `pkg.install { reload = true }` publishes cleanly.
     let recovered = rpc.call("pkg.install", json!({ "name": "me/gate", "reload": true }));

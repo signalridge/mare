@@ -213,11 +213,9 @@ fn events_list_returns_the_registry() {
         expected
     );
 
-    let schema_out = mare_cmd().args(["rpc", "schema"]).output().unwrap();
-    assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
-    let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     let expected_names: Vec<&str> = expected.iter().map(|entry| entry.name.as_str()).collect();
-    assert_eq!(schema["headless"]["publicEvents"], json!(expected_names));
+    let live_names: Vec<&str> = result.data[..expected.len()].iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(live_names, expected_names);
 
     for entry in &result.data {
         let encoded = serde_json::to_value(entry).unwrap();

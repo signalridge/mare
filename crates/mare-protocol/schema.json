@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "2.3",
+  "protocolVersion": "3.0",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -216,6 +216,22 @@
           "replace": {
             "type": "boolean",
             "default": false
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/services.register/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,
@@ -269,6 +285,21 @@
               }
             },
             "additionalProperties": false
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
+            ]
           }
         }
       },
@@ -378,6 +409,22 @@
           "replace": {
             "type": "boolean",
             "default": false
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/providers.register/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,
@@ -484,6 +531,21 @@
               }
             },
             "additionalProperties": false
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
+            ]
           }
         }
       },
@@ -793,7 +855,7 @@
             }
           },
           "SessionInfo": {
-            "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+            "description": "Session description (`session.new` / `resume` / `fork` results).",
             "type": "object",
             "properties": {
               "id": {
@@ -803,7 +865,7 @@
                 ],
                 "default": null
               },
-              "generation": {
+              "session_epoch": {
                 "type": [
                   "string",
                   "null"
@@ -862,7 +924,7 @@
             ],
             "default": null
           },
-          "generation": {
+          "session_epoch": {
             "type": [
               "string",
               "null"
@@ -926,7 +988,7 @@
             ],
             "default": null
           },
-          "generation": {
+          "session_epoch": {
             "type": [
               "string",
               "null"
@@ -961,6 +1023,12 @@
         "title": "SessionForkParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "beforeEntry": {
             "description": "fork the path before this entry id (default: copy the whole current path)",
             "type": [
@@ -991,7 +1059,7 @@
             ],
             "default": null
           },
-          "generation": {
+          "session_epoch": {
             "type": [
               "string",
               "null"
@@ -1254,16 +1322,12 @@
               "null"
             ]
           },
-          "generation": {
-            "type": "string"
-          },
           "incomplete": {
             "type": "boolean"
           }
         },
         "required": [
           "hits",
-          "generation",
           "incomplete"
         ],
         "$defs": {
@@ -1618,16 +1682,12 @@
               "null"
             ]
           },
-          "generation": {
-            "type": "string"
-          },
           "incomplete": {
             "type": "boolean"
           }
         },
         "required": [
           "hits",
-          "generation",
           "incomplete"
         ],
         "$defs": {
@@ -1803,9 +1863,6 @@
           "sessionId": {
             "type": "string"
           },
-          "generation": {
-            "type": "string"
-          },
           "seq": {
             "type": "integer",
             "format": "uint",
@@ -1857,7 +1914,6 @@
         },
         "required": [
           "sessionId",
-          "generation",
           "seq",
           "neighbors"
         ],
@@ -2156,14 +2212,16 @@
               "session_id": {
                 "type": "string"
               },
-              "generation": {
-                "type": "string"
+              "session_epoch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "additionalProperties": false,
             "required": [
-              "session_id",
-              "generation"
+              "session_id"
             ]
           }
         }
@@ -2324,14 +2382,16 @@
               "session_id": {
                 "type": "string"
               },
-              "generation": {
-                "type": "string"
+              "session_epoch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "additionalProperties": false,
             "required": [
-              "session_id",
-              "generation"
+              "session_id"
             ]
           }
         }
@@ -2343,6 +2403,12 @@
         "title": "SessionRewindParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "beforeEntry": {
             "type": [
               "string",
@@ -2376,7 +2442,7 @@
             ],
             "default": null
           },
-          "generation": {
+          "session_epoch": {
             "type": [
               "string",
               "null"
@@ -2405,12 +2471,90 @@
         }
       }
     },
+    "workspace.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WorkspaceGetParams",
+        "description": "`workspace.get` params (`SPEC §5.8.1`).",
+        "type": "object",
+        "properties": {
+          "cwd": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "cwd"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WorkspaceGetResult",
+        "description": "`workspace.get` result (`{ root, trusted, dirs }`).",
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          },
+          "dirs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "root",
+          "trusted",
+          "dirs"
+        ]
+      }
+    },
+    "workspace.set_trust": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WorkspaceSetTrustParams",
+        "description": "`workspace.set_trust` params (`SPEC §5.8.1`).",
+        "type": "object",
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          },
+          "save": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "cwd",
+          "trusted"
+        ]
+      },
+      "result": {
+        "type": "object"
+      }
+    },
     "prompt": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "PromptParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "type": "string"
           },
@@ -2785,8 +2929,11 @@
           "sessionId": {
             "type": "string"
           },
-          "generation": {
-            "type": "string"
+          "expected_epoch": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "attachments": {
             "type": "array",
@@ -2803,8 +2950,7 @@
         "additionalProperties": false,
         "required": [
           "text",
-          "sessionId",
-          "generation"
+          "sessionId"
         ],
         "$defs": {
           "Attachment": {
@@ -2969,6 +3115,12 @@
         "title": "QueueInputParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "type": "string"
           },
@@ -3250,6 +3402,12 @@
         "title": "QueueInputParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "type": "string"
           },
@@ -3532,6 +3690,12 @@
         "description": "Interrupt the active turn and cancel any pending `tool.call`.",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "requestId": {
             "description": "Idempotency key: a repeated `abort` with the same `requestId` in the same session\nreturns the original cancelled inputs without cancelling a newer turn or clearing\nnewer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`.",
             "type": [
@@ -3602,6 +3766,12 @@
         "description": "Read effective option values (matching `mare.o.<name>`). Sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) are always redacted like `/config`.",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "keys": {
             "description": "option names or dotted paths (default: all)",
             "type": [
@@ -3630,6 +3800,12 @@
         "title": "OptionsSetParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "values": {
             "description": "name → value (e.g. `{\"model\": \"openai/gpt-6.1-terra\", \"effort\": \"high\"}`)",
             "type": "object",
@@ -3770,8 +3946,18 @@
     "state.get": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
+        "title": "SessionTargetParams",
+        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "result": {
         "type": "object"
@@ -4044,6 +4230,12 @@
         "title": "CompactParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "instructions": {
             "type": [
               "string",
@@ -4242,6 +4434,16 @@
             "format": "uint64",
             "minimum": 0
           },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/events.subscribe/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "include": {
             "type": [
               "array",
@@ -4249,7 +4451,8 @@
             ],
             "items": {
               "type": "string"
-            }
+            },
+            "default": null
           },
           "exclude": {
             "type": [
@@ -4259,6 +4462,23 @@
             "items": {
               "type": "string"
             }
+          }
+        },
+        "$defs": {
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
+            ]
           }
         }
       },
@@ -4311,6 +4531,22 @@
             "items": {
               "$ref": "#/methods/tools.register/params/$defs/ToolSpec"
             }
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/tools.register/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4348,6 +4584,21 @@
               "name",
               "description",
               "parameters"
+            ]
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
             ]
           }
         }
@@ -4417,8 +4668,18 @@
     "session.messages": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
+        "title": "SessionTargetParams",
+        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4439,8 +4700,18 @@
     "session.entries": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
+        "title": "SessionTargetParams",
+        "description": "Optional `session_id` parameter for session-scoped queries/actions that otherwise take no arguments.",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4480,8 +4751,11 @@
           "sessionId": {
             "type": "string"
           },
-          "generation": {
-            "type": "string"
+          "expected_epoch": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sync": {
             "type": "boolean",
@@ -4496,8 +4770,7 @@
         "required": [
           "kind",
           "data",
-          "sessionId",
-          "generation"
+          "sessionId"
         ],
         "$defs": {
           "RecordData": {
@@ -4528,15 +4801,17 @@
           "sessionId": {
             "type": "string"
           },
-          "generation": {
-            "type": "string"
+          "session_epoch": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "written",
           "durable",
-          "sessionId",
-          "generation"
+          "sessionId"
         ]
       }
     },
@@ -4553,15 +4828,17 @@
           "sessionId": {
             "type": "string"
           },
-          "generation": {
-            "type": "string"
+          "expected_epoch": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,
         "required": [
           "kind",
-          "sessionId",
-          "generation"
+          "sessionId"
         ]
       },
       "result": {
@@ -4941,6 +5218,12 @@
         "title": "UiSelectHighlightParams",
         "type": "object",
         "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "selectId": {
             "type": "string"
           },
@@ -4985,11 +5268,44 @@
         "properties": {
           "kind": {
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/entry.renderer/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "kind"
-        ]
+        ],
+        "$defs": {
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5025,6 +5341,22 @@
             "items": {
               "$ref": "#/methods/markdown.register_transform/params/$defs/MarkdownMessageType"
             }
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/markdown.register_transform/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "$defs": {
@@ -5038,6 +5370,21 @@
               "custom",
               "summary",
               "changelog"
+            ]
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
             ]
           }
         }
@@ -5834,6 +6181,22 @@
           },
           "id": {
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/web.register/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,
@@ -5848,6 +6211,21 @@
             "enum": [
               "search",
               "fetch"
+            ]
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
             ]
           }
         }
@@ -5883,6 +6261,22 @@
           },
           "id": {
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/web.unregister/params/$defs/RegistrationScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,
@@ -5897,6 +6291,21 @@
             "enum": [
               "search",
               "fetch"
+            ]
+          },
+          "RegistrationScopeKind": {
+            "description": "Connection registration / subscription scope (`SPEC §5.13.1` #3).",
+            "oneOf": [
+              {
+                "description": "Scoped to a single open session (`session_id` required).",
+                "type": "string",
+                "const": "session"
+              },
+              {
+                "description": "Host-wide across sessions (primary connection only).",
+                "type": "string",
+                "const": "all"
+              }
             ]
           }
         }
@@ -6304,154 +6713,10 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "compact/stage"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/CompactStage"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "jobs/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/JobsChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "status/changed"
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/StatusChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "permission/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/PermissionChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "approval/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ApprovalChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "approval/review-result"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ApprovalReviewResult"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "session/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/SessionChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "model/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/ModelChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "usage/changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/UsageChanged"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "web/providers-changed"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/WebProvidersChanged"
                 }
               },
               "required": [
@@ -6496,38 +6761,6 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "ui/print"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/UiPrint"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "ui/card"
-                },
-                "data": {
-                  "$ref": "#/notifications/event/$defs/UiCard"
-                }
-              },
-              "required": [
-                "type",
-                "data"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "not": {
                     "enum": [
                       "turn/started",
@@ -6543,20 +6776,9 @@
                       "subagent/completed",
                       "approval/requested",
                       "approval/resolved",
-                      "compact/stage",
-                      "jobs/changed",
                       "status/changed",
-                      "permission/changed",
-                      "approval/changed",
-                      "approval/review-result",
-                      "session/changed",
-                      "model/changed",
-                      "usage/changed",
-                      "web/providers-changed",
                       "interaction/requested",
-                      "interaction/resolved",
-                      "ui/print",
-                      "ui/card"
+                      "interaction/resolved"
                     ]
                   }
                 },
@@ -7713,68 +7935,6 @@
             "session"
           ]
         },
-        "CompactStage": {
-          "type": "object",
-          "properties": {
-            "stage": {
-              "type": "string"
-            },
-            "phase": {
-              "type": "string"
-            },
-            "tokens": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "changed": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "tokens_before": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "stage",
-            "phase"
-          ],
-          "additionalProperties": true
-        },
-        "JobsChanged": {
-          "type": "object",
-          "properties": {
-            "job": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "job"
-          ],
-          "additionalProperties": true
-        },
         "StatusChanged": {
           "type": "object",
           "properties": {
@@ -7799,187 +7959,6 @@
             "message",
             "session",
             "seq"
-          ],
-          "additionalProperties": true
-        },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
-        },
-        "ApprovalChanged": {
-          "type": "object",
-          "properties": {
-            "policy": true,
-            "revision": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "policy",
-            "revision"
-          ],
-          "additionalProperties": true
-        },
-        "ApprovalReviewResult": {
-          "type": "object",
-          "properties": {
-            "category": {
-              "type": "string"
-            },
-            "result": {
-              "$ref": "#/notifications/event/$defs/ApprovalResult"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "category",
-            "result"
-          ]
-        },
-        "SessionChanged": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "path": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "reason"
-          ],
-          "additionalProperties": true
-        },
-        "ModelChanged": {
-          "type": "object",
-          "properties": {
-            "provider": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            },
-            "ref": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "provider",
-            "id",
-            "ref"
-          ],
-          "additionalProperties": true
-        },
-        "UsageChanged": {
-          "type": "object",
-          "properties": {
-            "input": {
-              "type": "number",
-              "format": "double"
-            },
-            "output": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_read": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write_1h": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "cost": {
-              "type": "number",
-              "format": "double"
-            },
-            "cost_unknown": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "subscription_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "side_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_context": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_cache_read": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "input",
-            "output",
-            "cache_read",
-            "cache_write",
-            "cost",
-            "requests",
-            "subscription_requests",
-            "side_requests",
-            "last_context",
-            "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "WebProvidersChanged": {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
           ],
           "additionalProperties": true
         },
@@ -8062,72 +8041,6 @@
             "cancelled",
             "unavailable"
           ]
-        },
-        "UiPrint": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            },
-            "lines": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "UiCard": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "block_id": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "uint64",
-              "minimum": 0
-            },
-            "title": {
-              "type": "string"
-            },
-            "markdown": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string"
-            },
-            "persistent": {
-              "type": "boolean"
-            },
-            "after_entry_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "meta": true
-          },
-          "required": [
-            "title",
-            "markdown",
-            "kind",
-            "persistent"
-          ],
-          "additionalProperties": true
         }
       }
     },
@@ -8494,7 +8407,7 @@
       "title": "MarkdownPresentation",
       "type": "object",
       "properties": {
-        "id": {
+        "documentId": {
           "type": "string"
         },
         "source": {
@@ -8510,13 +8423,13 @@
           "format": "uint64",
           "minimum": 0
         },
-        "session_id": {
+        "sessionId": {
           "type": [
             "string",
             "null"
           ]
         },
-        "session_generation": {
+        "session_epoch": {
           "type": [
             "string",
             "null"
@@ -8530,7 +8443,7 @@
         "enhanced": {
           "type": "boolean"
         },
-        "supports_artifact_images": {
+        "supportsArtifactImages": {
           "type": "boolean"
         },
         "diagnostic": {
@@ -8542,20 +8455,20 @@
         "node": {
           "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
         },
-        "expanded_node": {
+        "expandedNode": {
           "description": "Same Markdown document with each enhanced fence followed by its complete source."
         }
       },
       "required": [
-        "id",
+        "documentId",
         "source",
         "revision",
         "generation",
         "pending",
         "enhanced",
-        "supports_artifact_images",
+        "supportsArtifactImages",
         "node",
-        "expanded_node"
+        "expandedNode"
       ]
     },
     "peer.idle": {
@@ -10009,8 +9922,8 @@
     "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
     "line": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "BuiltinEvent",
-      "description": "Discriminated built-in public events. `agent/stream` remains open to provider-defined\nvariants; it is reliable and never assumed to be a safe-to-discard text delta.",
+      "title": "ProtocolEvent",
+      "description": "Discriminated core built-in protocol events.",
       "oneOf": [
         {
           "type": "object",
@@ -10225,154 +10138,10 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "compact/stage"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/CompactStage"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "jobs/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/JobsChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
               "const": "status/changed"
             },
             "data": {
               "$ref": "#/headless/line/$defs/StatusChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "permission/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/PermissionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "approval/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ApprovalChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "approval/review-result"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ApprovalReviewResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "session/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/SessionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "model/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/ModelChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "usage/changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/UsageChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "web/providers-changed"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/WebProvidersChanged"
             }
           },
           "required": [
@@ -10405,38 +10174,6 @@
             },
             "data": {
               "$ref": "#/headless/line/$defs/InteractionResolved"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "ui/print"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/UiPrint"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "ui/card"
-            },
-            "data": {
-              "$ref": "#/headless/line/$defs/UiCard"
             }
           },
           "required": [
@@ -10627,7 +10364,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/31/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/20/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -10675,20 +10412,9 @@
                   "subagent/completed",
                   "approval/requested",
                   "approval/resolved",
-                  "compact/stage",
-                  "jobs/changed",
                   "status/changed",
-                  "permission/changed",
-                  "approval/changed",
-                  "approval/review-result",
-                  "session/changed",
-                  "model/changed",
-                  "usage/changed",
-                  "web/providers-changed",
                   "interaction/requested",
                   "interaction/resolved",
-                  "ui/print",
-                  "ui/card",
                   "session",
                   "turn.failed",
                   "settled",
@@ -11848,68 +11574,6 @@
             "session"
           ]
         },
-        "CompactStage": {
-          "type": "object",
-          "properties": {
-            "stage": {
-              "type": "string"
-            },
-            "phase": {
-              "type": "string"
-            },
-            "tokens": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "changed": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "tokens_before": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "stage",
-            "phase"
-          ],
-          "additionalProperties": true
-        },
-        "JobsChanged": {
-          "type": "object",
-          "properties": {
-            "job": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "job"
-          ],
-          "additionalProperties": true
-        },
         "StatusChanged": {
           "type": "object",
           "properties": {
@@ -11934,187 +11598,6 @@
             "message",
             "session",
             "seq"
-          ],
-          "additionalProperties": true
-        },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
-        },
-        "ApprovalChanged": {
-          "type": "object",
-          "properties": {
-            "policy": true,
-            "revision": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "policy",
-            "revision"
-          ],
-          "additionalProperties": true
-        },
-        "ApprovalReviewResult": {
-          "type": "object",
-          "properties": {
-            "category": {
-              "type": "string"
-            },
-            "result": {
-              "$ref": "#/headless/line/$defs/ApprovalResult"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "category",
-            "result"
-          ]
-        },
-        "SessionChanged": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "path": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "reason"
-          ],
-          "additionalProperties": true
-        },
-        "ModelChanged": {
-          "type": "object",
-          "properties": {
-            "provider": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            },
-            "ref": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "provider",
-            "id",
-            "ref"
-          ],
-          "additionalProperties": true
-        },
-        "UsageChanged": {
-          "type": "object",
-          "properties": {
-            "input": {
-              "type": "number",
-              "format": "double"
-            },
-            "output": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_read": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write_1h": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "cost": {
-              "type": "number",
-              "format": "double"
-            },
-            "cost_unknown": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "subscription_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "side_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_context": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_cache_read": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "input",
-            "output",
-            "cache_read",
-            "cache_write",
-            "cost",
-            "requests",
-            "subscription_requests",
-            "side_requests",
-            "last_context",
-            "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "WebProvidersChanged": {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
           ],
           "additionalProperties": true
         },
@@ -12197,79 +11680,13 @@
             "cancelled",
             "unavailable"
           ]
-        },
-        "UiPrint": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            },
-            "lines": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "UiCard": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "block_id": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "uint64",
-              "minimum": 0
-            },
-            "title": {
-              "type": "string"
-            },
-            "markdown": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string"
-            },
-            "persistent": {
-              "type": "boolean"
-            },
-            "after_entry_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "meta": true
-          },
-          "required": [
-            "title",
-            "markdown",
-            "kind",
-            "persistent"
-          ],
-          "additionalProperties": true
         }
       }
     },
-    "builtinEvent": {
+    "protocolEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "BuiltinEvent",
-      "description": "Discriminated built-in public events. `agent/stream` remains open to provider-defined\nvariants; it is reliable and never assumed to be a safe-to-discard text delta.",
+      "title": "ProtocolEvent",
+      "description": "Discriminated core built-in protocol events.",
       "oneOf": [
         {
           "type": "object",
@@ -12279,7 +11696,7 @@
               "const": "turn/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/TurnStarted"
+              "$ref": "#/headless/protocolEvent/$defs/TurnStarted"
             }
           },
           "required": [
@@ -12295,7 +11712,7 @@
               "const": "turn/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/TurnCompleted"
+              "$ref": "#/headless/protocolEvent/$defs/TurnCompleted"
             }
           },
           "required": [
@@ -12311,7 +11728,7 @@
               "const": "step/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/StepStarted"
+              "$ref": "#/headless/protocolEvent/$defs/StepStarted"
             }
           },
           "required": [
@@ -12327,7 +11744,7 @@
               "const": "step/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/StepCompleted"
+              "$ref": "#/headless/protocolEvent/$defs/StepCompleted"
             }
           },
           "required": [
@@ -12343,7 +11760,7 @@
               "const": "item/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ItemStarted"
+              "$ref": "#/headless/protocolEvent/$defs/ItemStarted"
             }
           },
           "required": [
@@ -12359,7 +11776,7 @@
               "const": "item/delta"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ItemDelta"
+              "$ref": "#/headless/protocolEvent/$defs/ItemDelta"
             }
           },
           "required": [
@@ -12375,7 +11792,7 @@
               "const": "item/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ItemCompleted"
+              "$ref": "#/headless/protocolEvent/$defs/ItemCompleted"
             }
           },
           "required": [
@@ -12391,7 +11808,7 @@
               "const": "queue/changed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/QueueChanged"
+              "$ref": "#/headless/protocolEvent/$defs/QueueChanged"
             }
           },
           "required": [
@@ -12407,7 +11824,7 @@
               "const": "notice"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/Notice"
+              "$ref": "#/headless/protocolEvent/$defs/Notice"
             }
           },
           "required": [
@@ -12423,7 +11840,7 @@
               "const": "subagent/started"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/SubagentStarted"
+              "$ref": "#/headless/protocolEvent/$defs/SubagentStarted"
             }
           },
           "required": [
@@ -12439,7 +11856,7 @@
               "const": "subagent/completed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/SubagentCompleted"
+              "$ref": "#/headless/protocolEvent/$defs/SubagentCompleted"
             }
           },
           "required": [
@@ -12455,7 +11872,7 @@
               "const": "approval/requested"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalRequested"
+              "$ref": "#/headless/protocolEvent/$defs/ApprovalRequested"
             }
           },
           "required": [
@@ -12471,39 +11888,7 @@
               "const": "approval/resolved"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalResolved"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "compact/stage"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/CompactStage"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "jobs/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/JobsChanged"
+              "$ref": "#/headless/protocolEvent/$defs/ApprovalResolved"
             }
           },
           "required": [
@@ -12519,119 +11904,7 @@
               "const": "status/changed"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/StatusChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "permission/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/PermissionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "approval/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "approval/review-result"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalReviewResult"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "session/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/SessionChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "model/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/ModelChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "usage/changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/UsageChanged"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "web/providers-changed"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/WebProvidersChanged"
+              "$ref": "#/headless/protocolEvent/$defs/StatusChanged"
             }
           },
           "required": [
@@ -12647,7 +11920,7 @@
               "const": "interaction/requested"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/InteractionRequested"
+              "$ref": "#/headless/protocolEvent/$defs/InteractionRequested"
             }
           },
           "required": [
@@ -12663,39 +11936,7 @@
               "const": "interaction/resolved"
             },
             "data": {
-              "$ref": "#/headless/builtinEvent/$defs/InteractionResolved"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "ui/print"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/UiPrint"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "ui/card"
-            },
-            "data": {
-              "$ref": "#/headless/builtinEvent/$defs/UiCard"
+              "$ref": "#/headless/protocolEvent/$defs/InteractionResolved"
             }
           },
           "required": [
@@ -12753,12 +11994,12 @@
               "minLength": 1
             },
             "status": {
-              "$ref": "#/headless/builtinEvent/$defs/TurnStatus"
+              "$ref": "#/headless/protocolEvent/$defs/TurnStatus"
             },
             "termination_reason": {
               "anyOf": [
                 {
-                  "$ref": "#/headless/builtinEvent/$defs/AgentTerminationReason"
+                  "$ref": "#/headless/protocolEvent/$defs/AgentTerminationReason"
                 },
                 {
                   "type": "null"
@@ -12870,7 +12111,7 @@
               "minLength": 1
             },
             "status": {
-              "$ref": "#/headless/builtinEvent/$defs/StepStatus"
+              "$ref": "#/headless/protocolEvent/$defs/StepStatus"
             },
             "stop_reason": {
               "type": [
@@ -12956,7 +12197,7 @@
               "minLength": 1
             },
             "item": {
-              "$ref": "#/headless/builtinEvent/$defs/Item"
+              "$ref": "#/headless/protocolEvent/$defs/Item"
             }
           },
           "required": [
@@ -13058,7 +12299,7 @@
                 },
                 "arguments": true,
                 "status": {
-                  "$ref": "#/headless/builtinEvent/$defs/ItemStatus"
+                  "$ref": "#/headless/protocolEvent/$defs/ItemStatus"
                 },
                 "entry_id": {
                   "type": [
@@ -13076,7 +12317,7 @@
                 "call": {
                   "anyOf": [
                     {
-                      "$ref": "#/headless/builtinEvent/$defs/ToolResultCall"
+                      "$ref": "#/headless/protocolEvent/$defs/ToolResultCall"
                     },
                     {
                       "type": "null"
@@ -13086,7 +12327,7 @@
                 "message": {
                   "anyOf": [
                     {
-                      "$ref": "#/headless/builtinEvent/$defs/ToolResultMessage"
+                      "$ref": "#/headless/protocolEvent/$defs/ToolResultMessage"
                     },
                     {
                       "type": "null"
@@ -13096,7 +12337,7 @@
                 "result_status": {
                   "anyOf": [
                     {
-                      "$ref": "#/headless/builtinEvent/$defs/ResultStatus"
+                      "$ref": "#/headless/protocolEvent/$defs/ResultStatus"
                     },
                     {
                       "type": "null"
@@ -13106,7 +12347,7 @@
                 "execution_status": {
                   "anyOf": [
                     {
-                      "$ref": "#/headless/builtinEvent/$defs/ExecutionStatus"
+                      "$ref": "#/headless/protocolEvent/$defs/ExecutionStatus"
                     },
                     {
                       "type": "null"
@@ -13298,7 +12539,7 @@
           "type": "object",
           "properties": {
             "role": {
-              "$ref": "#/headless/builtinEvent/$defs/ToolResultRole"
+              "$ref": "#/headless/protocolEvent/$defs/ToolResultRole"
             },
             "tool_call_id": {
               "type": "string",
@@ -13351,7 +12592,7 @@
               "minLength": 1
             },
             "kind": {
-              "$ref": "#/headless/builtinEvent/$defs/ItemDeltaKind"
+              "$ref": "#/headless/protocolEvent/$defs/ItemDeltaKind"
             },
             "delta": {
               "type": "string"
@@ -13404,12 +12645,12 @@
               "minLength": 1
             },
             "status": {
-              "$ref": "#/headless/builtinEvent/$defs/ItemStatus"
+              "$ref": "#/headless/protocolEvent/$defs/ItemStatus"
             },
             "item": {
               "anyOf": [
                 {
-                  "$ref": "#/headless/builtinEvent/$defs/Item"
+                  "$ref": "#/headless/protocolEvent/$defs/Item"
                 },
                 {
                   "type": "null"
@@ -13435,7 +12676,7 @@
             "items": {
               "type": "array",
               "items": {
-                "$ref": "#/headless/builtinEvent/$defs/QueueItem"
+                "$ref": "#/headless/protocolEvent/$defs/QueueItem"
               }
             },
             "steer": {
@@ -13474,7 +12715,7 @@
               ]
             },
             "lane": {
-              "$ref": "#/headless/builtinEvent/$defs/QueueLane"
+              "$ref": "#/headless/protocolEvent/$defs/QueueLane"
             },
             "text": {
               "type": [
@@ -13727,7 +12968,7 @@
               ]
             },
             "result": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
+              "$ref": "#/headless/protocolEvent/$defs/ApprovalResult"
             }
           },
           "additionalProperties": false,
@@ -13741,15 +12982,15 @@
           "type": "object",
           "properties": {
             "call": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditCall"
+              "$ref": "#/headless/protocolEvent/$defs/ApprovalAuditCall"
             },
             "decision": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditDecision"
+              "$ref": "#/headless/protocolEvent/$defs/ApprovalAuditDecision"
             },
             "source": {
               "anyOf": [
                 {
-                  "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditSource"
+                  "$ref": "#/headless/protocolEvent/$defs/ApprovalAuditSource"
                 },
                 {
                   "type": "null"
@@ -13759,7 +13000,7 @@
             "outcome": {
               "anyOf": [
                 {
-                  "$ref": "#/headless/builtinEvent/$defs/ApprovalAuditOutcome"
+                  "$ref": "#/headless/protocolEvent/$defs/ApprovalAuditOutcome"
                 },
                 {
                   "type": "null"
@@ -13777,7 +13018,7 @@
             "scope": {
               "anyOf": [
                 {
-                  "$ref": "#/headless/builtinEvent/$defs/PermissionGrantScope"
+                  "$ref": "#/headless/protocolEvent/$defs/PermissionGrantScope"
                 },
                 {
                   "type": "null"
@@ -13847,68 +13088,6 @@
             "session"
           ]
         },
-        "CompactStage": {
-          "type": "object",
-          "properties": {
-            "stage": {
-              "type": "string"
-            },
-            "phase": {
-              "type": "string"
-            },
-            "tokens": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "changed": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "tokens_before": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "tokens_after": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "stage",
-            "phase"
-          ],
-          "additionalProperties": true
-        },
-        "JobsChanged": {
-          "type": "object",
-          "properties": {
-            "job": {
-              "type": "object",
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "job"
-          ],
-          "additionalProperties": true
-        },
         "StatusChanged": {
           "type": "object",
           "properties": {
@@ -13936,187 +13115,6 @@
           ],
           "additionalProperties": true
         },
-        "PermissionChanged": {
-          "type": "object",
-          "properties": {
-            "preset": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "label": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "partial": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "additionalProperties": true
-        },
-        "ApprovalChanged": {
-          "type": "object",
-          "properties": {
-            "policy": true,
-            "revision": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            }
-          },
-          "required": [
-            "policy",
-            "revision"
-          ],
-          "additionalProperties": true
-        },
-        "ApprovalReviewResult": {
-          "type": "object",
-          "properties": {
-            "category": {
-              "type": "string"
-            },
-            "result": {
-              "$ref": "#/headless/builtinEvent/$defs/ApprovalResult"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "category",
-            "result"
-          ]
-        },
-        "SessionChanged": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "path": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "reason"
-          ],
-          "additionalProperties": true
-        },
-        "ModelChanged": {
-          "type": "object",
-          "properties": {
-            "provider": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            },
-            "ref": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "provider",
-            "id",
-            "ref"
-          ],
-          "additionalProperties": true
-        },
-        "UsageChanged": {
-          "type": "object",
-          "properties": {
-            "input": {
-              "type": "number",
-              "format": "double"
-            },
-            "output": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_read": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write": {
-              "type": "number",
-              "format": "double"
-            },
-            "cache_write_1h": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
-            },
-            "cost": {
-              "type": "number",
-              "format": "double"
-            },
-            "cost_unknown": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "subscription_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "side_requests": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_context": {
-              "type": "number",
-              "format": "double"
-            },
-            "last_cache_read": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "required": [
-            "input",
-            "output",
-            "cache_read",
-            "cache_write",
-            "cost",
-            "requests",
-            "subscription_requests",
-            "side_requests",
-            "last_context",
-            "last_cache_read"
-          ],
-          "additionalProperties": true
-        },
-        "WebProvidersChanged": {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": true
-        },
         "InteractionRequested": {
           "type": "object",
           "properties": {
@@ -14125,7 +13123,7 @@
               "minLength": 1
             },
             "kind": {
-              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+              "$ref": "#/headless/protocolEvent/$defs/InteractionKind"
             },
             "title": {
               "type": [
@@ -14164,10 +13162,10 @@
               "minLength": 1
             },
             "kind": {
-              "$ref": "#/headless/builtinEvent/$defs/InteractionKind"
+              "$ref": "#/headless/protocolEvent/$defs/InteractionKind"
             },
             "outcome": {
-              "$ref": "#/headless/builtinEvent/$defs/InteractionOutcome"
+              "$ref": "#/headless/protocolEvent/$defs/InteractionOutcome"
             },
             "title": {
               "type": [
@@ -14196,72 +13194,6 @@
             "cancelled",
             "unavailable"
           ]
-        },
-        "UiPrint": {
-          "type": "object",
-          "properties": {
-            "text": {
-              "type": "string"
-            },
-            "lines": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "text"
-          ],
-          "additionalProperties": true
-        },
-        "UiCard": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "block_id": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "uint64",
-              "minimum": 0
-            },
-            "title": {
-              "type": "string"
-            },
-            "markdown": {
-              "type": "string"
-            },
-            "kind": {
-              "type": "string"
-            },
-            "persistent": {
-              "type": "boolean"
-            },
-            "after_entry_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "meta": true
-          },
-          "required": [
-            "title",
-            "markdown",
-            "kind",
-            "persistent"
-          ],
-          "additionalProperties": true
         }
       }
     },
@@ -14416,7 +13348,7 @@
         }
       }
     },
-    "publicEvents": [
+    "protocolEvents": [
       "turn/started",
       "turn/completed",
       "step/started",
@@ -14430,20 +13362,9 @@
       "subagent/completed",
       "approval/requested",
       "approval/resolved",
-      "compact/stage",
-      "jobs/changed",
       "status/changed",
-      "permission/changed",
-      "approval/changed",
-      "approval/review-result",
-      "session/changed",
-      "model/changed",
-      "usage/changed",
-      "web/providers-changed",
       "interaction/requested",
-      "interaction/resolved",
-      "ui/print",
-      "ui/card"
+      "interaction/resolved"
     ]
   },
   "errors": {

@@ -22,6 +22,8 @@ return {
 					priority = integer,
 					prepend = boolean,
 					timeout_ms = { type = "integer", minimum = 1 },
+					scope = { type = "string", enum = { "all", "session" } },
+					session_id = string,
 				}, { "event" }),
 				order = { "event", "..." },
 				registration = true,

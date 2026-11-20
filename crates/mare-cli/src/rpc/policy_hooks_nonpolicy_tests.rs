@@ -68,11 +68,40 @@ async fn rpc_non_policy_hooks_fail_closed_on_policy_subscription_and_transport_e
                 }
             };
             lua.load("np_saved_ctx.get = np_orig_get").exec().unwrap();
-            // The protocol currently lists no parallel event; advertise a test-only one to
-            // exercise the same remote hook path without changing the public event list.
-            let mut remote_hooks = proto::headless::REMOTE_HOOKS.to_vec();
-            remote_hooks.push(("audit/parallel", "parallel"));
-            host.kernel.set_remote_hooks(&remote_hooks);
+            // The protocol currently lists no parallel event; advertise a test-only one via a
+            // contract event declaration to exercise the same remote hook path.
+            let audit_def = host
+                .kernel
+                .load_def(&mare_kernel::PluginSource {
+                    name_hint: "audit-parallel-probe".into(),
+                    path: None,
+                    code: Some(
+                        r#"return {
+                            name = "audit-parallel-probe",
+                            contracts = {
+                                audit = {
+                                    methods = {},
+                                    events = {
+                                        parallel = {
+                                            doc = "Test parallel remote hook.",
+                                            mode = "parallel",
+                                            expose = "both",
+                                            delivery = "required",
+                                            ignorable = true,
+                                            data = { type = "object" },
+                                            example = {},
+                                        },
+                                    },
+                                },
+                            },
+                        }"#
+                        .as_bytes(),
+                    ),
+                    origin: mare_kernel::Origin::User,
+                })
+                .unwrap();
+            let (_, refused) = host.kernel.merge_defs(vec![audit_def]);
+            assert!(refused.is_empty(), "{refused:?}");
 
             // 2. The protocol's remote hooks (request/prepare serial, tool/rewrite waterfall) propagate
             // a timeout, an RPC error, a malformed reply and a disconnect to emit_checked and

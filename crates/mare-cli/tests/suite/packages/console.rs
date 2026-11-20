@@ -63,7 +63,8 @@ end }"#,
     assert_eq!(leading_ws["error"]["data"]["code"], "invalid_arguments", "{leading_ws}");
     let upper = c.call_raw("commands.run", json!({ "line": "/LUA" }), |_| json!(null));
     assert_eq!(upper["error"]["data"]["code"], "commands.unknown_command", "{upper}");
-    let check = c.call_raw("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
+    let check =
+        c.call_raw("commands.register", json!({ "name": "probe-check", "callbacks": ["run"] }), |_| json!(null));
     assert_eq!(check["error"]["data"]["code"], "unsupported", "capabilities.callbacks required: {check}");
     c.call_raw("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
