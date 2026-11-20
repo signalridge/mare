@@ -403,11 +403,11 @@ return {
     let ask_id = ask["id"].clone();
 
     // Start side conversation while parent waits on approval.request.
-    send(&mut input, json!({"jsonrpc":"2.0","id":10,"method":"command.run","params":{"text":"/side"}}));
+    send(&mut input, json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"line":"/side"}}));
     loop {
-        let m = next("command.run /side", Duration::from_secs(10));
+        let m = next("commands.run /side", Duration::from_secs(10));
         if m["id"] == 10 {
-            assert!(m.get("error").is_none(), "command.run /side failed: {m}");
+            assert!(m.get("error").is_none(), "commands.run /side failed: {m}");
             break;
         }
     }

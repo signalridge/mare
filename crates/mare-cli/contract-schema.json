@@ -3377,6 +3377,12 @@
         "before_item_id": {
           "type": "string"
         },
+        "effort": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
@@ -3387,6 +3393,9 @@
           "type": "string"
         },
         "subscribe": {
+          "type": "boolean"
+        },
+        "switch": {
           "type": "boolean"
         }
       },
@@ -4504,6 +4513,106 @@
         "generation",
         "incomplete"
       ],
+      "type": "object"
+    }
+  },
+  "session.snapshot": {
+    "description": "Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "before_item_id": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Whether the session is archived in the index.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "description": "Session creation timestamp in milliseconds.",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Working directory of the session.",
+          "type": "string"
+        },
+        "ephemeral": {
+          "description": "Whether the session is running with persistence disabled.",
+          "type": "boolean"
+        },
+        "leaf_id": {
+          "description": "Current leaf entry id when loaded.",
+          "type": "string"
+        },
+        "loaded": {
+          "description": "Whether this session is loaded in the current host.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Optional user-assigned or generated session name.",
+          "type": "string"
+        },
+        "name_revision": {
+          "description": "Monotonic revision of the session name when loaded.",
+          "type": "integer"
+        },
+        "parent_session_id": {
+          "description": "Parent or fork-origin session id, if any.",
+          "type": "string"
+        },
+        "path": {
+          "description": "On-disk JSONL file path when saved.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Unique session id.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Live activity status when loaded.",
+          "enum": [
+            "idle",
+            "busy"
+          ],
+          "type": "string"
+        },
+        "updated_at": {
+          "description": "Last update timestamp in milliseconds.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "cwd",
+        "loaded",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "mare.Session",
       "type": "object"
     }
   },

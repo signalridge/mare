@@ -147,6 +147,12 @@ return {
 			baseline_cut = function()
 				return { parts = {} }
 			end,
+			snapshot = function()
+				return {}
+			end,
+			snapshot_context = function()
+				return { entries = {}, message_count = 0 }
+			end,
 			search = function()
 				return { hits = {}, generation = "g0", incomplete = false }
 			end,

@@ -127,6 +127,8 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       record_request_end = function() return "mock-req-end" end,
       record_request_aborted = function() return "mock-req-abort" end,
       baseline_cut = function() return { parts = {} } end,
+      snapshot = function() return { session_id = cur.id, path = cur.path, leaf = "e1" } end,
+      snapshot_context = function() return { entries = {}, message_count = 0 } end,
       search = function() return { hits = {}, generation = "g0", incomplete = false } end,
       search_items = function() return { hits = {}, generation = "g0", incomplete = false } end,
       get_item = function() return {} end,

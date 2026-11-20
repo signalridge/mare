@@ -1128,10 +1128,13 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | yes |  |
 | `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
 Result: `mare.Session`
 
@@ -1296,6 +1299,19 @@ Result:
 | `generation` | `string` | yes |  |
 | `hits` | `object[]` | yes |  |
 | `incomplete` | `boolean` | yes |  |
+
+#### `session.snapshot`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `mare.Session`
 
 #### `session.trace`
 

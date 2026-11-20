@@ -1128,10 +1128,13 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | 是 |  |
 | `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
 结果: `mare.Session`
 
@@ -1296,6 +1299,19 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `generation` | `string` | 是 |  |
 | `hits` | `object[]` | 是 |  |
 | `incomplete` | `boolean` | 是 |  |
+
+#### `session.snapshot`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `mare.Session`
 
 #### `session.trace`
 

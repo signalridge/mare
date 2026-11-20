@@ -33,7 +33,7 @@ function M:create(opts) end
 function M:delete(session_id) end
 
 --- Create a new session forked from an active or saved session (optionally before an item).
----@param opts {before_item_id?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean}
+---@param opts {before_item_id?: string, effort?: string, model?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean, switch?: boolean}
 ---@return mare.Session
 function M:fork(opts) end
 
@@ -88,6 +88,11 @@ function M:search(opts) end
 ---@param opts {cursor?: string, event_filters?: {event_types?: string[], seq_from?: integer, seq_to?: integer, surfaces?: ("current"|"shadowed"|"log-only")[], time_from?: string, time_to?: string}, filters?: {archived?: boolean, availability?: ("live"|"persisted")[], created_at_from?: string, created_at_to?: string, exclude_id?: string, exclude_ids?: string[], include_root_sessions?: boolean, parent_session_ids?: string[], session_ids?: string[]}, query?: string, session_id: string, sort_direction?: "asc"|"desc", sort_key?: "relevance"|"created_at"|"updated_at", step_bound?: boolean, title_query?: string}
 ---@return {cursor?: string, generation: string, hits: {archived?: boolean, availability?: string, created_at?: integer, event_id: string, position: {seq: integer, text_offset: integer}, rank?: {document_length: integer, match_count: integer}, session_id: string, snippet: string, surface?: string, timestamp?: any, title: string, type?: string, updated_at?: integer}[], incomplete: boolean}
 function M:search_items(opts) end
+
+--- Create a persisted fork snapshot of an active or saved session without changing the active session target or cancelling running turns.
+---@param opts {before_item_id?: string, effort?: string, model?: string, name?: string, request_id?: string, session_id: string}
+---@return mare.Session
+function M:snapshot(opts) end
 
 --- Trace ancestor and descendant session lineage under workspace policy.
 ---@param session_id string

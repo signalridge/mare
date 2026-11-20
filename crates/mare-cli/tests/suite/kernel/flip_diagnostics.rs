@@ -14,8 +14,8 @@ async fn a_plugin_waiting_for_a_missing_service_names_it() {
         let dir = env.home.path().join("config/plugins");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
-            dir.join("needs-conversations.lua"),
-            r#"return { name = "needs-conversations", inject = { "conversations" }, apply = function() end }"#,
+            dir.join("needs-missing-service.lua"),
+            r#"return { name = "needs-missing-service", inject = { "missing_test_service" }, apply = function() end }"#,
         )
         .unwrap();
         let b = env.host().user_plugins().no_session();
@@ -25,16 +25,16 @@ async fn a_plugin_waiting_for_a_missing_service_names_it() {
         let failure: String = eval(
             &h,
             "for _, f in ipairs(mare.plugins.failures()) do
-               if f.plugin == 'needs-conversations' then return f.phase .. ' | ' .. f.summary end
+               if f.plugin == 'needs-missing-service' then return f.phase .. ' | ' .. f.summary end
              end
              return 'none'",
         )
         .await;
         h.shutdown().await;
-        let msg = "plugin needs-conversations not started: required service `conversations` is not available";
+        let msg = "plugin needs-missing-service not started: required service `missing_test_service` is not available";
         assert!(problems.iter().any(|p| p == msg), "{problems:?}");
         assert!(failure.starts_with("start | "), "{failure}");
-        assert!(failure.contains("required service `conversations` is not available"), "{failure}");
+        assert!(failure.contains("required service `missing_test_service` is not available"), "{failure}");
         assert!(!failure.contains("unknown error"), "{failure}");
     })
     .await

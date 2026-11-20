@@ -1128,10 +1128,13 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
 | `name` | `string` |  |  |
 | `request_id` | `string` |  |  |
 | `session_id` | `string` | はい |  |
 | `subscribe` | `boolean` |  |  |
+| `switch` | `boolean` |  |  |
 
 結果: `mare.Session`
 
@@ -1296,6 +1299,19 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `generation` | `string` | はい |  |
 | `hits` | `object[]` | はい |  |
 | `incomplete` | `boolean` | はい |  |
+
+#### `session.snapshot`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `before_item_id` | `string` |  |  |
+| `effort` | `string` |  |  |
+| `model` | `string` |  |  |
+| `name` | `string` |  |  |
+| `request_id` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `mare.Session`
 
 #### `session.trace`
 
