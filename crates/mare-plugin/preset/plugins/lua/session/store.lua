@@ -351,10 +351,11 @@ return function(D)
 	end
 
 	-- Open and durably stage a new fork without selecting its journal.
-	local function prepare_file(snapshot, lease)
+	local function prepare_file(snapshot, lease, opts)
 		if disabled then
 			return
 		end
+		local auxiliary = type(opts) == "table" and opts.auxiliary == true
 		snapshot.path = snapshot.planned
 		local stage = snapshot.planned:gsub("%.jsonl$", "") .. ".u1-" .. mare.crypto.uuid() .. ".jsonl"
 		local has_images = false
@@ -397,7 +398,10 @@ return function(D)
 		batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
 		-- All yielding attachment writes target the private staging directory. Reserve the final
 		-- JSONL and attachment directory only after staging, then install and publish without yield.
-		local f = mare.store.open(snapshot.planned, { create_new = true, defer_activation = true })
+		local f = mare.store.open(
+			snapshot.planned,
+			{ create_new = true, auxiliary = auxiliary, defer_activation = not auxiliary }
+		)
 		lease.target = f
 		if has_images then
 			f:install_staged_attachments(lease.stage)

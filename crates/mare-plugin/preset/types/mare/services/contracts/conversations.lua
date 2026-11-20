@@ -23,6 +23,10 @@ return {
 				doc = "Cancel and discard the active side conversation.",
 				expose = "lua",
 			},
+			cancel = {
+				doc = "Cancel the active side conversation turn without closing it.",
+				expose = "lua",
+			},
 			toggle = {
 				doc = "Toggle focus between the main conversation and an open side conversation.",
 				expose = "lua",

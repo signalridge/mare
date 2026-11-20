@@ -1,5 +1,5 @@
 -- Built-in `conversations` service: ephemeral, parent-isolated side conversations branched
--- from committed SES-FORK history (`session:snapshot_context`), plus `/side` & frontend routing.
+-- from committed SES-FORK history (`session:snapshot_context`), plus `/side` & `/btw` routing.
 return {
 	name = "conversations",
 	tags = { "minimal" },
@@ -164,6 +164,14 @@ return {
 		function service.close(_, _)
 			close()
 			return true
+		end
+
+		function service.cancel(_, _)
+			if current and current.turn_cancel then
+				current.turn_cancel:cancel()
+				return true
+			end
+			return false
 		end
 
 		function service.toggle(_, _)
@@ -525,55 +533,66 @@ return {
 			end)
 		end)
 
-		-- `/side` command (leaving built-in `/btw` in session/commands.lua untouched).
+		-- Unified `/side` and `/btw` command entrypoint (Codex `SlashCommand::Side | SlashCommand::Btw`).
+		local function run_side_command(cmd_name, args)
+			local trimmed = tostring(args or ""):match("^%s*(.-)%s*$")
+			if trimmed == "close" or trimmed == "back" then
+				if not current then
+					notify_ui("No side conversation is open", "warning")
+					return
+				end
+				close()
+				return
+			end
+			if trimmed == "toggle" then
+				local res, err = service.toggle(service, ctx)
+				if not res then
+					notify_ui(err or "No side conversation is open", "warning")
+				end
+				return
+			end
+			if current and current.selected then
+				notify_ui(
+					"A side conversation is already open; /" .. cmd_name .. " back returns and discards",
+					"warning"
+				)
+				if trimmed ~= "" and mare.ui and lib.callable(mare.ui.set_editor) and ui_connected() then
+					pcall(mare.ui.set_editor, trimmed, { keep_draft = true })
+				end
+				return
+			end
+			if current then
+				close()
+			end
+			local started, err = service.start(service, ctx)
+			if not started then
+				notify_ui(err or "Could not start side conversation", "warning")
+				if mare.ui and lib.callable(mare.ui.set_editor) and ui_connected() then
+					pcall(mare.ui.set_editor, "/" .. cmd_name .. (trimmed ~= "" and (" " .. trimmed) or ""))
+				end
+				return
+			end
+			if trimmed ~= "" then
+				ctx:spawn(function()
+					local r = service.send(service, ctx, trimmed)
+					if type(r) == "table" and r.error and r.error ~= "aborted" then
+						notify_ui("Side conversation: " .. tostring(r.error), "warning")
+					end
+				end)
+			end
+		end
+
 		ctx:inject({ "commands" }, function(sub)
-			sub.commands:register("side", {
-				description = "Open or control an ephemeral side conversation (/side [<question> | back | close])",
-				run = function(args)
-					local trimmed = tostring(args or ""):match("^%s*(.-)%s*$")
-					if trimmed == "close" or trimmed == "back" then
-						if not current then
-							notify_ui("No side conversation is open", "warning")
-							return
-						end
-						close()
-						return
-					end
-					if trimmed == "toggle" then
-						local res, err = service.toggle(service, ctx)
-						if not res then
-							notify_ui(err or "No side conversation is open", "warning")
-						end
-						return
-					end
-					if current and current.selected then
-						notify_ui("A side conversation is already open; /side back returns and discards", "warning")
-						if trimmed ~= "" and mare.ui and lib.callable(mare.ui.set_editor) and ui_connected() then
-							pcall(mare.ui.set_editor, trimmed, { keep_draft = true })
-						end
-						return
-					end
-					if current then
-						close()
-					end
-					local started, err = service.start(service, ctx)
-					if not started then
-						notify_ui(err or "Could not start side conversation", "warning")
-						if mare.ui and lib.callable(mare.ui.set_editor) and ui_connected() then
-							pcall(mare.ui.set_editor, "/side" .. (trimmed ~= "" and (" " .. trimmed) or ""))
-						end
-						return
-					end
-					if trimmed ~= "" then
-						ctx:spawn(function()
-							local r = service.send(service, ctx, trimmed)
-							if type(r) == "table" and r.error and r.error ~= "aborted" then
-								notify_ui("Side conversation: " .. tostring(r.error), "warning")
-							end
-						end)
-					end
-				end,
-			})
+			for _, cmd_name in ipairs({ "side", "btw" }) do
+				sub.commands:register(cmd_name, {
+					description = "Open or control an ephemeral side conversation (/"
+						.. cmd_name
+						.. " [<question> | back | close])",
+					run = function(args)
+						run_side_command(cmd_name, args)
+					end,
+				})
+			end
 		end)
 
 		lib.service(ctx, "conversations", service)

@@ -48,6 +48,9 @@ function ConversationsService:info() end
 ---@return string? err
 function ConversationsService:close() end
 
+---@return boolean
+function ConversationsService:cancel() end
+
 ---@return mare.ConversationInfo|nil info
 ---@return string? err
 function ConversationsService:toggle() end

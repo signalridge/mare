@@ -272,6 +272,7 @@ return function(D)
 		end
 		local boundary_id = resolve_boundary(source, opts.before_item_id)
 		local path = source_history.path_to(boundary_id)
+		hydrate_fork_attachments(source, path)
 		local synthesized, is_mid_turn = build_mid_turn_closure(source, path, boundary_id)
 		local inherited = source_history.settings_for(boundary_id)
 		local msgs = source_history.context_for(boundary_id)
@@ -446,11 +447,10 @@ return function(D)
 		})
 		snapshot.cwd = source.cwd or mare.cwd
 		snapshot.planned = require("mare_lib").session_file_path(mare.store.dir(snapshot.cwd), snapshot.id)
-		D.store.prepare_file(snapshot, lease)
+		D.store.prepare_file(snapshot, lease, { auxiliary = true })
 		local f = lease.target
-		local aok, aerr = pcall(f.activate, f)
-		if not aok then
-			lib.fail("persist_failed", "snapshot file activation failed: " .. tostring(aerr))
+		if D.disabled or not f then
+			lib.fail("unsupported", "session snapshot requires persistence")
 		end
 		local cok, cerr = pcall(
 			f.append,

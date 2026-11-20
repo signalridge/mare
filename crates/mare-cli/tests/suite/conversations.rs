@@ -559,3 +559,133 @@ async fn conversations_submit_isolation_fifo_settled_projection_and_discard_on_l
     })
     .await;
 }
+
+#[tokio::test]
+async fn ses_fork_snapshot_does_not_disarm_parent_exec_gate_for_subsequent_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "seeded parent" },
+                { "tool_calls": [{ "id": "call_post_snap_1", "name": "post_snap_tool", "arguments": {} }] },
+                { "text": "parent tool after snapshot succeeded" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h.prompt("seed parent", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "seeded parent");
+
+        exec(
+            &h,
+            r#"
+            POST_SNAP_RAN = false
+            T:register("post_snap_tool", {
+                side_effect = "read",
+                description = "runs after session.snapshot to verify parent exec_gate stays armed",
+                parameters = { type = "object" },
+                execute = function()
+                    local ec = mare.exec.current()
+                    assert(ec and ec.tool == "post_snap_tool", "expected active execution context")
+                    local entries = mare.fs.list(mare.cwd)
+                    assert(type(entries) == "table")
+                    POST_SNAP_RAN = true
+                    return { content = "post-snap-tool-ok" }
+                end,
+            })
+            local snap = S:snapshot({ session_id = S:info().id, name = "aux-snap" })
+            assert(snap and snap.session_id ~= S:info().id)
+            "#,
+        )
+        .await;
+
+        let r2 = h.prompt("run tool after snapshot", json!({})).await.unwrap();
+        assert_eq!(r2["text"], "parent tool after snapshot succeeded", "{r2}");
+        assert!(eval::<bool>(&h, "return POST_SNAP_RAN").await, "post-snapshot parent tool did not run");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn conversations_btw_unifies_with_side_and_hydrates_persisted_parent_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "parent saw image" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let r1 = h
+            .prompt("remember this image", json!({ "images": [{ "type": "image", "data": PNG_1X1_B64, "mime": "image/png" }] }))
+            .await
+            .unwrap();
+        assert_eq!(r1["text"], "parent saw image");
+
+        exec(
+            &h,
+            r#"
+            -- Reload session so attachments load with defer_hydration = true (`attachment` present, `data` nil).
+            local sid = S:info().id
+            S:load({ session_id = sid })
+
+            local L = C.cordis:get("llm")
+            CAPTURED_IMAGE = nil
+            CAPTURED_ATTACHMENT = nil
+            local STREAM_DONE_TX, STREAM_DONE_RX = mare.task.channel()
+            L:register_provider({
+                name = "imgprobe",
+                is_configured = function() return true end,
+                models = {
+                    { id = "m", context_window = 128000, max_output = 4096 },
+                },
+                stream = function(req, emit)
+                    for _, m in ipairs(req.messages or {}) do
+                        if type(m.content) == "table" then
+                            for _, b in ipairs(m.content) do
+                                if b.type == "image" then
+                                    CAPTURED_IMAGE = b.data
+                                    CAPTURED_ATTACHMENT = b.attachment
+                                end
+                            end
+                        end
+                    end
+                    STREAM_DONE_TX:send(true)
+                    if emit then
+                        emit({ type = "text_delta", delta = "btw hydrated answer" })
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "btw hydrated answer" } } }
+                end,
+            })
+            assert(L:set_model("imgprobe/m"))
+
+            local conv = C.cordis:get("conversations")
+            local cmds = C.cordis:get("commands")
+            assert(type(conv.cancel) == "function", "conversations.cancel method must exist per vocabulary")
+
+            -- `/btw <question>` must route through the unified `conversations` service.
+            cmds:run("/btw describe the image")
+            assert(mare.task.timeout(5000, function() return STREAM_DONE_RX:recv() end), "/btw never invoked provider stream")
+            local info = conv:info()
+            assert(info ~= nil and info.selected == true, "/btw must open the conversations side session")
+            assert(CAPTURED_ATTACHMENT == nil, "hydrated request must clear disk attachment handle")
+            assert(type(CAPTURED_IMAGE) == "string" and #CAPTURED_IMAGE > 0, "persisted image was not hydrated for /btw /side")
+            assert(CAPTURED_IMAGE == mare.crypto.base64_encode(mare.crypto.base64_decode(CAPTURED_IMAGE)))
+
+            cmds:run("/btw back")
+            assert(conv:info() == nil, "/btw back must close and discard the side conversation")
+            "#,
+        )
+        .await;
+
+        h.shutdown().await;
+    })
+    .await;
+}

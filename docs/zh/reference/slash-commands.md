@@ -10,7 +10,7 @@
 | `/agents` | Sub-agents, workflow members, jobs and other sessions |  |
 | `/approval` | Independent approval policy: ask / never / untrusted |  |
 | `/archive` | Archive this session and start a new one |  |
-| `/btw <question>` | Ask a side question (/btw &lt;question&gt;; the answer isn't added to the conversation) |  |
+| `/btw` | Open or control an ephemeral side conversation (/btw [&lt;question&gt; \| back \| close]) |  |
 | `/clone` | Duplicate this session into a new one |  |
 | `/commands` | Browse slash commands; Enter runs one |  |
 | `/compact` | Compact the conversation (/compact [focus]) |  |

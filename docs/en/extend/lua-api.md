@@ -156,6 +156,7 @@ Defined in `types/mare/services/conversations.lua`.
 | `ctx.conversations:send(text, opts)` |  |
 | `ctx.conversations:info()` |  |
 | `ctx.conversations:close()` |  |
+| `ctx.conversations:cancel()` |  |
 | `ctx.conversations:toggle()` |  |
 
 ## ctx.copy
