@@ -29,8 +29,8 @@ from lua_api_selftest_rules import (
 
 
 def self_test(base_dir: Path | None = None, entry_script: Path | None = None) -> None:
-    script_path = (entry_script or Path(__file__).resolve().with_name("check_lua_public_api.py")).resolve()
     """Prove that aliases cannot infer undocumented API from implementation files."""
+    script_path = (entry_script or Path(__file__).resolve().with_name("check_lua_public_api.py")).resolve()
     self_test_preset_private_api(base_dir)
     self_test_ast_grep_failures()
     self_test_scanner_entry_points()
@@ -106,57 +106,33 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             'local function bad() return rawget(mare, "_secret"), mare._undeclared end\nreturn bad\n'
         )
         imports = module_violations(workspace, "probe")
-        probe_import_lines = {
-            error["line"] for error in imports if error["file"] == Path("probe.lua")
-        }
+        def import_lines(rel: str) -> set[int]:
+            return {error["line"] for error in imports if error["file"] == Path(rel)}
+        probe_import_lines = import_lines("probe.lua")
         expected_probe_imports = {18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 37, 38}
         if probe_import_lines != expected_probe_imports:
-            raise RuntimeError(
-                f"import boundary regression: expected {sorted(expected_probe_imports)}, got {sorted(probe_import_lines)} ({imports})"
-            )
-        helper_import_lines = {
-            error["line"]
-            for error in imports
-            if error["file"] == Path("lua/probe/bad_helper.lua")
-        }
-        if helper_import_lines != {1}:
-            raise RuntimeError(
-                f"submodule import boundary regression: {imports}"
-            )
+            raise RuntimeError(f"import boundary regression: expected {sorted(expected_probe_imports)}, got {sorted(probe_import_lines)} ({imports})")
+        if import_lines("lua/probe/bad_helper.lua") != {1}:
+            raise RuntimeError(f"submodule import boundary regression: {imports}")
         reports = diagnose(workspace)
-        malformed_docs = [
-            (uri, diagnostic)
-            for uri, diagnostics in reports.items()
-            for diagnostic in diagnostics
-            if diagnostic["code"] == "luadoc-miss-symbol"
-        ]
+        malformed_docs = [(uri, d) for uri, ds in reports.items() for d in ds if d["code"] == "luadoc-miss-symbol"]
         if malformed_docs:
-            raise RuntimeError(
-                f"public declarations contain malformed LuaDoc: {malformed_docs}"
-            )
-        fields = {
-            diagnostic["range"]["start"]["line"] + 1
-            for uri, diagnostics in reports.items()
-            if uri.endswith("/probe.lua")
-            for diagnostic in diagnostics
-            if diagnostic["code"] == "undefined-field"
-        }
+            raise RuntimeError(f"public declarations contain malformed LuaDoc: {malformed_docs}")
+        def undef_lines(suffix: str) -> set[int]:
+            return {
+                d["range"]["start"]["line"] + 1
+                for uri, ds in reports.items()
+                if uri.endswith(suffix)
+                for d in ds
+                if d["code"] == "undefined-field"
+            }
+        fields = undef_lines("/probe.lua")
         expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 52, 54}
         if fields != expected_fields:
-            raise RuntimeError(
-                f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}"
-            )
-        helper_fields = {
-            diagnostic["range"]["start"]["line"] + 1
-            for uri, diagnostics in reports.items()
-            if uri.endswith("/lua/probe/bad_helper.lua")
-            for diagnostic in diagnostics
-            if diagnostic["code"] == "undefined-field"
-        }
+            raise RuntimeError(f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}")
+        helper_fields = undef_lines("/lua/probe/bad_helper.lua")
         if helper_fields != {1}:
-            raise RuntimeError(
-                f"submodule boundary checker regression: expected {{1}}, got {sorted(helper_fields)}"
-            )
+            raise RuntimeError(f"submodule boundary checker regression: expected {{1}}, got {sorted(helper_fields)}")
         console_ws = Path(directory) / "lua_console"
         workspace_at(console_ws)
         (console_ws / "lua-console.lua").write_text(
