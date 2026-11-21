@@ -492,12 +492,88 @@ async fn status_single_surface_lifecycle_ordering_keep_and_reload() {
     .await
 }
 
+#[tokio::test]
+async fn status_nil_first_render_keeps_registration_order_when_shown() {
+    local(async {
+        let cfg = json!({"plugins": {"statusline": {"enabled": false}}});
+        let mut t = Term::with(json!([]), cfg, 100, 16).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"mare.g.show_first = false
+            mare.ui.status("nil_first", {align = "left", order = 10,
+              render = function() if mare.g.show_first then return "FIRST_SEGMENT" end end})
+            mare.ui.status("shown_second", {align = "left", order = 10,
+              render = function() return "SECOND_SEGMENT" end})"#,
+        )
+        .await;
+        t.until("second segment visible", |s| s.contains("SECOND_SEGMENT")).await;
+        assert!(!t.screen().contains("FIRST_SEGMENT"));
+        exec(&t.vt.host, r#"mare.g.show_first = true; mare.ui.status_redraw("nil_first")"#).await;
+        t.until("first segment visible", |s| s.contains("FIRST_SEGMENT") && s.contains("SECOND_SEGMENT")).await;
+        let screen = t.screen();
+        let bar = screen.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+        let first = bar.find("FIRST_SEGMENT").expect("first segment on status bar");
+        let second = bar.find("SECOND_SEGMENT").expect("second segment on status bar");
+        assert!(first < second, "nil-first registration must retain its original order: {bar}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn status_invalid_registration_does_not_claim_another_callers_id() {
+    local(async {
+        let cfg = json!({"plugins": {"statusline": {"enabled": false}}});
+        let mut t = Term::with(json!([]), cfg, 100, 16).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"BAD_READY = false
+            BAD_STATUS_PLUGIN = C.cordis:plugin({name = "bad-status-owner", inject = {"ui"}, apply = function(ctx)
+              BAD_REJECTED = not pcall(function() ctx.ui:status("invalid_then_valid", {render = "not-a-fn"}) end)
+              BAD_READY = true
+            end})"#,
+        )
+        .await;
+        t.until_vt("invalid registration attempted", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return BAD_READY")).unwrap_or(false)
+        })
+        .await;
+        assert!(eval::<bool>(&t.vt.host, "return BAD_REJECTED").await);
+        exec(
+            &t.vt.host,
+            r#"GOOD_READY = false
+            GOOD_STATUS_PLUGIN = C.cordis:plugin({name = "good-status-owner", inject = {"ui"}, apply = function(ctx)
+              GOOD_REGISTERED = pcall(function()
+                ctx.ui:status("invalid_then_valid", {align = "left", order = 10,
+                  render = function() return "VALID_AFTER_INVALID" end})
+              end)
+              GOOD_READY = true
+            end})"#,
+        )
+        .await;
+        t.until_vt("valid registration attempted", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return GOOD_READY")).unwrap_or(false)
+        })
+        .await;
+        assert!(
+            eval::<bool>(&t.vt.host, "return GOOD_REGISTERED").await,
+            "invalid registration must not reserve the id for its caller"
+        );
+        t.until("valid owner's segment", |s| s.contains("VALID_AFTER_INVALID")).await;
+        exec(&t.vt.host, "GOOD_STATUS_PLUGIN:dispose(); BAD_STATUS_PLUGIN:dispose()").await;
+        t.until("valid owner's segment removed", |s| !s.contains("VALID_AFTER_INVALID")).await;
+    })
+    .await
+}
+
 /// M9-U8 must-fix #1: `command_replaces = true` suppresses built-in `left`/`right` segments on
 /// both default (`combined`) and explicit `layout = "classic"` configurations.
 #[tokio::test]
 async fn command_replaces_true_hides_builtin_bars() {
     local(async {
-        for layout_cfg in ["nil", r#""classic""#] {
+        for (layout_cfg, replaces) in [("nil", true), (r#""classic""#, true), ("nil", false), (r#""classic""#, false)] {
             let env = TestEnv::new().await;
             std::fs::create_dir_all(env.config_dir()).unwrap();
             std::fs::write(
@@ -512,7 +588,7 @@ async fn command_replaces_true_hides_builtin_bars() {
                             statusline = {{
                                 layout = {layout_cfg},
                                 command = "printf 'EXT_ONLY_BAR'",
-                                command_replaces = true,
+                                command_replaces = {replaces},
                             }},
                         }},
                     }}
@@ -524,12 +600,22 @@ async fn command_replaces_true_hides_builtin_bars() {
             b.opts.mode = Mode::Tui;
             let vt = OwnedVt::new(env, b.opts, 100, 16).await;
             let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(16), nz(100), 2000), ended: 0 };
-            t.until("external status bar only", |s| s.contains("EXT_ONLY_BAR")).await;
-            assert!(
-                !t.screen().contains("full-access"),
-                "built-in status leaked on layout={layout_cfg}:\n{}",
-                t.screen()
-            );
+            t.until_vt("startup", |t| !t.vt.starting()).await;
+            t.until("external status bar", |s| {
+                let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+                bar.contains("EXT_ONLY_BAR") && (replaces || bar.contains("Faux Echo"))
+            })
+            .await;
+            let screen = t.screen();
+            let bar = screen.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+            assert!(bar.contains("EXT_ONLY_BAR"), "missing external status on layout={layout_cfg}: {bar}");
+            if replaces {
+                for builtin in ["Faux Echo", "ephemeral", "READ", "PARTIAL", "FULL", "for shortcuts"] {
+                    assert!(!bar.contains(builtin), "built-in {builtin} leaked on layout={layout_cfg}: {bar}");
+                }
+            } else {
+                assert!(bar.contains("Faux Echo"), "built-in status must remain on layout={layout_cfg}: {bar}");
+            }
         }
     })
     .await

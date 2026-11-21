@@ -48,12 +48,12 @@ impl App {
             }
             UiCmd::Status { id, align, order, node, keep } => {
                 self.status.retain(|k, _| k.3 != id);
+                let seq = *self.status_known_seq.entry(id.clone()).or_insert_with(|| {
+                    let s = self.status_seq;
+                    self.status_seq = self.status_seq.saturating_add(1);
+                    s
+                });
                 if let Some(n) = node {
-                    let seq = *self.status_known_seq.entry(id.clone()).or_insert_with(|| {
-                        let s = self.status_seq;
-                        self.status_seq = self.status_seq.saturating_add(1);
-                        s
-                    });
                     let has_anim = n.has_animation();
                     self.status.insert((align, order, seq, id), StatusSegment { node: n, keep, has_anim });
                 }

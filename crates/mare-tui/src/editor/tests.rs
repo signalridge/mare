@@ -819,3 +819,26 @@ fn paste_inline_replaces_selection_clears_anchor_and_supports_undo() {
     assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
     assert_eq!(e.raw_text(), "hello world");
 }
+
+#[test]
+fn clamp_pos_respects_grapheme_boundaries_and_atomic_tokens() {
+    let mut editor = Editor::new();
+    editor.set_text("xก้z\n界ﾞ!");
+    for (row, col, expected) in [
+        (0, 3, (0, 1)),
+        (0, 7, (0, 7)),
+        (0, usize::MAX, (0, 8)),
+        (1, 4, (1, 0)),
+        (1, 6, (1, 6)),
+        (usize::MAX, usize::MAX, (1, 7)),
+    ] {
+        assert_eq!(editor.clamp_pos(row, col), expected, "row={row}, col={col}");
+    }
+    editor.set_text("prefix ");
+    let start = editor.cursor().1;
+    editor.insert_token("[Image #1]", "image");
+    let end = editor.cursor().1;
+    assert_eq!(editor.clamp_pos(0, start + 2), (0, start));
+    assert_eq!(editor.clamp_pos(0, end), (0, end));
+    assert_eq!(editor.clamp_pos(0, usize::MAX), (0, end));
+}

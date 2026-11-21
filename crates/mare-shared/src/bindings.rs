@@ -280,6 +280,7 @@ impl Keymap {
         for (name, def) in &other.contexts {
             if !def.core {
                 if let Some(existing) = self.contexts.get_mut(name) {
+                    existing.parents = def.parents.clone();
                     existing.swallow_printable = def.swallow_printable;
                 } else {
                     self.contexts.insert(name.clone(), def.clone());
@@ -612,6 +613,23 @@ mod tests {
             rank: 1,
             seq,
         }
+    }
+
+    #[test]
+    fn sync_from_updates_existing_context_parents_before_queued_commands() {
+        let mut local = Keymap::new();
+        local.set_context("editor.custom".into(), Some("editor".into()), false, true);
+        local.set("editor.custom", "x".into(), vec![e("custom", 1)]);
+        let mut shared = Keymap::new();
+        shared.set_context("editor.custom".into(), Some("input".into()), true, true);
+
+        assert_eq!(local.chain_for("editor.custom").unwrap(), ["editor.custom", "editor", "text", "global"]);
+        local.sync_from(&shared);
+        assert_eq!(local.chain_for("editor.custom").unwrap(), ["editor.custom", "input", "text"]);
+        assert_eq!(local.active_subcontexts_for("input"), ["editor.custom"]);
+        assert!(local.active_subcontexts_for("editor").is_empty());
+        assert!(local.should_swallow_printable(&local.chain_for("editor.custom").unwrap()));
+        assert_eq!(local.stack("editor.custom", "x")[0].action, "custom", "local bindings stay intact");
     }
 
     #[test]

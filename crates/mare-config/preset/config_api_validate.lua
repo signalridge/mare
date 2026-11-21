@@ -123,18 +123,13 @@ return function(mare, deps)
 			local sub = type(k) == "string" and fields[k] or nil
 			if not sub then
 				local near = type(k) == "string" and mare._closest(k, fields) or nil
-				local msg = plugin
-						and ("plugin `%s` has no option `%s.%s`%s"):format(
-							plugin,
-							path,
-							tostring(k),
-							near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
-						)
-					or ("core has no option `%s.%s`%s"):format(
-						path,
-						tostring(k),
-						near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
-					)
+				local subject = plugin and ("plugin `" .. plugin .. "`") or "core"
+				local msg = ("%s has no option `%s.%s`%s"):format(
+					subject,
+					path,
+					tostring(k),
+					near and (" — did you mean `" .. path .. "." .. near .. "`?") or ""
+				)
 				warn((atomic and "error: " or "") .. msg)
 				if atomic then
 					if plugin and not collecting then

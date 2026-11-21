@@ -747,16 +747,20 @@ impl UiShared {
     }
 }
 
+/// Clamp a byte offset to the start of its grapheme, or to the end of the line.
+pub fn clamp_line_grapheme(line: &str, col: usize) -> usize {
+    let clamped = col.min(line.len());
+    if clamped == line.len() {
+        return clamped;
+    }
+    line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i)
+}
+
 fn headless_clamp_pos(text: &str, row: usize, col: usize) -> (usize, usize) {
     let lines: Vec<&str> = text.split('\n').collect();
     let r = row.min(lines.len().saturating_sub(1));
     let line = lines.get(r).copied().unwrap_or("");
-    let clamped = col.min(line.len());
-    if clamped == line.len() {
-        return (r, clamped);
-    }
-    let snapped = line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i);
-    (r, snapped)
+    (r, clamp_line_grapheme(line, col))
 }
 
 fn headless_pos_to_byte(text: &str, (row, col): (usize, usize)) -> usize {
@@ -799,4 +803,35 @@ fn headless_splice(snap: &mut EditorStateSnapshot, start_byte: usize, end_byte: 
     snap.text.replace_range(start_byte..end_byte, &normalized);
     snap.cursor = headless_byte_to_pos(&snap.text, start_byte + normalized.len());
     headless_clear_selection(snap);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_editor_clamps_rows_and_grapheme_byte_offsets() {
+        assert_eq!(clamp_line_grapheme("", usize::MAX), 0);
+        assert_eq!(clamp_line_grapheme("abc", 2), 2);
+        assert_eq!(clamp_line_grapheme("a👩‍💻z", 5), 1);
+        assert_eq!(clamp_line_grapheme("a👩‍💻z", "a👩‍💻".len()), "a👩‍💻".len());
+        let ui = UiShared::new();
+        ui.apply_editor_op(EditorSyncOp::SetText("xก้z\n界ﾞ!".into())).unwrap();
+        for (row, col, expected) in [
+            (0, 0, (0, 0)),
+            (0, 3, (0, 1)),
+            (0, 7, (0, 7)),
+            (0, usize::MAX, (0, 8)),
+            (1, 4, (1, 0)),
+            (1, 6, (1, 6)),
+            (usize::MAX, usize::MAX, (1, 7)),
+        ] {
+            let snapshot = ui.apply_editor_op(EditorSyncOp::SetCursor { row, col }).unwrap();
+            assert_eq!(snapshot.cursor, expected, "row={row}, col={col}");
+        }
+        let selected =
+            ui.apply_editor_op(EditorSyncOp::SetSelection { anchor: Some((0, 3)), head: Some((1, 4)) }).unwrap();
+        assert_eq!(selected.selection, Some(((0, 1), (1, 0))));
+        assert_eq!(selected.selected_text.as_deref(), Some("ก้z\n"));
+    }
 }

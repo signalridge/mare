@@ -361,11 +361,7 @@ impl Editor {
     pub fn clamp_pos(&self, row: usize, col: usize) -> (usize, usize) {
         let r = row.min(self.lines.len().saturating_sub(1));
         let line = &self.lines[r];
-        let clamped = col.min(line.len());
-        if clamped == line.len() {
-            return (r, clamped);
-        }
-        let snapped = line.grapheme_indices(true).take_while(|(i, _)| *i <= clamped).last().map_or(0, |(i, _)| i);
+        let snapped = mare_shared::ui::clamp_line_grapheme(line, col);
         (r, self.snap_out_of_token(r, snapped))
     }
 

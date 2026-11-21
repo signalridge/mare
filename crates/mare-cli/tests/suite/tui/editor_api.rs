@@ -312,6 +312,8 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
         // Stale seq discard: slow source for "#ab" arrives AFTER typing "c" triggers "#abc"
         // First Ctrl+C closes the open popup; second clears the draft.
         t.ctrl('c');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "#a", "closing completion must keep the draft");
         t.ctrl('c');
         t.step().await;
         assert_eq!(t.vt.editor_text(), "");
@@ -368,6 +370,34 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
         assert_eq!(t.vt.editor_text(), "");
         t.vt.type_str("/he");
         t.until("migrated slash completion", |s| s.contains("/help")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn init_reload_removes_swallow_context_before_the_next_key() {
+    local(async {
+        let env = TestEnv::new().await;
+        let init_path = env.config_dir().join("init.lua");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            &init_path,
+            r#"mare.keymap.context("editor.init_swallow", {
+            parent = "editor", swallow_printable = true, active = true
+        })"#,
+        )
+        .unwrap();
+        let mut t = Term::in_env(env, json!([]), json!({}), json!({}), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str("blocked");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "active context must swallow printable input");
+
+        std::fs::write(&init_path, "").unwrap();
+        t.vt.host.reload_config().await.unwrap();
+        // No frame/drain between reload and typing: input must use the fresh shared keymap.
+        t.vt.type_str("restored");
+        assert_eq!(t.vt.editor_text(), "restored", "typing must resume immediately after reload");
     })
     .await
 }
@@ -580,6 +610,8 @@ async fn completion_error_isolation_path_tab_and_unicode_scalar_min_prefix() {
         })
         .await;
         t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "#你", "Escape must close completion without changing the draft");
         t.key(KeyCode::Backspace, Modifiers::NONE);
         t.key(KeyCode::Backspace, Modifiers::NONE);
 
