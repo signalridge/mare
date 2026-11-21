@@ -640,7 +640,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let started = inbox.reply(&mut lines, id);
     assert_eq!(started["result"]["started"], true, "{started}");
     inbox.event(&mut lines, "agent/stream");
-    let id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     let compact_while_busy = inbox.reply(&mut lines, id);
     assert_eq!(
         compact_while_busy["error"]["data"]["code"], "compact.not_compacted",
@@ -651,7 +651,7 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     inbox.event(&mut lines, "agent/end");
 
     // (b) & (c) A slow compaction: prompt is rejected, prompt.try reports busy, abort cancels it.
-    let compact_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let compact_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     inbox.event(&mut lines, "compact/start");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
     let id = rpc.request("prompt", json!({ "text": "during compact", "wait": false }));
@@ -735,7 +735,7 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
     inbox.reply(&mut lines, id);
     let id = rpc.request("events.subscribe", json!({ "include": ["compact/start", "compact/end"] }));
     inbox.reply(&mut lines, id);
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     let owner = inbox.reply(&mut lines, id)["result"].clone();
     for text in ["msg 1", "msg 2"] {
         let id = rpc.request("prompt", json!({ "text": text, "wait": true }));
@@ -745,11 +745,11 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
 
     // 1. Cancel `compact.run { summarize_only = true }` mid-flight via `$/cancelRequest`:
     // the second concurrent `compact.run` proves `S.busy` is active; after cancelling `sum_id`,
-    // `S.busy` and `my_token` must both clear so `prompt` and `session.new` succeed cleanly.
+    // `S.busy` and `my_token` must both clear so `prompt` and `session.create` succeed cleanly.
     let sum_id = rpc.request(
         "compact.run",
         json!({
-            "session_id": owner["id"],
+            "session_id": owner["session_id"],
             "summarize_only": true,
             "messages": [
                 { "role": "user", "content": [{ "type": "text", "text": "u" }] },
@@ -757,7 +757,7 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
             ]
         }),
     );
-    let concurrent_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let concurrent_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     let concurrent_res = inbox.reply(&mut lines, concurrent_id);
     assert_eq!(
         concurrent_res["error"]["data"]["code"], "compact.not_compacted",
@@ -768,9 +768,9 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
     assert!(sum_res.get("error").is_some(), "cancelled summarize_only must return error: {sum_res}");
 
     // 2. Cancel regular `compact.run` mid-flight via `$/cancelRequest` (verifies `side_calls` `<close>` cleanup).
-    let cmp_id = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let cmp_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     inbox.event(&mut lines, "compact/start");
-    let concurrent_2 = rpc.request("compact.run", json!({ "session_id": owner["id"] }));
+    let concurrent_2 = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     let concurrent_2_res = inbox.reply(&mut lines, concurrent_2);
     assert_eq!(
         concurrent_2_res["error"]["data"]["code"], "compact.not_compacted",
@@ -784,9 +784,9 @@ async fn rpc_compact_cancel_request_releases_busy_and_side_calls() {
     let prompt_res = inbox.reply(&mut lines, id);
     assert!(prompt_res.get("error").is_none(), "prompt after cancelled compaction failed: {prompt_res}");
 
-    let id = rpc.request("session.new", json!({}));
+    let id = rpc.request("session.create", json!({}));
     let switch_res = inbox.reply(&mut lines, id);
-    assert!(switch_res.get("error").is_none(), "session.new after cancelled compaction failed: {switch_res}");
+    assert!(switch_res.get("error").is_none(), "session.create after cancelled compaction failed: {switch_res}");
 
     let id = rpc.request("shutdown", json!({}));
     inbox.reply(&mut lines, id);
